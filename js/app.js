@@ -132,7 +132,9 @@
     // The map data's credits only: Leaflet is credited with the other libraries (About, README, vendor/leaflet/LICENSE).
     L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
 
-    MB.map.pm.setGlobalOptions({ pmIgnore: false, allowSelfIntersection: true });
+    // markerEditable: Geoman would put every marker into edit mode while a draw tool is on, and edit mode removes a
+    // marker on a right-click (globally too, so pushing the global options to the draw classes never resets it).
+    MB.map.pm.setGlobalOptions({ pmIgnore: false, allowSelfIntersection: true, markerEditable: false });
     if (MB.cloud) MB.cloud.takeRedirect(); // a cloud sign-in coming back: its code leaves the address before anything reads it
     MB.loadSettings();
     MB.applyTileFade();

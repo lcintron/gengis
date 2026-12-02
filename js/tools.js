@@ -52,6 +52,7 @@ window.MB = window.MB || {};
         templineStyle: { color: st.color, weight: ls.weight, dashArray: ls.dashArray, lineCap: ls.lineCap },
         hintlineStyle: { color: st.color, weight: 1.5, dashArray: '5,5' },
         markerStyle: { icon: MB.pinIcon(st.color) },
+        markerEditable: false, // a draw tool does not put markers into edit mode (Geoman's edit mode removes one on a right-click)
         textOptions: { focusAfterCreate: true, removeIfEmpty: true },
         tooltips: false, // no "Click to place…" under the pointer: the tool's hint above the map says it
         cursorMarker: true,
@@ -172,6 +173,16 @@ window.MB = window.MB || {};
         const enable = TextDraw.enable, create = TextDraw._createMarker;
         TextDraw.enable = function (...a) { if (MB.tools.textWaits) return; return enable.apply(this, a); };
         TextDraw._createMarker = function (e) { if (MB.tools.textWaits) return; return create.call(this, e); };
+      }
+      // A right-click on a marker is the object's own menu: Geoman never takes it off the map (behind the project's
+      // back). Marker edit mode listens for contextmenu and removes the layer, and it can re-register that listener
+      // on a layer it has just disabled, where no pm.disable() takes it off again. The handler is replaced on the
+      // prototype, so Geoman's own off('contextmenu', this._removeMarker, this) still matches it. CircleMarker is
+      // the other class with a live removal handler in this Geoman version (nothing in GenGIS draws one, so it is
+      // only guarded here); circles and texts are held on the map by preventMarkerRemoval (js/features.js).
+      for (const cls of ['Marker', 'CircleMarker']) {
+        const proto = L.PM && L.PM.Edit && L.PM.Edit[cls] && L.PM.Edit[cls].prototype;
+        if (proto && proto._removeMarker) proto._removeMarker = function () {};
       }
       this.initCircleTip();
     },
