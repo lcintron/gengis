@@ -61,6 +61,27 @@ test('a right-click on an edited marker, text or circle opens its menu: Geoman n
   assert.match(features, /else layer\.pm\.enable\(editOpts\(layer\)\);/, 'the options vertex editing is turned on with');
 });
 
+test('a right-click on a marker never takes it off the map: no edit mode in a draw tool, and no removal handler', () => {
+  // The marker tool put every marker into edit mode (Geoman's markerEditable defaults to true), and setGlobalOptions
+  // re-registered edit mode's contextmenu removal on a marker it had just disabled: the listener leaked, so a
+  // right-click on the pin removed the marker from the map while the project kept it.
+  const tools = read('js/tools.js'), app = read('js/app.js');
+  const draw = tools.match(/drawOptions\(\) \{[\s\S]*?\n    \},/)[0];
+  assert.match(draw, /markerEditable: false/, 'a draw tool leaves markers out of edit mode');
+  assert.match(app, /MB\.map\.pm\.setGlobalOptions\(\{[^}]*markerEditable: false[^}]*\}\)/, 'and globally, so the draw classes never get it back');
+  assert.match(tools, /L\.PM\.Edit\[cls\] && L\.PM\.Edit\[cls\]\.prototype/);
+  assert.match(tools, /if \(proto && proto\._removeMarker\) proto\._removeMarker = function \(\) \{\};/,
+    'the handler replaced on the prototype, so Geoman\'s own off(\'contextmenu\', this._removeMarker) still matches it');
+  assert.match(tools, /for \(const cls of \['Marker', 'CircleMarker'\]\)/);
+
+  // Geoman is vendored: a version that renames either of these needs the fix above looked at again.
+  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
+  assert.ok(geoman.includes('markerEditable:!0'), 'Geoman still defaults markerEditable to true');
+  assert.ok(geoman.includes('_removeMarker(e){'), 'Geoman still removes the layer in _removeMarker');
+  assert.match(geoman.slice(geoman.indexOf('_removeMarker(e){')), /^_removeMarker\(e\)\{let t=e\.target;t\.remove\(\)/,
+    'and still takes it off the map there');
+});
+
 test('a click on an object with attributes shows them, with no data under it too', () => {
   const features = read('js/features.js'), dl = read('js/datalayers.js');
   assert.match(features, /MB\.data\.identify\(latlng, cp, null, \{ own, open: layer \}\)/);

@@ -670,9 +670,13 @@ window.MB = window.MB || {};
   /* ---------- selection ---------- */
 
   // How Geoman edits an object: the options vertex editing is turned on with.
-  // preventMarkerRemoval: Geoman takes a marker, text or circle off the map on a right-click while it is edited
-  // (behind the project's back: it stays in the project, unseen); the right-click is the object's menu. A line's or
-  // shape's vertex still goes on a right-click on it.
+  // preventMarkerRemoval: it keeps Geoman from taking a marker, text or circle off the map on a right-click while it
+  // is edited (behind the project's back: it stays in the project, unseen); the right-click is the object's menu. A
+  // line's or shape's vertex still goes on a right-click on it.
+  // The removal that slips past the option is marker-specific in this Geoman version, so a marker is held on the map
+  // by two more things (js/tools.js): markerEditable: false, so a draw tool never puts markers into edit mode, and
+  // Geoman's own removal handler neutralized - the option alone is not enough, because Geoman can re-register the
+  // handler on a layer it has just disabled.
   const editOpts = layer => ({ allowSelfIntersection: true, draggable: true, snappable: MB.state.snapping, snapDistance: 15, preventMarkerRemoval: !layer.getLatLngs });
   // Its edit handles put out again, where its points are now: for a change made behind Geoman's back (the rotation
   // field in Properties). Nothing is selected afresh, so the panel and the keyboard focus stay as they are.
