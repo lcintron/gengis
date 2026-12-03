@@ -1102,3 +1102,37 @@ test('the README says what a dropped file becomes: a layer for KML, KMZ, shapefi
   // which is what the page does: only those extensions go to the imports
   assert.match(js['fileimports.js'], /isImportFile: f => \['kml', 'kmz', 'shp', 'dbf', 'prj', 'cpg', 'shx'\]\.includes\(extOf\(f\.name\)\)/);
 });
+
+test('the circle tool\'s radius box on a phone: its "type a value" watermark fits, and the typed value stays 16px', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = sel => [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]);
+  // the blocks of a media query, by the one that holds the radius rules (the file has several of each query)
+  const blocks = open => plain.split(open).slice(1).map(b => b.split('\n}')[0]);
+  const boxWidth = block => Number((block.match(/#radiusInput \{[^}]*width:\s*([\d.]+)px/) || [])[1]);
+  assert.match(js['tools.js'], /placeholder="type a value"/, 'the box carries that watermark');
+  const touch = blocks('@media (hover: none) and (pointer: coarse) {').find(b => /#radiusInput/.test(b));
+  assert.ok(touch, 'css/app.css: the touch block with the radius box');
+  // the watermark alone is drawn smaller, so the 12 characters are not clipped - and only on touch, where the
+  // value is 16px: at the desktop's 12px value a 13px watermark would be the larger of the two
+  const ph = rules('#radiusInput::placeholder');
+  assert.equal(ph.length, 1, 'css/app.css: one #radiusInput::placeholder rule');
+  assert.match(touch, /#radiusInput::placeholder \{[^}]*font-size:/, 'the smaller watermark is a touch rule, not a base one');
+  const phSize = Number((ph[0].match(/font-size:\s*([\d.]+)px/) || [])[1]);
+  assert.ok(phSize > 0 && phSize < 16, 'the watermark is smaller than the typed value: ' + phSize + 'px');
+  // the box's own font stays 16px on touch, or the phone zooms the page when it is focused
+  assert.match(touch, /#radiusInput, #radiusUnit \{ height: 36px; font-size: 16px; \}/, 'the value font is 16px on touch');
+  for (const body of rules('#radiusInput')) { // font-size or the font shorthand: neither may undercut the 16px
+    for (const m of body.matchAll(/(?:font-size:\s*|\bfont:\s*(?:[\w-]+\s+)*?)([\d.]+)px/g)) {
+      assert.ok(Number(m[1]) >= 16, 'the typed value never drops below 16px: ' + m[1] + 'px');
+    }
+  }
+  // every touch screen gets the wider box with it, a tablet and a phone in landscape (wider than 640px) included
+  const w = boxWidth(touch);
+  assert.ok(w > 66, 'the touch box is wider than the 66px that clipped the watermark: ' + w + 'px');
+  // the whole row (R + box + unit + clear + gaps) sits beside the toolbar on a narrow phone, so the box stays modest
+  assert.ok(w <= 110, 'and not so wide that the row crowds the toolbar: ' + w + 'px');
+  // and so does a narrow window that is not a touch screen
+  const narrow = blocks('@media (max-width: 640px) {').find(b => /#radiusInput \{/.test(b));
+  assert.ok(narrow, 'css/app.css: the phone block with the radius box');
+  assert.ok(boxWidth(narrow) > 66, 'a narrow window widens the box too: ' + boxWidth(narrow) + 'px');
+});

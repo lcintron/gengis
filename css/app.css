@@ -710,7 +710,7 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   .tool-hint.ink { max-width: calc(100% - 118px); padding: 4px; } /* a little air on both sides */
   .mode-flyout button { min-height: 40px; } /* finger-sized rows */
   .mb-dim { gap: 4px; padding: 3px 5px; }
-  #radiusInput { width: 66px; } /* the label fits beside the toolbar (its R stays: the box is a typed value) */
+  #radiusInput { width: 88px; } /* wide enough for the "type a value" watermark, and the label still fits beside the toolbar (its R stays: the box is a typed value) */
   .ink-row { gap: 2px; flex-wrap: nowrap; } /* tips and widths on one row, colors on the next */
   .ink-tip span { display: none; } /* the tips by their icons: the row fits beside the toolbar */
   .ink-tip, .ink-size { width: 32px !important; height: 34px !important; padding: 0 !important; }
@@ -754,6 +754,8 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   .ink-color { width: 30px; height: 30px; }
   .mode-flyout button { min-height: 40px; } /* the rectangle's modes and the circle's radius: finger-sized */
   #radiusInput, #radiusUnit { height: 36px; font-size: 16px; } /* 16px: a phone does not zoom the page on focus */
+  #radiusInput { width: 88px; } /* the wider box goes with the smaller watermark below: a tablet, or a phone in landscape, is a touch screen wider than 640px */
+  #radiusInput::placeholder { font-size: 13px; } /* the watermark alone is smaller, so "type a value" is not clipped (the typed value stays 16px) */
   .radius-clear { width: 36px; height: 36px; }
 }
 
