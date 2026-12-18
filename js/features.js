@@ -161,10 +161,12 @@ window.MB = window.MB || {};
   // (A draft is judged by the box as it stands, not by MB.features.textOf: a new box the user wrote in and emptied
   //  again holds nothing, whatever words the model is still keeping for it until it is left.)
   MB.features.startDraft = function (layer) {
-    if (draft && draft !== layer) {
-      if (shownText(draft).trim()) MB.commit('text'); else MB.features.dropDraft(draft);
-    }
-    draft = layer || null;
+    const prev = draft;
+    draft = layer || null; // the new box is the draft from here on: the commit below must not take it into the project
+    if (!prev || prev === draft) return;
+    if (shownText(prev).trim()) { MB.commit('text'); return; } // the words of the box before it are saved
+    MB.removeFeature(prev.mb.id, { silent: true }); // and an empty one goes without a trace
+    MB.emit('features');
   };
   MB.features.draft = () => draft;
   MB.features.isDraft = layer => !!draft && draft === layer;

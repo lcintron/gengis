@@ -446,6 +446,29 @@ test('going on to another text box saves the words of the one before it, and dro
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['one']);
 });
 
+test('the box before it being saved never takes the new empty box into the project', () => {
+  const a = app();
+  const { MB } = a;
+  const first = a.placeText();
+  first.pm.type('one');
+  first.pm._hasFocus = false; // Geoman loses track of the first box: no blur of its own ever comes for it
+  const second = a.placeText();
+  assert.equal(MB.features.isDraft(second), true, 'the new box is the draft from the moment it is made');
+  assert.deepEqual(a.textsOf(MB.serializeProject()), ['one'], 'and nothing empty went into the project');
+  const step = a.history()[a.history().length - 1];
+  assert.ok(step.includes('"text":"one"'), 'the step holds the words of the box before it');
+  assert.ok(!step.includes('"text":""'), 'and not the new empty box');
+
+  // and a previous box left empty the same way is removed, not saved
+  second.pm._hasFocus = false;
+  const steps = a.labels().length;
+  const third = a.placeText();
+  assert.equal(MB.featureLayers[second.mb.id], undefined, 'the empty box left no trace');
+  assert.equal(a.labels().length, steps, 'and no step was taken for it');
+  assert.equal(MB.features.isDraft(third), true);
+  assert.deepEqual(a.textsOf(MB.serializeProject()), ['one']);
+});
+
 test('a text box being written in is forgotten when its object is removed', () => {
   const a = app();
   const { MB } = a;
@@ -787,6 +810,7 @@ test('every path that saves, closes or replaces the project commits pending typi
   const store = read('js/projectstore.js');
   assert.match(store, /P\.flush = async function \(\) \{\n    MB\.flushEdits\(\);/, 'before another project replaces this one');
   assert.match(store, /addEventListener\('beforeunload', e => \{\n      MB\.flushEdits\(\);/);
+  assert.match(read('js/browserfiles.js'), /visibilityState !== 'hidden'\) return;\n    if \(MB\.flushEdits\) MB\.flushEdits\(\);/, 'the file this browser keeps, as the tab is hidden');
   const desktop = read('js/desktopfiles.js');
   assert.match(desktop, /D\.onFlush\(async \(\) => \{ MB\.flushEdits\(\);/, 'the desktop window closing');
   assert.match(desktop, /addEventListener\('pagehide', \(\) => \{\n    MB\.flushEdits\(\);/, 'and the file written as the page goes');
