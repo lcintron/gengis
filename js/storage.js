@@ -8,7 +8,7 @@ window.MB = window.MB || {};
 
   // Saving in the background lives in projectstore.js; these are the names the rest of the app calls.
   MB.autosave = kind => MB.projects.schedule(kind); // kind 'view': only the map view changed
-  MB.saveNow = () => MB.projects.saveNow(); // the page is being hidden or closed
+  MB.saveNow = () => { MB.flushEdits(); MB.projects.saveNow(); }; // the page is being hidden or closed: the last typing goes in too
   MB.loadAutosave = () => MB.projects.loadMirror();
   MB.clearAutosave = () => MB.projects.removeCurrent();
 
@@ -64,7 +64,7 @@ window.MB = window.MB || {};
         case 'marker': case 'text': case 'svg': {
           const ll = MB.svgCenter(l);
           geometry = { type: 'Point', coordinates: [ll.lng, ll.lat] };
-          if (m.type === 'text') props.text = l.pm ? l.pm.getText() : m.text;
+          if (m.type === 'text') props.text = MB.features.textOf(l);
           if (m.type === 'svg') props.svg = m.svg;
           break;
         }

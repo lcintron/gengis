@@ -324,6 +324,7 @@ window.MB = window.MB || {};
   MB.history = history;
 
   MB.commit = function (label) {
+    MB.features.settleDraft(); // a text box that has been written in is part of the project from this step on
     const json = JSON.stringify(MB.serializeProject({ noView: true }));
     const top = history.undo[history.undo.length - 1];
     if (top && top.json === json) return;
@@ -344,6 +345,7 @@ window.MB = window.MB || {};
   MB.canRedo = () => history.redo.length > 0;
 
   MB.undo = function () {
+    MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];
@@ -353,6 +355,7 @@ window.MB = window.MB || {};
   };
 
   MB.redo = function () {
+    MB.flushEdits(); // (a commit of its own empties redo, as any change does: there is nothing to redo after it)
     if (!MB.canRedo()) return;
     const snap = history.redo.pop();
     history.undo.push(snap);

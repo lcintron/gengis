@@ -329,6 +329,10 @@ window.MB = window.MB || {};
   MB.on('saved', () => F.schedule()); // after each background save
   MB.on('project', refresh);
   // A page being hidden: write now if possible (an unload cannot wait; the browser's copy remains either way).
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && timer) writeNow(false); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return;
+    if (MB.flushEdits) MB.flushEdits(); // the last characters typed in a text are in the file too
+    if (timer) writeNow(false);
+  });
   refresh();
 })(window.MB);

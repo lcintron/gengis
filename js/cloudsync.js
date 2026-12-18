@@ -490,10 +490,12 @@ window.MB = window.MB || {};
     for (const l of await store().all('links')) {
       if (l.excluded || !l.remoteEtag || l.remoteEtag === l.etag || l.state === 'conflict') continue; // (sync off: never taken here)
       const mine = MB.state.projectId === l.projectId && MB.projects.owns();
+      if (mine && MB.features.textFocused()) continue; // a text is being typed in: not replaced under the user's hands (the next check takes it)
       if (!mine && await MB.projects.openElsewhere(l.projectId)) continue; // another tab edits it: that tab takes it
       const acc = await store().get('accounts', l.accountId);
       if (!acc || acc.state === 'signin') continue;
-      try { await remoteChanged(acc, l); } catch (e) { if (e.code !== 'network') console.warn('Cloud sync: taking a cloud change', e); }
+      // (code 'typing': the user started typing in a text while the copy was being fetched; it is taken next time)
+      try { await remoteChanged(acc, l); } catch (e) { if (e.code !== 'network' && e.code !== 'typing') console.warn('Cloud sync: taking a cloud change', e); }
     }
   }
 
@@ -506,20 +508,27 @@ window.MB = window.MB || {};
     if (!data || !MB.isProject(data)) { l.remoteEtag = null; l.etag = remote.etag; setState(l, 'error', 'The cloud file is not a GenGIS project'); await saveLink(l); return; }
     const remoteHash = await hashOf(data);
     if (remoteHash === l.hash) { l.etag = remote.etag; l.remoteEtag = null; await saveLink(l); return; } // the same content
+    const open = MB.state.projectId === l.projectId;
+    if (open) MB.flushEdits(); // typing in a text still waiting to be committed counts as this device's own change
     const rec = await MB.projects.get(l.projectId);
     if (!rec) { await store().del('links', l.projectId); delete C.links[l.projectId]; emit(); return; } // deleted here: nothing to sync to
-    const open = MB.state.projectId === l.projectId;
     const localChanged = !rec || (await hashOf(rec.data)) !== l.hash || (open && MB.projects.dirty());
     if (localChanged) { l.state = 'conflict'; l.remoteEtag = remote.etag; await saveLink(l); notify(l, 'conflict'); emit(); return; }
     C.activity(); // someone is working on it elsewhere: check more often for a while
-    const cleared = await takeRemote(l, data, remote, remoteHash);
+    const cleared = await takeRemote(l, data, remote, remoteHash, { notWhileTyping: true });
     MB.toast('"' + (data.name || l.nameFor) + '" updated from ' + providerOf(acc).name + (cleared ? HISTORY_CLEARED : ''), cleared ? 6000 : 3500);
   }
 
   // Taking a cloud copy into the open project starts its undo history again (the steps were of the version replaced).
   const HISTORY_CLEARED = '. Undo history was cleared.';
   // The cloud copy becomes the project here. Resolves true when the open project's undo history was cleared.
-  async function takeRemote(l, data, remote, remoteHash) {
+  async function takeRemote(l, data, remote, remoteHash, opts) {
+    const open = MB.state.projectId === l.projectId && MB.projects.owns();
+    // Checked again here, after everything fetching the copy took, and before anything of it is written: typing that
+    // started meanwhile must not be replaced under the user's hands, and nothing of this round may be left half done
+    // (the copy saved over what is kept here, say) for a round that is not going through.
+    if (open && opts && opts.notWhileTyping && MB.features.textFocused()) { const e = new Error('a text is being typed in'); e.code = 'typing'; throw e; }
+    if (open) MB.flushEdits(); // anything typed before that is this device's own change
     data = Object.assign({}, data, { id: l.projectId }); // the file belongs to this project, whatever id it carries
     if (!(await MB.projects.putSaved(data, 'before a cloud copy replaced it'))) throw new Error('Could not save the cloud copy on this device');
     let hash = remoteHash || await hashOf(data), cleared = false;

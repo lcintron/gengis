@@ -53,7 +53,9 @@ window.MB = window.MB || {};
         hintlineStyle: { color: st.color, weight: 1.5, dashArray: '5,5' },
         markerStyle: { icon: MB.pinIcon(st.color) },
         markerEditable: false, // a draw tool does not put markers into edit mode (Geoman's edit mode removes one on a right-click)
-        textOptions: { focusAfterCreate: true, removeIfEmpty: true },
+        // removeIfEmpty: false - the app removes a text box left empty itself (js/features.js, on pm:textblur), so
+        // nothing ever goes off the map behind the project's back, leaving an object it still holds unseen
+        textOptions: { focusAfterCreate: true, removeIfEmpty: false },
         tooltips: false, // no "Click to place…" under the pointer: the tool's hint above the map says it
         cursorMarker: true,
         finishOn: 'dblclick'
@@ -142,8 +144,10 @@ window.MB = window.MB || {};
         // radius on to the new circle).
         if (type === 'circle' && layer.pm && layer.pm.setOptions) layer.pm.setOptions({ minRadiusCircle: 0, maxRadiusCircle: 0 });
         MB.addFeature(layer, { type, layerId: MB.activeLayer().id, style: MB.newShapeStyle(true) });
-        if (type === 'text' && layer.pm) layer.mb.text = layer.pm.getText();
-        MB.commit('draw ' + type);
+        // A text box holds nothing yet: it is a draft until the first character is typed, so nothing is saved and no
+        // undo step is taken for an empty box (placing it and writing in it are one step; given up, it leaves no trace).
+        if (type === 'text') MB.features.startDraft(layer);
+        else MB.commit('draw ' + type);
         MB.noteAdded(layer);
         this.refreshDraw(); // the next object gets the next color
         if (!MB.state.continueDrawing) {
@@ -173,6 +177,32 @@ window.MB = window.MB || {};
         const enable = TextDraw.enable, create = TextDraw._createMarker;
         TextDraw.enable = function (...a) { if (MB.tools.textWaits) return; return enable.apply(this, a); };
         TextDraw._createMarker = function (e) { if (MB.tools.textWaits) return; return create.call(this, e); };
+        // Re-arming waits for the next mouse move, which can come long after the user has moved on: Geoman's own
+        // disable() does not take that listener off (the tool is already disabled by then), so the text tool would
+        // come back under another tool and put an empty box on the map at the next click. Only while Text is the
+        // tool, and never when it is armed already (Text chosen again before the pointer crossed the map: enabling
+        // it twice leaves its cursor marker on the map for good).
+        if (TextDraw._showHintMarkerAfterMoving) {
+          const rearm = TextDraw._showHintMarkerAfterMoving;
+          TextDraw._showHintMarkerAfterMoving = function (e) {
+            if (MB.tools.current !== 'text' || MB.tools.textWaits || this._enabled) return;
+            return rearm.call(this, e);
+          };
+        }
+      }
+      // Geoman's own bookkeeping of which text box has the keyboard is what its pm:textfocus and pm:textblur follow,
+      // and enable() asks it with no event (_focusChange()), so a text put back into edit mode while its box already
+      // has the keyboard - a click inside a box that was just typed in, with "Continue drawing" off - leaves Geoman
+      // believing the box is not focused: no blur of its own ever follows, and nothing the app decides when a box is
+      // left would run. The box itself says who has the keyboard, so Geoman is told after enabling.
+      const TextEdit = L.PM && L.PM.Edit && L.PM.Edit.Text && L.PM.Edit.Text.prototype;
+      if (TextEdit && TextEdit.enable && TextEdit._focusChange) {
+        const enableText = TextEdit.enable;
+        TextEdit.enable = function (...a) {
+          const r = enableText.apply(this, a);
+          if (this.textArea && !this._hasFocus && document.activeElement === this.textArea) this._focusChange({ type: 'focus' });
+          return r;
+        };
       }
       // A right-click on a marker is the object's own menu: Geoman never takes it off the map (behind the project's
       // back). Marker edit mode listens for contextmenu and removes the layer, and it can re-register that listener

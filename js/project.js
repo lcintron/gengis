@@ -138,6 +138,10 @@ window.MB = window.MB || {};
   MB.serializeProject = function (opts) {
     opts = opts || {};
     const s = MB.state;
+    // A text box the user is still writing in is no part of the project yet: saves, uploads and exports leave it
+    // out, and the commit that follows the first character takes it in, so nothing is ever saved that no undo step
+    // holds (js/features.js, js/store.js).
+    const draft = MB.features.draft();
     const p = {
       format: FORMAT, schema: SCHEMA, generator: { name: MB.APP.name, version: MB.APP.version },
       id: s.projectId, // which project this is: its saved copy on a device follows it (optional; older files have none)
@@ -145,7 +149,7 @@ window.MB = window.MB || {};
       units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' },
       editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false },
       layers: clone(s.layers), activeLayer: s.activeLayerId,
-      features: Object.keys(MB.featureLayers).map(id => MB.serializeFeature(MB.featureLayers[id])),
+      features: Object.keys(MB.featureLayers).filter(id => MB.featureLayers[id] !== draft).map(id => MB.serializeFeature(MB.featureLayers[id])),
       svgLibrary: opts.noView ? libraryRefs(s.svgLibrary) : clone(s.svgLibrary), // undo steps: the images by reference
       dataSources: Object.keys(s.dataLayers || {}).map(id => {
         const d = datasetById(id), e = s.dataLayers[id];
@@ -293,8 +297,9 @@ window.MB = window.MB || {};
     return def;
   }
 
-  // Every object of the project rebuilt: one redraw of the layers and objects at the end (MB.batch).
-  MB.loadProject = (p, opts) => MB.batch(() => loadProject(p, opts));
+  // Every object of the project rebuilt: one redraw of the layers and objects at the end (MB.batch), and nothing
+  // decided for a text box taken off the map and put up again in between (MB.features.rebuild).
+  MB.loadProject = (p, opts) => MB.features.rebuild(() => MB.batch(() => loadProject(p, opts)));
   function loadProject(p, opts) {
     opts = opts || {};
     p = migrate(p || {});

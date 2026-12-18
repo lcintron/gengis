@@ -82,7 +82,7 @@ test('a rectangle turned in screen pixels stays a rectangle, at the angle it was
 
 test('a text carries how far it is turned: normalised when it is made, saved only when turned, rotated in CSS', () => {
   const features = read('js/features.js');
-  assert.match(features, /if \(layer\.mb\.type === 'text'\) layer\.mb\.rotation = MB\.normAngle\(meta\.rotation\)/,
+  assert.match(features, /layer\.mb\.rotation = MB\.normAngle\(meta\.rotation\); \/\/ how far the text is turned/,
     'a project file\'s own value is normalised on the way in');
   assert.match(features, /if \(m\.rotation\) d\.rotation = m\.rotation;/, 'and written out again (an untouched text keeps its file as it was)');
   const tt = features.match(/MB\.textTransform = function[\s\S]*?\n  \};/)[0];

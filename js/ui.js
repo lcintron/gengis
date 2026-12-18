@@ -840,7 +840,7 @@ window.MB = window.MB || {};
 
   function objectLabel(f) {
     const m = f.mb;
-    return m.name || (m.type === 'text' ? (f.pm && f.pm.textArea ? f.pm.getText() : m.text) : '') || MB.typeLabels[m.type];
+    return m.name || (m.type === 'text' ? MB.features.textOf(f) : '') || MB.typeLabels[m.type];
   }
 
   function objectRow(f, i, n, layerHidden, layerLocked) {
@@ -1359,9 +1359,9 @@ window.MB = window.MB || {};
 
     if (m.type === 'text') {
       const t = document.createElement('div');
-      t.innerHTML = `<div class="row"><label>Text</label><textarea id="propText">${esc(f.pm && f.pm.textArea ? f.pm.getText() : m.text || '')}</textarea></div>`;
+      t.innerHTML = `<div class="row"><label>Text</label><textarea id="propText">${esc(MB.features.textOf(f))}</textarea></div>`;
       panel.appendChild(t);
-      $('#propText', panel).addEventListener('input', e => { if (f.pm) { f.pm.setText(e.target.value); m.text = e.target.value; MB.commitDebounced('text'); } });
+      $('#propText', panel).addEventListener('input', e => { MB.features.setText(f, e.target.value); MB.commitDebounced('text'); });
       panel.appendChild(rotationRow(() => MB.getRotation(f), 'How far the text is turned, clockwise', deg => {
         if (MB.getRotation(f) === deg) return; // the same angle: nothing to turn and nothing to save
         MB.setRotation(f, deg);
