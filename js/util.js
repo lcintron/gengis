@@ -14,7 +14,9 @@ window.MB = window.MB || {};
   };
 
   // A call made once the calls stop coming. flush() makes the waiting call happen now (and says whether there was
-  // one): anything that saves, closes or replaces what the calls change takes the last one first.
+  // one): anything that saves, closes or replaces what the calls change takes the last one first. pending() is the
+  // waiting call's arguments (or null), and cancel() drops it, for a call that has been overtaken by what happened
+  // next.
   MB.debounce = function (fn, ms) {
     let t, waiting = null;
     const run = function () {
@@ -29,7 +31,8 @@ window.MB = window.MB || {};
       t = setTimeout(run, ms);
     };
     wrap.flush = function () { const had = !!waiting; run(); return had; };
-    wrap.pending = () => !!waiting;
+    wrap.pending = () => (waiting ? Array.prototype.slice.call(waiting.args) : null);
+    wrap.cancel = function () { const had = !!waiting; waiting = null; clearTimeout(t); return had; };
     return wrap;
   };
 

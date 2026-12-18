@@ -344,6 +344,7 @@ window.MB = window.MB || {};
   MB.canRedo = () => history.redo.length > 0;
 
   MB.undo = function () {
+    MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];
@@ -353,6 +354,7 @@ window.MB = window.MB || {};
   };
 
   MB.redo = function () {
+    MB.flushEdits(); // (a commit of its own empties redo, as any change does: there is nothing to redo after it)
     if (!MB.canRedo()) return;
     const snap = history.redo.pop();
     history.undo.push(snap);

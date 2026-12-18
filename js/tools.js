@@ -53,7 +53,9 @@ window.MB = window.MB || {};
         hintlineStyle: { color: st.color, weight: 1.5, dashArray: '5,5' },
         markerStyle: { icon: MB.pinIcon(st.color) },
         markerEditable: false, // a draw tool does not put markers into edit mode (Geoman's edit mode removes one on a right-click)
-        textOptions: { focusAfterCreate: true, removeIfEmpty: true },
+        // removeIfEmpty: false - the app removes a text box left empty itself (js/features.js, on pm:textblur), so
+        // nothing ever goes off the map behind the project's back, leaving an object it still holds unseen
+        textOptions: { focusAfterCreate: true, removeIfEmpty: false },
         tooltips: false, // no "Click to place…" under the pointer: the tool's hint above the map says it
         cursorMarker: true,
         finishOn: 'dblclick'
@@ -177,11 +179,13 @@ window.MB = window.MB || {};
         TextDraw._createMarker = function (e) { if (MB.tools.textWaits) return; return create.call(this, e); };
         // Re-arming waits for the next mouse move, which can come long after the user has moved on: Geoman's own
         // disable() does not take that listener off (the tool is already disabled by then), so the text tool would
-        // come back under another tool and put an empty box on the map at the next click. Only while Text is the tool.
+        // come back under another tool and put an empty box on the map at the next click. Only while Text is the
+        // tool, and never when it is armed already (Text chosen again before the pointer crossed the map: enabling
+        // it twice leaves its cursor marker on the map for good).
         if (TextDraw._showHintMarkerAfterMoving) {
           const rearm = TextDraw._showHintMarkerAfterMoving;
           TextDraw._showHintMarkerAfterMoving = function (e) {
-            if (MB.tools.current !== 'text' || MB.tools.textWaits) return;
+            if (MB.tools.current !== 'text' || MB.tools.textWaits || this._enabled) return;
             return rearm.call(this, e);
           };
         }

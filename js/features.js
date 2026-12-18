@@ -114,9 +114,13 @@ window.MB = window.MB || {};
       if (!m) return '';
       return textLive(layer) ? layer.pm.getText() : (m.text || '');
     },
-    // A text box being typed in: nothing replaces the project under the user's hands (js/cloudsync.js).
+    // A text box being typed in: nothing replaces the project under the user's hands (js/cloudsync.js). The window
+    // must have the keyboard too — the caret stays in the box while the app sits in the background, and a project
+    // left like that would never take a cloud change again.
     textFocused() {
-      const el = typeof document === 'undefined' ? null : document.activeElement;
+      if (typeof document === 'undefined') return false;
+      if (document.hasFocus && !document.hasFocus()) return false;
+      const el = document.activeElement;
       return !!(el && el.tagName === 'TEXTAREA' && el.classList && el.classList.contains('pm-textarea') && !el.readOnly);
     },
     // What a text says, set from somewhere other than its own box (the Text field in Properties): the model, what
@@ -135,7 +139,8 @@ window.MB = window.MB || {};
   function fillTextArea(layer) {
     const want = (layer.mb && layer.mb.text) || '';
     layer.options.text = want; // what Geoman fills the box with when it first gets there
-    if (!want || !textLive(layer) || layer.pm.getText() === want) return;
+    // (a box that already says it is left alone: a text box just placed holds nothing, and nothing is what it says)
+    if (!textLive(layer) || layer.pm.getText() === want) return;
     try { layer.pm.setText(want); } catch (e) { /* no box yet */ }
   }
 
@@ -153,6 +158,14 @@ window.MB = window.MB || {};
     if (draft && MB.features.textOf(draft).trim()) draft = null;
     return draft;
   };
+  // A commit of typing that is still waiting, dropped: the box has been emptied since, and that commit would save the
+  // text blank (blur decides whether emptying it means the text is deleted). Only a text's own commit is dropped: the
+  // debounce is shared with styling, moving and labelling.
+  function dropPendingTextCommit() {
+    const p = MB.commitDebounced.pending && MB.commitDebounced.pending();
+    if (p && p[0] === 'text') MB.commitDebounced.cancel();
+  }
+
   // A draft given up empty: off the map and out of the object list, with nothing saved and no undo step.
   MB.features.dropDraft = function (layer) {
     const l = layer || draft;
@@ -477,7 +490,15 @@ window.MB = window.MB || {};
       // filled), which must never wipe the text. A box just filled from the model is no change either.
       if (!textLive(layer) || e.text === layer.mb.text) return;
       layer.mb.text = e.text;
-      MB.commitDebounced('text');
+      // Geoman focuses a box it has just drawn before it tells the app the text exists (pm:create), so the first
+      // focus of a new text is never seen here: with none seen, the first words typed stand for what the box held
+      // when the user went into it, so blur can tell a text the user emptied from one that was empty all along.
+      if (e.text.trim()) {
+        if (layer._mbTextAtFocus == null) layer._mbTextAtFocus = e.text;
+        MB.commitDebounced('text');
+        return;
+      }
+      dropPendingTextCommit(); // an empty box is no step of its own: blur decides what it means
     });
     layer.on('pm:textfocus', () => { layer._mbTextAtFocus = MB.features.textOf(layer); }); // what it said when the user went into it
     layer.on('pm:textblur', () => {
@@ -486,6 +507,7 @@ window.MB = window.MB || {};
       if (txt.trim()) { layer.mb.text = txt; MB.commit('text'); return; }
       // Nothing in it: a text just placed and never written in goes without a trace; one the user emptied is deleted
       // like any object (undoable, and said so); one that was already empty is left exactly as it was.
+      dropPendingTextCommit();
       if (MB.features.isDraft(layer)) { MB.features.dropDraft(layer); return; }
       if (before && before.trim()) {
         MB.removeFeature(layer.mb.id);
@@ -1220,6 +1242,7 @@ window.MB = window.MB || {};
 
   MB.clearAll = function () {
     MB.deselect();
+    draft = null; // a text being written belongs to the project being replaced
     Object.keys(MB.featureLayers).forEach(id => MB.removeFeature(id, { silent: true }));
     Object.keys(MB.groups).forEach(id => { MB.map.removeLayer(MB.groups[id]); delete MB.groups[id]; });
     MB.state.layers = [];
