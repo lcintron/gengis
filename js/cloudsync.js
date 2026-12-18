@@ -494,7 +494,8 @@ window.MB = window.MB || {};
       if (!mine && await MB.projects.openElsewhere(l.projectId)) continue; // another tab edits it: that tab takes it
       const acc = await store().get('accounts', l.accountId);
       if (!acc || acc.state === 'signin') continue;
-      try { await remoteChanged(acc, l); } catch (e) { if (e.code !== 'network') console.warn('Cloud sync: taking a cloud change', e); }
+      // (code 'typing': the user started typing in a text while the copy was being fetched; it is taken next time)
+      try { await remoteChanged(acc, l); } catch (e) { if (e.code !== 'network' && e.code !== 'typing') console.warn('Cloud sync: taking a cloud change', e); }
     }
   }
 
@@ -514,18 +515,22 @@ window.MB = window.MB || {};
     const localChanged = !rec || (await hashOf(rec.data)) !== l.hash || (open && MB.projects.dirty());
     if (localChanged) { l.state = 'conflict'; l.remoteEtag = remote.etag; await saveLink(l); notify(l, 'conflict'); emit(); return; }
     C.activity(); // someone is working on it elsewhere: check more often for a while
-    const cleared = await takeRemote(l, data, remote, remoteHash);
+    const cleared = await takeRemote(l, data, remote, remoteHash, { notWhileTyping: true });
     MB.toast('"' + (data.name || l.nameFor) + '" updated from ' + providerOf(acc).name + (cleared ? HISTORY_CLEARED : ''), cleared ? 6000 : 3500);
   }
 
   // Taking a cloud copy into the open project starts its undo history again (the steps were of the version replaced).
   const HISTORY_CLEARED = '. Undo history was cleared.';
   // The cloud copy becomes the project here. Resolves true when the open project's undo history was cleared.
-  async function takeRemote(l, data, remote, remoteHash) {
+  async function takeRemote(l, data, remote, remoteHash, opts) {
     data = Object.assign({}, data, { id: l.projectId }); // the file belongs to this project, whatever id it carries
     if (!(await MB.projects.putSaved(data, 'before a cloud copy replaced it'))) throw new Error('Could not save the cloud copy on this device');
     let hash = remoteHash || await hashOf(data), cleared = false;
     if (MB.state.projectId === l.projectId && MB.projects.owns()) {
+      // Checked again right here, after everything this took: typing that started while the copy was being fetched
+      // and kept must not be replaced under the user's hands, and anything typed before it is this device's change.
+      if (opts && opts.notWhileTyping && MB.features.textFocused()) { const e = new Error('a text is being typed in'); e.code = 'typing'; throw e; }
+      MB.flushEdits();
       cleared = !!((MB.canUndo && MB.canUndo()) || (MB.canRedo && MB.canRedo()));
       // (a cloud copy that fails while loading leaves the map half of it: nothing is saved from that, and so
       // nothing of it uploaded; the failure is the sync's, said like its others)

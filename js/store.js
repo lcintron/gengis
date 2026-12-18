@@ -324,6 +324,7 @@ window.MB = window.MB || {};
   MB.history = history;
 
   MB.commit = function (label) {
+    MB.features.settleDraft(); // a text box that has been written in is part of the project from this step on
     const json = JSON.stringify(MB.serializeProject({ noView: true }));
     const top = history.undo[history.undo.length - 1];
     if (top && top.json === json) return;
@@ -345,6 +346,9 @@ window.MB = window.MB || {};
 
   MB.undo = function () {
     MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
+    // A text box open and never written in: giving it up is the whole of this undo (the Undo button keeps the
+    // keyboard in the box, so the box is still there to give up; js/ui.js).
+    if (MB.features.dropEmptyDraft()) return;
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];

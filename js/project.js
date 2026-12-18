@@ -138,9 +138,10 @@ window.MB = window.MB || {};
   MB.serializeProject = function (opts) {
     opts = opts || {};
     const s = MB.state;
-    // A text box just placed and still empty is no part of the project (nothing saved, no undo step); one that has
-    // been written in becomes part of it here, so its placing and its text are one step (js/features.js).
-    const draft = MB.features.settleDraft();
+    // A text box the user is still writing in is no part of the project yet: saves, uploads and exports leave it
+    // out, and the commit that follows the first character takes it in, so nothing is ever saved that no undo step
+    // holds (js/features.js, js/store.js).
+    const draft = MB.features.draft();
     const p = {
       format: FORMAT, schema: SCHEMA, generator: { name: MB.APP.name, version: MB.APP.version },
       id: s.projectId, // which project this is: its saved copy on a device follows it (optional; older files have none)
