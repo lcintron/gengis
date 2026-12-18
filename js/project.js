@@ -138,6 +138,9 @@ window.MB = window.MB || {};
   MB.serializeProject = function (opts) {
     opts = opts || {};
     const s = MB.state;
+    // A text box just placed and still empty is no part of the project (nothing saved, no undo step); one that has
+    // been written in becomes part of it here, so its placing and its text are one step (js/features.js).
+    const draft = MB.features.settleDraft();
     const p = {
       format: FORMAT, schema: SCHEMA, generator: { name: MB.APP.name, version: MB.APP.version },
       id: s.projectId, // which project this is: its saved copy on a device follows it (optional; older files have none)
@@ -145,7 +148,7 @@ window.MB = window.MB || {};
       units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' },
       editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false },
       layers: clone(s.layers), activeLayer: s.activeLayerId,
-      features: Object.keys(MB.featureLayers).map(id => MB.serializeFeature(MB.featureLayers[id])),
+      features: Object.keys(MB.featureLayers).filter(id => MB.featureLayers[id] !== draft).map(id => MB.serializeFeature(MB.featureLayers[id])),
       svgLibrary: opts.noView ? libraryRefs(s.svgLibrary) : clone(s.svgLibrary), // undo steps: the images by reference
       dataSources: Object.keys(s.dataLayers || {}).map(id => {
         const d = datasetById(id), e = s.dataLayers[id];

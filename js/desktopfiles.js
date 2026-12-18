@@ -137,10 +137,11 @@ window.MB = window.MB || {};
 
   MB.on('saved', () => F.schedule());   // after each background save
   MB.on('project', () => { clearTimeout(timer); timer = null; refresh(); });
-  D.onFlush(async () => { await P().flush(); await F.write(); }); // the window is closing
+  D.onFlush(async () => { MB.flushEdits(); await P().flush(); await F.write(); }); // the window is closing
   // The page is unloading however it happens (window closed, reloaded, the app quitting): the last changes go to
   // the file synchronously, since nothing asynchronous is waited for any more.
   window.addEventListener('pagehide', () => {
+    MB.flushEdits(); // the last characters typed in a text are in the file too
     if (P().readOnly || isDraft()) return;
     const { p, unchanged } = current();
     if (unchanged) return;

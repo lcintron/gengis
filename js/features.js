@@ -97,6 +97,71 @@ window.MB = window.MB || {};
   MB.isMeasureType = t => t === 'measure-line' || t === 'measure-area';
 
   MB.commitDebounced = MB.debounce(label => MB.commit(label), 400);
+  // Typing in a text is committed a moment after the last keystroke: anything that saves, closes or replaces the
+  // project takes that commit first, so the last characters typed are never lost.
+  MB.flushEdits = function () { return MB.commitDebounced.flush ? MB.commitDebounced.flush() : false; };
+
+  /* ---------- what a text says ----------
+   * A text's content lives in a textarea of Geoman's that only exists on the map: Geoman fills it from the layer's
+   * options when the layer is first added, so a text on a hidden layer (or one a zoom rule hides) has a box that was
+   * never filled, and reading it would give an empty text. layer.mb.text is the model and is always right; the box is
+   * only read while the text is really on the map, and the model is never overwritten from a box that is not. */
+  const textLive = layer => !!(layer && layer.pm && layer.pm.textArea && MB.map && MB.map.hasLayer(layer) && layer.getElement && layer.getElement());
+  MB.features = {
+    // What a text holds: the box on the map while it is there, the model otherwise.
+    textOf(layer) {
+      const m = layer && layer.mb;
+      if (!m) return '';
+      return textLive(layer) ? layer.pm.getText() : (m.text || '');
+    },
+    // A text box being typed in: nothing replaces the project under the user's hands (js/cloudsync.js).
+    textFocused() {
+      const el = typeof document === 'undefined' ? null : document.activeElement;
+      return !!(el && el.tagName === 'TEXTAREA' && el.classList && el.classList.contains('pm-textarea') && !el.readOnly);
+    },
+    // What a text says, set from somewhere other than its own box (the Text field in Properties): the model, what
+    // Geoman fills the box with, and the box itself while it is on the map. The caller saves.
+    setText(layer, text) {
+      if (!layer || !layer.mb) return;
+      const v = text == null ? '' : String(text);
+      layer.mb.text = v;
+      layer.options.text = v;
+      if (textLive(layer) && layer.pm.getText() !== v) { try { layer.pm.setText(v); } catch (e) { /* no box yet */ } }
+    }
+  };
+
+  // A text's box is filled from the model when the layer reaches the map: a text made on a hidden layer, or hidden
+  // and shown again, keeps what it says.
+  function fillTextArea(layer) {
+    const want = (layer.mb && layer.mb.text) || '';
+    layer.options.text = want; // what Geoman fills the box with when it first gets there
+    if (!want || !textLive(layer) || layer.pm.getText() === want) return;
+    try { layer.pm.setText(want); } catch (e) { /* no box yet */ }
+  }
+
+  /* ---------- a text being written ----------
+   * A text box just placed on the map holds nothing yet. Until the first character is typed it is a draft: out of the
+   * project (nothing saved, nothing uploaded) and out of undo history, so adding a text with content is one undo step
+   * and a box abandoned empty leaves no trace at all. */
+  let draft = null;
+  MB.features.startDraft = layer => { draft = layer || null; };
+  MB.features.draft = () => draft;
+  MB.features.isDraft = layer => !!draft && draft === layer;
+  // Before anything reads the project: a draft that holds something is part of it from now on (its placing and its
+  // text are one step).
+  MB.features.settleDraft = function () {
+    if (draft && MB.features.textOf(draft).trim()) draft = null;
+    return draft;
+  };
+  // A draft given up empty: off the map and out of the object list, with nothing saved and no undo step.
+  MB.features.dropDraft = function (layer) {
+    const l = layer || draft;
+    if (!l || draft !== l) return false;
+    draft = null;
+    MB.removeFeature(l.mb.id, { silent: true });
+    MB.emit('features');
+    return true;
+  };
 
   /* ---------- add / remove ---------- */
 
@@ -113,7 +178,12 @@ window.MB = window.MB || {};
       label: meta.label ? MB.deepClone(meta.label) : undefined,
       zoom: MB.normZoomRule(meta.zoom)
     };
-    if (layer.mb.type === 'text') layer.mb.rotation = MB.normAngle(meta.rotation); // how far the text is turned (its box is rotated in CSS)
+    if (layer.mb.type === 'text') {
+      layer.mb.rotation = MB.normAngle(meta.rotation); // how far the text is turned (its box is rotated in CSS)
+      layer.mb.text = typeof meta.text === 'string' ? meta.text : '';
+      fillTextArea(layer); // what Geoman fills its box with when it reaches the map
+      layer.on('add', () => fillTextArea(layer)); // and its box says what it holds whenever it gets there
+    }
     if (meta.attrs && typeof meta.attrs === 'object' && Object.keys(meta.attrs).length) layer.mb.attrs = MB.deepClone(meta.attrs); // its fields' values (attrtable.js)
     // measurements ticked to show on the map (only those the type has: a converted object may have carried others)
     const shown = MB.measureKeys(layer.mb.type).filter(k => (meta.showMeasures || []).includes(k));
@@ -262,6 +332,7 @@ window.MB = window.MB || {};
     const l = MB.featureLayers[id];
     if (!l) return;
     if (l.mb.locked && !(opts && (opts.silent || opts.force))) { MB.toast('Object is locked. Unlock it first.'); return; }
+    if (draft === l) draft = null; // a text being written, removed by any other means
     if (MB.selected === l) MB.deselect();
     if (MB.multi && MB.multi.has(l)) MB.multi.delete(l);
     removeSegLabels(l);
@@ -401,12 +472,25 @@ window.MB = window.MB || {};
     layer.on('pm:dragend', () => { resquare(layer); changed('move'); });
     layer.on('dragend', () => { resquare(layer); changed('move'); });
     layer.on('drag pm:drag', () => { MB.updateTooltip(layer); MB.scaler.follow(layer); }); // its labels and box follow the drag
-    layer.on('pm:textchange', e => { layer.mb.text = e.text; MB.commitDebounced('text'); });
+    layer.on('pm:textchange', e => {
+      // Only a box on the map says what a text holds: off the map Geoman's resize reports an empty box (it was never
+      // filled), which must never wipe the text. A box just filled from the model is no change either.
+      if (!textLive(layer) || e.text === layer.mb.text) return;
+      layer.mb.text = e.text;
+      MB.commitDebounced('text');
+    });
+    layer.on('pm:textfocus', () => { layer._mbTextAtFocus = MB.features.textOf(layer); }); // what it said when the user went into it
     layer.on('pm:textblur', () => {
-      const txt = layer.pm ? layer.pm.getText() : '';
-      if (!txt || !txt.trim()) { MB.removeFeature(layer.mb.id); return; }
-      layer.mb.text = txt;
-      MB.commit('text');
+      const txt = MB.features.textOf(layer), before = layer._mbTextAtFocus;
+      layer._mbTextAtFocus = null;
+      if (txt.trim()) { layer.mb.text = txt; MB.commit('text'); return; }
+      // Nothing in it: a text just placed and never written in goes without a trace; one the user emptied is deleted
+      // like any object (undoable, and said so); one that was already empty is left exactly as it was.
+      if (MB.features.isDraft(layer)) { MB.features.dropDraft(layer); return; }
+      if (before && before.trim()) {
+        MB.removeFeature(layer.mb.id);
+        MB.toast('Text emptied, so it was removed. Undo (Ctrl+Z) brings it back.', 4500);
+      }
     });
   }
 
@@ -510,7 +594,9 @@ window.MB = window.MB || {};
     ta.style.textDecoration = [st.textUnderline && 'underline', st.textStrike && 'line-through'].filter(Boolean).join(' ') || 'none';
     ta.style.textAlign = st.textAlign || 'center';
     MB.textTransform(layer);
-    try { layer.pm.setText(layer.pm.getText()); } catch (e) { /* not yet on map */ }
+    // The box is sized to the style it has now by Geoman's own resize. Only while it is on the map: off it there is
+    // no box to size, and Geoman would take the empty box for the text and leave the object blank.
+    if (textLive(layer)) { try { layer.pm.setText(layer.pm.getText()); } catch (e) { /* no box yet */ } }
   };
 
   // Geoman sizes a text box to its scrollHeight/scrollWidth, and then the padding is added again around that
@@ -1095,7 +1181,7 @@ window.MB = window.MB || {};
       case 'marker': d.latlng = toArr(layer.getLatLng()); break;
       case 'text':
         d.latlng = toArr(layer.getLatLng());
-        d.text = layer.pm && layer.pm.textArea ? layer.pm.getText() : (m.text || '');
+        d.text = MB.features.textOf(layer); // the box while it is on the map, the model otherwise (never an empty box's nothing)
         break;
       case 'line': case 'polygon': case 'rectangle': case 'measure-line': case 'measure-area': case 'ink': d.latlngs = toArr(layer.getLatLngs()); break;
       case 'circle': d.latlng = toArr(layer.getLatLng()); d.radius = layer.getRadius(); break;

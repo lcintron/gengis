@@ -13,13 +13,24 @@ window.MB = window.MB || {};
     return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   };
 
+  // A call made once the calls stop coming. flush() makes the waiting call happen now (and says whether there was
+  // one): anything that saves, closes or replaces what the calls change takes the last one first.
   MB.debounce = function (fn, ms) {
-    let t;
-    return function () {
-      const args = arguments, ctx = this;
+    let t, waiting = null;
+    const run = function () {
+      const w = waiting;
+      waiting = null;
       clearTimeout(t);
-      t = setTimeout(() => fn.apply(ctx, args), ms);
+      if (w) fn.apply(w.ctx, w.args);
     };
+    const wrap = function () {
+      waiting = { ctx: this, args: arguments };
+      clearTimeout(t);
+      t = setTimeout(run, ms);
+    };
+    wrap.flush = function () { const had = !!waiting; run(); return had; };
+    wrap.pending = () => !!waiting;
+    return wrap;
   };
 
   MB.clamp = (v, a, b) => Math.min(b, Math.max(a, v));

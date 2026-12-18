@@ -178,6 +178,7 @@ window.MB = window.MB || {};
   // Before another project replaces this one: save what is pending. Resolves true when the project is safely in
   // the database (or this tab does not own it: the tab that does saves it).
   P.flush = async function () {
+    MB.flushEdits(); // the last keystrokes in a text are committed first: they belong to what is saved here
     // a project just opened: its lock is still being settled (bounded, so nothing can hang on it)
     for (const until = Date.now() + 5000; claiming && Date.now() < until;) await Promise.race([claimWait, new Promise(r => setTimeout(r, 50))]);
     if (!canWrite()) return P.readOnly || !P.ready;
@@ -320,6 +321,7 @@ window.MB = window.MB || {};
     // Closing with changes the database does not hold yet: a project that fits is written to localStorage at once;
     // otherwise (too large, or a save still running) the browser is asked to hold the page while it completes.
     window.addEventListener('beforeunload', e => {
+      MB.flushEdits(); // typing in a text that is still waiting to be committed is part of what closes with the page
       if (!canWrite() || dbRev === rev) return;
       if (!inflight) P.save();
       if (mirrorRev === rev) return;

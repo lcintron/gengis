@@ -88,7 +88,7 @@ function fakeIndexedDB(seed) {
 function sandbox(opts) {
   opts = opts || {};
   const clock = fakeClock();
-  const toasts = [], asks = [], warnings = [], events = {};
+  const toasts = [], asks = [], warnings = [], flushes = [], events = {};
   const MB = {
     state: { projectId: 'A', projectName: 'Alpha' },
     featureLayers: {},
@@ -98,6 +98,7 @@ function sandbox(opts) {
     on: (ev, fn) => { (events[ev] = events[ev] || []).push(fn); },
     emit: (ev, v) => { (events[ev] || []).forEach(fn => fn(v)); },
     serializeProject: () => ({ id: MB.state.projectId, name: MB.state.projectName, features: [], savedAt: 'now' }),
+    flushEdits: () => { flushes.push(MB.state.projectId); return false; }, // typing in a text, committed before a save (js/features.js)
     isProject: () => true,
     // (opts.keepHistory: a step of undo or redo; anything else is a project opened, and says so)
     loadProject: (p, o) => { MB.state.projectId = p.id; MB.state.projectName = p.name; MB.emit('project'); if (!(o && o.keepHistory)) MB.emit('project-opened'); },
@@ -130,7 +131,7 @@ function sandbox(opts) {
     IDBKeyRange: { only: v => v }
   });
   (opts.modules || ['projectstore.js']).forEach(f => vm.runInContext(src(f), ctx, { filename: f }));
-  return { MB, P: MB.projects, F: MB.browserFiles, clock, toasts, asks, warnings, banner: () => (els['mb-readonly'] || {}).innerHTML || '' };
+  return { MB, P: MB.projects, F: MB.browserFiles, clock, toasts, asks, warnings, flushes, banner: () => (els['mb-readonly'] || {}).innerHTML || '' };
 }
 
 // A promise's outcome so far: { done, value } (without waiting for it).
@@ -201,6 +202,15 @@ test('replacing a project: a file that takes the changes in time says nothing', 
   assert.deepEqual([out.done, out.value], [true, true]);
   assert.equal(s.toasts.length, 0);
   assert.equal(s.clock.pending(), 0);
+});
+
+test('replacing a project commits typing that is still waiting: the last characters are in what is saved', async () => {
+  const s = sandbox();
+  s.MB.browserFiles = { available: true, writePending: () => Promise.resolve(true) };
+  const out = watch(s.P.confirmReplace('Open the other project'));
+  await settle();
+  assert.deepEqual([out.done, out.value], [true, true]);
+  assert.deepEqual(s.flushes, ['A'], 'the text being typed in was committed before the project was saved');
 });
 
 test('replacing a project that could not be saved here still asks first, stalled file or not', async () => {

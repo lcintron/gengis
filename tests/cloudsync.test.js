@@ -96,6 +96,22 @@ test('the open project is reloaded with the cloud change (this tab edits it, not
   assert.equal(app.loaded[0].features.length, 6);
 });
 
+test('a cloud change is not taken while a text box is being typed in; the next check takes it', async () => {
+  const { server, app } = await connected();
+  app.open('p1');
+  app.typing = true; // a text's box has the keyboard focus (js/features.js)
+  server.writeRemote(fileOf(server, 'Alpha.gengis.json').id, JSON.stringify(project('p1', 'Alpha', 6)));
+  await app.C.pull(true); await app.settle();
+  assert.equal(app.loaded.length, 0, 'the project is not replaced under the user\'s hands');
+  assert.ok(linkOf(app, 'p1').remoteEtag, 'the change is still noted: it is taken later');
+  // the box left alone: the next check takes it, and the last typing was committed before local was called unchanged
+  app.typing = false;
+  await app.C.pull(true); await app.settle();
+  assert.equal(app.loaded.length, 1);
+  assert.equal(app.loaded[0].features.length, 6);
+  assert.ok(app.flushed > 0, 'pending typing is committed before this device is called unchanged');
+});
+
 test('a cloud change taken into the open project says when it cleared undo history (and only then)', async () => {
   const { server, app } = await connected();
   app.open('p1');

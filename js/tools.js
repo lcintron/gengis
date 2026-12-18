@@ -142,8 +142,10 @@ window.MB = window.MB || {};
         // radius on to the new circle).
         if (type === 'circle' && layer.pm && layer.pm.setOptions) layer.pm.setOptions({ minRadiusCircle: 0, maxRadiusCircle: 0 });
         MB.addFeature(layer, { type, layerId: MB.activeLayer().id, style: MB.newShapeStyle(true) });
-        if (type === 'text' && layer.pm) layer.mb.text = layer.pm.getText();
-        MB.commit('draw ' + type);
+        // A text box holds nothing yet: it is a draft until the first character is typed, so nothing is saved and no
+        // undo step is taken for an empty box (placing it and writing in it are one step; given up, it leaves no trace).
+        if (type === 'text') MB.features.startDraft(layer);
+        else MB.commit('draw ' + type);
         MB.noteAdded(layer);
         this.refreshDraw(); // the next object gets the next color
         if (!MB.state.continueDrawing) {
@@ -173,6 +175,16 @@ window.MB = window.MB || {};
         const enable = TextDraw.enable, create = TextDraw._createMarker;
         TextDraw.enable = function (...a) { if (MB.tools.textWaits) return; return enable.apply(this, a); };
         TextDraw._createMarker = function (e) { if (MB.tools.textWaits) return; return create.call(this, e); };
+        // Re-arming waits for the next mouse move, which can come long after the user has moved on: Geoman's own
+        // disable() does not take that listener off (the tool is already disabled by then), so the text tool would
+        // come back under another tool and put an empty box on the map at the next click. Only while Text is the tool.
+        if (TextDraw._showHintMarkerAfterMoving) {
+          const rearm = TextDraw._showHintMarkerAfterMoving;
+          TextDraw._showHintMarkerAfterMoving = function (e) {
+            if (MB.tools.current !== 'text' || MB.tools.textWaits) return;
+            return rearm.call(this, e);
+          };
+        }
       }
       // A right-click on a marker is the object's own menu: Geoman never takes it off the map (behind the project's
       // back). Marker edit mode listens for contextmenu and removes the layer, and it can re-register that listener

@@ -300,6 +300,9 @@ function makeApp(o) {
     on: (e, fn) => { (events[e] = events[e] || []).push(fn); },
     emit: (e, d) => (events[e] || []).forEach(fn => fn(d)),
     toast: m => toasts.push(m),
+    // texts (js/features.js): whether one is being typed in, and the commit a text waiting to be saved takes first
+    features: { textFocused: () => !!app.typing },
+    flushEdits: () => { app.flushed = (app.flushed || 0) + 1; return false; },
     ask: async (message, yes, no, opts) => { app.asked.push({ message, yes, no, opts }); return app.answer; }, // (MB.ask: app.answer is the reply)
     escapeHtml: s => String(s),
     loadProject: (data) => { loaded.push(data); state.projectId = data.id; state.projectName = data.name; state.current = JSON.parse(JSON.stringify(data)); },
@@ -338,6 +341,7 @@ function makeApp(o) {
   Object.assign(C.env, { store: device.store, lock: device.lock, fetch: route, online: () => online, visible: () => true, go: url => { app.wentTo = url; }, pushDelay: o.pushDelay === 'default' ? C.env.pushDelay : (o.pushDelay == null ? 0 : o.pushDelay) });
   const app = {
     MB, C, P, device, server, toasts, loaded, tabId, events, listeners, wentTo: null, popups: [], asked: [], answer: true,
+    typing: false, flushed: 0, // a text box with the keyboard focus, and how often pending typing was committed
     setSearch: s => { search = s; },
     setOnline: v => { online = v; ctx.navigator.onLine = v; if (v) (listeners.online || []).forEach(fn => fn()); },
     open: id => { state.projectId = id; const r = projects.recs.get(id); state.projectName = r ? r.name : ''; state.current = r ? JSON.parse(JSON.stringify(r.data)) : null; device.locksHeld.set(id, tabId); },
