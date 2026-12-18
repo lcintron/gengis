@@ -112,6 +112,34 @@ test('a cloud change is not taken while a text box is being typed in; the next c
   assert.ok(app.flushed > 0, 'pending typing is committed before this device is called unchanged');
 });
 
+test('typing that starts while the cloud copy is being fetched leaves the round untouched for the next check', async () => {
+  const { server, app } = await connected();
+  app.open('p1');
+  const before = JSON.parse(JSON.stringify(linkOf(app, 'p1')));
+  server.writeRemote(fileOf(server, 'Alpha.gengis.json').id, JSON.stringify(project('p1', 'Alpha', 6)));
+  // the user clicks into a text box while the copy is on its way (after the check settleRemote makes of its own)
+  const get = app.P.get;
+  app.P.get = async id => { const r = await get(id); app.typing = true; return r; };
+  await app.C.pull(true); await app.settle();
+  app.P.get = get;
+
+  assert.equal(app.loaded.length, 0, 'the project is not replaced under the user\'s hands');
+  assert.equal(app.device.projects.recs.get('p1').data.features.length, 3, 'and nothing of the copy is written here');
+  assert.equal(app.device.projects.copies.length, 0, 'not even a recovery copy: the round is not going through');
+  const l = linkOf(app, 'p1');
+  assert.deepEqual([l.hash, l.etag], [before.hash, before.etag], 'the link is as it was');
+  assert.ok(l.remoteEtag, 'with the change still noted, to be taken later');
+  assert.notEqual(l.state, 'conflict', 'nothing was edited here, so this is no conflict');
+
+  // the box left alone: the next check takes the copy
+  app.typing = false;
+  await app.C.pull(true); await app.settle();
+  assert.equal(app.loaded.length, 1);
+  assert.equal(app.loaded[0].features.length, 6);
+  assert.equal(linkOf(app, 'p1').state, 'synced');
+  assert.ok(app.toasts.some(t => /updated from OneDrive/.test(t)));
+});
+
 test('a cloud change taken into the open project says when it cleared undo history (and only then)', async () => {
   const { server, app } = await connected();
   app.open('p1');

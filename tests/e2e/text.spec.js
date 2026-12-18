@@ -4,6 +4,17 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
+// Anything the page throws is a failure of the test that was running: a blur handler that takes a layer off the map
+// while Leaflet is removing it, say, shows up here and nowhere else.
+let raised = [];
+test.beforeEach(({ page }) => {
+  raised = [];
+  page.on('pageerror', e => raised.push(String(e && e.message ? e.message : e)));
+});
+test.afterEach(() => {
+  expect(raised, 'the page raised nothing').toEqual([]);
+});
+
 // The app on an empty project, with nothing outside it needed (map tiles, live data).
 async function start(page) {
   await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => route.abort());
@@ -169,24 +180,59 @@ test('clicking inside a text just written in still leaves the blur rule to the a
   expect(await texts(page), 'one undo brings it back').toEqual(['abc']);
 });
 
-test('Undo with a text box open and nothing written in it gives up the box, and no more', async ({ page }) => {
+test('undo and redo with a text selected and the keyboard in Properties keep history whole', async ({ page }) => {
+  await start(page);
+  await placeText(page, 'Note');
+  await page.evaluate(() => {
+    const c = MB.map.getCenter();
+    MB.restoreFeature({ type: 'marker', latlng: [c.lat + 0.01, c.lng], style: MB.deepClone(MB.currentStyle) });
+    MB.commit('add marker');
+  });
+
+
+  // the text selected, then clicked into (the first click selects it: Geoman keeps the keyboard out of a box that
+  // is not being edited yet), then Bold pressed in Properties - which takes the keyboard out of the box again
+  await box(page).click();
+  await box(page).click();
+  await expect(box(page)).toBeFocused();
+  await page.locator('#tab-layers [data-toggle="textBold"]').click();
+  await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'style'));
+  const styled = await steps(page);
+
+  await page.keyboard.press('Control+z');
+  expect(await steps(page), 'one step taken back, and none added').toBe(styled - 1);
+  await expect(page.locator('#redoBtn')).toBeEnabled();
+  await page.keyboard.press('Control+y');
+  expect(await steps(page), 'and redone').toBe(styled);
+  // the steps before it are all still there
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  expect(await steps(page)).toBe(styled - 2);
+  expect(await objects(page), 'the marker step was undone, and nothing else').toBe(1);
+  expect(await texts(page), 'the text itself is untouched').toEqual(['Note']);
+});
+
+test('Undo with the keyboard in the Name field undoes the step before, with the rename kept whole', async ({ page }) => {
   await start(page);
   await page.evaluate(() => {
     const c = MB.map.getCenter();
     MB.restoreFeature({ type: 'marker', latlng: [c.lat, c.lng], style: MB.deepClone(MB.currentStyle) });
-    MB.commit('add marker');
+    MB.commit('add marker 1');
+    MB.restoreFeature({ type: 'marker', latlng: [c.lat + 0.01, c.lng + 0.01], style: MB.deepClone(MB.currentStyle) });
+    MB.commit('add marker 2');
+    MB.selectFeature(MB.featureLayers[Object.keys(MB.featureLayers)[1]]);
   });
-  const before = await steps(page);
-  await page.locator('[data-tool="text"]').click();
-  await page.locator('#map').click({ position: { x: 420, y: 320 } });
-  await expect(box(page)).toBeFocused();
-
+  await page.locator('#propName').click();
+  await page.keyboard.type('Alpha'); // typed, with the field never left
   await page.locator('#undoBtn').click();
-  expect(await objects(page), 'the box is given up, and the marker stays').toBe(1);
-  expect(await box(page).count()).toBe(0);
-  expect(await steps(page), 'nothing else was undone').toBe(before);
-  await page.locator('#undoBtn').click();
-  expect(await objects(page), 'the next Undo takes the marker back').toBe(0);
+  expect(await objects(page), 'both markers are still there').toBe(2);
+  expect(await page.evaluate(() => MB.serializeProject().features.length)).toBe(2);
+  // leaving the field saved the rename as a step of its own, and the Undo took that step back - no more
+  await expect(page.locator('#redoBtn')).toBeEnabled();
+  await page.locator('#redoBtn').click();
+  const names = await page.evaluate(() => Object.keys(MB.featureLayers).map(id => MB.featureLayers[id].mb.name));
+  expect(names.filter(n => n === 'Alpha').length, 'the rename is whole, and redo puts it back').toBe(1);
+  expect(await objects(page)).toBe(2);
 });
 
 test('choosing Text again before the pointer crosses the map leaves no cursor marker behind', async ({ page }) => {

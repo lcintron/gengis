@@ -523,14 +523,16 @@ window.MB = window.MB || {};
   const HISTORY_CLEARED = '. Undo history was cleared.';
   // The cloud copy becomes the project here. Resolves true when the open project's undo history was cleared.
   async function takeRemote(l, data, remote, remoteHash, opts) {
+    const open = MB.state.projectId === l.projectId && MB.projects.owns();
+    // Checked again here, after everything fetching the copy took, and before anything of it is written: typing that
+    // started meanwhile must not be replaced under the user's hands, and nothing of this round may be left half done
+    // (the copy saved over what is kept here, say) for a round that is not going through.
+    if (open && opts && opts.notWhileTyping && MB.features.textFocused()) { const e = new Error('a text is being typed in'); e.code = 'typing'; throw e; }
+    if (open) MB.flushEdits(); // anything typed before that is this device's own change
     data = Object.assign({}, data, { id: l.projectId }); // the file belongs to this project, whatever id it carries
     if (!(await MB.projects.putSaved(data, 'before a cloud copy replaced it'))) throw new Error('Could not save the cloud copy on this device');
     let hash = remoteHash || await hashOf(data), cleared = false;
     if (MB.state.projectId === l.projectId && MB.projects.owns()) {
-      // Checked again right here, after everything this took: typing that started while the copy was being fetched
-      // and kept must not be replaced under the user's hands, and anything typed before it is this device's change.
-      if (opts && opts.notWhileTyping && MB.features.textFocused()) { const e = new Error('a text is being typed in'); e.code = 'typing'; throw e; }
-      MB.flushEdits();
       cleared = !!((MB.canUndo && MB.canUndo()) || (MB.canRedo && MB.canRedo()));
       // (a cloud copy that fails while loading leaves the map half of it: nothing is saved from that, and so
       // nothing of it uploaded; the failure is the sync's, said like its others)

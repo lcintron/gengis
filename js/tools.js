@@ -190,6 +190,20 @@ window.MB = window.MB || {};
           };
         }
       }
+      // Geoman's own bookkeeping of which text box has the keyboard is what its pm:textfocus and pm:textblur follow,
+      // and enable() asks it with no event (_focusChange()), so a text put back into edit mode while its box already
+      // has the keyboard - a click inside a box that was just typed in, with "Continue drawing" off - leaves Geoman
+      // believing the box is not focused: no blur of its own ever follows, and nothing the app decides when a box is
+      // left would run. The box itself says who has the keyboard, so Geoman is told after enabling.
+      const TextEdit = L.PM && L.PM.Edit && L.PM.Edit.Text && L.PM.Edit.Text.prototype;
+      if (TextEdit && TextEdit.enable && TextEdit._focusChange) {
+        const enableText = TextEdit.enable;
+        TextEdit.enable = function (...a) {
+          const r = enableText.apply(this, a);
+          if (this.textArea && !this._hasFocus && document.activeElement === this.textArea) this._focusChange({ type: 'focus' });
+          return r;
+        };
+      }
       // A right-click on a marker is the object's own menu: Geoman never takes it off the map (behind the project's
       // back). Marker edit mode listens for contextmenu and removes the layer, and it can re-register that listener
       // on a layer it has just disabled, where no pm.disable() takes it off again. The handler is replaced on the

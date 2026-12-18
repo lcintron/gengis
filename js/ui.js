@@ -180,10 +180,6 @@ window.MB = window.MB || {};
     bm.addEventListener('change', () => MB.setBasemap(bm.value));
     MB.on('basemap', k => { bm.value = k; });
 
-    // Undo and Redo leave the keyboard where it is: pressing Undo while a text box is open must undo the step the
-    // user means, not first lose the box (whose blur is a change of its own) and then undo what came before it.
-    $('#undoBtn').addEventListener('mousedown', e => e.preventDefault());
-    $('#redoBtn').addEventListener('mousedown', e => e.preventDefault());
     $('#undoBtn').addEventListener('click', () => MB.undo());
     $('#redoBtn').addEventListener('click', () => MB.redo());
     MB.on('history', () => { $('#undoBtn').disabled = !MB.canUndo(); $('#redoBtn').disabled = !MB.canRedo(); });

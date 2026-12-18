@@ -297,8 +297,9 @@ window.MB = window.MB || {};
     return def;
   }
 
-  // Every object of the project rebuilt: one redraw of the layers and objects at the end (MB.batch).
-  MB.loadProject = (p, opts) => MB.batch(() => loadProject(p, opts));
+  // Every object of the project rebuilt: one redraw of the layers and objects at the end (MB.batch), and nothing
+  // decided for a text box taken off the map and put up again in between (MB.features.rebuild).
+  MB.loadProject = (p, opts) => MB.features.rebuild(() => MB.batch(() => loadProject(p, opts)));
   function loadProject(p, opts) {
     opts = opts || {};
     p = migrate(p || {});

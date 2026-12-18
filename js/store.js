@@ -346,9 +346,6 @@ window.MB = window.MB || {};
 
   MB.undo = function () {
     MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
-    // A text box open and never written in: giving it up is the whole of this undo (the Undo button keeps the
-    // keyboard in the box, so the box is still there to give up; js/ui.js).
-    if (MB.features.dropEmptyDraft()) return;
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];
