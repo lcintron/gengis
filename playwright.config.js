@@ -38,12 +38,13 @@ module.exports = defineConfig({
     launchOptions: { args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] }
   },
   projects: [
-    { name: 'chromium', use: desktop, testIgnore: [/mobile\.spec\.js/, /sw\.spec\.js/] },
-    { name: 'mobile', use: phone, testMatch: /mobile\.spec\.js/ },
+    // (the spec files are matched by their whole name, so "mobile.spec.js" never catches "car-mobile.spec.js")
+    { name: 'chromium', use: desktop, testIgnore: [/[\\/]mobile\.spec\.js$/, /[\\/]sw\.spec\.js$/] },
+    { name: 'mobile', use: phone, testMatch: /[\\/]mobile\.spec\.js$/ },
     // the service worker is what these test: the page is the installed app, not the files as they are now
-    { name: 'sw', use: Object.assign({}, desktop, { serviceWorkers: 'allow' }), testMatch: /sw\.spec\.js/ },
+    { name: 'sw', use: Object.assign({}, desktop, { serviceWorkers: 'allow' }), testMatch: /[\\/]sw\.spec\.js$/ },
     // the tile addresses again on a high-density screen (@2x tiles)
-    { name: 'dpr2', use: Object.assign({}, desktop, { deviceScaleFactor: 2 }), testMatch: /tiles\.spec\.js/ }
+    { name: 'dpr2', use: Object.assign({}, desktop, { deviceScaleFactor: 2 }), testMatch: /[\\/]tiles\.spec\.js$/ }
   ],
   webServer: {
     command: 'node serve.js 8080',

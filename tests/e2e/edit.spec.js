@@ -1,6 +1,6 @@
 // Editing objects in a real browser: picking them, dragging vertices and whole objects, the scale box and the rotate
-// knob, the Properties fields, delete, duplicate, undo and redo, locks, grouped layers, styles, and the geometry
-// operations (convert, join). (Run with: npm run e2e)
+// knob, the Properties fields, delete, duplicate, copy and paste style, undo and redo, locks, grouped layers, and the
+// geometry operations (convert, join). (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, click, rightClick, drag, tool, features, selected, steps, addFeature, near } = require('./support/app');
@@ -10,8 +10,14 @@ guard(test);
 const vertices = (page, id) => page.evaluate(i => MB.test.vertices(i), id);
 const center = (page, id) => page.evaluate(i => MB.test.center(i), id);
 const hit = (page, id) => page.evaluate(i => MB.test.hitPoint(i), id);
+const angle = (page, id) => page.evaluate(i => MB.test.angle(i), id);
 const multi = page => page.evaluate(() => MB.multi.size);
 const lastStep = page => page.evaluate(() => (MB.history.undo[MB.history.undo.length - 1] || {}).label);
+const box = vs => {
+  const xs = vs.map(v => v.x), ys = vs.map(v => v.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  return { x0, x1, y0, y1, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+};
 
 // Pick an object on the map (and, with Shift, add it to the selection).
 async function pick(page, id, shift) {
@@ -22,6 +28,7 @@ async function pick(page, id, shift) {
 }
 
 // Drag one of the app's own handles (the scale box, the rotate knob, a ground image's move handle) by dx, dy.
+// opts.escape gives the drag up halfway; opts.during is checked while the handle is still held.
 async function dragHandle(page, selector, dx, dy, opts) {
   opts = opts || {};
   const b = await page.locator(selector).boundingBox();
@@ -30,9 +37,17 @@ async function dragHandle(page, selector, dx, dy, opts) {
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + dx, y + dy, { steps: 10 });
+  if (opts.during) await opts.during();
   if (opts.escape) await page.keyboard.press('Escape'); // given up halfway: everything goes back as it was
   await page.mouse.up();
   for (const m of opts.modifiers || []) await page.keyboard.up(m);
+}
+
+// The number box beside a slider in Properties (the slider's own value, typed).
+const sliderBox = (page, id) => page.locator(`${id} + .stepper input`);
+async function typeInto(page, locator, value) {
+  await locator.fill(String(value));
+  await locator.press('Enter');
 }
 
 const LINE = [{ x: 300, y: 250 }, { x: 420, y: 250 }, { x: 480, y: 330 }];
@@ -93,16 +108,28 @@ test('a midpoint dragged adds a vertex, and a right-click on one takes it away',
   expect((await features(page))[0].type).toBe('line');
 });
 
-test('a right-click on a marker opens its menu and never takes it off the map', async ({ page }) => {
+test('a right-click never takes a marker off the map, and under Select it opens the marker\'s menu', async ({ page }) => {
   await start(page);
-  const marker = await addFeature(page, { type: 'marker', at: { x: 400, y: 300 } });
-  await tool(page, 'select');
-  await pick(page, marker);
+  // Drawn with the Marker tool, which stays armed: that is the path where the drawing library used to put every
+  // marker into edit mode, and a right-click in edit mode took the marker off the map behind the project's back
+  // (#112). While a drawing tool is in hand the right-click opens no menu of its own - it must simply do nothing.
+  await tool(page, 'marker');
+  await click(page, { x: 400, y: 300 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  const marker = (await features(page))[0].id;
 
   await rightClick(page, await hit(page, marker));
-  await expect(page.locator('.mb-ctx:not(.sub)')).toBeVisible();
+  await page.waitForFunction(() => MB.tools.current === 'marker'); // (still drawing)
   expect((await features(page)).length, 'the marker is still in the project').toBe(1);
   expect(await page.evaluate(i => MB.test.onMap(i), marker), 'and still on the map').toBe(true);
+
+  // and with the marker selected under the Select tool the right-click is its own menu
+  await tool(page, 'select');
+  await pick(page, marker);
+  await rightClick(page, await hit(page, marker));
+  await expect(page.locator('.mb-ctx:not(.sub)'), 'the object menu opens').toBeVisible();
+  expect((await features(page)).length).toBe(1);
+  expect(await page.evaluate(i => MB.test.onMap(i), marker)).toBe(true);
 });
 
 test('the Move tool drags a whole object, and a turned rectangle stays a rectangle', async ({ page }) => {
@@ -126,11 +153,11 @@ test('the Move tool drags a whole object, and a turned rectangle stays a rectang
   const was2 = await steps(page);
   await drag(page, await hit(page, turned), { x: 620, y: 300 }, { steps: 16 });
   await page.waitForFunction(n => MB.history.undo.length === n, was2 + 1);
-  expect(await page.evaluate(i => !!MB.rectRing(MB.featureLayers[i].getLatLngs()[0]), turned), 'four corners, still turned').toBe(true);
-  expect(await page.evaluate(i => MB.isRectRing(MB.featureLayers[i].getLatLngs()[0], true), turned), 'and square again after the drag').toBe(true);
+  expect(await page.evaluate(i => !!MB.rectRing(MB.test.ring(i)), turned), 'four corners, still turned').toBe(true);
+  expect(await page.evaluate(i => MB.isRectRing(MB.test.ring(i), true), turned), 'and square again after the drag').toBe(true);
 });
 
-test('the Scale tool resizes from a handle, and Escape halfway puts the object back exactly', async ({ page }) => {
+test('the Scale tool resizes from a handle, keeps the shape with Shift, works from the center with Alt, and Escape puts it back', async ({ page }) => {
   await start(page);
   const poly = await addFeature(page, { type: 'polygon', points: BOX });
   await tool(page, 'select');
@@ -139,20 +166,34 @@ test('the Scale tool resizes from a handle, and Escape halfway puts the object b
   await expect(page.locator('.mb-scale-box')).toBeVisible();
   expect(await page.locator('.mb-scale-h').count(), 'eight handles around it').toBe(8);
 
-  const before = await vertices(page, poly);
+  const before = box(await vertices(page, poly));
   await dragHandle(page, '.mb-scale-h[data-h="se"]', 80, 60);
   await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'scale'));
-  const grown = await vertices(page, poly);
-  const width = vs => Math.max(...vs.map(v => v.x)) - Math.min(...vs.map(v => v.x));
-  expect(width(grown), 'the box grew with the handle').toBeGreaterThan(width(before) + 60);
+  const grown = box(await vertices(page, poly));
+  expect(grown.w, 'the box grew with the handle').toBeGreaterThan(before.w + 60);
+  expect(grown.h).toBeGreaterThan(before.h + 40);
+
+  // Shift: both sides by the same factor, so the shape is kept
+  const kept = box(await vertices(page, poly));
+  await dragHandle(page, '.mb-scale-h[data-h="se"]', 60, 0, { modifiers: ['Shift'] });
+  const uniform = box(await vertices(page, poly));
+  expect(uniform.w, 'it grew').toBeGreaterThan(kept.w + 20);
+  expect(Math.abs(uniform.w / uniform.h - kept.w / kept.h), 'in its own proportions').toBeLessThan(0.05);
+
+  // Alt: out from the middle, which stays where it is
+  const around = box(await vertices(page, poly));
+  await dragHandle(page, '.mb-scale-h[data-h="se"]', 40, 30, { modifiers: ['Alt'] });
+  const altered = box(await vertices(page, poly));
+  expect(altered.w).toBeGreaterThan(around.w + 20);
+  expect(Math.abs(altered.cx - around.cx) + Math.abs(altered.cy - around.cy), 'its middle did not move').toBeLessThanOrEqual(3);
 
   // Esc while the handle is held: back exactly as it was
-  const kept = (await features(page))[0].latlngs;
+  const latlngs = (await features(page))[0].latlngs;
   await dragHandle(page, '.mb-scale-h[data-h="se"]', 70, 70, { escape: true });
-  expect((await features(page))[0].latlngs, 'put back corner for corner').toEqual(kept);
+  expect((await features(page))[0].latlngs, 'put back corner for corner').toEqual(latlngs);
 });
 
-test('the rotate knob turns the selection, and Shift keeps it to whole 15 degree steps', async ({ page }) => {
+test('the rotate knob turns the selection with a readout, Shift keeps it to 15 degree steps, and Properties sets the angle', async ({ page }) => {
   await start(page);
   const rect = await addFeature(page, { type: 'rectangle', points: BOX });
   await tool(page, 'select');
@@ -160,19 +201,39 @@ test('the rotate knob turns the selection, and Shift keeps it to whole 15 degree
   await tool(page, 'scale');
   await expect(page.locator('.mb-rot-h')).toBeVisible();
 
-  await dragHandle(page, '.mb-rot-h', 120, 90, { modifiers: ['Shift'] });
+  const readout = page.locator('#map .mb-measure-tip').filter({ hasText: '°' });
+  await dragHandle(page, '.mb-rot-h', 120, 90, {
+    modifiers: ['Shift'],
+    during: async () => { await expect(readout, 'the angle is read out while it turns').toBeVisible(); }
+  });
   await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'rotate'));
-  const angle = await page.evaluate(i => MB.ringAngle(MB.featureLayers[i].getLatLngs()[0]), rect);
-  const off = angle % 15;
-  expect(Math.min(off, 15 - off), 'it landed on a whole 15 degree step (angle ' + angle + ')').toBeLessThan(0.6);
+  const turned = await angle(page, rect);
+  const off = turned % 15;
+  expect(Math.min(off, 15 - off), 'it landed on a whole 15 degree step (angle ' + turned + ')').toBeLessThan(0.6);
+  await expect(readout, 'and the readout goes when the knob is let go').toBeHidden();
+
+  // the angle typed in Properties turns it there exactly
+  await tool(page, 'select');
+  await pick(page, rect);
+  await typeInto(page, sliderBox(page, '#propRot'), 45);
+  await page.waitForFunction(i => Math.abs(MB.test.angle(i) - 45) < 0.6, rect);
+  expect(Math.abs(await angle(page, rect) - 45)).toBeLessThan(0.6);
 });
 
-test('a circle takes the radius typed into Properties', async ({ page }) => {
+test('a circle takes its radius from the handle on its edge and from the Properties field', async ({ page }) => {
   await start(page);
   const circle = await addFeature(page, { type: 'circle', at: { x: 400, y: 300 }, radius: 300 });
   await tool(page, 'select');
   await pick(page, circle);
 
+  // the handle sits on the circle's edge: dragging it out makes the circle wider
+  const pxRadius = async () => { const o = await page.evaluate(i => ({ c: MB.test.center(i), e: MB.test.hitPoint(i) }), circle); return o.e.x - o.c.x; };
+  const was = await pxRadius(), wasMeters = (await features(page))[0].radius;
+  await drag(page, await hit(page, circle), { x: 400 + was + 60, y: 300 });
+  await page.waitForFunction(m => MB.serializeProject().features[0].radius > m, wasMeters);
+  expect(Math.abs(await pxRadius() - (was + 60)), 'as far out as the handle was dragged').toBeLessThanOrEqual(3);
+
+  // and the field says it exactly
   await page.locator('#propRadius').fill('750');
   await page.locator('#propRadius').blur(); // the field is read when it is left, as the user leaves it
   await page.waitForFunction(() => MB.serializeProject().features[0].radius === 750);
@@ -204,7 +265,27 @@ test('Delete removes the selection, Ctrl+D copies it, and the Undo and Redo butt
   expect(sel.type).toBe('marker');
 });
 
-test('a locked object is selected but neither moved nor deleted', async ({ page }) => {
+test('a style is copied from one object and pasted onto another', async ({ page }) => {
+  await start(page);
+  const a = await addFeature(page, { type: 'polygon', points: BOX });
+  const b = await addFeature(page, { type: 'polygon', points: [{ x: 520, y: 250 }, { x: 640, y: 250 }, { x: 640, y: 360 }, { x: 520, y: 360 }] });
+  await tool(page, 'select');
+
+  await pick(page, a);
+  await page.locator('#propsBody [data-k="dash"]').selectOption('dotted');
+  await page.waitForFunction(i => MB.serializeProject().features.find(f => f.id === i).style.dash === 'dotted', a);
+  await page.locator('#propsBody [data-act="copy-style"]').click();
+  await expect(page.locator('#mb-toast.show')).toContainText('Style copied');
+
+  await pick(page, b);
+  await page.locator('#propsBody [data-act="paste-style"]').click();
+  await page.waitForFunction(i => MB.serializeProject().features.find(f => f.id === i).style.dash === 'dotted', b);
+  const [fa, fb] = await features(page);
+  expect(fb.style.color, 'the border color came with it').toBe(fa.style.color);
+  expect(fb.style.fillColor).toBe(fa.style.fillColor);
+});
+
+test('a locked object is picked and read, but not changed, moved or deleted', async ({ page }) => {
   await start(page);
   const line = await addFeature(page, { type: 'line', points: LINE });
   await page.evaluate(i => MB.setFeatureLocked(i, true), line);
@@ -212,6 +293,9 @@ test('a locked object is selected but neither moved nor deleted', async ({ page 
 
   await pick(page, line);
   expect(await selected(page), 'a locked object still shows its properties').toMatchObject({ id: line });
+  await expect(page.locator('#propsBody'), 'read only, and it says so').toHaveClass(/props-locked/);
+  await expect(page.locator('#propsBody .lock-note')).toBeVisible();
+  await expect(page.locator('#propsBody [data-k="color"]')).toBeDisabled();
 
   await page.locator('#map').press('Delete');
   await expect(page.locator('#mb-toast.show')).toContainText('locked');
@@ -224,7 +308,7 @@ test('a locked object is selected but neither moved nor deleted', async ({ page 
   expect((await features(page))[0].latlngs, 'the drag moved nothing').toEqual(before);
 });
 
-test('a grouped layer is picked and moved as one object', async ({ page }) => {
+test('a grouped layer is picked, moved, resized and deleted as one object', async ({ page }) => {
   await start(page);
   const a = await addFeature(page, { type: 'line', points: LINE });
   const b = await addFeature(page, { type: 'polygon', points: [{ x: 520, y: 250 }, { x: 620, y: 250 }, { x: 620, y: 350 }, { x: 520, y: 350 }] });
@@ -242,56 +326,98 @@ test('a grouped layer is picked and moved as one object', async ({ page }) => {
   const dx = after.a[0].x - before.a[0].x, dy = after.a[0].y - before.a[0].y;
   expect(Math.abs(dx) + Math.abs(dy)).toBeGreaterThan(40);
   after.b.forEach((p, i) => expect(near(p, { x: before.b[i].x + dx, y: before.b[i].y + dy }, 2), 'the other object moved with it').toBe(true));
+
+  // resized as one: the box is around both, and both grow
+  await tool(page, 'scale');
+  await expect(page.locator('.mb-scale-box')).toBeVisible();
+  const wasA = box(after.a), wasB = box(after.b);
+  await dragHandle(page, '.mb-scale-h[data-h="se"]', 70, 50);
+  await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'scale group'));
+  expect(box(await vertices(page, a)).w, 'the first grew').toBeGreaterThan(wasA.w + 5);
+  expect(box(await vertices(page, b)).w, 'and so did the second').toBeGreaterThan(wasB.w + 5);
+
+  // and deleted as one
+  await tool(page, 'select');
+  await pick(page, a);
+  await page.locator('#map').press('Delete');
+  await page.waitForFunction(() => MB.serializeProject().features.length === 0);
 });
 
-test('style changes reach the object: a filled shape takes a click inside it, an unfilled one does not', async ({ page }) => {
+test('style changes made in Properties reach the object: a filled shape takes a click inside it, an unfilled one does not', async ({ page }) => {
   await start(page);
   const poly = await addFeature(page, { type: 'polygon', points: BOX });
-  await page.evaluate(i => MB.applyStyle(MB.featureLayers[i], { dash: 'dashed', fillPattern: 'hatch', fill: true, weight: 6 }), poly);
-  await page.waitForFunction(() => MB.serializeProject().features[0].style.dash === 'dashed');
-  const st = (await features(page))[0].style;
-  expect(st).toMatchObject({ dash: 'dashed', fillPattern: 'hatch', fill: true, weight: 6 });
-
   await tool(page, 'select');
+  await pick(page, poly);
+
+  // the border and the fill, as the panel sets them
+  await page.locator('#propsBody [data-k="color"]').fill('#00ff88');
+  await page.locator('#propsBody [data-k="dash"]').selectOption('dashed');
+  await page.locator('#propsBody [data-k="fillPattern"]').selectOption('hachure');
+  await typeInto(page, sliderBox(page, '#propsBody [data-k="weight"]'), 6);
+  await typeInto(page, sliderBox(page, '#propsBody [data-k="opacity"]'), 50); // (the box beside it reads out percent)
+  await page.waitForFunction(() => {
+    const s = MB.serializeProject().features[0].style;
+    return s.dash === 'dashed' && s.fillPattern === 'hachure' && s.weight === 6 && s.opacity === 0.5 && s.color === '#00ff88';
+  });
+  expect((await features(page))[0].style).toMatchObject({ color: '#00ff88', dash: 'dashed', fillPattern: 'hachure', weight: 6, opacity: 0.5, fill: true });
+
   const inside = await center(page, poly);
+  await page.keyboard.press('Escape');
   await click(page, inside);
   expect(await selected(page), 'the fill takes the click').toMatchObject({ id: poly });
 
-  await page.evaluate(() => MB.deselect());
-  await page.evaluate(i => MB.applyStyle(MB.featureLayers[i], { fill: false }), poly);
+  // fill off: the click goes through to the map
+  await page.locator('#propsBody [data-k="fill"]').uncheck();
   await page.waitForFunction(() => MB.serializeProject().features[0].style.fill === false);
+  await page.keyboard.press('Escape');
   await click(page, inside);
-  expect(await selected(page), 'with no fill the click goes through to the map').toBe(null);
+  expect(await selected(page), 'with no fill there is nothing to pick inside it').toBe(null);
 });
 
-test('lines and shapes are converted and joined', async ({ page }) => {
+test('lines and shapes are converted and joined from Properties', async ({ page }) => {
   await start(page);
-  // a line closed into a polygon
+  await tool(page, 'select');
+  // a line closed into a polygon, and back into a line
   const line = await addFeature(page, { type: 'line', points: LINE });
-  const poly = await page.evaluate(i => MB.convertFeature(MB.featureLayers[i]).mb.id, line);
-  expect((await features(page))[0].type).toBe('polygon');
-  expect((await vertices(page, poly)).length).toBe(3);
+  await pick(page, line);
+  await page.locator('#propsBody [data-act="convert"]').click();
+  await page.waitForFunction(() => MB.serializeProject().features[0].type === 'polygon');
+  expect((await vertices(page, line)).length).toBe(3);
+  await page.locator('#propsBody [data-act="convert"]').click();
+  await page.waitForFunction(() => MB.serializeProject().features[0].type === 'line');
+  expect((await vertices(page, line)).length, 'the outline, opened up again').toBe(4);
 
   // two lines that meet at a point, joined into one
   await page.evaluate(() => { MB.clearAll(); MB.createLayer('Layer 1'); MB.resetHistory(); });
   const a = await addFeature(page, { type: 'line', points: [{ x: 300, y: 250 }, { x: 400, y: 250 }] });
   const b = await addFeature(page, { type: 'line', points: [{ x: 400, y: 250 }, { x: 460, y: 330 }] });
-  const joined = await page.evaluate(([x, y]) => MB.joinLines([MB.featureLayers[x], MB.featureLayers[y]]).mb.id, [a, b]);
-  expect((await features(page)).length).toBe(1);
-  expect((await features(page))[0].type).toBe('line');
-  expect((await vertices(page, joined)).length).toBe(3);
+  await pick(page, a);
+  await pick(page, b, true);
+  expect(await multi(page)).toBe(2);
+  await page.locator('#propsBody [data-act="join"]').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  const joined = (await features(page))[0];
+  expect(joined.type).toBe('line');
+  expect((await vertices(page, joined.id)).length).toBe(3);
 
   // two overlapping shapes, joined into their outline
   await page.evaluate(() => { MB.clearAll(); MB.createLayer('Layer 1'); MB.resetHistory(); });
   const p1 = await addFeature(page, { type: 'polygon', points: BOX });
   const p2 = await addFeature(page, { type: 'polygon', points: [{ x: 380, y: 300 }, { x: 520, y: 300 }, { x: 520, y: 420 }, { x: 380, y: 420 }] });
-  const union = await page.evaluate(([x, y]) => MB.joinShapes([MB.featureLayers[x], MB.featureLayers[y]]).mb.id, [p1, p2]);
-  expect((await features(page)).length).toBe(1);
-  expect((await features(page))[0].type).toBe('polygon');
-  expect((await vertices(page, union)).length, 'the outline of both').toBeGreaterThan(4);
+  await pick(page, p1, false);
+  await pick(page, p2, true);
+  expect(await multi(page)).toBe(2);
+  await page.locator('#propsBody [data-act="join-shapes"]').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  const union = (await features(page))[0];
+  expect(union.type).toBe('polygon');
+  const outline = box(await vertices(page, union.id));
+  expect(outline.x0, 'the outline reaches the first shape\'s far side').toBeLessThanOrEqual(302);
+  expect(outline.x1, 'and the second\'s').toBeGreaterThanOrEqual(518);
+  expect((await vertices(page, union.id)).length, 'with the corners of both').toBeGreaterThan(4);
 });
 
-test('an image on the ground is moved by its handle', async ({ page }) => {
+test('an image on the ground is moved by its handle, resized and turned', async ({ page }) => {
   await start(page);
   const id = await page.evaluate(() => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#44aaff"/></svg>';
@@ -307,6 +433,34 @@ test('an image on the ground is moved by its handle', async ({ page }) => {
   const before = await center(page, id);
   await dragHandle(page, '.mb-handle', 90, 60);
   await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'move'));
-  const after = await center(page, id);
-  expect(near(after, { x: before.x + 90, y: before.y + 60 }, 3), 'the image followed its handle').toBe(true);
+  expect(near(await center(page, id), { x: before.x + 90, y: before.y + 60 }, 3), 'the image followed its handle').toBe(true);
+
+  // resized and turned with the Scale tool
+  await tool(page, 'scale');
+  await dragHandle(page, '.mb-scale-h[data-h="se"]', 60, 60);
+  await page.waitForFunction(() => MB.serializeProject().features[0].svg.width > 600);
+  await dragHandle(page, '.mb-rot-h', 100, 70);
+  await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'rotate'));
+  expect(await angle(page, id), 'it is turned now').toBeGreaterThan(1);
+});
+
+test('a text is turned by the angle in Properties, and keeps it across a save and an open', async ({ page }) => {
+  await start(page);
+  await tool(page, 'text');
+  await click(page, { x: 400, y: 300 });
+  await expect(page.locator('#map textarea[data-mb-text]')).toBeFocused();
+  await page.keyboard.type('Turned');
+  await tool(page, 'select');
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  const id = (await features(page))[0].id;
+
+  await pick(page, id);
+  await typeInto(page, sliderBox(page, '#propRot'), 30);
+  await page.waitForFunction(i => MB.test.angle(i) === 30, id);
+  expect((await features(page))[0].rotation, 'the angle is part of the project').toBe(30);
+
+  await page.evaluate(() => MB.loadProject(MB.serializeProject()));
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect((await features(page))[0].rotation).toBe(30);
+  expect(await angle(page, (await features(page))[0].id), 'and the text on the map is still turned').toBe(30);
 });

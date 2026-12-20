@@ -9,15 +9,15 @@ guard(test);
 
 const box = page => page.locator('#map textarea[data-mb-text]');
 const texts = page => page.evaluate(() => MB.serializeProject().features.filter(f => f.type === 'text').map(f => f.text));
-const objects = page => page.evaluate(() => Object.keys(MB.featureLayers).length);
-const onMap = page => page.evaluate(() => Object.keys(MB.featureLayers).filter(id => MB.test.onMap(id)).length);
+const objects = page => page.evaluate(() => MB.test.objects()); // drafts and all: a box left behind would count
+const onMap = page => page.evaluate(() => MB.test.ids().filter(id => MB.test.onMap(id)).length);
 // the texts of the project as the project store has it saved (not the live one)
 const saved = page => page.evaluate(async () => {
   const rec = await MB.projects.get(MB.state.projectId);
   return ((rec && rec.data && rec.data.features) || []).filter(f => f.type === 'text').map(f => f.text);
 });
 
-// The Text tool, a click on the map, the words typed into the box Geoman focuses, then the Select tool (the click
+// The Text tool, a click on the map, the words typed into the box it opens there, then the Select tool (the click
 // that ends the typing).
 async function placeText(page, words, end) {
   // (the tool button toggles: it is only clicked when Text is not the tool already)
@@ -44,8 +44,8 @@ test('a text on a hidden layer still says what was typed after a reload', async 
   await page.evaluate(() => MB.projects.flush());
 
   await page.reload();
-  await page.waitForFunction(() => window.MB && MB.projects && MB.projects.ready && MB.projects.owns());
-  await page.waitForFunction(() => Object.keys(MB.featureLayers).length === 1);
+  await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+  await page.waitForFunction(() => MB.test.objects() === 1);
   expect(await texts(page), 'rebuilt with the layer hidden: the words are kept').toEqual(['Hello world']);
 
   await eye(page).click(); // shown again: the box on the map says them too
@@ -57,7 +57,7 @@ test('a text that is already empty is left alone when the user clicks away from 
   await start(page);
   // an empty text as older projects hold them: selected, written in, and left as it was
   await page.evaluate(() => {
-    const c = MB.map.getCenter();
+    const c = MB.test.toLatLng(400, 300);
     const f = MB.restoreFeature({ type: 'text', latlng: [c.lat, c.lng], text: '', style: MB.deepClone(MB.currentStyle) });
     MB.commit('add text');
     MB.test.focusText(f.mb.id);
@@ -124,7 +124,7 @@ test('a save while an emptied box still has the keyboard does not save the text 
   await page.evaluate(() => MB.projects.flush());
 
   // back into the box, cleared, and a save lands while the keyboard is still in it
-  await page.evaluate(() => MB.test.focusText(Object.keys(MB.featureLayers)[0]));
+  await page.evaluate(() => MB.test.focusText(MB.test.ids()[0]));
   await expect(box(page)).toBeFocused();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Backspace');
@@ -165,14 +165,14 @@ test('undo and redo with a text selected and the keyboard in Properties keep his
   await start(page);
   await placeText(page, 'Note');
   await page.evaluate(() => {
-    const c = MB.map.getCenter();
+    const c = MB.test.toLatLng(400, 300);
     MB.restoreFeature({ type: 'marker', latlng: [c.lat + 0.01, c.lng], style: MB.deepClone(MB.currentStyle) });
     MB.commit('add marker');
   });
 
 
-  // the text selected, then clicked into (the first click selects it: Geoman keeps the keyboard out of a box that
-  // is not being edited yet), then Bold pressed in Properties - which takes the keyboard out of the box again
+  // the text selected, then clicked into (the first click selects it: the keyboard stays out of a box that is not
+  // being edited yet), then Bold pressed in Properties - which takes the keyboard out of the box again
   await box(page).click();
   await box(page).click();
   await expect(box(page)).toBeFocused();
@@ -196,13 +196,14 @@ test('undo and redo with a text selected and the keyboard in Properties keep his
 test('Undo with the keyboard in the Name field undoes the step before, with the rename kept whole', async ({ page }) => {
   await start(page);
   await page.evaluate(() => {
-    const c = MB.map.getCenter();
+    const c = MB.test.toLatLng(400, 300);
     MB.restoreFeature({ type: 'marker', latlng: [c.lat, c.lng], style: MB.deepClone(MB.currentStyle) });
     MB.commit('add marker 1');
     MB.restoreFeature({ type: 'marker', latlng: [c.lat + 0.01, c.lng + 0.01], style: MB.deepClone(MB.currentStyle) });
     MB.commit('add marker 2');
-    MB.selectFeature(MB.featureLayers[Object.keys(MB.featureLayers)[1]]);
   });
+  // the second marker picked in the object list, which opens its properties
+  await page.locator('#layerScroll .obj-item').first().click();
   await page.locator('#propName').click();
   await page.keyboard.type('Alpha'); // typed, with the field never left
   await page.locator('#undoBtn').click();
@@ -211,7 +212,7 @@ test('Undo with the keyboard in the Name field undoes the step before, with the 
   // leaving the field saved the rename as a step of its own, and the Undo took that step back - no more
   await expect(page.locator('#redoBtn')).toBeEnabled();
   await page.locator('#redoBtn').click();
-  const names = await page.evaluate(() => Object.keys(MB.featureLayers).map(id => MB.featureLayers[id].mb.name));
+  const names = await page.evaluate(() => MB.serializeProject().features.map(f => f.name));
   expect(names.filter(n => n === 'Alpha').length, 'the rename is whole, and redo puts it back').toBe(1);
   expect(await objects(page)).toBe(2);
 });
@@ -220,7 +221,7 @@ test('choosing Text again before the pointer crosses the map leaves no cursor ma
   await start(page);
   await placeText(page, 'x'); // ends on the Select tool button, so the pointer never crossed the map again
   await page.locator('[data-tool="text"]').click(); // armed, with its cursor marker
-  await page.mouse.move(400, 300); // onto the map: Geoman's pending re-arm lands here
+  await page.mouse.move(400, 300); // onto the map: the tool's pending re-arm lands here
   await page.mouse.move(420, 320);
   expect(await page.evaluate(() => MB.test.drawCursors()), 'one cursor marker, not one left on the map for good').toBe(1);
 });

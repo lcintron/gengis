@@ -24,7 +24,7 @@ async function twoProjects(page) {
   expect(await objects(page)).toBe(1);
   return ids;
 }
-const objects = page => page.evaluate(() => Object.keys(MB.featureLayers).length);
+const objects = page => page.evaluate(() => MB.test.objects());
 
 // Menu -> Recent projects, as the menu item does it; the row's Open button for a project.
 async function openRow(page, id) {

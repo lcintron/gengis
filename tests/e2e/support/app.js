@@ -33,12 +33,19 @@ async function start(page, opts) {
     return route.abort();
   });
   await page.goto('/');
+  // MB.test.ready() also waits for the splash to let the pointer through: the raw mouse helpers below click where
+  // they are told, with no check of their own that anything there can be reached.
   await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
   await page.evaluate(() => { MB.newProject(); });
-  await page.waitForFunction(() => Object.keys(MB.featureLayers).length === 0);
-  await page.evaluate(() => { MB.map.setView([40, -100], 14, { animate: false }); });
-  await page.waitForFunction(() => MB.map.getZoom() === 14);
+  await page.waitForFunction(() => MB.serializeProject().features.length === 0);
+  await page.evaluate(() => MB.test.setView(40, -100, 14));
+  await page.waitForFunction(() => MB.test.view().zoom === 14);
 }
+
+// The map has arrived where it was going (a zoom animation, the glide a drag leaves behind).
+const still = page => page.waitForFunction(() => !MB.test.moving());
+// Where the map is looking: { lat, lng, zoom }.
+const view = page => page.evaluate(() => MB.test.view());
 
 // Points are given relative to #map; x 250-700 and y 200-500 is clear of the toolbar, the tool hint and the panel.
 async function at(page, p) {
@@ -120,4 +127,4 @@ function addFeature(page, spec) {
 // Two points within px of each other.
 const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
 
-module.exports = { guard, start, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near };
+module.exports = { guard, start, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view };

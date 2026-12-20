@@ -1,7 +1,9 @@
-/* GenGIS - read-only helpers for the end-to-end tests (tests/e2e). Nothing in the app calls them.
- * They answer, in the map library's own terms, the questions a test asks about an object ("is it displayed?",
- * "where would a click pick it?", "where are its vertices on screen?"), so that no spec has to name the library.
- * When the map library changes, only these bodies change: the specs stay as they are. */
+/* GenGIS - the end-to-end tests' window onto the map (tests/e2e). Nothing in the app calls any of this.
+ * These helpers answer, in the map library's own terms, what a test asks about the map and an object on it ("is the
+ * app ready?", "is this object displayed?", "where would a click pick it?", "where are its vertices?"), and a few of
+ * them act: they put the map at a known view, or the caret into a text's box, as a test needs before it can go on.
+ * No spec names the map library (tests/parity.test.js holds them to that), so when the library changes, only these
+ * bodies change and the specs stay as they are. */
 window.MB = window.MB || {};
 (function (MB) {
   'use strict';
@@ -13,6 +15,14 @@ window.MB = window.MB || {};
     if (MB.isLatLng(ll)) out.push(ll); else (ll || []).forEach(x => flatten(x, out));
     return out;
   }
+  // Where an object's points are, as the map holds them.
+  function latlngs(id) {
+    const l = at(id);
+    if (!l) return [];
+    if (l.getLatLngs) return flatten(l.getLatLngs(), []);
+    if (l.getLatLng) return [l.getLatLng()];
+    return [MB.svgCenter(l)];
+  }
   // What an element covers, in pixels relative to #map.
   function elBox(el) {
     const r = el.getBoundingClientRect(), m = MB.map.getContainer().getBoundingClientRect();
@@ -22,26 +32,46 @@ window.MB = window.MB || {};
   MB.test = {
     engine: 'leaflet',
 
-    // Start-up has settled and this tab owns the open project: nothing the tests do can be undone by a load.
-    ready() { return !!(MB.map && MB.projects && MB.projects.ready && MB.projects.owns()); },
+    // The app is ready for a test to act on it: start-up has settled, this tab owns the open project (so nothing it
+    // does can be undone by a load), and the splash no longer takes the pointer events meant for the map.
+    ready() {
+      const splash = document.getElementById('splash');
+      if (splash && !splash.classList.contains('hide')) return false;
+      return !!(MB.map && MB.projects && MB.projects.ready && MB.projects.owns());
+    },
 
     // The object is displayed (its own eye, its layer's and any zoom rule allowing it).
     onMap(id) { const l = at(id); return !!(l && MB.map.hasLayer(l)); },
+
+    // Every object the app is holding, drafts and all: more than the project saves while a text box is being
+    // written in, so a box left behind off the map shows up here.
+    ids() { return Object.keys(MB.featureLayers); },
+    objects() { return Object.keys(MB.featureLayers).length; },
+
+    // Where the map is looking, and putting it somewhere exactly (no animation: the view is there when this returns).
+    view() { const c = MB.map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: MB.map.getZoom() }; },
+    setView(lat, lng, zoom) { MB.map.setView([lat, lng], zoom, { animate: false }); },
+    // Whether the map is still on its way somewhere (a zoom animation, the glide a drag leaves behind).
+    moving() { return !!(MB.map._animatingZoom || (MB.map._panAnim && MB.map._panAnim._inProgress)); },
 
     toPoint(lat, lng) { return cp(L.latLng(lat, lng)); },
     toLatLng(x, y) { const ll = MB.map.containerPointToLatLng(L.point(x, y)); return { lat: ll.lat, lng: ll.lng }; },
 
     // Every vertex of an object, in pixels relative to #map; one point for a point object.
-    vertices(id) {
-      const l = at(id);
-      if (!l) return [];
-      if (l.getLatLngs) return flatten(l.getLatLngs(), []).map(cp);
-      if (l.getLatLng) return [cp(l.getLatLng())];
-      return [cp(MB.svgCenter(l))];
-    },
+    vertices(id) { return latlngs(id).map(cp); },
+    // The same points on the ground: what the app's own geometry helpers (MB.rectRing, MB.isRectRing) read.
+    ring(id) { return latlngs(id).map(p => ({ lat: p.lat, lng: p.lng })); },
 
     // The middle of the object, in pixels relative to #map.
     center(id) { const l = at(id), c = l && MB.featureCenter(l); return c ? cp(c) : null; },
+
+    // How far the object is turned, in degrees: its own angle where it has one (a text, an image, an icon marker),
+    // otherwise the angle its first edge lies at (a rectangle, a shape).
+    angle(id) {
+      const l = at(id);
+      if (!l) return 0;
+      return MB.hasRotation(l) ? MB.getRotation(l) : MB.ringAngle(MB.test.ring(id));
+    },
 
     // A point where a click picks the object.
     hitPoint(id) {
@@ -63,7 +93,7 @@ window.MB = window.MB || {};
     // The box a text is typed in, while it is on the map.
     textBox(id) { const l = at(id); return (l && l.pm && l.pm.textArea) || null; },
 
-    // The text selected with the caret in its box, as a click into it leaves things.
+    // Select the text and put the caret in its box, as a click into it leaves things.
     focusText(id) {
       const l = at(id);
       if (!l) return false;
