@@ -1,0 +1,123 @@
+// Shared ground for the end-to-end specs: starting the app on an empty project, real pointer input on the map, and
+// the few questions every spec asks about the project. No spec (and nothing here outside MB.test) names the map
+// library: what the library answers is asked through MB.test (js/testhooks.js), so the same specs run against the
+// next engine. (Run with: npm run e2e)
+'use strict';
+const { expect } = require('@playwright/test');
+
+// A 1x1 transparent PNG: what a tile request is answered with when a spec asks for tiles.
+const TILE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const looksLikeTile = url => /\.(png|jpe?g|webp)(\?|$)/i.test(url) || /\/tile\//i.test(url) || /[?&]service=wms/i.test(url);
+
+// Anything the page throws is a failure of the test that was running (a handler that runs while the map is taking a
+// layer off, say, shows up here and nowhere else).
+function guard(test) {
+  let raised = [];
+  test.beforeEach(({ page }) => {
+    raised = [];
+    page.on('pageerror', e => raised.push(String(e && e.message ? e.message : e)));
+  });
+  test.afterEach(() => {
+    expect(raised, 'the page raised nothing').toEqual([]);
+  });
+}
+
+// The app on an empty project, at a fixed place and zoom so that pixels mean the same thing in every run. Nothing
+// outside the app is fetched; opts.tiles answers tile requests with a 1x1 PNG instead of blocking them.
+async function start(page, opts) {
+  opts = opts || {};
+  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
+    if (opts.tiles && looksLikeTile(route.request().url())) {
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: TILE_PNG });
+    }
+    return route.abort();
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+  await page.evaluate(() => { MB.newProject(); });
+  await page.waitForFunction(() => Object.keys(MB.featureLayers).length === 0);
+  await page.evaluate(() => { MB.map.setView([40, -100], 14, { animate: false }); });
+  await page.waitForFunction(() => MB.map.getZoom() === 14);
+}
+
+// Points are given relative to #map; x 250-700 and y 200-500 is clear of the toolbar, the tool hint and the panel.
+async function at(page, p) {
+  const box = await page.locator('#map').boundingBox();
+  return { x: box.x + p.x, y: box.y + p.y };
+}
+
+async function click(page, p, opts) {
+  const q = await at(page, p);
+  await page.mouse.click(q.x, q.y, opts);
+}
+async function dblclick(page, p) {
+  const q = await at(page, p);
+  await page.mouse.dblclick(q.x, q.y);
+}
+async function rightClick(page, p) {
+  const q = await at(page, p);
+  await page.mouse.click(q.x, q.y, { button: 'right' });
+}
+// A press, a move in steps and a release, with any modifier keys held for the whole drag.
+async function drag(page, from, to, opts) {
+  opts = opts || {};
+  const mods = opts.modifiers || [];
+  const a = await at(page, from), b = await at(page, to);
+  for (const m of mods) await page.keyboard.down(m);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: opts.steps || 12 });
+  await page.mouse.up();
+  for (const m of mods) await page.keyboard.up(m);
+}
+
+// A finger's (or a stylus's) drag: the pointer events the app listens for, which Playwright's mouse never sends.
+async function touchDrag(page, from, to, type) {
+  const box = await page.locator('#map').boundingBox();
+  await page.evaluate(([b, a, z, kind]) => {
+    const el = document.getElementById('map');
+    const fire = (t, x, y) => el.dispatchEvent(new PointerEvent(t, {
+      bubbles: true, cancelable: true, composed: true,
+      pointerId: 7, pointerType: kind || 'touch', isPrimary: true, button: 0, buttons: t === 'pointerup' ? 0 : 1,
+      clientX: b.x + x, clientY: b.y + y
+    }));
+    fire('pointerdown', a.x, a.y);
+    for (let i = 1; i <= 8; i++) fire('pointermove', a.x + (z.x - a.x) * i / 8, a.y + (z.y - a.y) * i / 8);
+    fire('pointerup', z.x, z.y);
+  }, [{ x: box.x, y: box.y }, from, to, type]);
+}
+
+// The tool, by its toolbar button where it has one of its own (Polygon and Rectangle open a menu instead).
+const MENU_TOOLS = ['polygon', 'shape', 'rectangle'];
+async function tool(page, name) {
+  if (await page.evaluate(() => MB.tools.current) === name) return;
+  if (!MENU_TOOLS.includes(name) && await page.locator(`#toolbar [data-tool="${name}"]`).count()) {
+    await page.locator(`#toolbar [data-tool="${name}"]`).click();
+  } else await page.evaluate(n => MB.tools.set(n), name);
+  await page.waitForFunction(n => MB.tools.current === n, name);
+}
+
+// The objects of the project as it would be saved, the selection, and how many undo steps there are.
+const features = page => page.evaluate(() => MB.serializeProject().features);
+const selected = page => page.evaluate(() => (MB.selected ? { id: MB.selected.mb.id, type: MB.selected.mb.type, name: MB.selected.mb.name } : null));
+const steps = page => page.evaluate(() => MB.history.undo.length);
+
+// An object made from where it is on screen: points are pixels relative to #map (`points` for a line or shape, `at`
+// for a point object). Returns its id. The app's own restore, so a spec can set up a case without drawing it.
+function addFeature(page, spec) {
+  return page.evaluate(s => {
+    const toLL = p => { const ll = MB.test.toLatLng(p.x, p.y); return [ll.lat, ll.lng]; };
+    const d = Object.assign({ style: MB.deepClone(MB.currentStyle) }, s);
+    delete d.points; delete d.at;
+    if (s.points) d.latlngs = (s.type === 'polygon' || s.type === 'rectangle' || s.type === 'measure-area') ? [s.points.map(toLL)] : s.points.map(toLL);
+    if (s.at) d.latlng = toLL(s.at);
+    const f = MB.restoreFeature(d);
+    MB.commit('add ' + d.type);
+    return f.mb.id;
+  }, spec);
+}
+
+// Two points within px of each other.
+const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
+
+module.exports = { guard, start, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near };

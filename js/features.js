@@ -648,6 +648,7 @@ window.MB = window.MB || {};
     const st = layer.mb.style;
     const ta = layer.pm && layer.pm.textArea;
     if (!ta) return;
+    if (ta.setAttribute) ta.setAttribute('data-mb-text', layer.mb.id); // which text's box this is (tests/e2e; js/testhooks.js)
     const v = k => (st[k] == null ? MB.defaultStyle[k] : st[k]); // texts made before a setting existed get its default
     if (st.textScale === 'map' && st.textRefZoom == null) st.textRefZoom = zoomNow(); // placed while scaling with the map
     if (!zoomHooked && MB.map) { MB.map.on('zoom zoomend', rescaleTexts); zoomHooked = true; }

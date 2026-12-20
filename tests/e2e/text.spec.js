@@ -3,32 +3,14 @@
 // (never kept as an object off the map). (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
+const { guard, start, steps } = require('./support/app');
 
-// Anything the page throws is a failure of the test that was running: a blur handler that takes a layer off the map
-// while Leaflet is removing it, say, shows up here and nowhere else.
-let raised = [];
-test.beforeEach(({ page }) => {
-  raised = [];
-  page.on('pageerror', e => raised.push(String(e && e.message ? e.message : e)));
-});
-test.afterEach(() => {
-  expect(raised, 'the page raised nothing').toEqual([]);
-});
+guard(test);
 
-// The app on an empty project, with nothing outside it needed (map tiles, live data).
-async function start(page) {
-  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => route.abort());
-  await page.goto('/');
-  await page.waitForFunction(() => window.MB && MB.projects && MB.projects.ready && MB.projects.owns());
-  await page.evaluate(() => { MB.newProject(); MB.state.projectName = 'E2E Text'; });
-  await page.waitForFunction(() => Object.keys(MB.featureLayers).length === 0);
-}
-
-const box = page => page.locator('#map textarea.pm-textarea');
+const box = page => page.locator('#map textarea[data-mb-text]');
 const texts = page => page.evaluate(() => MB.serializeProject().features.filter(f => f.type === 'text').map(f => f.text));
 const objects = page => page.evaluate(() => Object.keys(MB.featureLayers).length);
-const onMap = page => page.evaluate(() => Object.keys(MB.featureLayers).filter(id => MB.map.hasLayer(MB.featureLayers[id])).length);
-const steps = page => page.evaluate(() => MB.history.undo.length);
+const onMap = page => page.evaluate(() => Object.keys(MB.featureLayers).filter(id => MB.test.onMap(id)).length);
 // the texts of the project as the project store has it saved (not the live one)
 const saved = page => page.evaluate(async () => {
   const rec = await MB.projects.get(MB.state.projectId);
@@ -78,8 +60,7 @@ test('a text that is already empty is left alone when the user clicks away from 
     const c = MB.map.getCenter();
     const f = MB.restoreFeature({ type: 'text', latlng: [c.lat, c.lng], text: '', style: MB.deepClone(MB.currentStyle) });
     MB.commit('add text');
-    MB.selectFeature(f);
-    f.pm.focus();
+    MB.test.focusText(f.mb.id);
   });
   await expect(box(page)).toBeFocused();
   const before = await steps(page);
@@ -143,7 +124,7 @@ test('a save while an emptied box still has the keyboard does not save the text 
   await page.evaluate(() => MB.projects.flush());
 
   // back into the box, cleared, and a save lands while the keyboard is still in it
-  await page.evaluate(() => { const f = MB.featureLayers[Object.keys(MB.featureLayers)[0]]; MB.selectFeature(f); f.pm.focus(); });
+  await page.evaluate(() => MB.test.focusText(Object.keys(MB.featureLayers)[0]));
   await expect(box(page)).toBeFocused();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Backspace');
@@ -241,7 +222,25 @@ test('choosing Text again before the pointer crosses the map leaves no cursor ma
   await page.locator('[data-tool="text"]').click(); // armed, with its cursor marker
   await page.mouse.move(400, 300); // onto the map: Geoman's pending re-arm lands here
   await page.mouse.move(420, 320);
-  expect(await page.locator('#map .cursor-marker').count(), 'one cursor marker, not one left on the map for good').toBe(1);
+  expect(await page.evaluate(() => MB.test.drawCursors()), 'one cursor marker, not one left on the map for good').toBe(1);
+});
+
+test('the Text tool waits while its layer is hidden: the click says so and leaves nothing behind', async ({ page }) => {
+  await start(page);
+  await eye(page).click(); // the project's only layer hidden: a text box there could never be typed in
+  await page.locator('[data-tool="text"]').click();
+  await page.locator('#map').click({ position: { x: 320, y: 240 } });
+  await expect(page.locator('#mb-toast.show')).toContainText('is hidden');
+  expect(await objects(page), 'nothing is added while the layer is hidden').toBe(0);
+  await expect(box(page)).toHaveCount(0);
+
+  // shown again: the tool draws where it waited
+  await eye(page).click();
+  await page.locator('#map').click({ position: { x: 320, y: 240 } });
+  await expect(box(page)).toBeFocused();
+  await page.keyboard.type('Now');
+  await page.locator('[data-tool="select"]').click();
+  expect(await texts(page)).toEqual(['Now']);
 });
 
 test('placing a text and writing in it is one undo step; a box left empty leaves no trace', async ({ page }) => {

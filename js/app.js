@@ -128,9 +128,14 @@
     });
     wheelGlide(MB.map);
     wholeLevelButtons(MB.map);
-    L.control.zoom({ position: 'topright' }).addTo(MB.map);
+    const zoomControl = L.control.zoom({ position: 'topright' }).addTo(MB.map);
     // The map data's credits only: Leaflet is credited with the other libraries (About, README, vendor/leaflet/LICENSE).
-    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
+    const creditsControl = L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
+    // What the end-to-end tests find the map and its controls by, so no test names the map library (js/testhooks.js).
+    MB.map.getContainer().dataset.mbEngine = 'leaflet';
+    const zoomButtons = zoomControl.getContainer().querySelectorAll('a');
+    ['zoom-in', 'zoom-out'].forEach((act, i) => { if (zoomButtons[i]) zoomButtons[i].setAttribute('data-mb-act', act); });
+    creditsControl.getContainer().setAttribute('data-mb', 'credits');
 
     // markerEditable: Geoman would put every marker into edit mode while a draw tool is on, and edit mode removes a
     // marker on a right-click (globally too, so pushing the global options to the draw classes never resets it).
