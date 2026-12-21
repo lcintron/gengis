@@ -234,6 +234,38 @@ window.MB = window.MB || {};
     async clear(store) { const db = await this.open(); if (!db) { this.mem[store].clear(); return; } return this.req(store, 'readwrite', s => s.clear()); }
   };
 
+  /* ---------- credits ----------
+   * A dataset puts its credit on the map when it is switched on and takes that very text back when it is switched
+   * off, so the credits name only what is drawn. The map's credits control counts each text, so a credit several
+   * datasets share (the FAA layers, the two border overlays) stays up until the last of them is off.
+   * A service the user added is credited with what the service itself declares (copyrightText in its layer
+   * metadata), or with the name the user gave it until that arrives: never with the FAA's. That text comes from a
+   * remote server or from a project file, so it goes on the map as escaped plain text and never as markup. */
+  const CREDIT = {
+    faa: '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>',
+    esri: 'Boundaries &copy; Esri'
+  };
+  const plainCredit = s => {
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    return esc(s.length > 120 ? s.slice(0, 119) + '…' : s);
+  };
+  function creditOf(ds) {
+    const d = ds.def;
+    if (d.custom) return plainCredit((ds.meta && ds.meta.copyright) || d.name);
+    if (d.group === 'Boundaries') return CREDIT.esri;
+    return d.source === 'faa' ? CREDIT.faa : '';
+  }
+  // The credit a dataset has on the map now ('' for none). Add and remove stay balanced however often this is
+  // called, so a text that is already up is left alone and a renamed service exchanges one text for the other.
+  function setCredit(ds, text) {
+    const ctl = MB.map && MB.map.attributionControl;
+    text = text || '';
+    if (!ctl || (ds.credit || '') === text) return;
+    if (ds.credit) ctl.removeAttribution(ds.credit);
+    if (text) ctl.addAttribution(text);
+    ds.credit = text;
+  }
+
   /* ---------- core ---------- */
   MB.data = {
     sets: {},          // id -> runtime state
@@ -272,6 +304,7 @@ window.MB = window.MB || {};
       this.sets = keep;
       Object.keys(this.sets).forEach(id => { if (!this.sets[id].off) this.sets[id].off = new Set(); });
       Object.keys(this.sets).forEach(id => { if (!this.sets[id].failed) this.sets[id].failed = new Set(); });
+      Object.keys(this.sets).forEach(id => { const ds = this.sets[id]; if (ds.enabled) setCredit(ds, creditOf(ds)); }); // a service renamed while it is on
       MB.emit('data');
     },
 
@@ -324,7 +357,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       MB.autosave();
       if (ds.def.onEnable) { try { ds.def.onEnable(ds); } catch (e) { /* ignore */ } }
-      if (MB.map.attributionControl) MB.map.attributionControl.addAttribution(ds.def.group === 'Boundaries' ? 'Boundaries &copy; Esri' : '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>');
+      setCredit(ds, creditOf(ds)); // a custom service: its name for now, the text it declares once the metadata is in
       await this.checkUpdates(ds, false);
       this.refresh();
     },
@@ -334,6 +367,7 @@ window.MB = window.MB || {};
       if (ds && this.picked && this.picked.ds === ds) this.pick(null);
       if (!ds || !ds.enabled) return;
       ds.enabled = false;
+      setCredit(ds, '');
       if (ds.group) { MB.map.removeLayer(ds.group); ds.group.clearLayers(); }
       ds.bordersDirty = true; // its border lines were cleared with the rest
       ds.cells.forEach(c => { c.shown = false; });
@@ -378,13 +412,18 @@ window.MB = window.MB || {};
 
     async checkUpdates(ds, force) {
       ds.checking = true;
-      try { return await this._checkUpdates(ds, force); } finally { ds.checking = false; }
+      // The credit follows what the metadata says about the service; a layer switched off while the fetch was in
+      // flight gets nothing back.
+      try { return await this._checkUpdates(ds, force); } finally { ds.checking = false; if (ds.enabled) setCredit(ds, creditOf(ds)); }
     },
 
     async _checkUpdates(ds, force) {
       const meta = await this.loadMeta(ds);
       const interval = this.settings.checkHours * 3600 * 1000;
-      if (!force && meta.checkedAt && Date.now() - meta.checkedAt < interval && meta.lastEdit) { ds.status = ''; return false; }
+      // A custom service whose stored metadata predates the credit (no copyright field at all) is read once more
+      // for it, so its credit is the service's own text and not only the name it was added under.
+      const needCredit = !!ds.def.custom && !('copyright' in meta);
+      if (!force && !needCredit && meta.checkedAt && Date.now() - meta.checkedAt < interval && meta.lastEdit) { ds.status = ''; return false; }
       try {
         const info = await fetch(ds.def.url + '?f=json').then(r => r.json());
         const lastEdit = (info.editingInfo && (info.editingInfo.dataLastEditDate || info.editingInfo.lastEditDate)) || null;
@@ -395,7 +434,9 @@ window.MB = window.MB || {};
           await this.purge(ds);
           ds.status = 'Service data changed: reloading';
         }
-        ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name };
+        // copyrightText: what the service declares as its credit (the ArcGIS layer resource's own field; often empty)
+        ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name,
+          copyright: typeof info.copyrightText === 'string' ? info.copyrightText.replace(/\s+/g, ' ').trim().slice(0, 300) : '' };
         await DB.set('meta', ds.def.id, ds.meta);
         if (!changed) ds.status = '';
         ds.error = null;

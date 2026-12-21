@@ -20,26 +20,16 @@ the date. They stay empty until then.
 | MAP-07 | Status line shows pointer coordinates, zoom, and MGRS when that grid is on | e2e:overlays.spec.js | | |
 | MAP-08 | Scale bar follows zoom and units | e2e:overlays.spec.js | | |
 | MAP-09 | Clock control when enabled | unit:clock.test.js + e2e:overlays.spec.js | | |
-| MAP-10 | Credits list the base map and every active data source | e2e:tiles.spec.js (base map) + e2e:live.spec.js (the border overlays, a service of the user's own) + manual:W,A (the live traffic networks) | | |
+| MAP-10 | Credits list the base map and every active data source, and only while it is on | e2e:tiles.spec.js (base map) + e2e:live.spec.js (the border overlays and a service of the user's own, on and off again) + unit:datalayers.test.js (a shared credit, a project switch, a service's own copyright text) + manual:W,A (the live traffic networks) | | |
 | MAP-11 | Map fills its area after any resize | e2e:mobile.spec.js (the window, the panel opening and its width) + manual:W (anything else) | | |
 | MAP-12 | Objects and location behave across the antimeridian | manual:W | | |
 
-MAP-10's "every active data source" holds for the base map and for a data layer while it is on. Two faults of the
-credits beyond that are known, both the app's own and neither anything to do with the map library; each is pinned by
-a `test.fail()` in `live.spec.js`, and neither is fixed here.
-
-- **A credit is never taken back.** `js/datalayers.js`, `disable`, does not remove what `enable` added (the live
-  traffic sources do remove theirs). Anyone who switches off a border overlay — both are on by default — or any
-  data layer goes on being shown its credit, as does anyone who opens a project with them off after one that had
-  them on; only a reload clears it. A credit too many, never a missing one.
-- **A service the user added is credited to the FAA.** `js/datalayers.js:327` credits every dataset whose group is
-  not "Boundaries" with a link to the FAA's UDDS, and a custom ArcGIS service is built with the group "ArcGIS
-  layers" (`:260-264`). Switching one on therefore puts an "FAA UDDS" link on the map for data the FAA has nothing
-  to do with, names the user's own service nowhere, and — through the fault above — leaves that link there after
-  the layer is switched off. It reaches custom ArcGIS layers only; imported files add no credit at all.
-
-When either is fixed on main its test fails with "expected to fail, but passed" — a red run, which is the point: it
-asks to be looked at, and the `test.fail` line is then taken out of that test.
+What MAP-10 covers: a data layer puts its credit up when it goes on and takes that very text back when it goes off,
+including a border overlay unticked in Settings and a project opened with the layers off after one that had them on;
+a credit several layers share (the FAA's, the boundary one) stays until the last of them is off; and a service the
+user added is credited with the copyright text the service itself declares — shown as plain text, never as markup —
+or with the name it was added under while the service has declared nothing, never with the FAA's. Imported files add
+no credit at all.
 
 ## Base maps and tiles
 
@@ -206,7 +196,7 @@ line is then taken out of the test.
 | OV-01 | Lat/long grid lines and labels, at edges or center | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
 | OV-02 | MGRS grid by zoom | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
 | OV-03 | Declination lines and labels | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
-| OV-04 | Place names by zoom and toggle | e2e:overlays.spec.js (which kinds are drawn, and the toggle) + manual:W (by zoom) | | |
+| OV-04 | Place names by zoom and toggle | e2e:overlays.spec.js (which kinds are drawn, the toggle, and one name held back until its own zoom) + manual:W (the rest of the zoom range) | | |
 | OV-05 | Location: dot, ring, follow, recenter, drop pin | e2e:overlays.spec.js | | |
 | OV-06 | Heading beam from the compass | manual:A | | |
 | OV-07 | Presenter mode hides controls; objects still open popups | e2e:overlays.spec.js | | |

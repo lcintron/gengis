@@ -70,12 +70,15 @@ const PADS = [
   { name: 'Pad 39A', status: 'Active', ring: [[-100.02, 39.99], [-99.98, 39.99], [-99.98, 40.01], [-100.02, 40.01], [-100.02, 39.99]] },
   { name: 'Pad 39B', status: 'Closed', ring: [[-100.01, 39.995], [-99.99, 39.995], [-99.99, 40.005], [-100.01, 40.005], [-100.01, 39.995]] }
 ];
-async function routeService(page) {
+// opts.copyright: the credit the service declares for itself (the layer metadata's own field), left out by default
+// as many services leave it empty.
+async function routeService(page, opts) {
   const asked = [];
   const service = feed(page, SERVICE);
+  const about = { name: 'Launch pads', editingInfo: { dataLastEditDate: 1700000000000 } };
+  if (opts && opts.copyright != null) about.copyrightText = opts.copyright;
   await page.route(service + '?f=json', route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ name: 'Launch pads', editingInfo: { dataLastEditDate: 1700000000000 } })
+    status: 200, contentType: 'application/json', body: JSON.stringify(about)
   }));
   await page.route(service + '/query?**', route => {
     asked.push(route.request().url());
@@ -315,12 +318,7 @@ test('the credits name the data sources that are on', async ({ page }) => {
   expect(await page.evaluate(() => MB.data.catalog().filter(d => d.enabled && d.def.group === 'Boundaries').length),
     'neither border overlay is on any more').toBe(0);
 
-  // Everything above is set-up and fails this test for real; only the assertion below is the known bug, so the
-  // annotation is made here and not on the test: a data source gives its credit to the map when it is switched on and
-  // never takes it back, so the credits go on naming a source with nothing of its own on the map (js/datalayers.js,
-  // disable). Fix that on main and this test reports "expected to fail, but passed": then the line below comes off.
   // (read once, not awaited: the credits are what they are going to be by now)
-  test.fail(true, 'a data source switched off leaves its credit on the map (js/datalayers.js, disable)');
   expect(await credits.textContent(), 'with nothing of theirs on the map, the credit goes').not.toContain('Boundaries');
 });
 
@@ -331,11 +329,35 @@ test('a data service of the user\'s own is credited to the service it came from'
   await routeService(page);
   await switchOnService(page);
 
-  // Everything above is set-up and fails this test for real; only the assertion below is the known bug: every
-  // dataset that is not a border overlay is credited to the FAA's UDDS (js/datalayers.js, enable), and a service the
-  // user added is one of those - so the map credits a service that has nothing on it, names the user's own service
-  // nowhere, and (through the fault pinned above) keeps that credit after the layer is switched off again. Fix it on
-  // main and this test reports "expected to fail, but passed": then the line below comes off.
-  test.fail(true, 'a user\'s own ArcGIS service is credited to the FAA (js/datalayers.js, enable)');
+  // this service declares no credit of its own, so it is credited by the name the user added it under
+  // (read once, not awaited: the features are in view, so the credit is what it is going to be)
   expect(await credits.textContent(), 'a service of the user\'s own is not the FAA\'s').not.toContain('FAA');
+  await expect(credits, 'the service the features came from is named').toContainText('Launch pads');
+
+  // and the credit belongs to the layer: it goes when the layer does
+  await page.locator('.data-item[data-id="custom:pads"] input[data-act="toggle"]').uncheck();
+  await expect(credits, 'switched off, it has nothing on the map to be credited for').not.toContainText('Launch pads');
+});
+
+test('a data service\'s own copyright text is credited as text, and never as markup', async ({ page }) => {
+  await start(page);
+  const credits = page.locator('[data-mb="credits"]');
+  // What the credits are made of before the layer is on: the base map's own credit and whatever the overlays add.
+  // The service's text may hold markup, and the credits are the one place a service's or a project's HTML would
+  // reach the page, so what is there is compared element by element and not by what it reads as.
+  const elements = () => credits.evaluate(el => Array.from(el.querySelectorAll('*')).map(e => e.localName + '[' + e.getAttributeNames().sort().join(',') + ']'));
+  const before = await elements();
+
+  await routeService(page, { copyright: '  City of <img src=x onerror="window.pwned = 1">Example  \n (2026)  ' });
+  await switchOnService(page);
+
+  // waited for by the words every reading of it has in common, so that what the credit is made of is then asked of
+  // a credit that is up, however it was put there
+  const text = async () => (await credits.textContent()).replace(/\s+/g, ' ');
+  await expect.poll(text, { message: 'the credit the service declares for itself' }).toContain('City of');
+  expect(await text(), 'what the service declares takes the place of the name, rather than joining it').not.toContain('Launch pads');
+  expect(await text(), 'the declared text itself: its markup shown as the text it is, its whitespace collapsed')
+    .toContain('City of <img src=x onerror="window.pwned = 1">Example (2026)');
+  expect(await elements(), 'the declared text added no element of its own').toEqual(before);
+  expect(await text(), 'and a service of the user\'s own is not the FAA\'s').not.toContain('FAA');
 });

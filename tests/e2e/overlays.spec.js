@@ -47,15 +47,17 @@ test('a drag pans the map by what was dragged, and the wheel zooms toward the po
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
   await page.mouse.move(a.x + dx, a.y + dy, { steps: 12 });
-  // waited for, not read in the same breath as the move: this engine pans as the move arrives, another may hold it
-  // for the next frame
-  await expect.poll(async () => (await view(page)).lng !== before.lng, { message: 'the map went with the pointer' }).toBe(true);
-  const panned = await view(page);
-  await page.mouse.up();
-
+  // Waited for, not read in the same breath as the move: this engine pans as each move arrives, another may hold it
+  // for the next frame. What is waited for is where the whole drag should leave the map - "the center moved at all"
+  // is already true after the first of the twelve steps, which would read a late engine one step short.
   // (a pixel of the map is about 1e-4 degrees of longitude here: the tolerance is one of them, against a 130 px drag)
   const want = groundAt(before, sz, { x: sz.x / 2 - dx, y: sz.y / 2 - dy });
-  expect(closeTo(panned, want, 1e-4), `dragged ${dx}, ${dy}: the center is ${panned.lat}, ${panned.lng}, not ${want.lat}, ${want.lng}`).toBe(true);
+  let panned = before;
+  await expect.poll(async () => {
+    panned = await view(page);
+    return closeTo(panned, want, 1e-4) ? 'there' : `${panned.lat}, ${panned.lng}`;
+  }, { message: `dragged ${dx}, ${dy}: the center should end up at ${want.lat}, ${want.lng}` }).toBe('there');
+  await page.mouse.up();
   expect(panned.zoom, 'a drag does not zoom').toBe(14);
 
   // the wheel: a notch is a quarter level, and the ground under the pointer stays under it
@@ -244,20 +246,28 @@ test('a place name waits for the zoom it belongs to, and a kind switched off tak
   // the view's own edges then decide nothing and the zoom it waits for is what is left to decide it. Only the town
   // names are left on, because a name of a kind that matters more takes the place of one it would cover - the
   // country's own name sits at the middle of the country, which is where a capital tends to sit too.
+  // Moroni is named rather than searched for: an island capital in the Indian Ocean, so no bigger name is near
+  // enough to take its place, and its zoom is a whole level (the map settles on quarter levels, so a name that
+  // waits for a fraction of one could never be looked at from exactly its own zoom). Should a rebuild of
+  // data/places.js change that, the two checks below say so instead of failing over the zoom rule itself.
   await kind('cities').check();
   await kind('countries').uncheck();
   await kind('marine').uncheck();
-  const held = await page.evaluate(() => (MB.places.list || []).find(p => p.kind === 'cities' && p.min >= 6 && p.min <= 9) || null);
-  expect(held, 'the names include a town that waits for a zoom').toBeTruthy();
+  const held = await page.evaluate(() => (MB.places.list || []).find(p => p.kind === 'cities' && p.name === 'Moroni') || null);
+  expect(held, 'the names still hold Moroni').toBeTruthy();
+  expect(Number.isInteger(held.min) && held.min >= 6 && held.min <= 9,
+    `Moroni still waits for a whole zoom level between 6 and 9, not ${held.min}`).toBe(true);
   const drawn = name => page.evaluate(n => Array.from(document.querySelectorAll('#map .mb-place span')).some(e => e.textContent === n), name);
   const lookAt = async zoom => {
     await page.evaluate(([p, z]) => MB.test.setView(p.lat, p.lon, z), [held, zoom]);
     await page.waitForFunction(z => MB.test.view().zoom === z, zoom);
   };
-  await lookAt(held.min - 1);
-  await expect.poll(() => drawn(held.name), { message: `${held.name} is not drawn one level out of its own zoom (${held.min})` }).toBe(false);
+  // its own zoom first: the name has to be there before its absence a level out means anything (and the absence is
+  // then a wait of its own, not a reading taken before the names were drawn)
   await lookAt(held.min);
-  await expect.poll(() => drawn(held.name), { message: `and is drawn from zoom ${held.min} on` }).toBe(true);
+  await expect.poll(() => drawn(held.name), { message: `${held.name} is drawn from zoom ${held.min} on` }).toBe(true);
+  await lookAt(held.min - 1);
+  await expect.poll(() => drawn(held.name), { message: `and is held back one level out of its own zoom (${held.min})` }).toBe(false);
 });
 
 test('my location is drawn with its accuracy, is followed, is found again, and drops a pin', async ({ page, context, baseURL }) => {
