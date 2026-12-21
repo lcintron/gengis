@@ -1,7 +1,7 @@
-// The app on a phone (this spec runs in the "mobile" project only): the side panel as a sheet over the map, the map
-// still filling its area after the window changes, the zoom buttons out of the way and the map's own buttons large
-// enough for a finger, drawing a rectangle with a finger and by tapping, and the toolbar moved to the other side.
-// (Run with: npm run e2e)
+// The app on a phone (this spec runs in the "mobile" project only): the side panel as a sheet over the map and, held
+// sideways, as a column beside it; the map filling its area after the window changes and after the panel is resized;
+// the zoom buttons out of the way and the map's own buttons large enough for a finger; drawing a rectangle with a
+// finger and by tapping; and the toolbar moved to the other side. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, touchDrag, tool, features } = require('./support/app');
@@ -16,6 +16,17 @@ const fitted = page => page.evaluate(() => {
 });
 const boxOf = (page, sel) => page.locator(sel).boundingBox();
 const sheet = page => page.locator('#sidebar');
+// The map draws for exactly the element it has.
+const fits = async page => { const f = await fitted(page); return f.map.x === f.element.x && f.map.y === f.element.y; };
+// The panel's handle, dragged by dx, dy with a real pointer (the drag the app listens for, with its own capture).
+async function dragGrip(page, dx, dy) {
+  const g = await boxOf(page, '#sidebarGrip');
+  const x = g.x + g.width / 2, y = g.y + g.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 8 });
+  await page.mouse.up();
+}
 
 test('the side panel starts out of the way and opens as a sheet over the map', async ({ page }) => {
   await start(page);
@@ -42,33 +53,37 @@ test('the side panel starts out of the way and opens as a sheet over the map', a
   expect(closed.map, 'and still does with the sheet away again').toEqual(closed.element);
 });
 
-test('the sheet is dragged taller from its handle and the map still fills its area', async ({ page }) => {
+test('the bottom sheet is made taller by dragging its handle and by the arrow keys, and Home gives its height back', async ({ page }) => {
   await start(page);
   await page.locator('#sidebarToggle').click();
-  const before = (await sheet(page).boundingBox()).height;
+  const tall = async () => (await sheet(page).boundingBox()).height;
+  const before = await tall();
 
-  // the handle at the top of the sheet: dragged, or moved with the arrow keys
+  // the handle at the top of the sheet, dragged up (the sheet lies over the map here: nothing of the map changes
+  // size with it, so this is about the sheet alone - the map refitting is the landscape test below)
+  await dragGrip(page, 0, -70);
+  await expect.poll(tall, { message: 'the sheet is taller than it was' }).toBeGreaterThan(before + 20);
+  const dragged = await tall();
+
+  // and moved with the arrow keys, for a keyboard
   await page.locator('#sidebarGrip').focus();
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
-  await expect.poll(async () => (await sheet(page).boundingBox()).height, { message: 'the sheet is taller' }).toBeGreaterThan(before + 20);
-  const sizes = await fitted(page);
-  expect(sizes.map, 'and the map still draws for the area it has').toEqual(sizes.element);
+  await expect.poll(tall, { message: 'the keys move it too' }).toBeGreaterThan(dragged + 20);
 
   // Home gives the sheet its own height back
   await page.keyboard.press('Home');
-  await expect.poll(async () => Math.round((await sheet(page).boundingBox()).height)).toBe(Math.round(before));
+  await expect.poll(async () => Math.round(await tall())).toBe(Math.round(before));
 });
 
 test('turned sideways the map is fitted to its new size, and a panel beside it takes its share', async ({ page }) => {
   await start(page);
   const portrait = await fitted(page);
-  expect(portrait.map).toEqual(portrait.element);
+  expect(portrait.map, 'upright, the map draws for its element').toEqual(portrait.element);
 
   // the phone turned: the window is another size and the map must follow it
   await page.setViewportSize({ width: 915, height: 412 });
-  await expect.poll(async () => { const f = await fitted(page); return f.map.x === f.element.x && f.map.y === f.element.y; },
-    { message: 'the map fills its area again' }).toBe(true);
+  await expect.poll(() => fits(page), { message: 'the map fills its area again' }).toBe(true);
   const wide = await fitted(page);
   expect(wide.map.x, 'and that area is the width of the screen').toBeGreaterThan(portrait.map.x);
 
@@ -76,8 +91,21 @@ test('turned sideways the map is fitted to its new size, and a panel beside it t
   await page.locator('#sidebarToggle').click();
   await expect(sheet(page)).toBeVisible();
   await expect.poll(async () => (await fitted(page)).element.x, { message: 'the map is narrower beside the panel' }).toBeLessThan(wide.element.x - 100);
-  await expect.poll(async () => { const f = await fitted(page); return f.map.x === f.element.x && f.map.y === f.element.y; },
-    { message: 'and draws for the width it has left' }).toBe(true);
+  await expect.poll(() => fits(page), { message: 'and draws for the width it has left' }).toBe(true);
+
+  // the handle between them, dragged: the panel takes more of the room and the map refits to what is left of it
+  const beside = (await fitted(page)).element.x;
+  await dragGrip(page, -100, 0);
+  await expect.poll(async () => (await fitted(page)).element.x, { message: 'the panel took more room' }).toBeLessThan(beside - 60);
+  await expect.poll(() => fits(page), { message: 'and the map fits what the drag left it' }).toBe(true);
+
+  // and the arrow keys move it the same way
+  const narrowed = (await fitted(page)).element.x;
+  await page.locator('#sidebarGrip').focus();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(async () => (await fitted(page)).element.x, { message: 'the keys move it too' }).toBeLessThan(narrowed - 20);
+  await expect.poll(() => fits(page), { message: 'and the map fits that as well' }).toBe(true);
 });
 
 test('the zoom buttons are out of the way on a phone, and the map\'s own buttons take a finger', async ({ page }) => {
@@ -104,11 +132,13 @@ test('a finger drags out a rectangle, and tapping twice still draws one', async 
   expect(first.type).toBe('rectangle');
   const corners = await page.evaluate(i => MB.test.vertices(i), first.id);
   const span = { w: Math.max(...corners.map(c => c.x)) - Math.min(...corners.map(c => c.x)), h: Math.max(...corners.map(c => c.y)) - Math.min(...corners.map(c => c.y)) };
-  expect(Math.abs(span.w - 180), 'as wide as the finger travelled').toBeLessThanOrEqual(4);
+  expect(Math.abs(span.w - 180), 'as wide as the finger traveled').toBeLessThanOrEqual(4);
   expect(Math.abs(span.h - 160), 'and as tall').toBeLessThanOrEqual(4);
 
-  // and a tap, then another, draws one as it always did (the gesture above swallows the clicks of the moment after
-  // it, its own lift among them: the taps come once that is over)
+  // And a tap, then another, draws one as it always did. The gesture above swallows the clicks of the moment after
+  // it, its own lift among them, so the taps wait for that to be over: MB.drawDrag.swallow is the clock of the
+  // gesture shim as it stands (js/tools.js), and whatever takes that shim over will have to offer a test something
+  // of its own to wait on here.
   await page.waitForFunction(() => Date.now() > MB.drawDrag.swallow);
   const m = await boxOf(page, '#map');
   await page.touchscreen.tap(m.x + 120, m.y + 520);

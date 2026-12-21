@@ -2,16 +2,22 @@
 // altitude, labeled from zoom 8, carried on between reports, opening their details, and filtered), vessels from an
 // AIS receiver, a feature service loaded for the view and listed where it was clicked, an imported GeoJSON file, and
 // the credits naming the sources that are on. Every feed here is served from the app's own origin. (Run with: npm run e2e)
+//
+// What a feed draws is found by the app's own classes on the elements the map positions (.mb-ac, .mb-ac-rot,
+// .mb-ac-label, .mb-vs, .mb-vs-rot, .mb-vs-label) and by where those elements are on screen. That holds only while
+// the engine keeps them as elements of the page; should one of them become part of the engine's own drawing, these
+// checks need a hook in js/testhooks.js instead of a selector.
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, click, tool, features, still } = require('./support/app');
 
 guard(test);
 
-/* ---------- the feeds, all on localhost ---------- */
-const RECEIVER = 'http://localhost:8080/__e2e/aircraft.json';
-const AIS = 'http://localhost:8080/__e2e/ships.json';
-const SERVICE = 'http://localhost:8080/__e2e/arcgis/pads/FeatureServer/0';
+/* ---------- the feeds: paths on the app's own origin, whichever port it is served from ---------- */
+const RECEIVER = '/__e2e/aircraft.json';
+const AIS = '/__e2e/ships.json';
+const SERVICE = '/__e2e/arcgis/pads/FeatureServer/0';
+const feed = (page, path) => new URL(page.url()).origin + path;
 
 // Four aircraft: an airliner high up reporting 450 kt due east, a helicopter hovering low down (its icon stands
 // still, so it can be clicked), one on the ground, and one far off the map.
@@ -32,7 +38,7 @@ const SHIPS = [
 const EAST_PER_SECOND = 0.0027;
 async function routeFeeds(page, opts) {
   let first = 0;
-  await page.route(RECEIVER, route => {
+  await page.route(feed(page, RECEIVER), route => {
     const now = Date.now();
     if (!first) first = now;
     const flown = (opts && opts.flying) ? (now - first) / 1000 * EAST_PER_SECOND : 0;
@@ -42,7 +48,7 @@ async function routeFeeds(page, opts) {
       body: JSON.stringify({ now: now / 1000, aircraft: list })
     });
   });
-  await page.route(AIS, route => route.fulfill({
+  await page.route(feed(page, AIS), route => route.fulfill({
     status: 200, contentType: 'application/json', body: JSON.stringify({ ships: SHIPS })
   }));
 }
@@ -58,13 +64,50 @@ async function connect(page, kind, id, url) {
   await expect(item.locator(`input[data-act="${kind}-toggle"]`), 'the source is on').toBeChecked();
 }
 
+// A feature service of the user's own, answered from the app's own origin: what it says about itself, and two pads
+// over the view for whatever box it is asked for. Returns the addresses it was asked at.
+const PADS = [
+  { name: 'Pad 39A', status: 'Active', ring: [[-100.02, 39.99], [-99.98, 39.99], [-99.98, 40.01], [-100.02, 40.01], [-100.02, 39.99]] },
+  { name: 'Pad 39B', status: 'Closed', ring: [[-100.01, 39.995], [-99.99, 39.995], [-99.99, 40.005], [-100.01, 40.005], [-100.01, 39.995]] }
+];
+async function routeService(page) {
+  const asked = [];
+  const service = feed(page, SERVICE);
+  await page.route(service + '?f=json', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ name: 'Launch pads', editingInfo: { dataLastEditDate: 1700000000000 } })
+  }));
+  await page.route(service + '/query?**', route => {
+    asked.push(route.request().url());
+    route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: PADS.map(p => ({ type: 'Feature', properties: { NAME: p.name, STATUS: p.status }, geometry: { type: 'Polygon', coordinates: [p.ring] } }))
+      })
+    });
+  });
+  await page.evaluate(url => {
+    MB.settings.dataServices = [{ id: 'pads', name: 'Launch pads', url, color: '#ff44aa', minZoom: 8 }];
+    MB.saveSettings();
+    MB.data.buildSets();
+  }, service);
+  return asked;
+}
+// Switched on in the Data panel, and loaded: its status line says what it has in view.
+async function switchOnService(page) {
+  await page.locator('.tabs button[data-tab="data"]').click();
+  await page.locator('.data-item[data-id="custom:pads"] input[data-act="toggle"]').check();
+  await expect(page.locator('.data-item[data-id="custom:pads"] .dstatus'), 'both features are in view').toContainText('2 features in view');
+}
+
 const aircraft = page => page.locator('#map .mb-ac');
 const one = (page, call) => page.locator('#map .mb-ac', { has: page.locator(`.mb-ac-label:text-is("${call}")`) });
 
 test('aircraft from a receiver are drawn by type, turned by track, colored by altitude and labeled', async ({ page }) => {
   await start(page);
   await routeFeeds(page);
-  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
   await expect(aircraft(page), 'the three in view, and not the one far away').toHaveCount(3);
 
   // each by its kind
@@ -82,10 +125,13 @@ test('aircraft from a receiver are drawn by type, turned by track, colored by al
   expect(colors.length).toBe(3);
   expect(new Set(colors).size, 'three altitudes, three colors: ' + colors.join(', ')).toBe(3);
 
-  // the callsign, shown from zoom 8 and no closer out
+  // the callsign, shown from zoom 8 and no closer out (the aircraft themselves are still drawn out there: a label
+  // that is hidden and an aircraft that is gone would read the same to the check below)
   await expect(plane.locator('.mb-ac-label')).toBeVisible();
   await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 7); });
   await page.waitForFunction(() => MB.test.view().zoom === 7);
+  await expect(aircraft(page), 'a receiver\'s aircraft are drawn at every zoom').toHaveCount(3);
+  await expect(plane, 'this one among them').toHaveCount(1);
   await expect(plane.locator('.mb-ac-label'), 'too far out for callsigns').toBeHidden();
   await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 14); });
   await page.waitForFunction(() => MB.test.view().zoom === 14);
@@ -95,26 +141,32 @@ test('aircraft from a receiver are drawn by type, turned by track, colored by al
 test('an aircraft icon is carried on along its track between reports', async ({ page }) => {
   await start(page);
   await routeFeeds(page);
-  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
   const plane = one(page, 'TEST123');
   await expect(plane).toHaveCount(1);
 
-  // it reports 450 kt due east: its icon travels about 30 px a second at this zoom, without the map moving
-  const before = await plane.boundingBox();
+  // Every snapshot reports the same place, so the icon is only ever where the app has carried it on to: how far
+  // ahead of the reported position it is drawn is the whole question. It is measured against that position and not
+  // against a first reading of the icon, which would be taken at whatever point of the second the test arrived at
+  // (the icon runs ahead for a second and starts again from the report, so a reading taken late is a reading of a
+  // moving icon that is about to be behind the one before it).
+  const reported = await page.evaluate(() => MB.test.toPoint(40.005, -100.02));
+  const map = await page.locator('#map').boundingBox();
+  const icon = async () => { const b = await plane.boundingBox(); return { x: b.x + b.width / 2 - map.x, y: b.y + b.height / 2 - map.y }; };
   const view = await page.evaluate(() => MB.test.view());
-  await expect.poll(async () => {
-    const now = await plane.boundingBox();
-    return now.x - before.x;
-  }, { message: 'the icon moves east between reports', timeout: 8000 }).toBeGreaterThan(8);
-  const stood = await plane.boundingBox();
-  expect(Math.abs(stood.y - before.y), 'and not north or south: its track is due east').toBeLessThan(3);
+
+  // 450 kt due east is about 30 px a second at this zoom: within a second of any moment the icon is well east of
+  // the place it was last reported at
+  await expect.poll(async () => (await icon()).x - reported.x,
+    { message: 'the icon is carried on east of the position it was reported at', timeout: 8000 }).toBeGreaterThan(8);
+  expect(Math.abs((await icon()).y - reported.y), 'and not north or south: its track is due east').toBeLessThan(3);
   expect(await page.evaluate(() => MB.test.view()), 'the map itself stayed where it was').toEqual(view);
 });
 
 test('a click on an aircraft opens details that follow it, and a drawing tool keeps the click', async ({ page }) => {
   await start(page);
   await routeFeeds(page, { flying: true });
-  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
   const heli = page.locator('#map .mb-ac.mb-ac-heli');
   await expect(heli).toHaveCount(1);
 
@@ -145,7 +197,9 @@ test('a click on an aircraft opens details that follow it, and a drawing tool ke
   const box = await heli.boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.dblclick(box.x + 120, box.y + 80);
-  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  // (polled, not waited for: a click the aircraft swallowed leaves nothing to wait for, and the line below is where
+  // this has to be answered)
+  await expect.poll(async () => (await features(page)).length, { message: 'the click drew on the map' }).toBe(1);
   expect((await features(page))[0].type, 'the click drew instead of opening the aircraft').toBe('line');
   await expect(page.locator('.mb-ac-info')).toHaveCount(0);
 });
@@ -156,7 +210,7 @@ test('the altitude legend, the type filters and the ground toggle decide what is
   await expect(legend, 'no legend while nothing is live').toBeHidden();
 
   await routeFeeds(page);
-  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
   await expect(aircraft(page)).toHaveCount(3);
   await expect(legend, 'the altitude colors are explained on the map').toBeVisible();
   await expect(legend).toContainText('Altitude (ft)');
@@ -182,7 +236,7 @@ test('the altitude legend, the type filters and the ground toggle decide what is
 test('vessels from an AIS receiver are drawn, named and open their details', async ({ page }) => {
   await start(page);
   await routeFeeds(page);
-  await connect(page, 'ais', 'aiscatcher', AIS);
+  await connect(page, 'ais', 'aiscatcher', feed(page, AIS));
 
   const vessel = page.locator('#map .mb-vs');
   await expect(vessel).toHaveCount(1);
@@ -199,35 +253,8 @@ test('vessels from an AIS receiver are drawn, named and open their details', asy
 
 test('a feature service loads the features of the view, and a click lists what is at the point', async ({ page }) => {
   await start(page);
-  const asked = [];
-  // the service's own metadata, and the features of whatever box is asked for
-  const PADS = [
-    { name: 'Pad 39A', status: 'Active', ring: [[-100.02, 39.99], [-99.98, 39.99], [-99.98, 40.01], [-100.02, 40.01], [-100.02, 39.99]] },
-    { name: 'Pad 39B', status: 'Closed', ring: [[-100.01, 39.995], [-99.99, 39.995], [-99.99, 40.005], [-100.01, 40.005], [-100.01, 39.995]] }
-  ];
-  await page.route(SERVICE + '?f=json', route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ name: 'Launch pads', editingInfo: { dataLastEditDate: 1700000000000 } })
-  }));
-  await page.route(SERVICE + '/query?**', route => {
-    asked.push(route.request().url());
-    route.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({
-        type: 'FeatureCollection',
-        features: PADS.map(p => ({ type: 'Feature', properties: { NAME: p.name, STATUS: p.status }, geometry: { type: 'Polygon', coordinates: [p.ring] } }))
-      })
-    });
-  });
-  await page.evaluate(url => {
-    MB.settings.dataServices = [{ id: 'pads', name: 'Launch pads', url, color: '#ff44aa', minZoom: 8 }];
-    MB.saveSettings();
-    MB.data.buildSets();
-  }, SERVICE);
-
-  await page.locator('.tabs button[data-tab="data"]').click();
-  await page.locator('.data-item[data-id="custom:pads"] input[data-act="toggle"]').check();
-  await expect(page.locator('.data-item[data-id="custom:pads"] .dstatus'), 'both features are in view').toContainText('2 features in view');
+  const asked = await routeService(page);
+  await switchOnService(page);
 
   // what it asked the service for covers everything the map shows (in boxes of its own, however many that takes)
   expect(asked.length, 'the service was asked').toBeGreaterThan(0);
@@ -292,6 +319,23 @@ test('the credits name the data sources that are on', async ({ page }) => {
   // annotation is made here and not on the test: a data source gives its credit to the map when it is switched on and
   // never takes it back, so the credits go on naming a source with nothing of its own on the map (js/datalayers.js,
   // disable). Fix that on main and this test reports "expected to fail, but passed": then the line below comes off.
+  // (read once, not awaited: the credits are what they are going to be by now)
   test.fail(true, 'a data source switched off leaves its credit on the map (js/datalayers.js, disable)');
-  await expect(credits, 'with nothing of theirs on the map, the credit goes').not.toContainText('Boundaries');
+  expect(await credits.textContent(), 'with nothing of theirs on the map, the credit goes').not.toContain('Boundaries');
+});
+
+test('a data service of the user\'s own is credited to the service it came from', async ({ page }) => {
+  await start(page);
+  const credits = page.locator('[data-mb="credits"]');
+  expect(await credits.textContent(), 'nothing of the FAA\'s is on the map to begin with').not.toContain('FAA');
+  await routeService(page);
+  await switchOnService(page);
+
+  // Everything above is set-up and fails this test for real; only the assertion below is the known bug: every
+  // dataset that is not a border overlay is credited to the FAA's UDDS (js/datalayers.js, enable), and a service the
+  // user added is one of those - so the map credits a service that has nothing on it, names the user's own service
+  // nowhere, and (through the fault pinned above) keeps that credit after the layer is switched off again. Fix it on
+  // main and this test reports "expected to fail, but passed": then the line below comes off.
+  test.fail(true, 'a user\'s own ArcGIS service is credited to the FAA (js/datalayers.js, enable)');
+  expect(await credits.textContent(), 'a service of the user\'s own is not the FAA\'s').not.toContain('FAA');
 });

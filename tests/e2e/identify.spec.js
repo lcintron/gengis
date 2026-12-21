@@ -2,6 +2,11 @@
 // the map; editing a text from the menu and from Properties; what a click on an object with attributes lists, and
 // picking the object under it; a popup brought into view and dismissed; coordinate, MGRS and address searches; and
 // the address bar opening the map at a place. (Run with: npm run e2e)
+//
+// A search pin and a popup are found by the app's own classes on elements the map positions (.mb-pin,
+// .mb-data-popup): that holds only while the engine keeps them as elements of the page, and a hook would be needed
+// instead if one became part of the engine's own drawing. A popup panned into view is the library's own doing today
+// (ID-05): whatever draws the map next has to bring one into view itself for that test to pass.
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, blockOutside, click, rightClick, tool, features, selected, addFeature, still, view } = require('./support/app');
@@ -21,15 +26,18 @@ async function pick(page, id, shift) {
   if (shift) await page.keyboard.up('Shift');
 }
 
-// A Nominatim answer of one place, served from the app's own origin: nothing a test does leaves it.
-const GEOCODER = 'http://localhost:8080/__e2e/nominatim/search';
+// A Nominatim answer of one place, served from the app's own origin (whichever port it is served on): nothing a
+// test does leaves it.
+const GEOCODER = '/__e2e/nominatim/search';
+const geocoderUrl = page => new URL(page.url()).origin + GEOCODER;
 const PLACE = {
   display_name: 'Mount <b>Wilson</b>, Colorado', lat: '37.8392', lon: '-107.9906', type: 'peak',
   boundingbox: ['37.8292', '37.8492', '-108.0006', '-107.9806']
 };
 async function routeGeocoder(page, body) {
-  await page.route(GEOCODER + '**', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
-  await page.evaluate(url => { MB.settings.search = Object.assign({}, MB.settings.search, { geocoderSearchUrl: url }); }, GEOCODER);
+  const url = geocoderUrl(page);
+  await page.route(url + '**', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+  await page.evaluate(u => { MB.settings.search = Object.assign({}, MB.settings.search, { geocoderSearchUrl: u }); }, url);
 }
 async function searchFor(page, text) {
   await page.locator('#searchInput').fill(text);
@@ -146,6 +154,7 @@ test('a coordinate search goes to the point and a grid reference outlines its sq
   await searchFor(page, '41.5062, -72.5321');
   await expect(pin(page), 'a pin at the point searched for').toHaveCount(1);
   await expect(title).toContainText('Coordinates');
+  await still(page); // (an engine that eases to the place would be read mid-move)
   const v = await view(page);
   expect(Math.abs(v.lat - 41.5062) + Math.abs(v.lng + 72.5321), `the view is at ${v.lat}, ${v.lng}`).toBeLessThan(1e-6);
   expect(v.zoom, 'and close in').toBeGreaterThanOrEqual(16);
@@ -166,6 +175,7 @@ test('a coordinate search goes to the point and a grid reference outlines its sq
   expect(Math.max(...ring.map(p => p.lat))).toBeCloseTo(40, 6);
   expect(Math.min(...ring.map(p => p.lng))).toBeCloseTo(-102, 6);
   expect(Math.max(...ring.map(p => p.lng))).toBeCloseTo(-96, 6);
+  await still(page);
   const z = await view(page);
   expect(z.lat > 32 && z.lat < 40 && z.lng > -102 && z.lng < -96, `the view is in the square: ${z.lat}, ${z.lng}`).toBe(true);
 
@@ -188,6 +198,7 @@ test('an address search lists what the geocoder answered and opens the result wi
   await result.click();
   await expect(pin(page)).toHaveCount(1);
   await expect(page.locator('.mb-popup-title')).toHaveText('Mount <b>Wilson</b>, Colorado');
+  await still(page);
   const v = await view(page);
   expect(Math.abs(v.lat - 37.8392), `the view is at ${v.lat}, ${v.lng}`).toBeLessThan(0.02);
   expect(Math.abs(v.lng + 107.9906)).toBeLessThan(0.02);
@@ -196,6 +207,8 @@ test('an address search lists what the geocoder answered and opens the result wi
   await routeGeocoder(page, []);
   await searchFor(page, 'nowhere at all');
   await expect(page.locator('#searchResults .result-item.empty')).toHaveText('No results');
+  await still(page);
+  expect(await view(page), 'nothing found: the map is left where it was').toEqual(v);
 });
 
 test('the address the app is opened at puts the map there: lat, lon and zoom, or a place to find', async ({ page }) => {
@@ -209,6 +222,7 @@ test('the address the app is opened at puts the map there: lat, lon and zoom, or
   await page.goto('/?q=38.8895,-77.0353');
   await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
   await expect(pin(page), 'what ?q found, pinned on the map').toHaveCount(1);
+  await still(page);
   const v = await view(page);
   expect(Math.abs(v.lat - 38.8895) + Math.abs(v.lng + 77.0353), `the view is at ${v.lat}, ${v.lng}`).toBeLessThan(1e-6);
 });

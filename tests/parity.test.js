@@ -67,6 +67,10 @@ const RULES = [
   [/(^|[^\w$])pm:[a-z]/i, 'a pm: event'],
   // asking a layer object for anything at all, whichever way it was reached (MB.selected, a multi-selection, a restore)
   [new RegExp(`\\.\\s*(${ACCESSORS})\\s*\\(`), 'a library accessor'],
+  // a point the library holds in its own kind of object, read off something of the app's (MB.locate.fix, an event).
+  // A project's own latlng is an array, so it is only ever read by its index or handed over whole: asking one for
+  // .lat or .lng is asking the library's value object.
+  [/\.\s*latlng\s*\.\s*(lat|lng)\b/, 'a point as the library\'s own value object (.latlng.lat)'],
   [new RegExp(`${LAYERS}\\s*(\\[[^\\]]*\\])?\\s*\\.\\s*options\\b`), 'a layer\'s library options'],
   // what the library draws inside the map
   [new RegExp(`#map\\s*[>+~]?\\s*(${IN_MAP})\\b`), 'an element the library draws inside the map'],
@@ -127,6 +131,10 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.selected.options.color',
     'layer.getLatLngs()',
     'const r = layer.getRadius();',
+    // a point the library holds in its own kind of object
+    'MB.locate.fix.latlng.lat',
+    "const east = info.latlng.lng;",
+    'MB.search.marker._latlng.lat',
     // the library global and the drawing plugin
     "L['marker'](latlng)",
     'new L.Marker(latlng)',
@@ -155,7 +163,13 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.test.onMap(id)',
     'MB.test.shownAngle(id)',
     'MB.serializeProject().features',
+    'MB.test.location().at.lat',
     'MB.selected.mb.type',
+    // a project's own point: an array, by its index or handed over whole
+    'expect(f.latlng[0]).toBeCloseTo(39.5, 6);',
+    'd.latlng = toLL(s.at);',
+    'MB.restoreFeature({ type: \'marker\', latlng: [ll.lat, ll.lng] });',
+    'const ll = MB.test.toLatLng(p.x, p.y); return ll.lat;',
     'MB.rectRing(MB.test.ring(id))',
     "test.skip(await page.evaluate(() => MB.test.engine) !== 'leaflet');",
     // names that only read like the library's

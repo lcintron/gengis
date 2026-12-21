@@ -5,6 +5,12 @@
 // Where this spec checks where the map ended up, it works the answer out from the slippy-map projection below rather
 // than asking the map again: the view it starts from is known (start(): 40, -100 at zoom 14), so every expected
 // center here is arithmetic the engine has no say in.
+//
+// The grids, the isogonic lines and the place names are found by the app's own classes on the elements the map
+// positions (.mb-grid-label, .mb-decl-label, .mb-place-*) and by where those elements are on screen. That holds only
+// while the engine keeps them as elements of the page; should one of them become part of the engine's own drawing,
+// these checks need a hook in js/testhooks.js instead of a selector. The lines themselves are drawn on a canvas and
+// are checked by hand (tests/parity/checklist.md, OV-01 to OV-03).
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, at, click, tool, selected, addFeature, still, view } = require('./support/app');
@@ -41,6 +47,9 @@ test('a drag pans the map by what was dragged, and the wheel zooms toward the po
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
   await page.mouse.move(a.x + dx, a.y + dy, { steps: 12 });
+  // waited for, not read in the same breath as the move: this engine pans as the move arrives, another may hold it
+  // for the next frame
+  await expect.poll(async () => (await view(page)).lng !== before.lng, { message: 'the map went with the pointer' }).toBe(true);
   const panned = await view(page);
   await page.mouse.up();
 
@@ -55,6 +64,8 @@ test('a drag pans the map by what was dragged, and the wheel zooms toward the po
   const pivot = { x: 380, y: 420 }, q = await at(page, pivot);
   const ground = groundAt(atWheel, sz, pivot);
   await page.mouse.move(q.x, q.y);
+  // a notch is a quarter of a level and the glide settles there: the app's own wheel handling (js/app.js, wheelGlide),
+  // which whatever draws the map next is held to as well
   await page.mouse.wheel(0, -100);
   await page.waitForFunction(() => MB.test.view().zoom === 14.25);
   await still(page);
@@ -144,13 +155,20 @@ test('the lat/long grid draws its labels along the edges, or along the center li
   await expect(page.locator('#map .mb-grid-label.mb-grid-h span').first(), 'and one of latitude').toHaveText(/°[NS]$/);
   await expect(page.locator('#map .mb-grid-label.mb-grid-mid'), 'along the edges').toHaveCount(0);
 
-  // along the center lines instead: the labels move in from the edges
+  // along the center lines instead: the labels of the lines of latitude move in from the left edge. Where they are
+  // is measured over the labels that are there, so how many there are is asked first: none at all would leave
+  // nothing to measure and "they moved in" would be true of an empty map.
   const map = await page.locator('#map').boundingBox();
-  const leftmost = async () => Math.min(...(await page.locator('#map .mb-grid-label.mb-grid-h span').evaluateAll(els => els.map(e => e.getBoundingClientRect().left))));
-  const edge = await leftmost();
+  const latLabels = (page, mid) => page.locator(`#map .mb-grid-label.mb-grid-h${mid ? '.mb-grid-mid' : ''} span`);
+  const leftmost = async mid => {
+    const lefts = await latLabels(page, mid).evaluateAll(els => els.map(e => e.getBoundingClientRect().left));
+    expect(lefts.length, 'there are labels of latitude to measure').toBeGreaterThan(0);
+    return Math.min(...lefts);
+  };
+  const edge = await leftmost(false);
   await page.locator('#gridSection [data-labels="center"]').click();
   await expect(page.locator('#map .mb-grid-label.mb-grid-ll.mb-grid-mid span').first()).toBeVisible();
-  expect(await leftmost(), 'the latitude labels sit about the middle of the map now').toBeGreaterThan(edge + (map.width / 4));
+  expect(await leftmost(true), 'the latitude labels sit about the middle of the map now').toBeGreaterThan(edge + (map.width / 4));
 
   await page.locator('#gridSection [data-grid="none"]').click();
   await expect(labels).toHaveCount(0);
@@ -200,7 +218,7 @@ test('isogonic lines are drawn with their declination, and a click tells it at t
   expect(+read[1]).toBeLessThan(12);
 });
 
-test('place names appear as the map is zoomed out, and a kind switched off takes its own away', async ({ page }) => {
+test('a place name waits for the zoom it belongs to, and a kind switched off takes its own away', async ({ page }) => {
   await start(page);
   await page.waitForFunction(() => MB.places && MB.places.list); // the names are read after start-up
   const cities = page.locator('#map :is(.mb-place-city, .mb-place-capital) span');
@@ -208,6 +226,7 @@ test('place names appear as the map is zoomed out, and a kind switched off takes
   // (a country's name sits in the middle of the country: a view this small holds no such point)
   await expect(countries, 'no country name on the map a street is drawn at').toHaveCount(0);
 
+  // the kinds, switched off one at a time
   await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 5); });
   await page.waitForFunction(() => MB.test.view().zoom === 5);
   await expect(cities.first(), 'towns and cities of the area').toBeVisible();
@@ -215,21 +234,44 @@ test('place names appear as the map is zoomed out, and a kind switched off takes
   const n = await cities.count();
 
   await settings(page);
-  await page.locator('#overlaySection input[data-place="cities"]').uncheck();
+  const kind = k => page.locator(`#overlaySection input[data-place="${k}"]`);
+  await kind('cities').uncheck();
   await expect(cities, 'the city names go').toHaveCount(0);
   await expect(countries.first(), 'and the country names stay').toBeVisible();
   expect(n, 'there were city names to take away').toBeGreaterThan(0);
+
+  // A town the names hold back until a zoom of its own, with the map taken to it so that it is in view either way:
+  // the view's own edges then decide nothing and the zoom it waits for is what is left to decide it. Only the town
+  // names are left on, because a name of a kind that matters more takes the place of one it would cover - the
+  // country's own name sits at the middle of the country, which is where a capital tends to sit too.
+  await kind('cities').check();
+  await kind('countries').uncheck();
+  await kind('marine').uncheck();
+  const held = await page.evaluate(() => (MB.places.list || []).find(p => p.kind === 'cities' && p.min >= 6 && p.min <= 9) || null);
+  expect(held, 'the names include a town that waits for a zoom').toBeTruthy();
+  const drawn = name => page.evaluate(n => Array.from(document.querySelectorAll('#map .mb-place span')).some(e => e.textContent === n), name);
+  const lookAt = async zoom => {
+    await page.evaluate(([p, z]) => MB.test.setView(p.lat, p.lon, z), [held, zoom]);
+    await page.waitForFunction(z => MB.test.view().zoom === z, zoom);
+  };
+  await lookAt(held.min - 1);
+  await expect.poll(() => drawn(held.name), { message: `${held.name} is not drawn one level out of its own zoom (${held.min})` }).toBe(false);
+  await lookAt(held.min);
+  await expect.poll(() => drawn(held.name), { message: `and is drawn from zoom ${held.min} on` }).toBe(true);
 });
 
-test('my location is drawn with its accuracy, is followed, is found again, and drops a pin', async ({ page, context }) => {
-  await context.grantPermissions(['geolocation'], { origin: 'http://localhost:8080' });
+test('my location is drawn with its accuracy, is followed, is found again, and drops a pin', async ({ page, context, baseURL }) => {
+  await context.grantPermissions(['geolocation'], { origin: baseURL }); // (the address the config serves the app at)
   await context.setGeolocation({ latitude: 39.5, longitude: -99.5, accuracy: 120 });
   await start(page);
 
+  const fix = page => page.evaluate(() => MB.test.location());
+  const fixAt = async (page, lat) => page.waitForFunction(la => { const l = MB.test.location(); return !!l && Math.abs(l.at.lat - la) < 1e-9; }, lat);
+
   await page.locator('.mb-locate:not(.mb-locate-pinbar) a:not(.mb-locate-back)').click();
-  await page.waitForFunction(() => !!MB.test.location());
-  expect(await page.evaluate(() => MB.test.location()), 'the dot and the ring of how accurate the fix is')
-    .toEqual({ dot: true, ring: true, accuracy: 120 });
+  await fixAt(page, 39.5);
+  expect(await fix(page), 'the position, the dot and the ring of how accurate the fix is')
+    .toEqual({ at: { lat: 39.5, lng: -99.5 }, dot: true, ring: true, accuracy: 120 });
   await still(page);
   const on = await view(page);
   expect(Math.abs(on.lat - 39.5) + Math.abs(on.lng + 99.5), `the map went to the position: ${on.lat}, ${on.lng}`).toBeLessThan(0.01);
@@ -244,7 +286,7 @@ test('my location is drawn with its accuracy, is followed, is found again, and d
 
   // the position moves: the map goes with it
   await context.setGeolocation({ latitude: 39.5005, longitude: -99.4995, accuracy: 120 });
-  await page.waitForFunction(() => MB.locate.fix && Math.abs(MB.locate.fix.latlng.lat - 39.5005) < 1e-9);
+  await fixAt(page, 39.5005);
   await still(page);
   expect(await offCenter(39.5005, -99.4995), 'the map followed the new position').toBeLessThan(5);
   expect(await offCenter(39.5, -99.5), 'which is not where it was looking before').toBeGreaterThan(20);
@@ -260,11 +302,19 @@ test('my location is drawn with its accuracy, is followed, is found again, and d
   await still(page);
   expect(await page.evaluate(() => MB.locate.follow), 'it no longer follows').toBe(false);
   await expect(back).toBeVisible();
+  const away = await view(page);
   expect(await offCenter(39.5005, -99.4995), 'and the map is off the position').toBeGreaterThan(100);
+
+  // it is the map that stays, not only the flag: another fix arrives and the view does not move with it
+  await context.setGeolocation({ latitude: 39.501, longitude: -99.499, accuracy: 120 });
+  await fixAt(page, 39.501);
+  await still(page);
+  expect(await view(page), 'a fix while the map is off the position leaves the map where it was put').toEqual(away);
+  expect((await fix(page)).at, 'though the position itself has moved on').toEqual({ lat: 39.501, lng: -99.499 });
 
   await back.click();
   await still(page);
-  expect(await offCenter(39.5005, -99.4995), 'back to the position').toBeLessThan(5);
+  expect(await offCenter(39.501, -99.499), 'back to the position').toBeLessThan(5);
   await expect(back).toBeHidden();
 
   // and a pin can be dropped where the position is, as an object of the project
@@ -273,7 +323,7 @@ test('my location is drawn with its accuracy, is followed, is found again, and d
   const f = await page.evaluate(() => MB.serializeProject().features[0]);
   expect(f.type).toBe('marker');
   expect(f.name, 'named with the time it was taken').toMatch(/^My location, /);
-  expect(Math.abs(f.latlng[0] - 39.5005) + Math.abs(f.latlng[1] + 99.4995), 'at the position itself').toBeLessThan(1e-6);
+  expect(Math.abs(f.latlng[0] - 39.501) + Math.abs(f.latlng[1] + 99.499), 'at the position itself').toBeLessThan(1e-6);
 });
 
 test('presenter mode puts the editing interface away, and an object still opens its popup', async ({ page }) => {

@@ -142,12 +142,14 @@ window.MB = window.MB || {};
     // How many draw-tool cursor markers follow the pointer (one while a tool is armed, none otherwise).
     drawCursors() { return MB.map.getContainer().querySelectorAll('.cursor-marker').length; },
 
-    // What "my location" has drawn: the dot, the ring of its accuracy and how wide that ring is on the ground, in
-    // meters (null before the first fix). Neither is an object of the project, so nothing else can see them.
+    // What "my location" has drawn: where the position is, the dot, the ring of its accuracy and how wide that ring
+    // is on the ground, in meters (null before the first fix). Neither the dot nor the ring is an object of the
+    // project, so nothing else can see them, and the position itself is held as the library's own kind of point.
     location() {
       const lo = MB.locate;
       if (!lo || !lo.fix) return null;
       return {
+        at: { lat: lo.fix.latlng.lat, lng: lo.fix.latlng.lng },
         dot: !!(lo.dot && MB.map.hasLayer(lo.dot)),
         ring: !!(lo.ring && MB.map.hasLayer(lo.ring)),
         accuracy: lo.ring ? lo.ring.getRadius() : null

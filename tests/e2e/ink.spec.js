@@ -89,8 +89,10 @@ test('the eraser cuts a stroke it crosses in two, as one step', async ({ page })
   expect(await steps(page), 'the wipe is one undo step').toBe(before + 1);
   expect(await lastStep(page)).toBe('erase');
 
-  // the two pieces lie either side of the gap the eraser left
+  // the two pieces lie either side of the gap the eraser left (how far each reaches is measured over its points, so
+  // that each has some is asked first: a piece with none would read as reaching nowhere and satisfy both)
   const ends = await Promise.all(left.map(f => vertices(page, f.id)));
+  ends.forEach((vs, i) => expect(vs.length, 'piece ' + i + ' is a stroke of its own').toBeGreaterThan(1));
   const spans = ends.map(vs => ({ x0: Math.min(...vs.map(v => v.x)), x1: Math.max(...vs.map(v => v.x)) })).sort((a, b) => a.x0 - b.x0);
   expect(spans[0].x1, 'the first piece stops before the eraser').toBeLessThan(445);
   expect(spans[1].x0, 'and the second starts after it').toBeGreaterThan(455);

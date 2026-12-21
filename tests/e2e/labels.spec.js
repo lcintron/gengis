@@ -2,6 +2,11 @@
 // background, and growing with the map), the tip that appears when the pointer rests on an object, the measurement
 // labels per object and by the global setting, what the distance and area tools write on the map, and how a text
 // object is drawn from its style. (Run with: npm run e2e)
+//
+// Labels and tips are found by the app's own classes on the elements the map positions (.mb-name-label,
+// .mb-measure-label, .mb-measure-result, .mb-seg-label, .mb-name-tip) and a text by its box, and how big each is
+// drawn is read off those elements. That holds only while the engine keeps them as elements of the page; should one
+// of them become part of the engine's own drawing, these checks need a hook in js/testhooks.js instead.
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, at, click, dblclick, drag, tool, selected, addFeature } = require('./support/app');

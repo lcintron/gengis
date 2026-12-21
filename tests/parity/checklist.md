@@ -20,18 +20,26 @@ the date. They stay empty until then.
 | MAP-07 | Status line shows pointer coordinates, zoom, and MGRS when that grid is on | e2e:overlays.spec.js | | |
 | MAP-08 | Scale bar follows zoom and units | e2e:overlays.spec.js | | |
 | MAP-09 | Clock control when enabled | unit:clock.test.js + e2e:overlays.spec.js | | |
-| MAP-10 | Credits list the base map and every active data source | e2e:tiles.spec.js (base map) + e2e:live.spec.js (data sources) | | |
-| MAP-11 | Map fills its area after any resize | e2e:mobile.spec.js | | |
+| MAP-10 | Credits list the base map and every active data source | e2e:tiles.spec.js (base map) + e2e:live.spec.js (the border overlays, a service of the user's own) + manual:W,A (the live traffic networks) | | |
+| MAP-11 | Map fills its area after any resize | e2e:mobile.spec.js (the window, the panel opening and its width) + manual:W (anything else) | | |
 | MAP-12 | Objects and location behave across the antimeridian | manual:W | | |
 
-MAP-10's "every active data source" is only half true today, and the half that is not is pinned by a `test.fail()` in
-`live.spec.js`: a data layer gives its credit to the map when it is switched on and never takes it back
-(`js/datalayers.js`, `disable`; the live traffic sources do remove theirs). The credits therefore go on naming a
-source with nothing of its own on the map: the border overlays are on by default, so a user who switches them off is
-still shown "Boundaries © Esri" for the rest of the session, and anyone who tries a data layer once keeps its
-credit. It is a credit too many, never a missing one, and nothing of a project or a tile address is touched. When it
-is fixed on main the test fails with "expected to fail, but passed" — a red run, asking for the `test.fail` line to
-be taken out.
+MAP-10's "every active data source" holds for the base map and for a data layer while it is on. Two faults of the
+credits beyond that are known, both the app's own and neither anything to do with the map library; each is pinned by
+a `test.fail()` in `live.spec.js`, and neither is fixed here.
+
+- **A credit is never taken back.** `js/datalayers.js`, `disable`, does not remove what `enable` added (the live
+  traffic sources do remove theirs). Anyone who switches off a border overlay — both are on by default — or any
+  data layer goes on being shown its credit, as does anyone who opens a project with them off after one that had
+  them on; only a reload clears it. A credit too many, never a missing one.
+- **A service the user added is credited to the FAA.** `js/datalayers.js:327` credits every dataset whose group is
+  not "Boundaries" with a link to the FAA's UDDS, and a custom ArcGIS service is built with the group "ArcGIS
+  layers" (`:260-264`). Switching one on therefore puts an "FAA UDDS" link on the map for data the FAA has nothing
+  to do with, names the user's own service nowhere, and — through the fault above — leaves that link there after
+  the layer is switched off. It reaches custom ArcGIS layers only; imported files add no credit at all.
+
+When either is fixed on main its test fails with "expected to fail, but passed" — a red run, which is the point: it
+asks to be looked at, and the `test.fail` line is then taken out of that test.
 
 ## Base maps and tiles
 
@@ -181,7 +189,7 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 | LBL-03 | Measurement labels per object and by the global setting; they follow edits | e2e:labels.spec.js | | |
 | LBL-04 | Distance tool: total and segment labels; area tool | e2e:labels.spec.js | | |
 | LBL-05 | A click on a label selects its object | e2e:labels.spec.js | | |
-| LBL-06 | Changing units updates every label | e2e:labels.spec.js | | |
+| LBL-06 | Changing units updates every label | e2e:labels.spec.js (a measurement label) + manual:W (a map of many) | | |
 
 ## Menus, identify, search
 
@@ -245,7 +253,7 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 | PR-06 | Cloud sync | unit:cloudsync.test.js | | |
 | UI-01 | Side panel collapse and resize refit the map | e2e:mobile.spec.js | | |
 | UI-02 | Phone bottom sheet at 640 px and below | e2e:mobile.spec.js + manual:A | | |
-| UI-03 | Toolbar side and docked strip move the map controls | e2e:mobile.spec.js (the side) + unit:ui.test.js (the docked strip) | | |
+| UI-03 | Toolbar side and docked strip move the map controls | e2e:mobile.spec.js (the side) + unit:ui.test.js (the room a docked strip leaves the scale bar) + manual:W (the strip itself) | | |
 | UI-04 | Zoom buttons hidden and targets finger-sized on phones | e2e:mobile.spec.js + manual:A | | |
 | UI-05 | Safe-area insets in the Android app | manual:A | | |
 | PL-01 | Desktop app starts, opens links and files | unit:links.test.js + manual:W,M,L | | |
