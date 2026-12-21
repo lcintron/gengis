@@ -90,14 +90,20 @@ window.MB = window.MB || {};
 
     // How far the object's drawing is really turned on screen, from the element the map put there: what the eye
     // sees, which is not the same question as the angle above (an object can hold an angle nothing draws).
-    // Null when the object is not drawn with an element of its own (a line or a shape: its points carry the turn).
+    // Null, never 0, wherever this cannot be read, so that "it is not turned" can never pass on a question that was
+    // never answered: an object drawn by its points (a line, a shape), one with nothing on the map to measure (a
+    // text on a hidden layer: its box is not there), and an icon marker still drawn as a placeholder dot because the
+    // icon set has not loaded - the drawing that would carry its turn does not exist yet.
     shownAngle(id) {
-      const el = drawnEl(at(id));
-      if (!el) return null;
+      const l = at(id), el = drawnEl(l);
+      if (!el || !el.isConnected || !el.getClientRects().length) return null;
+      const m = l.mb;
+      if (m.type === 'marker' && MB.markerShape(m.style) === 'icon' && !MB.iconInner(m.style.markerIcon)) return null;
       const t = getComputedStyle(el).transform;
-      if (!t || t === 'none') return 0;
-      const m = new DOMMatrixReadOnly(t);
-      return MB.normAngle(Math.atan2(m.b, m.a) * 180 / Math.PI);
+      if (!t) return null; // (an element outside the page answers nothing at all)
+      if (t === 'none') return 0;
+      const mx = new DOMMatrixReadOnly(t);
+      return MB.normAngle(Math.atan2(mx.b, mx.a) * 180 / Math.PI);
     },
 
     // A point where a click picks the object.

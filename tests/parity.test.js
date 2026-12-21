@@ -40,7 +40,13 @@ const ASKS_THE_ENGINE = /MB\s*\.\s*test\s*\.\s*engine\b/;
 const DATA_KEYS = 'id|ids|args|key|keys|name|type|count';
 const FACTORIES = 'marker|latLng|latLngBounds|point|bounds|polyline|polygon|circle|circleMarker|rectangle|tileLayer|divIcon|icon|imageOverlay|featureGroup|layerGroup|map|control|svg|canvas|extend|setOptions|stamp';
 const ACCESSORS = 'getLatLngs?|setLatLngs?|getRadius|setRadius|getBounds|getLayers|getElement|setStyle|addTo|bindTooltip|getTooltip|openPopup|latLngToContainerPoint|containerPointToLatLng|eachLayer|hasLayer|getTileUrl|divIcon|tileLayer|enableLayerDrag|distanceTo|project|unproject|getPane|createPane';
-const ELEMENTS = 'path|svg|canvas|image|g';
+// What holds a layer of the library's: the selection, or a variable named after one. (`options` is only the
+// library's on one of these - a <select> element and the app's own objects have options of their own.)
+const LAYERS = '(MB\\s*\\.\\s*(selected|multi)|\\b(layer|feature|shape|f|l)\\b)';
+// Elements only the map library draws. `svg` is not among them: the app's own buttons and icons are svg too, so it
+// counts only right after #map (the rule below), where the drawing is the library's.
+const ELEMENTS = 'path|canvas|image|g';
+const IN_MAP = 'path|svg|canvas|image|g';
 const RULES = [
   // the library global: its classes and namespaces are capitalized, its factories are the few names above
   [new RegExp(`(^|[^\\w$.])L\\s*\\.\\s*([A-Z]|(${FACTORIES})\\b)`), 'the library global (L.x)'],
@@ -59,9 +65,9 @@ const RULES = [
   [/(^|[^\w$])pm:[a-z]/i, 'a pm: event'],
   // asking a layer object for anything at all, whichever way it was reached (MB.selected, a multi-selection, a restore)
   [new RegExp(`\\.\\s*(${ACCESSORS})\\s*\\(`), 'a library accessor'],
-  [/\.\s*options\b/, 'a layer\'s library options'],
+  [new RegExp(`${LAYERS}\\s*(\\[[^\\]]*\\])?\\s*\\.\\s*options\\b`), 'a layer\'s library options'],
   // what the library draws inside the map
-  [new RegExp(`#map\\s*[>+~]?\\s*(${ELEMENTS})\\b`), 'an element the library draws inside the map'],
+  [new RegExp(`#map\\s*[>+~]?\\s*(${IN_MAP})\\b`), 'an element the library draws inside the map'],
   [new RegExp(`(querySelector(All)?|locator|\\$\\$?)\\(\\s*['"](${ELEMENTS})['"]`), 'an element of the library\'s own drawing'],
   [new RegExp(`['"](${ELEMENTS})\\s*[.#[:]`), 'a selector on an element of the library\'s own drawing'],
   [/cursor-marker/, 'the draw cursor\'s own class'],
@@ -132,6 +138,9 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     "page.locator('#propsBody .marker-icon-btn')",
     "page.locator('#map textarea[data-mb-text]')",
     "page.locator('#map .mb-ac svg')",
+    "page.locator('#toolbar svg.shape-icon')",
+    "document.querySelector('#radiusUnit').options.length",
+    'const n = dialog.options.length;',
     "page.locator('[data-mb-act=\"zoom-in\"]')",
     "page.locator('[data-mb=\"credits\"]')",
     "page.locator('.mb-snap-tip')",
