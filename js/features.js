@@ -864,7 +864,9 @@ window.MB = window.MB || {};
       try { if (moveOnly && layer.pm) layer.pm.enableLayerDrag(); } catch (e) { console.warn(e); } // a stroke: moved whole, never edited point by point
     } else if (layer.pm) {
       try {
-        if (moveOnly) layer.pm.enableLayerDrag();
+        // enableLayerDrag takes no options of its own, and a whole-object drag reads snapping off the object when it
+        // starts (a marker's does), so the setting is put on the object first.
+        if (moveOnly) { layer.pm.setOptions({ snappable: MB.state.snapping }); layer.pm.enableLayerDrag(); }
         else layer.pm.enable(editOpts(layer));
       } catch (e) { console.warn(e); }
     }

@@ -2017,7 +2017,7 @@ window.MB = window.MB || {};
     $('#setTileFade', panel).addEventListener('change', e => { MB.settings.tileFade = e.target.checked; MB.saveSettings(); MB.applyTileFade(); });
     bindClockSettings(panel);
     $('#setContinue', panel).addEventListener('change', e => { s.continueDrawing = e.target.checked; MB.autosave(); MB.tools.refreshDraw(); });
-    $('#setSnap', panel).addEventListener('change', e => { s.snapping = e.target.checked; MB.autosave(); MB.tools.refreshDraw(); });
+    $('#setSnap', panel).addEventListener('change', e => { s.snapping = e.target.checked; MB.autosave(); MB.tools.applySnapping(); });
     $('#setReset', panel).addEventListener('click', async () => {
       if (!(await MB.ask('Delete this project (its layers, objects and image library) and its saved copies on this device? Other projects stay.', 'Delete project', 'Cancel', { danger: true }))) return;
       await MB.projects.flush();

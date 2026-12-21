@@ -128,15 +128,10 @@ line is then taken out of the test.
 | DRAW-08 | Preset shapes: drag a box, Shift keeps proportions, a click gives the default size | e2e:draw.spec.js | | |
 | DRAW-09 | Image placed pinned or on the ground | e2e:draw.spec.js + manual:W (upload) | | |
 | DRAW-10 | Continue drawing on and off | e2e:draw.spec.js | | |
-| DRAW-11 | Snapping to vertex, edge and line end, with its indicator; off when disabled | e2e:draw.spec.js | | |
+| DRAW-11 | Snapping to vertex, edge and line end, with its indicator; off when disabled — for the tool in hand, a selected object's vertices and the Move tool, both ways round | e2e:draw.spec.js + unit:snapping.test.js | | |
 | DRAW-12 | A finger drags out a rectangle or circle; tap-tap still works | e2e:mobile.spec.js (the rectangle) + manual:A (the circle) | | |
 | DRAW-13 | Tool hint per tool | e2e:draw.spec.js | | |
 | DRAW-14 | Tool keys V G K M T L P R C S N I D A F | e2e:draw.spec.js | | |
-
-DRAW-11's last half, "off when disabled", is a known failure today, pinned by a `test.fail()` in `draw.spec.js`: with
-"Snap to other shapes" off, only the first object drawn really ignores snapping, because adding an object refreshes
-the draw tools and that pushes the drawing plugin's own `snappable` default back onto them. When that is fixed on
-main the test fails with "expected to fail, but passed" — a red run, asking for the `test.fail` line to be taken out.
 
 ## Text
 

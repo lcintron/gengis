@@ -68,7 +68,9 @@ window.MB = window.MB || {};
       this.textWaits = name === 'text' && !MB.activeLayer().visible;
       if (this.textWaits) { MB.map.pm.disableDraw(); return; }
       const group = MB.groups[MB.activeLayer().id];
-      MB.map.pm.setGlobalOptions({ layerGroup: group });
+      // Geoman pushes its whole set of global options onto every draw tool on each call, so whatever is left out is
+      // pushed at its own default: snapping must be named here, or Geoman's "on" would override the setting.
+      MB.map.pm.setGlobalOptions({ layerGroup: group, snappable: MB.state.snapping });
       const opts = this.drawOptions();
       if (name === 'line') opts.pathOptions = Object.assign({}, opts.pathOptions, { fill: false });
       if (name === 'circle') { // a typed radius pins the one being drawn (0: any radius)
@@ -87,7 +89,7 @@ window.MB = window.MB || {};
       if (this.current === 'text' && this.textWaits !== !MB.activeLayer().visible) { this.startDraw('text'); return; }
       if (this.shapes[this.current]) {
         const group = MB.groups[MB.activeLayer().id];
-        MB.map.pm.setGlobalOptions({ layerGroup: group });
+        MB.map.pm.setGlobalOptions({ layerGroup: group, snappable: MB.state.snapping }); // (see startDraw: the whole set is pushed)
         const st = MB.newShapeStyle(), ls = MB.toLeafletStyle(st);
         MB.map.pm.setPathOptions(ls);
         try {
@@ -99,6 +101,22 @@ window.MB = window.MB || {};
           });
         } catch (e) { /* ignore */ }
       }
+    },
+
+    // "Snap to other shapes" was changed: a tool armed now and the object whose handles or move frame are out follow
+    // at once, instead of waiting for the next object or the next pick.
+    applySnapping() {
+      this.refreshDraw();
+      const sel = MB.selected;
+      if (sel && sel.pm && sel.pm.setOptions) {
+        // Set on the object, not through setGlobalOptions: Geoman re-applies the global set to every object being
+        // edited, and for a marker that means enabling its drag, which ends the edit mode it is in.
+        sel.pm.setOptions({ snappable: MB.state.snapping }); // a drag reads this as it starts (the Move tool, a text box)
+        // Vertex handles are wired when editing is turned on, so they are put out afresh - but never a text's, whose
+        // box would lose the keyboard with them.
+        if (sel.mb && sel.mb.type !== 'text') MB.refreshEdit(sel);
+      }
+      if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
     },
 
     init() {

@@ -4,7 +4,7 @@
 // hint. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, at, click, dblclick, drag, tool, features, selected, steps, near, still, view } = require('./support/app');
+const { guard, start, at, click, dblclick, drag, tool, features, selected, steps, addFeature, near, still, view } = require('./support/app');
 
 guard(test);
 
@@ -23,6 +23,13 @@ const box = vs => {
 async function hover(page, p) {
   const q = await at(page, p);
   await page.mouse.move(q.x, q.y);
+}
+// "Snap to other shapes" in Settings, ticked or unticked as the user would (nothing is drawn or picked in between).
+async function setSnapping(page, on) {
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  const box = page.locator('#setSnap');
+  if (on) await box.check(); else await box.uncheck();
+  await page.waitForFunction(v => MB.state.snapping === v, on);
 }
 // One image in the library, so the image tool has something to place.
 const LIB = () => {
@@ -333,13 +340,99 @@ test('with snapping switched off in Settings, nothing snaps', async ({ page }) =
   await dblclick(page, { x: 320, y: 420 });
   await count(page, 2);
 
-  // Everything above is set-up and fails this test for real; only the assertion below is the known bug, so the
-  // annotation is made here and not on the test: with "Snap to other shapes" off, the first object drawn really does
-  // ignore snapping, but every one after it snaps again - adding an object makes the app refresh the draw tools, and
-  // that pushes the drawing plugin's own "snappable" default back onto them (js/tools.js, refreshDraw). Fix that on
-  // main and this test reports "expected to fail, but passed": then the line below comes off.
-  test.fail(true, 'snapping comes back on as soon as an object is added (js/tools.js, refreshDraw)');
   expect((await features(page))[1].latlngs[1], 'the point stays where it was put').not.toEqual(end);
+});
+
+test('the setting takes hold while a tool is armed: off, the next line ignores the one before it; on again, it catches', async ({ page }) => {
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 400, y: 250 });
+  await count(page, 1);
+  const [head, end] = (await features(page))[0].latlngs; // its two ends
+  const tip = page.locator('.mb-snap-tip');
+
+  // unticked with the Line tool still in hand, and nothing drawn in between
+  await setSnapping(page, false);
+  expect(await current(page), 'the tool is still armed').toBe('line');
+  await click(page, { x: 300, y: 360 });
+  await hover(page, { x: 408, y: 254 });
+  await expect(tip, 'nothing is caught while the setting is off').toBeHidden();
+  await click(page, { x: 408, y: 254 });
+  await dblclick(page, { x: 320, y: 420 });
+  await count(page, 2);
+  expect((await features(page))[1].latlngs[1], 'the point stays where it was put').not.toEqual(end);
+
+  // and ticked again, still without changing tools (at the first line's other end: the second line left a vertex of
+  // its own beside the one above)
+  await setSnapping(page, true);
+  await click(page, { x: 520, y: 430 });
+  await hover(page, { x: 304, y: 254 });
+  await expect(tip, 'the indicator says what it caught again').toHaveText('line end');
+  await click(page, { x: 304, y: 254 });
+  await dblclick(page, { x: 560, y: 490 });
+  await count(page, 3);
+  expect((await features(page))[2].latlngs[1], 'and the point is the line end it caught').toEqual(head);
+});
+
+test('a selected line stops snapping the moment the setting is unticked, and its vertex lands where it is dropped', async ({ page }) => {
+  await start(page);
+  const target = await addFeature(page, { type: 'line', points: [{ x: 500, y: 250 }, { x: 560, y: 330 }] });
+  const edited = await addFeature(page, { type: 'line', points: [{ x: 300, y: 450 }, { x: 380, y: 300 }] });
+  await tool(page, 'select');
+
+  // picked first, the setting changed afterwards: its edit handles are already out
+  await click(page, await page.evaluate(i => MB.test.hitPoint(i), edited));
+  expect(await selected(page)).toMatchObject({ id: edited, type: 'line' });
+  await setSnapping(page, false);
+  expect(await selected(page), 'it is still the selected object').toMatchObject({ id: edited });
+
+  const corner = (await vertices(page, target))[0]; // the other line's first vertex: 5 px from where each drag ends
+  const point = async () => (await ring(page, target))[0];
+  const dragVertex = async to => {
+    const was = await steps(page);
+    await drag(page, (await vertices(page, edited))[1], to);
+    await page.waitForFunction(n => MB.history.undo.length === n, was + 1);
+  };
+
+  await dragVertex({ x: corner.x + 5, y: corner.y + 5 });
+  expect(near((await vertices(page, edited))[1], { x: corner.x + 5, y: corner.y + 5 }, 3), 'the vertex stays where it was dropped').toBe(true);
+  expect(await ring(page, edited), 'and never on the other line\'s vertex').not.toContainEqual(await point());
+
+  // ticked again with the same object still selected: its handles catch once more
+  await setSnapping(page, true);
+  await dragVertex({ x: corner.x - 5, y: corner.y - 5 });
+  expect(await ring(page, edited), 'pulled onto the other line\'s vertex').toContainEqual(await point());
+});
+
+test('with snapping off, a marker dragged with the Move tool past a line end is dropped where it is let go', async ({ page }) => {
+  await start(page);
+  await setSnapping(page, false);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 250 }, { x: 560, y: 330 }] });
+  const pin = await addFeature(page, { type: 'marker', at: { x: 330, y: 430 } });
+  // picked with the Move tool in hand, so the pin is only ever dragged whole - never put into edit mode
+  await tool(page, 'move');
+  await click(page, await page.evaluate(i => MB.test.hitPoint(i), pin));
+  expect(await selected(page)).toMatchObject({ id: pin, type: 'marker' });
+
+  const corner = (await vertices(page, line))[1];
+  const end = (await ring(page, line))[1];
+  // the pin is held by its head, above the point it stands on: the grip travels the same way the point has to
+  const dragTo = async to => {
+    const from = await page.evaluate(i => MB.test.hitPoint(i), pin), stands = await center(page, pin), was = await steps(page);
+    await drag(page, from, { x: from.x + (to.x - stands.x), y: from.y + (to.y - stands.y) }, { steps: 16 });
+    await page.waitForFunction(n => MB.history.undo.length === n, was + 1);
+  };
+
+  // dropped 5 px short of the line's end: close enough for the magnet, were it on
+  await dragTo({ x: corner.x + 5, y: corner.y + 5 });
+  expect(near(await center(page, pin), { x: corner.x + 5, y: corner.y + 5 }, 3), 'the pin stands where it was let go').toBe(true);
+  expect((await ring(page, pin))[0], 'not pulled onto the line end').not.toEqual(end);
+
+  // ticked again while it is still the object being moved: the magnet is back
+  await setSnapping(page, true);
+  await dragTo({ x: corner.x - 5, y: corner.y - 5 });
+  expect((await ring(page, pin))[0], 'pulled onto the line end').toEqual(end);
 });
 
 test('every tool has its key, and the same key again puts the tool away', async ({ page }) => {
