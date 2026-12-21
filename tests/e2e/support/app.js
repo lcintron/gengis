@@ -28,7 +28,8 @@ async function start(page, opts) {
   opts = opts || {};
   await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
     if (opts.tiles && looksLikeTile(route.request().url())) {
-      return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: TILE_PNG });
+      // never cached: a spec that watches what the map asks for must see every request, not a browser's own copy
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, body: TILE_PNG });
     }
     return route.abort();
   });

@@ -20,7 +20,7 @@ the date. They stay empty until then.
 | MAP-07 | Status line shows pointer coordinates, zoom, and MGRS when that grid is on | e2e:overlays.spec.js | | |
 | MAP-08 | Scale bar follows zoom and units | e2e:overlays.spec.js | | |
 | MAP-09 | Clock control when enabled | unit:clock.test.js + e2e:overlays.spec.js | | |
-| MAP-10 | Credits list the base map and every active data source | e2e:tiles.spec.js | | |
+| MAP-10 | Credits list the base map and every active data source | e2e:tiles.spec.js (base map) + e2e:live.spec.js (data sources) | | |
 | MAP-11 | Map fills its area after any resize | e2e:mobile.spec.js | | |
 | MAP-12 | Objects and location behave across the antimeridian | manual:W | | |
 
@@ -34,10 +34,23 @@ the date. They stay empty until then.
 | BASE-04 | User WMS: 1.1.1 and 1.3.0, EPSG:3857 and 4326, styles, extra parameters | e2e:tiles.spec.js + unit:parity.test.js | | |
 | BASE-05 | Quadkey addresses | e2e:tiles.spec.js + unit:parity.test.js | | |
 | BASE-06 | Blended source requests every sublayer; drawn at its opacities | e2e:tiles.spec.js + manual:W | | |
-| BASE-07 | ATAK/MOBAC `.xml` and `.zip` import adds or updates providers, with a summary | e2e:tiles.spec.js + manual:B | | |
+| BASE-07 | ATAK/MOBAC `.xml` and `.zip` import adds or updates providers, with a summary | e2e:tiles.spec.js (`.xml`) + manual:B (`.zip`) | | |
 | BASE-08 | Base map is saved with the project; an unknown one falls back | e2e:fixtures.spec.js | | |
 | BASE-09 | Tile fade setting | manual:W | | |
 | BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js | | |
+
+Two offline-download failures are known today and pinned by `test.fail()` in `tiles.spec.js`; they are bugs of
+`js/offline.js` as it stands, not of the move to another map library, and each test turns green (and reports
+"expected to fail, but passed") when it is fixed on main.
+
+- **512 px providers.** Their tiles are addressed one level down (one 512 px tile covers four 256 px ones), but a
+  download counts tiles on the 256 px grid and labels them with the lower level, so it stores addresses that do not
+  exist and never the ones the map asks for. An area downloaded on MapTiler Streets, Mapbox Streets or Mapbox
+  Satellite Streets (or any user provider set to 512 px) shows a blank map offline.
+- **Rows counted from the south (`{-y}` or TMS).** The row is flipped against the level the map is looking at
+  instead of the level being addressed, so every address for any other level names the wrong row: a download that
+  reaches deeper than the view, an area re-downloaded from another zoom, deleting an area, and the next-level
+  prefetch. The user sees missing or wrong tiles offline.
 
 ## Offline
 

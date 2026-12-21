@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A MOBAC WMS source in lat/long, with MOBAC's own spelling of the extra parameters. The request parameters
+     Leaflet sends itself (SERVICE, REQUEST, BBOX...) are dropped from the address and from the extras. -->
+<customWmsMapSource>
+  <name>Fixture Charts (WMS 4326)</name>
+  <minZoom>3</minZoom>
+  <maxZoom>15</maxZoom>
+  <tileType>png</tileType>
+  <version>1.3.0</version>
+  <layers>charts:vfr</layers>
+  <styles>default</styles>
+  <coordinatesystem>EPSG:4326</coordinatesystem>
+  <aditionalparameters>&amp;TRANSPARENT=true&amp;time=2024-06-01&amp;BBOX=ignored</aditionalparameters>
+  <url>https://wms.example.com/charts?SERVICE=WMS&amp;REQUEST=GetMap&amp;map=/data/charts.map</url>
+</customWmsMapSource>

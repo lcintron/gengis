@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MOBAC tiles, as ATAK takes them: server parts, inverted rows (TMS), a zoom range and a coverage area. -->
+<customMapSource>
+  <name>Fixture Topo (TMS)</name>
+  <minZoom>4</minZoom>
+  <maxZoom>16</maxZoom>
+  <tileType>jpg</tileType>
+  <tileUpdate>None</tileUpdate>
+  <url>https://{$serverpart}.tiles.example.com/topo/{$z}/{$x}/{$y}.jpg</url>
+  <serverParts>a b c</serverParts>
+  <invertYCoordinate>true</invertYCoordinate>
+  <backgroundColor>#000000</backgroundColor>
+  <north>41.0</north>
+  <south>40.4</south>
+  <east>-73.6</east>
+  <west>-74.3</west>
+</customMapSource>

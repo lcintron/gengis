@@ -11,9 +11,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const E2E = path.join(ROOT, 'tests', 'e2e');
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function filesUnder(dir) {
   const out = [];
@@ -168,4 +170,193 @@ test('the rules above catch what they are for, and leave the app\'s own names al
   ];
   for (const line of rejected) assert.ok(breaks(line), 'should be rejected: ' + line);
   for (const line of allowed) assert.equal(breaks(line), null, 'should be allowed: ' + line);
+});
+
+/* ---------------------------------------------------------------- the fixture projects
+ * tests/fixtures/projects holds a hand-written project per area and, beside it, the file the app saves after
+ * opening it. The browser suite (tests/e2e/fixtures.spec.js) proves those files still open and save back as
+ * themselves; what is checked here needs no browser: that they are still the files that were generated, and that
+ * between them they use every style the app offers - a fixture that misses one proves nothing about it. */
+
+const fixtures = require('./fixtures/projects');
+const UPDATE = !!process.env.GENGIS_UPDATE_FIXTURES;
+
+// The build the fixture files were generated with. They are frozen on purpose: they are what a user's saved
+// project looks like, and the app must go on reading them. Regenerating them (GENGIS_UPDATE_FIXTURES=1) is a
+// deliberate act, and this line is changed with it, so a quiet change to the saved format cannot pass.
+const FROZEN_AT = '0.21.3';
+
+test('every fixture project is the file that was generated, frozen at the build that saved it', () => {
+  for (const name of fixtures.all()) {
+    const p = fixtures.saved(name);
+    assert.equal(p.format, 'gengis-project', name + ' is a project file');
+    assert.equal(p.schema, 2, name + ' is of the current schema');
+    assert.equal(p.generator && p.generator.version, FROZEN_AT,
+      `${name} was saved by GenGIS ${p.generator && p.generator.version}, and the fixtures are frozen at ${FROZEN_AT}. ` +
+      'Regenerate them all with GENGIS_UPDATE_FIXTURES=1 and change FROZEN_AT, or leave the files alone.');
+    assert.ok(Array.isArray(p.features), name + ' holds its objects');
+    assert.ok(Array.isArray(p.layers) && p.layers.length, name + ' holds its layers');
+  }
+});
+
+// The app's own style catalogs, read out of the modules that declare them (no browser: a stub of the map library
+// is enough to load them, as tests/text.test.js does).
+function styleCatalogs() {
+  const ctx = {
+    window: {}, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+    document: { createElement: () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false }, appendChild() {} }), getElementById: () => null },
+    L: {
+      marker: () => ({}), featureGroup: () => ({ options: {} }), latLng: (a, b) => ({ lat: a, lng: b }),
+      latLngBounds: () => ({ isValid: () => false }), divIcon: o => ({ options: o }), point: (x, y) => ({ x, y }),
+      polyline: () => ({}), polygon: () => ({}), rectangle: () => ({}), circle: () => ({}),
+      Path: class Path {}, Marker: class Marker {}, Util: { falseFn: () => false },
+      ImageOverlay: Object.assign(function () {}, { extend: () => class {}, prototype: { _reset() {}, _animateZoom() {} } }),
+      DomUtil: { addClass() {}, removeClass() {} }, DomEvent: { stop() {}, on() {}, off() {} }
+    }
+  };
+  vm.createContext(ctx);
+  for (const f of ['js/util.js', 'js/features.js', 'js/fillpatterns.js']) vm.runInContext(read(f), ctx, { filename: f });
+  return ctx.window.MB;
+}
+
+test('the fixture projects use every object type, line style, fill pattern, marker shape and font the app has', () => {
+  const MB = styleCatalogs();
+  const used = { type: new Set(), dash: new Set(), fillPattern: new Set(), markerShape: new Set(), textFont: new Set() };
+  for (const name of fixtures.all()) {
+    for (const f of fixtures.saved(name).features) {
+      const st = f.style || {};
+      used.type.add(f.type);
+      if (st.dash) used.dash.add(st.dash);
+      if (st.fillPattern) used.fillPattern.add(st.fillPattern);
+      if (f.type === 'marker') used.markerShape.add(MB.markerShape(st)); // (no shape named: a pin, as the app reads it)
+      if (f.type === 'text') used.textFont.add(st.textFont || 'default');
+    }
+  }
+  const catalogs = { type: MB.typeLabels, dash: MB.dashStyles, fillPattern: MB.fillPatterns, markerShape: MB.markerShapes, textFont: MB.textFonts };
+  for (const what of Object.keys(catalogs)) {
+    const missing = Object.keys(catalogs[what]).filter(k => !used[what].has(k));
+    assert.deepEqual(missing, [], `no fixture project uses ${what}: ${missing.join(', ')} - add one, or the migration has nothing to compare for it`);
+    const unknown = Array.from(used[what]).filter(k => !catalogs[what][k]);
+    assert.deepEqual(unknown, [], `the fixtures use a ${what} the app does not offer: ${unknown.join(', ')}`);
+  }
+});
+
+/* ---------------------------------------------------------------- what the app hands the map library
+ * Every base map is built by js/store.js from a template, a set of options and (for WMS) request parameters. What
+ * it hands the library for each one is pinned in tests/fixtures/tiles/templates.json through a fake library that
+ * records instead of drawing, so the whole of buildBaseLayer is covered without a browser. Turning a template into
+ * one tile's address is the library's own work, and is pinned in the browser (tests/e2e/tiles.spec.js). */
+
+const TILES_DIR = path.join(ROOT, 'tests', 'fixtures', 'tiles');
+const tilesJson = f => JSON.parse(fs.readFileSync(path.join(TILES_DIR, f), 'utf8'));
+const PROVIDERS = tilesJson('providers.json').providers;
+
+// Leaflet 1.9.4's own option names: the options of Layer, GridLayer, TileLayer and TileLayer.WMS together
+// (vendor/leaflet/leaflet.js). js/mapsources.js reads them off the class to tell a WMS request parameter from an
+// option of the layer, which an imported file or a project must never be able to set.
+const WMS_OPTIONS = {
+  pane: 'overlayPane', attribution: null, bubblingMouseEvents: true,
+  tileSize: 256, opacity: 1, updateWhenIdle: false, updateWhenZooming: true, updateInterval: 200, zIndex: 1,
+  bounds: null, minZoom: 0, maxZoom: 18, maxNativeZoom: undefined, minNativeZoom: undefined, noWrap: false,
+  className: '', keepBuffer: 2, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false,
+  zoomReverse: false, detectRetina: false, crossOrigin: false, referrerPolicy: false, crs: null, uppercase: false
+};
+
+// A map library that records what it is asked to make. The tile layers it hands back answer only what js/store.js
+// does to them (setParams on a WMS layer).
+function recordingLibrary() {
+  const layer = (kind, url, options) => ({ kind, url, options, params: null, setParams(p) { this.params = Object.assign({}, this.params || {}, p); return this; } });
+  const tileLayer = (url, options) => layer('xyz', url, options);
+  tileLayer.wms = (url, options) => layer('wms', url, options);
+  // The app's own tile layer classes (js/mapsources.js): quadkey addresses, and layers blended per tile.
+  function extend(proto) {
+    const kind = proto.createTile ? 'blended' : 'quadkey';
+    function Made(a, b, c) {
+      this.kind = kind;
+      if (kind === 'blended') { this.sublayers = a; this.alphas = b; this.options = c; this.url = a[0].url; }
+      else { this.url = a; this.options = b; }
+    }
+    Made.prototype = Object.assign({}, proto);
+    return Made;
+  }
+  const L = {
+    tileLayer,
+    latLngBounds: raw => ({ isValid: () => true, __bounds: raw }),
+    CRS: { EPSG4326: '<the library\'s EPSG:4326>' },
+    Browser: { retina: false },
+    Util: { template: (s, data) => s.replace(/\{ *([\w_ -]+) *\}/g, (m, k) => data[k]) },
+    TileLayer: Object.assign(function () {}, { prototype: { initialize() {} }, extend, WMS: { prototype: { options: WMS_OPTIONS } } })
+  };
+  return L;
+}
+
+// js/store.js and js/mapsources.js with that library under them, and the fixture providers as the device's own.
+function storeWithRecordingLibrary() {
+  const L = recordingLibrary();
+  const ctx = {
+    window: {}, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+    document: { createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }), getElementById: () => null, body: { appendChild() {} } }
+  };
+  vm.createContext(ctx);
+  for (const f of ['js/util.js', 'js/store.js', 'js/mapsources.js']) vm.runInContext(read(f), ctx, { filename: f });
+  const MB = ctx.window.MB;
+  MB.settings = { providers: PROVIDERS, keys: {}, dataServices: [], search: {} };
+  MB.getProvider = id => PROVIDERS.find(p => p.id === id);
+  return MB;
+}
+
+// What was handed over, as it goes into the fixture: no functions, and the library's bounds object as the corners
+// it was made from.
+function handedOver(l) {
+  assert.ok(l, 'a base map was built');
+  const options = {};
+  Object.keys(l.options).sort().forEach(k => {
+    const v = l.options[k];
+    if (typeof v === 'function') return;
+    options[k] = (v && typeof v === 'object' && '__bounds' in v) ? v.__bounds : v;
+  });
+  const out = { kind: l.kind, url: l.url, options };
+  if (l.params) out.params = l.params;
+  if (l.sublayers) { out.sublayers = l.sublayers; out.alphas = l.alphas; }
+  return JSON.parse(JSON.stringify(out));
+}
+
+test('every base map hands the map library the same address template, options and parameters as always', () => {
+  const MB = storeWithRecordingLibrary();
+  const build = key => handedOver(MB.buildBaseLayer(key));
+  const got = { builtin: {}, cartoOptions: {}, custom: {} };
+
+  // the built-in base maps, with no key entered and the label option left alone
+  for (const key of Object.keys(MB.basemaps)) got.builtin[key] = build(key);
+
+  // CARTO: each choice of its label option, and once with a key that has to be encoded
+  const carto = Object.keys(MB.basemaps).filter(k => MB.basemaps[k].keyGroup === 'carto');
+  const labels = MB.builtinKeyGroups.carto.options[0].choices.map(c => c[0]);
+  for (const key of carto) {
+    for (const opt of labels) { MB.settings.keys = { cartoLabels: opt }; got.cartoOptions[key + ' | ' + opt] = build(key); }
+    MB.settings.keys = { carto: 'a b&c', cartoLabels: 'all' };
+    got.cartoOptions[key + ' | all | with a key'] = build(key);
+  }
+  MB.settings.keys = {};
+
+  // and one custom provider per way an address can be built
+  for (const p of PROVIDERS) got.custom[p.id] = build('custom:' + p.id);
+
+  if (UPDATE) {
+    fs.writeFileSync(path.join(TILES_DIR, 'templates.json'), JSON.stringify(got, null, 2) + '\n');
+    return;
+  }
+  assert.deepEqual(got, tilesJson('templates.json'));
+});
+
+test('a provider cannot set an option of the map library through its WMS parameters', () => {
+  const MB = storeWithRecordingLibrary();
+  // the names Leaflet itself would take as options, and the ones WMS sends of its own: none of them may come from
+  // a file (an "attribution" among them would put a project's own HTML into the credits)
+  assert.equal(MB.mapSources.safeWmsParams({ attribution: '<img onerror=alert(1)>' }), null);
+  assert.equal(MB.mapSources.safeWmsParams({ tileSize: '4096', crs: 'EPSG:1', BBOX: '0,0,1,1', request: 'GetCapabilities' }), null);
+  // (the modules run in a sandbox of their own, so what they make is compared by its contents)
+  assert.deepEqual(Object.assign({}, MB.mapSources.safeWmsParams({ time: '2024-01-01', attribution: 'no', 'bad name!': 'no' })), { time: '2024-01-01' });
 });

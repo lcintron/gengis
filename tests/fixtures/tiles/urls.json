@@ -1,0 +1,1756 @@
+{
+  "dpr1": {
+    "osm": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/17/120589/78655.png"
+        ]
+      }
+    ],
+    "hot": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile.openstreetmap.fr/hot/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile.openstreetmap.fr/hot/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile.openstreetmap.fr/hot/17/120589/78655.png"
+        ]
+      }
+    ],
+    "topo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile.opentopomap.org/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile.opentopomap.org/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile.opentopomap.org/17/120589/78655.png"
+        ]
+      }
+    ],
+    "cartoLight": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/light_all/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/light_all/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/light_all/17/120589/78655.png"
+        ]
+      }
+    ],
+    "cartoDark": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/dark_all/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/dark_all/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/dark_all/17/120589/78655.png"
+        ]
+      }
+    ],
+    "cartoVoyager": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/voyager/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/voyager/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/voyager/17/120589/78655.png"
+        ]
+      }
+    ],
+    "esriSat": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/3/3/4"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1540/1205"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/17/78655/120589"
+        ]
+      }
+    ],
+    "cyclosm": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile-cyclosm.openstreetmap.fr/cyclosm/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile-cyclosm.openstreetmap.fr/cyclosm/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:letters": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tiles.example.com/plain/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tiles.example.com/plain/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tiles.example.com/plain/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:list": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://mt3.maps.example.com/vt/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://mt1.maps.example.com/vt/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://mt0.maps.example.com/vt/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:keyed": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/3/4/3.png?token=a%20b%26c"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/12/1205/1540.png?token=a%20b%26c"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/17/120589/78655.png?token=a%20b%26c"
+        ]
+      }
+    ],
+    "custom:tms": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/tms/3/4/4.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/tms/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/tms/17/120589/52416.png"
+        ]
+      }
+    ],
+    "custom:inverty": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/inv/3/4/4.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/inv/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/inv/17/120589/52416.png"
+        ]
+      }
+    ],
+    "custom:big512": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 2,
+          "y": 1,
+          "z": 2
+        },
+        "urls": [
+          "https://tiles.example.com/hd/2/2/1.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 602,
+          "y": 770,
+          "z": 11
+        },
+        "urls": [
+          "https://tiles.example.com/hd/11/602/770.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 60294,
+          "y": 39327,
+          "z": 16
+        },
+        "urls": [
+          "https://tiles.example.com/hd/16/60294/39327.png"
+        ]
+      }
+    ],
+    "custom:retina": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/r/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/r/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/r/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:bounded": [
+      {
+        "zoom": 3,
+        "zoomAt": 6,
+        "tile": {
+          "x": 35,
+          "y": 30,
+          "z": 6
+        },
+        "urls": [
+          "https://tiles.example.com/zone/6/35/30.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/zone/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 14,
+        "tile": {
+          "x": 15073,
+          "y": 9831,
+          "z": 14
+        },
+        "urls": [
+          "https://tiles.example.com/zone/14/15073/9831.png"
+        ]
+      }
+    ],
+    "custom:quad": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://t3.quad.example.com/tiles/122.jpeg?g=1"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://t1.quad.example.com/tiles/032010110301.jpeg?g=1"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://t0.quad.example.com/tiles/31123013300223323.jpeg?g=1"
+        ]
+      }
+    ],
+    "custom:wms111": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:wms130": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:wms111geo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=0,0,45,40.979898069620155"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=-74.09179687500001,40.64730356252251,-74.00390625000001,40.713955826286046"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=151.20758056640628,-33.87041555094183,151.21032714843753,-33.868135032968624"
+        ]
+      }
+    ],
+    "custom:wms130geo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=0,0,40.979898069620155,45"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=40.64730356252251,-74.09179687500001,40.713955826286046,-74.00390625000001"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=-33.87041555094183,151.20758056640628,-33.868135032968624,151.21032714843753"
+        ]
+      }
+    ],
+    "custom:wmsfull": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:blend": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/base/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/base/12/1205/1540.png",
+          "https://o2.tiles.example.com/overlay/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/base/17/120589/78655.png"
+        ]
+      }
+    ]
+  },
+  "dpr2": {
+    "osm": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tile.openstreetmap.org/17/120589/78655.png"
+        ]
+      }
+    ],
+    "hot": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile.openstreetmap.fr/hot/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile.openstreetmap.fr/hot/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile.openstreetmap.fr/hot/17/120589/78655.png"
+        ]
+      }
+    ],
+    "topo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile.opentopomap.org/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile.opentopomap.org/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile.opentopomap.org/17/120589/78655.png"
+        ]
+      }
+    ],
+    "cartoLight": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/light_all/3/4/3@2x.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/light_all/12/1205/1540@2x.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/light_all/17/120589/78655@2x.png"
+        ]
+      }
+    ],
+    "cartoDark": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/dark_all/3/4/3@2x.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/dark_all/12/1205/1540@2x.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/dark_all/17/120589/78655@2x.png"
+        ]
+      }
+    ],
+    "cartoVoyager": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.basemaps.cartocdn.com/rastertiles/voyager/3/4/3@2x.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.basemaps.cartocdn.com/rastertiles/voyager/12/1205/1540@2x.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.basemaps.cartocdn.com/rastertiles/voyager/17/120589/78655@2x.png"
+        ]
+      }
+    ],
+    "esriSat": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/3/3/4"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1540/1205"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/17/78655/120589"
+        ]
+      }
+    ],
+    "cyclosm": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tile-cyclosm.openstreetmap.fr/cyclosm/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tile-cyclosm.openstreetmap.fr/cyclosm/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:letters": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://b.tiles.example.com/plain/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://a.tiles.example.com/plain/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://c.tiles.example.com/plain/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:list": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://mt3.maps.example.com/vt/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://mt1.maps.example.com/vt/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://mt0.maps.example.com/vt/17/120589/78655.png"
+        ]
+      }
+    ],
+    "custom:keyed": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/3/4/3.png?token=a%20b%26c"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/12/1205/1540.png?token=a%20b%26c"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/keyed/17/120589/78655.png?token=a%20b%26c"
+        ]
+      }
+    ],
+    "custom:tms": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/tms/3/4/4.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/tms/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/tms/17/120589/52416.png"
+        ]
+      }
+    ],
+    "custom:inverty": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/inv/3/4/4.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/inv/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/inv/17/120589/52416.png"
+        ]
+      }
+    ],
+    "custom:big512": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 2,
+          "y": 1,
+          "z": 2
+        },
+        "urls": [
+          "https://tiles.example.com/hd/2/2/1.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 602,
+          "y": 770,
+          "z": 11
+        },
+        "urls": [
+          "https://tiles.example.com/hd/11/602/770.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 60294,
+          "y": 39327,
+          "z": 16
+        },
+        "urls": [
+          "https://tiles.example.com/hd/16/60294/39327.png"
+        ]
+      }
+    ],
+    "custom:retina": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/r/3/4/3@2x.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/r/12/1205/1540@2x.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/r/17/120589/78655@2x.png"
+        ]
+      }
+    ],
+    "custom:bounded": [
+      {
+        "zoom": 3,
+        "zoomAt": 6,
+        "tile": {
+          "x": 35,
+          "y": 30,
+          "z": 6
+        },
+        "urls": [
+          "https://tiles.example.com/zone/6/35/30.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/zone/12/1205/1540.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 14,
+        "tile": {
+          "x": 15073,
+          "y": 9831,
+          "z": 14
+        },
+        "urls": [
+          "https://tiles.example.com/zone/14/15073/9831.png"
+        ]
+      }
+    ],
+    "custom:quad": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://t3.quad.example.com/tiles/122.jpeg?g=1"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://t1.quad.example.com/tiles/032010110301.jpeg?g=1"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://t0.quad.example.com/tiles/31123013300223323.jpeg?g=1"
+        ]
+      }
+    ],
+    "custom:wms111": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:wms130": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aroads&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:wms111geo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=0,0,45,40.979898069620155"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=-74.09179687500001,40.64730356252251,-74.00390625000001,40.713955826286046"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.1.1&width=256&height=256&srs=EPSG%3A4326&bbox=151.20758056640628,-33.87041555094183,151.21032714843753,-33.868135032968624"
+        ]
+      }
+    ],
+    "custom:wms130geo": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=0,0,40.979898069620155,45"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=40.64730356252251,-74.09179687500001,40.713955826286046,-74.00390625000001"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/geoserver/wms?service=WMS&request=GetMap&layers=test%3Aplaces&styles=&format=image%2Fpng&transparent=false&version=1.3.0&width=256&height=256&crs=EPSG%3A4326&bbox=-33.87041555094183,151.20758056640628,-33.868135032968624,151.21032714843753"
+        ]
+      }
+    ],
+    "custom:wmsfull": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=0,0,5009377.085697311,5009377.085697314"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=-8247861.10008366,4960457.387594799,-8238077.160463157,4970241.327215301"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://wms.example.com/secure/wms?token=a%20b%26c&service=WMS&request=GetMap&layers=test%3Aimagery%2Ctest%3Alabels&styles=bright&format=image%2Fjpeg&transparent=true&version=1.3.0&width=256&height=256&time=2024-01-01&crs=EPSG%3A3857&bbox=16832350.872735236,-4011415.244406049,16832656.620848376,-4011109.496292908"
+        ]
+      }
+    ],
+    "custom:blend": [
+      {
+        "zoom": 3,
+        "zoomAt": 3,
+        "tile": {
+          "x": 4,
+          "y": 3,
+          "z": 3
+        },
+        "urls": [
+          "https://tiles.example.com/base/3/4/3.png"
+        ]
+      },
+      {
+        "zoom": 12,
+        "zoomAt": 12,
+        "tile": {
+          "x": 1205,
+          "y": 1540,
+          "z": 12
+        },
+        "urls": [
+          "https://tiles.example.com/base/12/1205/1540.png",
+          "https://o2.tiles.example.com/overlay/12/1205/2555.png"
+        ]
+      },
+      {
+        "zoom": 17,
+        "zoomAt": 17,
+        "tile": {
+          "x": 120589,
+          "y": 78655,
+          "z": 17
+        },
+        "urls": [
+          "https://tiles.example.com/base/17/120589/78655.png"
+        ]
+      }
+    ]
+  }
+}

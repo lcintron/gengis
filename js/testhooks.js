@@ -138,16 +138,37 @@ window.MB = window.MB || {};
     // How many draw-tool cursor markers follow the pointer (one while a tool is armed, none otherwise).
     drawCursors() { return MB.map.getContainer().querySelectorAll('.cursor-marker').length; },
 
-    // The URLs the base map uses for grid tile x, y at the zoom the map is at now (a blended source: one per
+    // Which tile of the base map's own grid covers a point, as the map is asking for tiles now. Not the test's own
+    // arithmetic: the map's zoom can sit between two levels while tiles only exist at whole ones, and a 512 px
+    // provider's grid is one level coarser than the map's zoom, so only the base map can answer this.
+    tileCover(lat, lng) {
+      const base = MB.baseLayer;
+      if (!base || base._tileZoom == null) return null;
+      const p = MB.map.project(L.latLng(lat, lng), base._tileZoom).unscaleBy(base.getTileSize()).floor();
+      return { x: p.x, y: p.y, z: base._getZoomForUrl() }; // z: the level the address names (512 px: one less)
+    },
+
+    // The URLs the base map uses for grid tile x, y of its own grid (MB.test.tileCover), at the zoom it is asking
+    // for tiles at now - not the map's own zoom, which can sit between two levels (a blended source: one URL per
     // sublayer that covers this zoom).
     tileUrls(x, y) {
       const base = MB.baseLayer;
       if (!base) return [];
-      const z = MB.map.getZoom();
       if (MB.BlendedTileLayer && base instanceof MB.BlendedTileLayer) {
-        return base._subs.filter(s => z >= s.minZoom && z <= s.maxZoom).map(s => base.subUrl(s, x, y, z));
+        const uz = base._getZoomForUrl();
+        return base._subs.filter(s => uz >= s.minZoom && uz <= s.maxZoom).map(s => base.subUrl(s, x, y, uz));
       }
-      return [base.getTileUrl({ x, y, z })];
+      const coords = L.point(x, y); // the grid tile, as the map names one: its place in the grid and which grid
+      coords.z = base._tileZoom;
+      return [base.getTileUrl(coords)];
+    },
+
+    // The tile URLs an offline download of the view as it stands would store, for zooms zMin to zMax: the keys the
+    // service worker then answers the map's own tile requests from (js/offline.js), so a download of what is on
+    // screen must cover every address the map asks for.
+    offlineUrls(zMin, zMax) {
+      if (!MB.baseLayer || !MB.offline) return [];
+      return Array.from(MB.offline.tileUrls(MB.baseLayer, MB.map.getBounds(), zMin, zMax));
     }
   };
 })(window.MB);

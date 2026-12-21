@@ -1,0 +1,266 @@
+{
+  "format": "gengis-project",
+  "schema": 2,
+  "generator": {
+    "name": "GenGIS",
+    "version": "0.21.3"
+  },
+  "id": "(a new project id each time it is opened)",
+  "name": "Schema 1 project",
+  "units": {
+    "system": "imperial",
+    "shortDistances": "m",
+    "coordinates": "dd"
+  },
+  "editing": {
+    "showMeasurements": true,
+    "continueDrawing": false,
+    "snapping": false
+  },
+  "layers": [
+    {
+      "id": "lay-one",
+      "name": "Old layer",
+      "visible": true,
+      "locked": false,
+      "grouped": false
+    },
+    {
+      "id": "lay-two",
+      "name": "Old hidden layer",
+      "visible": false,
+      "locked": true,
+      "grouped": false
+    }
+  ],
+  "activeLayer": "lay-one",
+  "features": [
+    {
+      "id": "s1-marker",
+      "layerId": "lay-one",
+      "type": "marker",
+      "name": "Old pin",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25
+      },
+      "latlng": [
+        39.74,
+        -104.99
+      ]
+    },
+    {
+      "id": "s1-poly",
+      "layerId": "lay-one",
+      "type": "polygon",
+      "name": "Old shape",
+      "style": {
+        "color": "#2f80ed",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "dashed",
+        "fill": true,
+        "fillColor": "#2f80ed",
+        "fillOpacity": 0.25
+      },
+      "latlngs": [
+        [
+          [
+            39.75,
+            -105.01
+          ],
+          [
+            39.757,
+            -104.998
+          ],
+          [
+            39.746,
+            -104.99
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "s1-text",
+      "layerId": "lay-two",
+      "type": "text",
+      "name": "",
+      "style": {
+        "textColor": "#ffffff",
+        "textSize": 16,
+        "textBg": "#1b1f27",
+        "textBgOn": true
+      },
+      "latlng": [
+        39.73,
+        -104.97
+      ],
+      "text": "Old note"
+    }
+  ],
+  "svgLibrary": {},
+  "dataSources": [
+    {
+      "uri": "https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/FAA_UAS_FacilityMap_Data/FeatureServer/0",
+      "name": "UAS Facility Map (LAANC ceilings)",
+      "enabled": false,
+      "hidden": [
+        "0"
+      ]
+    },
+    {
+      "uri": "https://gis.example.com/arcgis/rest/services/Old/FeatureServer/0",
+      "name": "Old service",
+      "enabled": false,
+      "hidden": [],
+      "custom": true
+    }
+  ],
+  "view": {
+    "lat": 39.7392,
+    "lng": -104.9903,
+    "zoom": 10
+  },
+  "basemap": {
+    "name": "Old provider",
+    "tiles": "https://tiles.example.com/old/{z}/{x}/{y}.png",
+    "options": {
+      "cartoLabels": "labels_under"
+    },
+    "type": "xyz",
+    "tileSize": 256,
+    "format": "image/png"
+  },
+  "tileProviders": [
+    {
+      "id": "old-prov",
+      "name": "Old provider",
+      "type": "xyz",
+      "url": "https://tiles.example.com/old/{z}/{x}/{y}.png",
+      "attribution": "Old provider (test fixture)",
+      "maxZoom": 17,
+      "subdomains": "abc",
+      "tileSize": 256,
+      "layers": "",
+      "format": "image/png"
+    }
+  ],
+  "customDataSources": [
+    {
+      "id": "old-data",
+      "name": "Old service",
+      "url": "https://gis.example.com/arcgis/rest/services/Old/FeatureServer/0"
+    }
+  ],
+  "dataOpacity": 0.45,
+  "liveTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 1
+      },
+      {
+        "uri": "https://adsb.lol",
+        "enabled": false,
+        "refreshSeconds": 10
+      },
+      {
+        "uri": "https://adsb.fi",
+        "enabled": false,
+        "refreshSeconds": 2
+      }
+    ],
+    "hiddenTypes": [
+      "heli"
+    ],
+    "labels": true,
+    "ground": false
+  },
+  "vesselTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 2
+      },
+      {
+        "uri": "https://aisstream.io",
+        "enabled": false
+      }
+    ],
+    "hiddenTypes": [],
+    "labels": true,
+    "stationary": true
+  },
+  "drones": {
+    "connection": "ws",
+    "uri": "",
+    "enabled": false,
+    "labels": true,
+    "trails": true
+  },
+  "placeLabels": {
+    "countries": true,
+    "cities": true,
+    "marine": true
+  },
+  "magneticDeclination": {
+    "enabled": false
+  },
+  "mgrsGrid": {
+    "enabled": false
+  },
+  "latlonGrid": {
+    "enabled": false
+  },
+  "gridLabels": "edges",
+  "autoColor": false,
+  "defaults": {
+    "shape": {
+      "color": "#9b51e0",
+      "weight": 4,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#9b51e0",
+      "fillOpacity": 0.2,
+      "fillPattern": "solid",
+      "textColor": "#ffffff",
+      "textSize": 14,
+      "textBg": "#1b1f27",
+      "textBgOn": true,
+      "textBgOpacity": 1,
+      "textFont": "default",
+      "textShadowOn": true,
+      "textShadowColor": "#000000",
+      "textShadowOpacity": 0.6,
+      "textShadowBlur": 2,
+      "textShadowOffset": 0,
+      "textBold": false,
+      "textItalic": false,
+      "textUnderline": false,
+      "textStrike": false,
+      "textAlign": "center",
+      "textHAnchor": "center",
+      "textVAnchor": "middle",
+      "textScale": "screen"
+    },
+    "measure": {
+      "color": "#ffd166",
+      "weight": 3,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#ffd166",
+      "fillOpacity": 0.18
+    }
+  }
+}

@@ -1,0 +1,1299 @@
+{
+  "format": "gengis-project",
+  "schema": 2,
+  "generator": {
+    "name": "GenGIS",
+    "version": "0.21.3"
+  },
+  "id": "fixture-shapes",
+  "name": "Shapes fixture 🗺",
+  "units": {
+    "system": "imperial",
+    "shortDistances": "ft",
+    "coordinates": "dms"
+  },
+  "editing": {
+    "showMeasurements": true,
+    "continueDrawing": false,
+    "snapping": false
+  },
+  "layers": [
+    {
+      "id": "lay-routes",
+      "name": "Routes",
+      "visible": true,
+      "locked": false,
+      "grouped": false
+    },
+    {
+      "id": "lay-hidden",
+      "name": "Hidden layer",
+      "visible": false,
+      "locked": false,
+      "grouped": false
+    },
+    {
+      "id": "lay-grouped",
+      "name": "Grouped & locked",
+      "visible": true,
+      "locked": true,
+      "grouped": true
+    },
+    {
+      "id": "lay-survey",
+      "name": "Survey <script>alert(\"x\")</script>",
+      "visible": true,
+      "locked": false,
+      "grouped": false,
+      "fields": [
+        "Site",
+        "Owner"
+      ]
+    }
+  ],
+  "activeLayer": "lay-routes",
+  "features": [
+    {
+      "id": "ln-solid",
+      "layerId": "lay-routes",
+      "type": "line",
+      "name": "Solid route \"A\"",
+      "style": {
+        "color": "#2f80ed",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "showMeasures": [
+        "length"
+      ],
+      "latlngs": [
+        [
+          40.7,
+          -74.03
+        ],
+        [
+          40.704,
+          -74.018
+        ],
+        [
+          40.701,
+          -74.006
+        ],
+        [
+          40.706,
+          -73.996
+        ]
+      ]
+    },
+    {
+      "id": "ln-dashed",
+      "layerId": "lay-routes",
+      "type": "line",
+      "name": "Dashed route",
+      "style": {
+        "color": "#27ae60",
+        "weight": 5,
+        "opacity": 0.6,
+        "dash": "dashed",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "top",
+        "h": "left",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          40.704,
+          -74.03
+        ],
+        [
+          40.708,
+          -74.018
+        ],
+        [
+          40.705,
+          -74.006
+        ],
+        [
+          40.71,
+          -73.996
+        ]
+      ]
+    },
+    {
+      "id": "ln-dotted",
+      "layerId": "lay-routes",
+      "type": "line",
+      "name": "Dotted route",
+      "style": {
+        "color": "#e4572e",
+        "weight": 2,
+        "opacity": 0.85,
+        "dash": "dotted",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "top",
+        "h": "center",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          40.708,
+          -74.03
+        ],
+        [
+          40.712,
+          -74.018
+        ],
+        [
+          40.709,
+          -74.006
+        ],
+        [
+          40.714,
+          -73.996
+        ]
+      ]
+    },
+    {
+      "id": "ln-dashdot",
+      "layerId": "lay-hidden",
+      "type": "line",
+      "name": "Dash-dot route (hidden layer)",
+      "style": {
+        "color": "#9b51e0",
+        "weight": 4,
+        "opacity": 1,
+        "dash": "dashdot",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "top",
+        "h": "right",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          40.712,
+          -74.03
+        ],
+        [
+          40.716,
+          -74.018
+        ],
+        [
+          40.713,
+          -74.006
+        ],
+        [
+          40.718,
+          -73.996
+        ]
+      ]
+    },
+    {
+      "id": "ln-longdash",
+      "layerId": "lay-routes",
+      "type": "line",
+      "name": "Long-dash route",
+      "style": {
+        "color": "#e4572e",
+        "weight": 6,
+        "opacity": 0.4,
+        "dash": "longdash",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "visible": false,
+      "label": {
+        "show": true,
+        "v": "middle",
+        "h": "left",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          40.716,
+          -74.03
+        ],
+        [
+          40.72,
+          -74.018
+        ],
+        [
+          40.717,
+          -74.006
+        ],
+        [
+          40.722,
+          -73.996
+        ]
+      ]
+    },
+    {
+      "id": "pg-solid",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Solid fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.3,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "middle",
+        "h": "center",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.73,
+            -74.04
+          ],
+          [
+            40.736,
+            -74.03
+          ],
+          [
+            40.728,
+            -74.024
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-hachure",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Diagonal fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#2f80ed",
+        "fillOpacity": 0.25,
+        "fillPattern": "hachure",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "middle",
+        "h": "right",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.73,
+            -74.024
+          ],
+          [
+            40.736,
+            -74.014
+          ],
+          [
+            40.728,
+            -74.008
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-cross",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Cross-hatch fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#27ae60",
+        "fillOpacity": 0.25,
+        "fillPattern": "cross",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "bottom",
+        "h": "left",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.73,
+            -74.008
+          ],
+          [
+            40.736,
+            -73.998
+          ],
+          [
+            40.728,
+            -73.992
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-horizontal",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Horizontal fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "horizontal",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "bottom",
+        "h": "center",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.742,
+            -74.04
+          ],
+          [
+            40.748,
+            -74.03
+          ],
+          [
+            40.74,
+            -74.024
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-vertical",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Vertical fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "vertical",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "bottom",
+        "h": "right",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.742,
+            -74.024
+          ],
+          [
+            40.748,
+            -74.014
+          ],
+          [
+            40.74,
+            -74.008
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-grid",
+      "layerId": "lay-grouped",
+      "type": "polygon",
+      "name": "Grid fill (grouped layer)",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "grid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "middle",
+        "h": "center",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": false,
+        "scale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.742,
+            -74.008
+          ],
+          [
+            40.748,
+            -73.998
+          ],
+          [
+            40.74,
+            -73.992
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-dots",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Dotted fill",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "dots",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "middle",
+        "h": "center",
+        "size": 14,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "map",
+        "refZoom": 12
+      },
+      "latlngs": [
+        [
+          [
+            40.754,
+            -74.04
+          ],
+          [
+            40.76,
+            -74.03
+          ],
+          [
+            40.752,
+            -74.024
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-nofill",
+      "layerId": "lay-routes",
+      "type": "polygon",
+      "name": "Outline only",
+      "style": {
+        "color": "#e4572e",
+        "weight": 4,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": false,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "locked": true,
+      "latlngs": [
+        [
+          [
+            40.754,
+            -74.024
+          ],
+          [
+            40.76,
+            -74.014
+          ],
+          [
+            40.752,
+            -74.008
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "pg-hole",
+      "layerId": "lay-survey",
+      "type": "polygon",
+      "name": "Shape with a hole",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.5,
+        "fillPattern": "hachure",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "attrs": {
+        "Site": "Pier <b>7</b>",
+        "Owner": "O'Hara & Sons",
+        "Link": "https://example.com/site?id=7&ref=a b"
+      },
+      "latlngs": [
+        [
+          [
+            40.76,
+            -74.02
+          ],
+          [
+            40.772,
+            -74.02
+          ],
+          [
+            40.772,
+            -73.996
+          ],
+          [
+            40.76,
+            -73.996
+          ]
+        ],
+        [
+          [
+            40.764,
+            -74.014
+          ],
+          [
+            40.768,
+            -74.014
+          ],
+          [
+            40.768,
+            -74.002
+          ],
+          [
+            40.764,
+            -74.002
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "rc-upright",
+      "layerId": "lay-routes",
+      "type": "rectangle",
+      "name": "Upright rectangle",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "showMeasures": [
+        "perimeter",
+        "area"
+      ],
+      "latlngs": [
+        [
+          [
+            40.745,
+            -74.03
+          ],
+          [
+            40.752,
+            -74.03
+          ],
+          [
+            40.752,
+            -74.014
+          ],
+          [
+            40.745,
+            -74.014
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "rc-turned",
+      "layerId": "lay-routes",
+      "type": "rectangle",
+      "name": "Rectangle turned 30°",
+      "style": {
+        "color": "#f2c94c",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#f2c94c",
+        "fillOpacity": 0.25,
+        "fillPattern": "cross",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.7322808,
+            -73.985087
+          ],
+          [
+            40.7364167,
+            -73.9819358
+          ],
+          [
+            40.7377191,
+            -73.984913
+          ],
+          [
+            40.7335833,
+            -73.9880642
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "ci-250",
+      "layerId": "lay-routes",
+      "type": "circle",
+      "name": "Circle r 250.5 m",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.2,
+        "fillPattern": "dots",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "zoom": {
+        "on": true,
+        "op": ">",
+        "level": 13
+      },
+      "showMeasures": [
+        "radius"
+      ],
+      "latlng": [
+        40.715,
+        -73.975
+      ],
+      "radius": 250.5
+    },
+    {
+      "id": "ms-line",
+      "layerId": "lay-routes",
+      "type": "measure-line",
+      "name": "",
+      "style": {
+        "color": "#ffd166",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#ffd166",
+        "fillOpacity": 0.18,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "latlngs": [
+        [
+          40.69,
+          -74.04
+        ],
+        [
+          40.694,
+          -74.026
+        ],
+        [
+          40.688,
+          -74.012
+        ],
+        [
+          40.695,
+          -74
+        ]
+      ]
+    },
+    {
+      "id": "ms-area",
+      "layerId": "lay-routes",
+      "type": "measure-area",
+      "name": "",
+      "style": {
+        "color": "#ffd166",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#ffd166",
+        "fillOpacity": 0.18,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "latlngs": [
+        [
+          [
+            40.676,
+            -74.036
+          ],
+          [
+            40.683,
+            -74.026
+          ],
+          [
+            40.674,
+            -74.014
+          ]
+        ]
+      ]
+    }
+  ],
+  "svgLibrary": {},
+  "dataSources": [],
+  "view": {
+    "lat": 40.72,
+    "lng": -74,
+    "zoom": 12
+  },
+  "basemap": {
+    "name": "Esri World Imagery",
+    "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "options": {
+      "cartoLabels": "all"
+    }
+  },
+  "tileProviders": [],
+  "customDataSources": [],
+  "dataOpacity": 1,
+  "liveTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 1
+      },
+      {
+        "uri": "https://adsb.lol",
+        "enabled": false,
+        "refreshSeconds": 10
+      },
+      {
+        "uri": "https://adsb.fi",
+        "enabled": false,
+        "refreshSeconds": 2
+      }
+    ],
+    "hiddenTypes": [],
+    "labels": true,
+    "ground": true
+  },
+  "vesselTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 2
+      },
+      {
+        "uri": "https://aisstream.io",
+        "enabled": false
+      }
+    ],
+    "hiddenTypes": [],
+    "labels": true,
+    "stationary": true
+  },
+  "drones": {
+    "connection": "ws",
+    "uri": "",
+    "enabled": false,
+    "labels": true,
+    "trails": true
+  },
+  "placeLabels": {
+    "countries": true,
+    "cities": false,
+    "marine": true
+  },
+  "magneticDeclination": {
+    "enabled": false
+  },
+  "mgrsGrid": {
+    "enabled": false
+  },
+  "latlonGrid": {
+    "enabled": true
+  },
+  "gridLabels": "center",
+  "autoColor": false,
+  "defaults": {
+    "shape": {
+      "color": "#e4572e",
+      "weight": 3,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#e4572e",
+      "fillOpacity": 0.25,
+      "fillPattern": "solid",
+      "textColor": "#ffffff",
+      "textSize": 14,
+      "textBg": "#1b1f27",
+      "textBgOn": true,
+      "textBgOpacity": 1,
+      "textFont": "default",
+      "textShadowOn": true,
+      "textShadowColor": "#000000",
+      "textShadowOpacity": 0.6,
+      "textShadowBlur": 2,
+      "textShadowOffset": 0,
+      "textBold": false,
+      "textItalic": false,
+      "textUnderline": false,
+      "textStrike": false,
+      "textAlign": "center",
+      "textHAnchor": "center",
+      "textVAnchor": "middle",
+      "textScale": "screen"
+    },
+    "measure": {
+      "color": "#ffd166",
+      "weight": 3,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#ffd166",
+      "fillOpacity": 0.18
+    }
+  }
+}
