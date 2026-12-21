@@ -68,8 +68,10 @@ window.MB = window.MB || {};
       this.textWaits = name === 'text' && !MB.activeLayer().visible;
       if (this.textWaits) { MB.map.pm.disableDraw(); return; }
       const group = MB.groups[MB.activeLayer().id];
-      // Geoman pushes its whole set of global options onto every draw tool on each call, so whatever is left out is
-      // pushed at its own default: snapping must be named here, or Geoman's "on" would override the setting.
+      // Geoman pushes its whole set of global options onto every draw tool and onto every object on the map on each
+      // call, so whatever is left out is pushed at the plugin's own default, snapping on. The armed tool takes its
+      // own options from enableDraw below; naming snapping here is for everything else that call reaches - an object
+      // on the map must not be told snapping is on while the setting is off.
       MB.map.pm.setGlobalOptions({ layerGroup: group, snappable: MB.state.snapping });
       const opts = this.drawOptions();
       if (name === 'line') opts.pathOptions = Object.assign({}, opts.pathOptions, { fill: false });
@@ -115,6 +117,15 @@ window.MB = window.MB || {};
         // Vertex handles are wired when editing is turned on, so they are put out afresh - but never a text's, whose
         // box would lose the keyboard with them.
         if (sel.mb && sel.mb.type !== 'text') MB.refreshEdit(sel);
+      }
+      if (!MB.state.snapping) {
+        // Geoman marks its hint marker when it catches something and keeps that mark until the pointer moves again,
+        // and a click takes the marker's point while the mark is there (js/shapes.js reads the same mark). Switched
+        // off from the keyboard, with the pointer resting on a catch, the click that follows would still land on it.
+        (MB.map.pm.Draw.shapes || []).forEach(s => {
+          const draw = MB.map.pm.Draw[s];
+          if (draw && draw._hintMarker) draw._hintMarker._snapped = false;
+        });
       }
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
     },

@@ -865,8 +865,9 @@ window.MB = window.MB || {};
     } else if (layer.pm) {
       try {
         // enableLayerDrag takes no options of its own, and a whole-object drag reads snapping off the object when it
-        // starts (a marker's does), so the setting is put on the object first.
-        if (moveOnly) { layer.pm.setOptions({ snappable: MB.state.snapping }); layer.pm.enableLayerDrag(); }
+        // starts (a marker's does), so the setting is put on the object first - at the one tolerance the app snaps
+        // at (MB.SNAP_PX), not the plugin's wider default.
+        if (moveOnly) { layer.pm.setOptions({ snappable: MB.state.snapping, snapDistance: MB.SNAP_PX }); layer.pm.enableLayerDrag(); }
         else layer.pm.enable(editOpts(layer));
       } catch (e) { console.warn(e); }
     }

@@ -147,7 +147,9 @@ window.MB = window.MB || {};
       id: s.projectId, // which project this is: its saved copy on a device follows it (optional; older files have none)
       name: s.projectName,
       units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' },
-      editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false },
+      // The editing settings belong to a saved project, not to an undo step: undo and redo change the drawing, never
+      // a setting the user chose since (see loadProject, which keeps the ones in hand).
+      ...(opts.noView ? {} : { editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false } }),
       layers: clone(s.layers), activeLayer: s.activeLayerId,
       features: Object.keys(MB.featureLayers).filter(id => MB.featureLayers[id] !== draft).map(id => MB.serializeFeature(MB.featureLayers[id])),
       svgLibrary: opts.noView ? libraryRefs(s.svgLibrary) : clone(s.svgLibrary), // undo steps: the images by reference
@@ -312,9 +314,12 @@ window.MB = window.MB || {};
       units: MB.unitSystems[units.system] ? units.system : 'metric',
       shortUnit: units.shortDistances === 'm' ? 'm' : 'ft',
       coordFormat: units.coordinates === 'dm' || units.coordinates === 'dms' ? units.coordinates : 'dd',
-      showMeasurements: !!ed.showMeasurements,
-      continueDrawing: ed.continueDrawing !== false,
-      snapping: ed.snapping !== false,
+      // The editing settings a project carries. Undo and redo (opts.keepHistory) keep the ones in hand: a step of
+      // history is the drawing, and taking a step back must not re-tick a box the user unticked since. A project
+      // opened or switched to still brings its own.
+      showMeasurements: opts.keepHistory ? !!MB.state.showMeasurements : !!ed.showMeasurements,
+      continueDrawing: opts.keepHistory ? MB.state.continueDrawing !== false : ed.continueDrawing !== false,
+      snapping: opts.keepHistory ? MB.state.snapping !== false : ed.snapping !== false,
       autoColor: p.autoColor === undefined ? (opts.keepHistory ? MB.state.autoColor : true) : p.autoColor !== false, // undo leaves the preference alone
       svgLibrary: libraryData(p.svgLibrary || {}),
       dataLayers: {},

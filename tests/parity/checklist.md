@@ -118,7 +118,7 @@ line is then taken out of the test.
 | DRAW-08 | Preset shapes: drag a box, Shift keeps proportions, a click gives the default size | e2e:draw.spec.js | | |
 | DRAW-09 | Image placed pinned or on the ground | e2e:draw.spec.js + manual:W (upload) | | |
 | DRAW-10 | Continue drawing on and off | e2e:draw.spec.js | | |
-| DRAW-11 | Snapping to vertex, edge and line end, with its indicator; off when disabled — for the tool in hand, a selected object's vertices and the Move tool, both ways round | e2e:draw.spec.js + unit:snapping.test.js | | |
+| DRAW-11 | Snapping to vertex, edge and line end, with its indicator; off when disabled — for the tool in hand, a selected object (vertices, a marker, a text, a circle's edge handle), the Move tool and a finger-dragged shape, both ways round, unticked by mouse or from the keyboard with the pointer resting on a catch, and at one tolerance everywhere | e2e:draw.spec.js + unit:snapping.test.js | | |
 | DRAW-12 | A finger drags out a rectangle or circle; tap-tap still works | e2e:mobile.spec.js (the rectangle) + manual:A (the circle) | | |
 | DRAW-13 | Tool hint per tool | e2e:draw.spec.js | | |
 | DRAW-14 | Tool keys V G K M T L P R C S N I D A F | e2e:draw.spec.js | | |
@@ -161,7 +161,7 @@ line is then taken out of the test.
 | EDIT-07 | Rotate knob, Shift in 15 degree steps, angle readout, Properties angle | e2e:edit.spec.js + unit:rotate.test.js | | |
 | EDIT-08 | Delete; duplicate; copy and paste style | e2e:edit.spec.js | | |
 | EDIT-09 | Convert line and polygon; join lines; join shapes | e2e:edit.spec.js + unit:shapes.test.js | | |
-| EDIT-10 | Undo and redo by button and key | e2e:edit.spec.js | | |
+| EDIT-10 | Undo and redo by button and key; they walk the drawing and leave the editing settings (snapping, continue drawing, measurement labels) as the user has them | e2e:edit.spec.js + e2e:draw.spec.js (the settings) + unit:undosettings.test.js | | |
 | EDIT-11 | Color, weight, opacity, dash, fill, pattern change the object | e2e:edit.spec.js + manual:W (look) | | |
 | EDIT-12 | Ground image: move handle, resize, rotate | e2e:edit.spec.js | | |
 

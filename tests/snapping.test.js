@@ -27,11 +27,13 @@ function fakePm(shapes) {
       this.shapes.forEach(s => Object.assign(this.Draw[s].options, merged));
       this.layers.forEach(l => Object.assign(l.pm.options, merged));
     },
-    enableDraw(shape, o) { this.armed = shape; Object.assign(this.Draw[shape].options, o); },
+    // armed: the tool gets a hint marker, the point under the pointer, which the plugin marks when it catches something
+    enableDraw(shape, o) { this.armed = shape; Object.assign(this.Draw[shape].options, o); this.Draw[shape]._hintMarker = { _snapped: false }; },
     disableDraw() { this.armed = null; },
     setPathOptions(o) { this.paths = o; }
   };
   shapes.forEach(s => { pm.Draw[s] = { options: Object.assign({}, DEFAULTS) }; pm.Draw[s].setOptions = o => Object.assign(pm.Draw[s].options, o); });
+  pm.Draw.shapes = shapes; // the plugin's own list of its draw tools
   return pm;
 }
 
@@ -112,6 +114,39 @@ test('naming snapping in the global options changes nothing else the drawing plu
   pushed.forEach(p => assert.deepEqual(p, plain.pushes[0], 'the same option set, snapping and all'));
 });
 
+test('arming a draw tool never tells an object on the map that snapping is on while the setting is off', () => {
+  // The same call hands the global set to every object on the map, and re-applies it to one being edited, so the
+  // armed tool's own options (enableDraw) are not the whole of it: what is left out reaches the objects too.
+  const g = loadTools();
+  const line = fakeLayer('line');
+  g.pm.layers.push(line);
+  g.MB.state.snapping = false;
+  g.tools.current = 'line';
+  g.tools.startDraw('line');
+  assert.equal(line.pm.options.snappable, false, 'the object on the map was told the setting, not the plugin\'s default');
+  assert.equal(g.pm.globalOptions.snappable, false, 'and the global set holds the setting');
+});
+
+test('switched off while the pointer rests on a catch, the mark the plugin left on its hint marker goes', () => {
+  // The mark says "the point under the pointer is a catch", and a click takes the hint marker's point while it is
+  // there - with snapping off nothing would clear it until the next pointer move, so a click straight after the
+  // keyboard (Tab to the box, Space) would still land on the catch.
+  const g = loadTools();
+  g.tools.current = 'line';
+  g.tools.startDraw('line');
+  const hint = g.pm.Draw.Line._hintMarker;
+  hint._snapped = true; // the pointer is resting on a line end
+  g.MB.state.snapping = false;
+  g.tools.applySnapping();
+  assert.equal(hint._snapped, false, 'nothing is caught any more');
+
+  // switched on again, the mark is the plugin's own business: a pointer move sets it, nothing here clears it
+  hint._snapped = true;
+  g.MB.state.snapping = true;
+  g.tools.applySnapping();
+  assert.equal(hint._snapped, true);
+});
+
 test('the setting reaches the tool in hand and the object being edited the moment it is changed', () => {
   const g = loadTools();
   assert.equal(typeof g.tools.applySnapping, 'function', 'js/tools.js has applySnapping');
@@ -155,10 +190,14 @@ test('the checkbox and the Move tool are wired to the setting', () => {
   assert.match(ui, /\$\('#setSnap', panel\)\.addEventListener\('change', e => \{ s\.snapping = e\.target\.checked; MB\.autosave\(\); MB\.tools\.applySnapping\(\); \}\);/,
     'the Settings checkbox goes through applySnapping, not refreshDraw alone');
 
-  // A whole-object drag takes no options of its own, so the setting has to be on the object before the drag starts.
+  // A whole-object drag takes no options of its own, so the setting has to be on the object before the drag starts -
+  // at the app's own snapping tolerance, which is what drawing and vertex editing snap at too.
   const features = read('js/features.js');
-  assert.match(features, /if \(moveOnly\) \{ layer\.pm\.setOptions\(\{ snappable: MB\.state\.snapping \}\); layer\.pm\.enableLayerDrag\(\); \}/);
+  assert.match(features, /if \(moveOnly\) \{ layer\.pm\.setOptions\(\{ snappable: MB\.state\.snapping, snapDistance: MB\.SNAP_PX \}\); layer\.pm\.enableLayerDrag\(\); \}/);
   assert.match(features, /const editOpts = layer => \(\{[^}]*snappable: MB\.state\.snapping/, 'and vertex editing reads it too');
+  assert.match(read('js/geometry.js'), /MB\.SNAP_PX = 15;/);
+  assert.match(features, /const editOpts = layer => \(\{[^}]*snapDistance: 15/, 'the same distance vertex editing uses');
+  assert.match(read('js/tools.js'), /snappable: MB\.state\.snapping, snapDistance: 15,/, 'and drawing');
 });
 
 /* ---------------------------------------------------------------- the vendored drawing plugin these fixes read */
@@ -177,4 +216,10 @@ test('the drawing plugin still defaults snapping on, pushes the whole global set
     'enableLayerDrag still takes no options, and still ends the edit mode the object was in');
   assert.ok(geoman.includes('applyGlobalOptions(){L.PM.Utils.findLayers(this.map).forEach(t=>{t.pm.enabled()&&t.pm.applyOptions()})'),
     'which is why the selected object is told on its own, never through the global options');
+  // the mark on the hint marker: set while a catch is handled, and read by the click that places the point
+  assert.ok(geoman.includes('_handleSnapping(e,t=!1){let r=e.target;if(r._snapped=!1,'),
+    'only handling a pointer move clears the mark, so with snapping off nothing clears it');
+  assert.ok(geoman.includes('_createVertex(e){') && geoman.includes('this._hintMarker._snapped||this._hintMarker.setLatLng(e.latlng)'),
+    'a click takes the hint marker\'s own point while the mark is there');
+  assert.ok(geoman.includes('_finishShape(e){e?.latlng&&!this._hintMarker._snapped&&this._hintMarker.setLatLng(e.latlng)'), 'and so does the click that finishes');
 });
