@@ -22,9 +22,11 @@ function guard(test) {
   });
 }
 
-// The app on an empty project, at a fixed place and zoom so that pixels mean the same thing in every run. Nothing
-// outside the app is fetched; opts.tiles answers tile requests with a 1x1 PNG instead of blocking them.
-async function start(page, opts) {
+// Nothing outside the app is fetched: every request that does not go to the server under test is blocked.
+// opts.tiles answers tile requests with a 1x1 PNG instead of blocking them. start() does this before it opens the
+// app; a spec that has to open an address of its own (the URL parameters) blocks the outside first and then goes
+// there itself.
+async function blockOutside(page, opts) {
   opts = opts || {};
   await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
     if (opts.tiles && looksLikeTile(route.request().url())) {
@@ -33,6 +35,11 @@ async function start(page, opts) {
     }
     return route.abort();
   });
+}
+
+// The app on an empty project, at a fixed place and zoom so that pixels mean the same thing in every run.
+async function start(page, opts) {
+  await blockOutside(page, opts);
   await page.goto('/');
   // MB.test.ready() also waits for the splash to let the pointer through: the raw mouse helpers below click where
   // they are told, with no check of their own that anything there can be reached.
@@ -133,4 +140,4 @@ function addFeature(page, spec) {
 // Two points within px of each other.
 const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
 
-module.exports = { guard, start, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view };
+module.exports = { guard, start, blockOutside, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view };

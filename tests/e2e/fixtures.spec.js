@@ -137,7 +137,9 @@ test('the view a project was left at comes back after a reload', async ({ page }
   // The empty project start() made is written out first. Without this wait the test would ride on that save,
   // which is still pending when the map moves below and would be written with whatever view it finds: the map
   // would never have had to save a move of its own, and the test would pass with nothing listening for one.
-  await page.waitForFunction(() => MB.projects.status === 'saved');
+  // (owns() too: while a new project's lock is still being claimed nothing is written at all, and the "saved" the
+  // project store is still showing is the one before it - js/projectstore.js, canWrite.)
+  await page.waitForFunction(() => MB.projects.owns() && MB.projects.status === 'saved');
 
   await page.evaluate(() => MB.test.setView(41.5062, -72.5321, 11));
   await page.waitForFunction(() => MB.test.view().zoom === 11);

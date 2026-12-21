@@ -1,0 +1,297 @@
+// Live and imported data in a real browser: aircraft from a receiver (drawn by type, turned by track, colored by
+// altitude, labeled from zoom 8, carried on between reports, opening their details, and filtered), vessels from an
+// AIS receiver, a feature service loaded for the view and listed where it was clicked, an imported GeoJSON file, and
+// the credits naming the sources that are on. Every feed here is served from the app's own origin. (Run with: npm run e2e)
+'use strict';
+const { test, expect } = require('@playwright/test');
+const { guard, start, click, tool, features, still } = require('./support/app');
+
+guard(test);
+
+/* ---------- the feeds, all on localhost ---------- */
+const RECEIVER = 'http://localhost:8080/__e2e/aircraft.json';
+const AIS = 'http://localhost:8080/__e2e/ships.json';
+const SERVICE = 'http://localhost:8080/__e2e/arcgis/pads/FeatureServer/0';
+
+// Four aircraft: an airliner high up reporting 450 kt due east, a helicopter hovering low down (its icon stands
+// still, so it can be clicked), one on the ground, and one far off the map.
+const AIRCRAFT = [
+  { hex: 'a1b2c3', flight: 'TEST123', lat: 40.005, lon: -100.02, alt_baro: 35000, gs: 450, track: 90, category: 'A5', seen: 0, seen_pos: 0 },
+  { hex: 'ab1234', flight: 'HELI1', lat: 39.995, lon: -99.98, alt_baro: 1200, gs: 0, track: 180, category: 'A7', seen: 0, seen_pos: 0 },
+  { hex: 'c0ffee', flight: 'GRND1', lat: 40.002, lon: -100.0, alt_baro: 'ground', gs: 0, track: 0, category: 'A3', seen: 0, seen_pos: 0 },
+  { hex: 'dddddd', flight: 'FARAWAY', lat: 50, lon: -100, alt_baro: 10000, gs: 300, track: 0, category: 'A3', seen: 0, seen_pos: 0 }
+];
+const SHIPS = [
+  { mmsi: 366123456, shipname: 'TEST TUG', lat: 40.004, lon: -100.01, speed: 8.2, cog: 45, heading: 45, shiptype: 52, msg_type: 1, last_signal: 0 }
+];
+
+// A feed is answered afresh every time, so its snapshot is always current and the aircraft never go stale. Every
+// snapshot reports the same positions, so nothing but the app's own dead reckoning can move an icon; opts.flying
+// reports the airliner where 450 kt due east has taken it since the first snapshot (0.0027 degrees of longitude a
+// second at this latitude), as a receiver would.
+const EAST_PER_SECOND = 0.0027;
+async function routeFeeds(page, opts) {
+  let first = 0;
+  await page.route(RECEIVER, route => {
+    const now = Date.now();
+    if (!first) first = now;
+    const flown = (opts && opts.flying) ? (now - first) / 1000 * EAST_PER_SECOND : 0;
+    const list = AIRCRAFT.map(a => (a.hex === 'a1b2c3' ? Object.assign({}, a, { lon: a.lon + flown }) : a));
+    return route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ now: now / 1000, aircraft: list })
+    });
+  });
+  await page.route(AIS, route => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ ships: SHIPS })
+  }));
+}
+
+// The receiver's address typed into the Data panel and connected with Enter, as a user does it. The panel is drawn
+// anew a moment after the source connects: its box is ticked once it has, which is what the waiting below is for (a
+// test quicker than that would click the box the panel is still showing unticked).
+async function connect(page, kind, id, url) {
+  await page.locator('.tabs button[data-tab="data"]').click();
+  const item = page.locator(`[data-${kind}="${id}"]`);
+  await item.locator(`.${kind}-url`).fill(url);
+  await item.locator(`.${kind}-url`).press('Enter');
+  await expect(item.locator(`input[data-act="${kind}-toggle"]`), 'the source is on').toBeChecked();
+}
+
+const aircraft = page => page.locator('#map .mb-ac');
+const one = (page, call) => page.locator('#map .mb-ac', { has: page.locator(`.mb-ac-label:text-is("${call}")`) });
+
+test('aircraft from a receiver are drawn by type, turned by track, colored by altitude and labeled', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page);
+  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await expect(aircraft(page), 'the three in view, and not the one far away').toHaveCount(3);
+
+  // each by its kind
+  await expect(page.locator('#map .mb-ac.mb-ac-large'), 'the airliner and the one on the ground').toHaveCount(2);
+  await expect(page.locator('#map .mb-ac.mb-ac-heli'), 'and the helicopter').toHaveCount(1);
+
+  // turned along its track, from the report
+  const rot = sel => page.locator(sel).locator('.mb-ac-rot');
+  expect(await rot('#map .mb-ac.mb-ac-heli').evaluate(el => el.style.transform), 'the helicopter reported a track of 180').toBe('rotate(180deg)');
+  const plane = one(page, 'TEST123');
+  expect(await plane.locator('.mb-ac-rot').evaluate(el => el.style.transform)).toBe('rotate(90deg)');
+
+  // colored by altitude: 35,000 ft and 1,200 ft are not the same color, and neither is one on the ground
+  const colors = await page.locator('#map .mb-ac-rot').evaluateAll(els => els.map(e => e.style.color));
+  expect(colors.length).toBe(3);
+  expect(new Set(colors).size, 'three altitudes, three colors: ' + colors.join(', ')).toBe(3);
+
+  // the callsign, shown from zoom 8 and no closer out
+  await expect(plane.locator('.mb-ac-label')).toBeVisible();
+  await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 7); });
+  await page.waitForFunction(() => MB.test.view().zoom === 7);
+  await expect(plane.locator('.mb-ac-label'), 'too far out for callsigns').toBeHidden();
+  await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 14); });
+  await page.waitForFunction(() => MB.test.view().zoom === 14);
+  await expect(plane.locator('.mb-ac-label')).toBeVisible();
+});
+
+test('an aircraft icon is carried on along its track between reports', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page);
+  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  const plane = one(page, 'TEST123');
+  await expect(plane).toHaveCount(1);
+
+  // it reports 450 kt due east: its icon travels about 30 px a second at this zoom, without the map moving
+  const before = await plane.boundingBox();
+  const view = await page.evaluate(() => MB.test.view());
+  await expect.poll(async () => {
+    const now = await plane.boundingBox();
+    return now.x - before.x;
+  }, { message: 'the icon moves east between reports', timeout: 8000 }).toBeGreaterThan(8);
+  const stood = await plane.boundingBox();
+  expect(Math.abs(stood.y - before.y), 'and not north or south: its track is due east').toBeLessThan(3);
+  expect(await page.evaluate(() => MB.test.view()), 'the map itself stayed where it was').toEqual(view);
+});
+
+test('a click on an aircraft opens details that follow it, and a drawing tool keeps the click', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page, { flying: true });
+  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  const heli = page.locator('#map .mb-ac.mb-ac-heli');
+  await expect(heli).toHaveCount(1);
+
+  await heli.click();
+  const popup = page.locator('.mb-ac-info');
+  await expect(popup).toBeVisible();
+  await expect(popup.locator('.mb-popup-title'), 'the callsign it reported').toContainText('HELI1');
+  await expect(popup, 'with what it is').toContainText('Helicopter');
+  await page.keyboard.press('Escape');
+  await expect(popup, 'dismissed, and off the page before the next one opens').toHaveCount(0);
+
+  // the airliner is moving, so its details travel with it (clicked through the mouse: an element on its way
+  // somewhere is one Playwright will not click of its own accord)
+  const plane = one(page, 'TEST123');
+  const where = await plane.boundingBox();
+  await page.mouse.click(where.x + where.width / 2, where.y + where.height / 2);
+  const shown = page.locator('.mb-data-popup');
+  await expect(popup.locator('.mb-popup-title')).toContainText('TEST123');
+  // (where it is centered, not its left edge: the box itself grows and shrinks as the details are written again)
+  const middle = async () => { const b = await shown.boundingBox(); return b.x + b.width / 2; };
+  const opened = await middle();
+  await expect.poll(async () => (await middle()) - opened,
+    { message: 'the details go with the aircraft', timeout: 8000 }).toBeGreaterThan(8);
+  await page.keyboard.press('Escape');
+
+  // with a drawing tool in hand the click goes to the map instead: it adds a point
+  await tool(page, 'line');
+  const box = await heli.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.dblclick(box.x + 120, box.y + 80);
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect((await features(page))[0].type, 'the click drew instead of opening the aircraft').toBe('line');
+  await expect(page.locator('.mb-ac-info')).toHaveCount(0);
+});
+
+test('the altitude legend, the type filters and the ground toggle decide what is drawn', async ({ page }) => {
+  await start(page);
+  const legend = page.locator('#map .mb-alt-legend');
+  await expect(legend, 'no legend while nothing is live').toBeHidden();
+
+  await routeFeeds(page);
+  await connect(page, 'adsb', 'dump1090', RECEIVER);
+  await expect(aircraft(page)).toHaveCount(3);
+  await expect(legend, 'the altitude colors are explained on the map').toBeVisible();
+  await expect(legend).toContainText('Altitude (ft)');
+
+  // a type switched off takes its aircraft off the map
+  await page.locator('input[data-adsb-type="heli"]').uncheck();
+  await expect(page.locator('#map .mb-ac.mb-ac-heli')).toHaveCount(0);
+  await expect(aircraft(page)).toHaveCount(2);
+  await page.locator('input[data-adsb-type="heli"]').check();
+  await expect(aircraft(page)).toHaveCount(3);
+
+  // and so does hiding the ones on the ground
+  await page.locator('#adsbGround').uncheck();
+  await expect(aircraft(page)).toHaveCount(2);
+  await expect(one(page, 'GRND1')).toHaveCount(0);
+
+  // the legend goes with the source
+  await page.locator('[data-adsb="dump1090"] input[data-act="adsb-toggle"]').uncheck();
+  await expect(aircraft(page)).toHaveCount(0);
+  await expect(legend).toBeHidden();
+});
+
+test('vessels from an AIS receiver are drawn, named and open their details', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page);
+  await connect(page, 'ais', 'aiscatcher', AIS);
+
+  const vessel = page.locator('#map .mb-vs');
+  await expect(vessel).toHaveCount(1);
+  await expect(vessel, 'under way, so drawn as a hull').toHaveClass(/mb-vs-moving/);
+  await expect(vessel.locator('.mb-vs-label'), 'named from zoom 10').toHaveText('TEST TUG');
+  expect(await vessel.locator('.mb-vs-rot').evaluate(el => el.style.transform), 'pointed along its heading').toBe('rotate(45deg)');
+
+  await vessel.click();
+  const popup = page.locator('.mb-vs-info');
+  await expect(popup).toBeVisible();
+  await expect(popup.locator('.mb-popup-title')).toContainText('TEST TUG');
+  await expect(popup, 'with its MMSI').toContainText('366123456');
+});
+
+test('a feature service loads the features of the view, and a click lists what is at the point', async ({ page }) => {
+  await start(page);
+  const asked = [];
+  // the service's own metadata, and the features of whatever box is asked for
+  const PADS = [
+    { name: 'Pad 39A', status: 'Active', ring: [[-100.02, 39.99], [-99.98, 39.99], [-99.98, 40.01], [-100.02, 40.01], [-100.02, 39.99]] },
+    { name: 'Pad 39B', status: 'Closed', ring: [[-100.01, 39.995], [-99.99, 39.995], [-99.99, 40.005], [-100.01, 40.005], [-100.01, 39.995]] }
+  ];
+  await page.route(SERVICE + '?f=json', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ name: 'Launch pads', editingInfo: { dataLastEditDate: 1700000000000 } })
+  }));
+  await page.route(SERVICE + '/query?**', route => {
+    asked.push(route.request().url());
+    route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: PADS.map(p => ({ type: 'Feature', properties: { NAME: p.name, STATUS: p.status }, geometry: { type: 'Polygon', coordinates: [p.ring] } }))
+      })
+    });
+  });
+  await page.evaluate(url => {
+    MB.settings.dataServices = [{ id: 'pads', name: 'Launch pads', url, color: '#ff44aa', minZoom: 8 }];
+    MB.saveSettings();
+    MB.data.buildSets();
+  }, SERVICE);
+
+  await page.locator('.tabs button[data-tab="data"]').click();
+  await page.locator('.data-item[data-id="custom:pads"] input[data-act="toggle"]').check();
+  await expect(page.locator('.data-item[data-id="custom:pads"] .dstatus'), 'both features are in view').toContainText('2 features in view');
+
+  // what it asked the service for covers everything the map shows (in boxes of its own, however many that takes)
+  expect(asked.length, 'the service was asked').toBeGreaterThan(0);
+  const boxes = asked.map(u => new URL(u).searchParams.get('geometry').split(',').map(Number));
+  const asked4 = { w: Math.min(...boxes.map(b => b[0])), s: Math.min(...boxes.map(b => b[1])), e: Math.max(...boxes.map(b => b[2])), n: Math.max(...boxes.map(b => b[3])) };
+  const shown = await page.evaluate(() => { const s = MB.test.size(); return { nw: MB.test.toLatLng(0, 0), se: MB.test.toLatLng(s.x, s.y) }; });
+  expect(asked4.w, `west of ${shown.nw.lng}`).toBeLessThanOrEqual(shown.nw.lng);
+  expect(asked4.e, `east of ${shown.se.lng}`).toBeGreaterThanOrEqual(shown.se.lng);
+  expect(asked4.s, `south of ${shown.se.lat}`).toBeLessThanOrEqual(shown.se.lat);
+  expect(asked4.n, `north of ${shown.nw.lat}`).toBeGreaterThanOrEqual(shown.nw.lat);
+
+  // a click inside both of them lists both, by what the service called them
+  await tool(page, 'select');
+  await click(page, await page.evaluate(() => MB.test.toPoint(40, -100)));
+  const popup = page.locator('.mb-identify');
+  await expect(popup).toBeVisible();
+  await expect(popup.locator('details.mb-ident'), 'one entry per feature at the point').toHaveCount(2);
+  await expect(popup).toContainText('Pad 39A');
+  await expect(popup).toContainText('Pad 39B');
+  await expect(popup).toContainText('Launch pads');
+});
+
+test('an imported GeoJSON file is listed where it was clicked', async ({ page }) => {
+  await start(page);
+  await page.evaluate(async () => {
+    const geo = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { name: 'Trail head', surface: 'gravel' }, geometry: { type: 'Point', coordinates: [-100, 40] } }]
+    };
+    const file = new File([JSON.stringify(geo)], 'trails.geojson', { type: 'application/geo+json' });
+    await MB.imports.openFiles([file]);
+  });
+  await page.waitForFunction(() => MB.imports.sets().length === 1);
+  await still(page); // the import moves the map to what it brought in
+
+  await tool(page, 'select');
+  const p = await page.evaluate(() => MB.test.toPoint(40, -100));
+  await click(page, p);
+  const popup = page.locator('.mb-identify');
+  await expect(popup).toBeVisible();
+  await expect(popup, 'the file it came from').toContainText('trails');
+  await expect(popup, 'and what the feature says').toContainText('Trail head');
+  await expect(popup).toContainText('gravel');
+});
+
+test('the credits name the data sources that are on', async ({ page }) => {
+  await start(page);
+  const credits = page.locator('[data-mb="credits"]');
+  const borders = ['countries', 'admin1'];
+  // the border overlays are on to begin with: their source is credited beside the base map's own credit
+  await expect(credits).toContainText('Boundaries');
+
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  for (const id of borders) {
+    await page.locator(`#overlaySection input[data-id="${id}"]`).uncheck();
+    await expect(page.locator(`#overlaySection input[data-id="${id}"]`)).not.toBeChecked();
+  }
+  expect(await page.evaluate(() => MB.data.catalog().filter(d => d.enabled && d.def.group === 'Boundaries').length),
+    'neither border overlay is on any more').toBe(0);
+
+  // Everything above is set-up and fails this test for real; only the assertion below is the known bug, so the
+  // annotation is made here and not on the test: a data source gives its credit to the map when it is switched on and
+  // never takes it back, so the credits go on naming a source with nothing of its own on the map (js/datalayers.js,
+  // disable). Fix that on main and this test reports "expected to fail, but passed": then the line below comes off.
+  test.fail(true, 'a data source switched off leaves its credit on the map (js/datalayers.js, disable)');
+  await expect(credits, 'with nothing of theirs on the map, the credit goes').not.toContainText('Boundaries');
+});

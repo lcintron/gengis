@@ -1,0 +1,139 @@
+// Annotation ink in a real browser: Shift and a drag of the mouse write on the map, into an "Annotations" layer of
+// its own, in the width and color the options above the map are set to; the eraser wipes what it passes over and cuts
+// a stroke it crosses in two; and a hidden or locked Annotations layer is said so. (Run with: npm run e2e)
+'use strict';
+const { test, expect } = require('@playwright/test');
+const { guard, start, drag, tool, features, steps, near } = require('./support/app');
+
+guard(test);
+
+const inks = async page => (await features(page)).filter(f => f.type === 'ink');
+const lastStep = page => page.evaluate(() => (MB.history.undo[MB.history.undo.length - 1] || {}).label);
+const vertices = (page, id) => page.evaluate(i => MB.test.vertices(i), id);
+const layerNameOf = (page, f) => page.evaluate(id => (MB.getLayer(id) || {}).name, f.layerId);
+// The annotation options sit where a tool's instructions go, above the map.
+const tip = (page, name) => page.locator(`#toolHint .ink-tip[data-tip="${name}"]`);
+const width = (page, i) => page.locator(`#toolHint .ink-size[data-size="${i}"]`);
+const color = (page, hex) => page.locator(`#toolHint .ink-color[data-color="${hex}"]`);
+// A stroke, as the stylus-less user draws one: Shift held while the mouse is dragged across the map.
+const write = (page, from, to) => drag(page, from, to, { steps: 16, modifiers: ['Shift'] });
+// The Annotations layer's own row in the panel.
+const row = page => page.locator('#layerScroll .layer-node', { hasText: 'Annotations' }).locator('.layer-item');
+
+test('Shift and a drag write a stroke into an Annotations layer of its own, as one step', async ({ page }) => {
+  await start(page);
+  const before = await steps(page);
+  await tool(page, 'annotate');
+  await write(page, { x: 320, y: 300 }, { x: 560, y: 380 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+
+  const one = (await inks(page))[0];
+  expect(one, 'the stroke is an object of the project').toBeTruthy();
+  expect(await layerNameOf(page, one), 'on a layer the tool made for it').toBe('Annotations');
+  expect(await steps(page), 'one undo step').toBe(before + 1);
+  expect(await lastStep(page)).toBe('annotate');
+
+  // it runs from where the drag began to where it ended (its middle points are thinned away, the ends are not)
+  const vs = await vertices(page, one.id);
+  expect(vs.length, 'drawn as a line of its own').toBeGreaterThan(1);
+  expect(near(vs[0], { x: 320, y: 300 }, 3), 'it starts where the drag did').toBe(true);
+  expect(near(vs[vs.length - 1], { x: 560, y: 380 }, 3), 'and ends where the drag did').toBe(true);
+
+  // and the plain mouse still moves the map instead of drawing
+  const n = (await features(page)).length;
+  await drag(page, { x: 320, y: 420 }, { x: 420, y: 460 });
+  expect((await features(page)).length, 'a drag with no Shift held draws nothing').toBe(n);
+});
+
+test('the pen and the highlighter write in the width and color chosen above the map', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+
+  // the pen at its broadest, in a blue of the palette (its own default is a medium red)
+  await width(page, 3).click();
+  await color(page, '#1e88e5').click();
+  await write(page, { x: 300, y: 280 }, { x: 520, y: 280 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect((await inks(page))[0].style).toMatchObject({ ink: 'pen', weight: 6, color: '#1e88e5', opacity: 1 });
+
+  // the highlighter: wide, see-through, and a neon palette of its own
+  await tip(page, 'highlighter').click();
+  await expect(tip(page, 'highlighter')).toHaveClass(/active/);
+  await width(page, 2).click();
+  await write(page, { x: 300, y: 360 }, { x: 520, y: 360 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  expect((await inks(page))[1].style).toMatchObject({ ink: 'highlighter', weight: 24, color: '#faff00', opacity: 0.45 });
+
+  // each tip keeps its own width and color: back to the pen, it is the broad blue again
+  await tip(page, 'pen').click();
+  await write(page, { x: 300, y: 440 }, { x: 520, y: 440 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 3);
+  expect((await inks(page))[2].style).toMatchObject({ ink: 'pen', weight: 6, color: '#1e88e5' });
+});
+
+test('the eraser cuts a stroke it crosses in two, as one step', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  await write(page, { x: 300, y: 320 }, { x: 600, y: 320 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  const whole = (await inks(page))[0];
+
+  const before = await steps(page);
+  await tip(page, 'eraser').click();
+  await write(page, { x: 450, y: 270 }, { x: 450, y: 370 }); // straight across the middle of the stroke
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+
+  const left = await inks(page);
+  expect(left.length, 'what the eraser passed over is gone, and the two ends are left').toBe(2);
+  expect(left.some(f => f.id === whole.id), 'the stroke it cut is no longer there').toBe(false);
+  expect(await steps(page), 'the wipe is one undo step').toBe(before + 1);
+  expect(await lastStep(page)).toBe('erase');
+
+  // the two pieces lie either side of the gap the eraser left
+  const ends = await Promise.all(left.map(f => vertices(page, f.id)));
+  const spans = ends.map(vs => ({ x0: Math.min(...vs.map(v => v.x)), x1: Math.max(...vs.map(v => v.x)) })).sort((a, b) => a.x0 - b.x0);
+  expect(spans[0].x1, 'the first piece stops before the eraser').toBeLessThan(445);
+  expect(spans[1].x0, 'and the second starts after it').toBeGreaterThan(455);
+
+  // one undo puts the stroke back whole
+  await page.evaluate(() => MB.undo());
+  const back = await inks(page);
+  expect(back.length).toBe(1);
+  expect(back[0].id).toBe(whole.id);
+
+  // and a stroke the eraser is taken along the whole of is wiped out
+  await page.evaluate(() => MB.redo());
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  await write(page, { x: 300, y: 320 }, { x: 440, y: 320 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect((await inks(page)).length, 'what the eraser passed along the whole of is gone').toBe(1);
+});
+
+test('a hidden Annotations layer is shown again to be written on, and a locked one refuses with a notice', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  await write(page, { x: 300, y: 300 }, { x: 520, y: 300 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+
+  // hidden, then written on again: the layer comes back rather than the stroke going nowhere
+  await row(page).locator('[data-act="vis"]').click();
+  await page.waitForFunction(() => MB.state.layers.some(l => l.name === 'Annotations' && !l.visible));
+  await write(page, { x: 300, y: 380 }, { x: 520, y: 380 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  await expect(page.locator('#mb-toast.show')).toContainText('was hidden: it is shown again');
+  expect(await page.evaluate(() => MB.state.layers.some(l => l.name === 'Annotations' && l.visible))).toBe(true);
+  expect(await page.evaluate(i => MB.test.onMap(i), (await inks(page))[1].id)).toBe(true);
+
+  // locked: nothing is added, and the notice says which lock it is
+  await row(page).locator('[data-act="lock"]').click();
+  await page.waitForFunction(() => MB.state.layers.some(l => l.name === 'Annotations' && l.locked));
+  await write(page, { x: 300, y: 440 }, { x: 520, y: 440 });
+  await expect(page.locator('#mb-toast.show')).toContainText('is locked: unlock it to annotate');
+  expect((await inks(page)).length, 'nothing is written on a locked layer').toBe(2);
+
+  // and its strokes cannot be erased either
+  await tip(page, 'eraser').click();
+  await write(page, { x: 400, y: 260 }, { x: 400, y: 420 });
+  await expect(page.locator('#mb-toast.show')).toContainText('unlock it to erase');
+  expect((await inks(page)).length, 'and nothing is erased from it').toBe(2);
+});

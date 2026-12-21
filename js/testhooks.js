@@ -67,6 +67,10 @@ window.MB = window.MB || {};
     // for in this frame only starts on the next one, so a test waits a frame or two before reading this.
     moving() { return !!(MB.map._animatingZoom || (MB.map._panAnim && MB.map._panAnim._inProgress)); },
 
+    // How large the map holds itself to be, in pixels. Only the map knows: told nothing of a resize (the side panel
+    // opening, a phone turned sideways) it goes on drawing for the size it had, while its element is another one.
+    size() { const s = MB.map.getSize(); return { x: s.x, y: s.y }; },
+
     toPoint(lat, lng) { return cp(L.latLng(lat, lng)); },
     toLatLng(x, y) { const ll = MB.map.containerPointToLatLng(L.point(x, y)); return { lat: ll.lat, lng: ll.lng }; },
 
@@ -137,6 +141,25 @@ window.MB = window.MB || {};
 
     // How many draw-tool cursor markers follow the pointer (one while a tool is armed, none otherwise).
     drawCursors() { return MB.map.getContainer().querySelectorAll('.cursor-marker').length; },
+
+    // What "my location" has drawn: the dot, the ring of its accuracy and how wide that ring is on the ground, in
+    // meters (null before the first fix). Neither is an object of the project, so nothing else can see them.
+    location() {
+      const lo = MB.locate;
+      if (!lo || !lo.fix) return null;
+      return {
+        dot: !!(lo.dot && MB.map.hasLayer(lo.dot)),
+        ring: !!(lo.ring && MB.map.hasLayer(lo.ring)),
+        accuracy: lo.ring ? lo.ring.getRadius() : null
+      };
+    },
+
+    // The corners of the outline a search drew around an MGRS square, on the ground (null: none drawn). It belongs
+    // to no project either, and a shape has no element of its own a test could find.
+    searchOutline() {
+      const o = MB.search && MB.search.outline;
+      return o && MB.map.hasLayer(o) ? flatten(o.getLatLngs(), []).map(p => ({ lat: p.lat, lng: p.lng })) : null;
+    },
 
     // Which tile of the base map's own grid covers a point, as the map is asking for tiles now. Not the test's own
     // arithmetic: the map's zoom can sit between two levels while tiles only exist at whole ones, and a 512 px

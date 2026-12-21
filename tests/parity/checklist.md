@@ -24,6 +24,15 @@ the date. They stay empty until then.
 | MAP-11 | Map fills its area after any resize | e2e:mobile.spec.js | | |
 | MAP-12 | Objects and location behave across the antimeridian | manual:W | | |
 
+MAP-10's "every active data source" is only half true today, and the half that is not is pinned by a `test.fail()` in
+`live.spec.js`: a data layer gives its credit to the map when it is switched on and never takes it back
+(`js/datalayers.js`, `disable`; the live traffic sources do remove theirs). The credits therefore go on naming a
+source with nothing of its own on the map: the border overlays are on by default, so a user who switches them off is
+still shown "Boundaries © Esri" for the rest of the session, and anyone who tries a data layer once keeps its
+credit. It is a credit too many, never a missing one, and nothing of a project or a tile address is touched. When it
+is fixed on main the test fails with "expected to fail, but passed" — a red run, asking for the `test.fail` line to
+be taken out.
+
 ## Base maps and tiles
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
@@ -112,7 +121,7 @@ line is then taken out of the test.
 | DRAW-09 | Image placed pinned or on the ground | e2e:draw.spec.js + manual:W (upload) | | |
 | DRAW-10 | Continue drawing on and off | e2e:draw.spec.js | | |
 | DRAW-11 | Snapping to vertex, edge and line end, with its indicator; off when disabled | e2e:draw.spec.js | | |
-| DRAW-12 | A finger drags out a rectangle or circle; tap-tap still works | e2e:mobile.spec.js + manual:A | | |
+| DRAW-12 | A finger drags out a rectangle or circle; tap-tap still works | e2e:mobile.spec.js (the rectangle) + manual:A (the circle) | | |
 | DRAW-13 | Tool hint per tool | e2e:draw.spec.js | | |
 | DRAW-14 | Tool keys V G K M T L P R C S N I D A F | e2e:draw.spec.js | | |
 
@@ -180,7 +189,7 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 |---|---|---|---|---|
 | ID-01 | Object menu, multi-selection menu, map menu | e2e:identify.spec.js | | |
 | ID-02 | Click on an object with attributes opens its popup; Select button | e2e:identify.spec.js | | |
-| ID-03 | Click lists every data feature at the point; hover highlights | e2e:live.spec.js | | |
+| ID-03 | Click lists every data feature at the point; hover highlights | e2e:live.spec.js (the list) + manual:W (the highlight) | | |
 | ID-04 | Declination readout on a click when on | e2e:overlays.spec.js | | |
 | ID-05 | A popup pans into view and closes on a map click | e2e:identify.spec.js | | |
 | SR-01 | Coordinate and MGRS search: view, pin, outline | e2e:identify.spec.js | | |
@@ -191,10 +200,10 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| OV-01 | Lat/long grid lines and labels, at edges or center | e2e:overlays.spec.js | | |
-| OV-02 | MGRS grid by zoom | e2e:overlays.spec.js | | |
-| OV-03 | Declination lines and labels | e2e:overlays.spec.js | | |
-| OV-04 | Place names by zoom and toggle | e2e:overlays.spec.js | | |
+| OV-01 | Lat/long grid lines and labels, at edges or center | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
+| OV-02 | MGRS grid by zoom | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
+| OV-03 | Declination lines and labels | e2e:overlays.spec.js (the labels) + manual:W (the lines) | | |
+| OV-04 | Place names by zoom and toggle | e2e:overlays.spec.js (which kinds are drawn, and the toggle) + manual:W (by zoom) | | |
 | OV-05 | Location: dot, ring, follow, recenter, drop pin | e2e:overlays.spec.js | | |
 | OV-06 | Heading beam from the compass | manual:A | | |
 | OV-07 | Presenter mode hides controls; objects still open popups | e2e:overlays.spec.js | | |
@@ -204,14 +213,14 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| DT-01 | ArcGIS layer loads for the view; subsets; opacity | e2e:live.spec.js + manual:B (FAA) | | |
+| DT-01 | ArcGIS layer loads for the view; subsets; opacity | e2e:live.spec.js (loads for the view) + manual:B (subsets, opacity, FAA) | | |
 | DT-02 | LAANC tap picks one square | manual:B | | |
 | DT-03 | Chart band effects and airport icons look right | manual:W | | |
-| DT-04 | KML, KMZ, GeoJSON, shapefile as layers; popup, labels, symbols | unit:fileimports.test.js + unit:importstyle.test.js + e2e:live.spec.js | | |
+| DT-04 | KML, KMZ, GeoJSON, shapefile as layers; popup, labels, symbols | unit:fileimports.test.js + unit:importstyle.test.js + e2e:live.spec.js (GeoJSON, popup) | | |
 | DT-05 | Files dropped on the map | manual:W,B | | |
 | DT-06 | GeoJSON export and import as objects | manual:W,B | | |
 | LV-01 | Aircraft icons by type, turned by track, colored by altitude, labeled from zoom 8 | e2e:live.spec.js + unit:adsb.test.js | | |
-| LV-02 | Icons glide between reports and do not jump on zoom | e2e:live.spec.js + manual:W,A | | |
+| LV-02 | Icons glide between reports and do not jump on zoom | e2e:live.spec.js (the glide) + manual:W,A (no jump on a zoom) | | |
 | LV-03 | Click opens a popup that follows; drawing tools click through | e2e:live.spec.js | | |
 | LV-04 | Legend, type filters, ground toggle | e2e:live.spec.js | | |
 | LV-05 | Community networks in the native apps | manual:W,A | | |
@@ -236,7 +245,7 @@ main the test fails with "expected to fail, but passed" — a red run, asking fo
 | PR-06 | Cloud sync | unit:cloudsync.test.js | | |
 | UI-01 | Side panel collapse and resize refit the map | e2e:mobile.spec.js | | |
 | UI-02 | Phone bottom sheet at 640 px and below | e2e:mobile.spec.js + manual:A | | |
-| UI-03 | Toolbar side and docked strip move the map controls | e2e:mobile.spec.js + unit:ui.test.js | | |
+| UI-03 | Toolbar side and docked strip move the map controls | e2e:mobile.spec.js (the side) + unit:ui.test.js (the docked strip) | | |
 | UI-04 | Zoom buttons hidden and targets finger-sized on phones | e2e:mobile.spec.js + manual:A | | |
 | UI-05 | Safe-area insets in the Android app | manual:A | | |
 | PL-01 | Desktop app starts, opens links and files | unit:links.test.js + manual:W,M,L | | |
