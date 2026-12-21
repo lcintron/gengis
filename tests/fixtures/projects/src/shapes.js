@@ -4,17 +4,10 @@
 // loading this; tests/e2e/fixtures.spec.js holds the app to that. Names and attributes carry markup, quotes, an
 // emoji and a URL, so escaping is exercised wherever a fixture is shown.
 'use strict';
+const display = require('./display-state');
 
 // The style a new object got when these fixtures were written (js/features.js, MB.defaultStyle).
-const BASE = {
-  color: '#e4572e', weight: 3, opacity: 1, dash: 'solid',
-  fill: true, fillColor: '#e4572e', fillOpacity: 0.25, fillPattern: 'solid',
-  textColor: '#ffffff', textSize: 14, textBg: '#1b1f27', textBgOn: true, textBgOpacity: 1, textFont: 'default',
-  textShadowOn: true, textShadowColor: '#000000', textShadowOpacity: 0.6, textShadowBlur: 2, textShadowOffset: 0,
-  textBold: false, textItalic: false, textUnderline: false, textStrike: false,
-  textAlign: 'center', textHAnchor: 'center', textVAnchor: 'middle', textScale: 'screen'
-};
-const style = o => Object.assign({}, BASE, o);
+const style = o => Object.assign({}, display.SHAPE, o);
 // A name label as the app keeps one (js/features.js, MB.defaultLabel).
 const label = o => Object.assign({ show: true, v: 'middle', h: 'center', size: 12, color: '#ffffff', bg: true, scale: 'screen' }, o);
 
@@ -25,10 +18,11 @@ const line = i => [[40.700 + i * 0.004, -74.030], [40.704 + i * 0.004, -74.018],
 // A triangle at a place of its own, as a ring.
 const tri = (i, j) => [[[40.730 + j * 0.012, -74.040 + i * 0.016], [40.736 + j * 0.012, -74.030 + i * 0.016], [40.728 + j * 0.012, -74.024 + i * 0.016]]];
 
-module.exports = {
+module.exports = Object.assign({}, display.state, {
   format: 'gengis-project', schema: 2,
   id: 'fixture-shapes',
   name: 'Shapes fixture 🗺',
+  basemap: display.BASEMAPS.osm,
   units: { system: 'imperial', shortDistances: 'ft', coordinates: 'dms' },
   editing: { showMeasurements: true, continueDrawing: false, snapping: false },
   layers: [
@@ -62,7 +56,9 @@ module.exports = {
       latlngs: [[[40.760, -74.020], [40.772, -74.020], [40.772, -73.996], [40.760, -73.996]], [[40.764, -74.014], [40.768, -74.014], [40.768, -74.002], [40.764, -74.002]]],
       attrs: { Site: 'Pier <b>7</b>', Owner: "O'Hara & Sons", Link: 'https://example.com/site?id=7&ref=a b' } },
 
-    // an upright rectangle, and one turned 30 degrees (its corners are kept, never its bounding box)
+    // An upright rectangle, and one turned 30 degrees (whose corners are kept, never its bounding box). The saved
+    // file also pins the order an upright rectangle's corners come back in - south-west, north-west, north-east,
+    // south-east, which is how the engine lays out a rectangle made from its bounding box.
     { id: 'rc-upright', layerId: L1, type: 'rectangle', name: 'Upright rectangle', style: style({ fillPattern: 'solid' }),
       latlngs: [[[40.745, -74.030], [40.745, -74.014], [40.752, -74.014], [40.752, -74.030]]], showMeasures: ['perimeter', 'area'] },
     { id: 'rc-turned', layerId: L1, type: 'rectangle', name: 'Rectangle turned 30°', style: style({ fillPattern: 'cross', color: '#f2c94c', fillColor: '#f2c94c' }),
@@ -79,11 +75,9 @@ module.exports = {
       latlngs: [[[40.676, -74.036], [40.683, -74.026], [40.674, -74.014]]] }
   ],
   svgLibrary: {},
-  dataSources: [],
+  // where this project differs from the display state above
   autoColor: false,
   gridLabels: 'center',
   latlonGrid: { enabled: true },
-  mgrsGrid: { enabled: false },
-  magneticDeclination: { enabled: false },
   placeLabels: { countries: true, cities: false, marine: true }
-};
+});

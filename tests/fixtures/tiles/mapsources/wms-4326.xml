@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- A MOBAC WMS source in lat/long, with MOBAC's own spelling of the extra parameters. The request parameters
-     Leaflet sends itself (SERVICE, REQUEST, BBOX...) are dropped from the address and from the extras. -->
+<!-- A MOBAC WMS source in lat/long, with MOBAC's own spelling of the extra parameters. The parameters a WMS request
+     carries of its own (SERVICE, REQUEST, BBOX...) are dropped from the address and from the extras: the app sends
+     those itself, and a file must not be able to set them. -->
 <customWmsMapSource>
   <name>Fixture Charts (WMS 4326)</name>
   <minZoom>3</minZoom>

@@ -39,18 +39,37 @@ the date. They stay empty until then.
 | BASE-09 | Tile fade setting | manual:W | | |
 | BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js | | |
 
-Two offline-download failures are known today and pinned by `test.fail()` in `tiles.spec.js`; they are bugs of
-`js/offline.js` as it stands, not of the move to another map library, and each test turns green (and reports
-"expected to fail, but passed") when it is fixed on main.
+What `unit:parity.test.js` proves differs between the two fixtures it reads. `urls.json` holds the addresses
+themselves and is what the next engine is held to: the node test works every one of them out again from the
+provider definitions and plain slippy-map arithmetic, with none of the app's code in the way. `templates.json`
+holds what the app hands the map library — option names and layer kinds that are this library's own vocabulary —
+so it is a regression pin for as long as the app draws with Leaflet, and it is deleted with Leaflet, not carried
+over.
 
-- **512 px providers.** Their tiles are addressed one level down (one 512 px tile covers four 256 px ones), but a
-  download counts tiles on the 256 px grid and labels them with the lower level, so it stores addresses that do not
-  exist and never the ones the map asks for. An area downloaded on MapTiler Streets, Mapbox Streets or Mapbox
-  Satellite Streets (or any user provider set to 512 px) shows a blank map offline.
+Two offline-download failures are known today and pinned by `test.fail()` in `tiles.spec.js`; they are bugs of
+`js/offline.js` as it stands, not of the move to another map library. When one is fixed on main its test fails
+with "expected to fail, but passed" (a red run, which is the point: it asks to be looked at), and the `test.fail`
+line is then taken out of the test.
+
+- **512 px providers.** Their tiles are the 256 px grid one level up, addressed with that level, but a download
+  counts tiles on the 256 px grid of the level on screen and labels each with the level below, so every address it
+  stores names a tile of somewhere else. North of the equator and west of Greenwich — North America, Iberia,
+  Ireland — those tiles exist, so the download reports success with nothing failed; elsewhere the row or column is
+  past the end of that level's grid and every tile fails. Either way the area is blank offline. The download also
+  fetches three to four times as many tiles as the view needs, and the dialog's tile count and size estimate are
+  inflated the same way. It reaches any XYZ or quadkey provider whose tiles are 512 px: the MapTiler Streets and
+  both Mapbox presets (which need the user's own key) and any provider a user sets to 512 px — no built-in base
+  map, no WMS, no blended source and no ATAK import, none of which is ever 512 px here.
 - **Rows counted from the south (`{-y}` or TMS).** The row is flipped against the level the map is looking at
-  instead of the level being addressed, so every address for any other level names the wrong row: a download that
-  reaches deeper than the view, an area re-downloaded from another zoom, deleting an area, and the next-level
-  prefetch. The user sees missing or wrong tiles offline.
+  instead of the level being addressed, so every level but the one on screen is wrong, shallower ones as much as
+  deeper ones: a download straight out of the dialog (the view's level less two to plus three) is wrong on five of
+  its six levels, an area re-downloaded from another zoom is wrong, and deleting an area while looking at another
+  level leaves its tiles behind in the offline cache. The next level's prefetch asks for the wrong tiles too, but
+  that only fills the browser's own cache, so there it costs wasted requests and no missing map. It reaches
+  single-layer providers only — `tms` from an ATAK/MOBAC import with `<invertYCoordinate>true` or a definition
+  carried in a project, and `{-y}` from an address typed in by hand; a blended source flips the row per level
+  itself (`js/mapsources.js`, `subUrl`), and no built-in or preset base map is affected. The user sees missing or
+  wrong tiles offline.
 
 ## Offline
 
@@ -97,8 +116,8 @@ Two offline-download failures are known today and pinned by `test.fail()` in `ti
 
 DRAW-11's last half, "off when disabled", is a known failure today, pinned by a `test.fail()` in `draw.spec.js`: with
 "Snap to other shapes" off, only the first object drawn really ignores snapping, because adding an object refreshes
-the draw tools and that pushes the drawing plugin's own `snappable` default back onto them. The test turns green, and
-the annotation comes off, when that is fixed on main.
+the draw tools and that pushes the drawing plugin's own `snappable` default back onto them. When that is fixed on
+main the test fails with "expected to fail, but passed" — a red run, asking for the `test.fail` line to be taken out.
 
 ## Text
 

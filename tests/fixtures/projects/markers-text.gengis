@@ -1818,8 +1818,8 @@
     "zoom": 12
   },
   "basemap": {
-    "name": "Esri World Imagery",
-    "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "name": "CARTO Light (Positron)",
+    "tiles": "https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png",
     "options": {
       "cartoLabels": "all"
     }

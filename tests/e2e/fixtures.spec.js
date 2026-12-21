@@ -12,10 +12,16 @@ const fixtures = require('../fixtures/projects');
 
 guard(test);
 
-const UPDATE = !!process.env.GENGIS_UPDATE_FIXTURES;
+// Writing the fixtures is something a person does once, reads, and commits; a build machine only ever checks them.
+const UPDATE = !!process.env.GENGIS_UPDATE_FIXTURES && !process.env.CI;
+
+test('the fixtures are never rewritten by a test run on a build machine', () => {
+  expect(!!process.env.GENGIS_UPDATE_FIXTURES && !!process.env.CI,
+    'GENGIS_UPDATE_FIXTURES is set with CI: a build machine checks the fixtures and never writes them').toBe(false);
+});
 
 // A fixture file is the saved project without the moment it was saved (which would differ on every run), and with
-// the view rounded to where the map can really put it - six decimals of a degree, a tenth of a metre.
+// the view rounded to where the map can really put it - six decimals of a degree, a tenth of a meter.
 function forFile(p) {
   const out = JSON.parse(JSON.stringify(p));
   delete out.savedAt;
@@ -111,7 +117,32 @@ test('a saved project carries no API key out of the device', async ({ page }) =>
   expect(JSON.stringify(input), 'the file this starts from does hold keys').toContain('secret-key');
   const saved = await openAndSave(page, input);
   expect(JSON.stringify(saved), 'what the app saves holds none').not.toContain('secret-key');
-  expect(await page.evaluate(() => (MB.getProvider('old-prov') || {}).key), 'and the device kept none either').toBeFalsy();
+
+  // and the definitions the file carried were taken in, with their keys left behind: a key is the user's own and
+  // never travels, so the recipient is asked for theirs (the fields must be read on definitions that are there)
+  const kept = await page.evaluate(() => {
+    const prov = MB.getProvider('old-prov');
+    const data = (MB.settings.dataServices || []).find(d => d.id === 'old-data');
+    return { prov: prov ? { name: prov.name, key: prov.key } : null, data: data ? { name: data.name, key: data.key } : null };
+  });
+  expect(kept.prov, 'the tile provider the file carried is on the device now').toMatchObject({ name: 'Old provider' });
+  expect(kept.data, 'and so is its data service').toMatchObject({ name: 'Old service' });
+  expect(kept.prov.key, 'the provider kept no key').toBeFalsy();
+  expect(kept.data.key, 'the data service kept no key').toBeFalsy();
+});
+
+test('the view a project was left at comes back after a reload', async ({ page }) => {
+  test.skip(UPDATE, 'the fixtures are being written, not checked');
+  await start(page);
+  await page.evaluate(() => MB.test.setView(41.5062, -72.5321, 11));
+  await page.waitForFunction(() => MB.test.view().zoom === 11);
+  await page.evaluate(() => MB.projects.flush()); // the project saved, view and all, as it is after every move
+
+  await page.reload();
+  await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+  const v = await page.evaluate(() => MB.test.view());
+  expect(v.zoom, 'the zoom it was left at').toBe(11); // (not the 13 the app opens an empty map at)
+  expect(Math.abs(v.lat - 41.5062) + Math.abs(v.lng + 72.5321), `and the place: ${v.lat}, ${v.lng}`).toBeLessThan(1e-6);
 });
 
 test('settings: the project opens with its own base map, units and overlays', async ({ page }) => {

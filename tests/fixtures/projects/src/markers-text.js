@@ -4,16 +4,9 @@
 // never on the map, so only the model can say what it holds). The .gengis file beside it is what the app saves
 // after loading this.
 'use strict';
+const display = require('./display-state');
 
-const BASE = {
-  color: '#e4572e', weight: 3, opacity: 1, dash: 'solid',
-  fill: true, fillColor: '#e4572e', fillOpacity: 0.25, fillPattern: 'solid',
-  textColor: '#ffffff', textSize: 14, textBg: '#1b1f27', textBgOn: true, textBgOpacity: 1, textFont: 'default',
-  textShadowOn: true, textShadowColor: '#000000', textShadowOpacity: 0.6, textShadowBlur: 2, textShadowOffset: 0,
-  textBold: false, textItalic: false, textUnderline: false, textStrike: false,
-  textAlign: 'center', textHAnchor: 'center', textVAnchor: 'middle', textScale: 'screen'
-};
-const style = o => Object.assign({}, BASE, o);
+const style = o => Object.assign({}, display.SHAPE, o);
 const label = o => Object.assign({ show: true, v: 'top', h: 'center', size: 12, color: '#ffffff', bg: true, scale: 'screen' }, o);
 
 const L1 = 'lay-marks', L2 = 'lay-notes', L3 = 'lay-quiet';
@@ -67,10 +60,11 @@ const features = [
   { id: 'tx-zoomed', layerId: L2, type: 'text', name: '', style: style({}), latlng: spot(8, 5), text: 'Only when zoomed in', zoom: { on: true, op: '>', level: 14 } }
 ];
 
-module.exports = {
+module.exports = Object.assign({}, display.state, {
   format: 'gengis-project', schema: 2,
   id: 'fixture-markers-text',
   name: 'Markers and text fixture',
+  basemap: display.BASEMAPS.cartoLight, // a base map of a kind that takes an API key, with none entered here
   units: { system: 'metric', shortDistances: 'm', coordinates: 'dd' },
   editing: { showMeasurements: false, continueDrawing: true, snapping: true },
   layers: [
@@ -81,7 +75,5 @@ module.exports = {
   activeLayer: L2,
   view: { lat: 40.73, lng: -74.0, zoom: 12 },
   features,
-  svgLibrary: {},
-  dataSources: [],
-  autoColor: true
-};
+  svgLibrary: {}
+});

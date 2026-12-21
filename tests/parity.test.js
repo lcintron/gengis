@@ -178,22 +178,54 @@ test('the rules above catch what they are for, and leave the app\'s own names al
  * themselves; what is checked here needs no browser: that they are still the files that were generated, and that
  * between them they use every style the app offers - a fixture that misses one proves nothing about it. */
 
+const crypto = require('crypto');
 const fixtures = require('./fixtures/projects');
-const UPDATE = !!process.env.GENGIS_UPDATE_FIXTURES;
+const FIXTURES = path.join(ROOT, 'tests', 'fixtures');
+// Writing the fixtures is something a person does once, reads, and commits; a build machine only ever checks them.
+const UPDATE = !!process.env.GENGIS_UPDATE_FIXTURES && !process.env.CI;
 
-// The build the fixture files were generated with. They are frozen on purpose: they are what a user's saved
-// project looks like, and the app must go on reading them. Regenerating them (GENGIS_UPDATE_FIXTURES=1) is a
-// deliberate act, and this line is changed with it, so a quiet change to the saved format cannot pass.
+test('the fixtures are never rewritten by a test run on a build machine', () => {
+  assert.ok(!(process.env.GENGIS_UPDATE_FIXTURES && process.env.CI),
+    'GENGIS_UPDATE_FIXTURES is set with CI: a build machine checks the fixtures and never writes them, or a run ' +
+    'would quietly agree with whatever the code does now.');
+});
+
+// Every file a generator writes, with the digest of the copy that was generated, read and committed. The digest is
+// the whole of the guarantee: without it, regenerating the fixtures makes every test agree with whatever the code
+// does at that moment, however the saved format or a tile address has changed. Changing a fixture therefore means
+// changing the line beside it here, in the same commit, which is where a reviewer is asked to look.
+//
+// Line endings are taken out first: nothing pins them for these files (there is no .gitattributes), so a checkout
+// on Windows may have CRLF where the build machine has LF, and that is the same fixture.
+const digest = rel => crypto.createHash('sha256')
+  .update(fs.readFileSync(path.join(FIXTURES, rel), 'utf8').replace(/\r\n/g, '\n')).digest('hex');
+const GENERATED = {
+  'projects/shapes.gengis': '7f60654253ca5ecb121607e51360b36d93eb42c1056b691d62403693e5b3e516',
+  'projects/markers-text.gengis': '720585fe500586a12c08bc22388d47c9cd46de7feffced05d94e064524d92668',
+  'projects/images-ink.gengis': '71f93a063ec76f68b889a62c1c7ec957b9e56a67841a0450106c271e104b2060',
+  'projects/settings.gengis': '009ce6d1cba2583fe6cdfc58049ffb668304e8174d49a9e409af53bbdc7b818e',
+  'projects/sparse.expected.gengis': '0fe61e04c5ca609e02413d60694960f0422f79e7d3f7e5e835e305c0daae1aad',
+  'projects/schema1.expected.gengis': '2489dd2242e8e84ca5fac7a302633a0bf2816f38567739150d4e7003c26660ab',
+  'tiles/urls.json': '3de1387f258d7175b394dd63d137321cc1c2d05c396c40399662d75f51a7a0e4',
+  'tiles/atak-providers.json': '425064356f1959451249e6a05bd1aa1e08b88d857b9a949da00b547298870e52',
+  'tiles/templates.json': 'c0778c28c87478c4f72cf2f01eee7bd0b56b5918f7c4c84eacd55b32166e7b00'
+};
+
+// The build the fixture projects were saved by. They are frozen on purpose: they are what a user's saved project
+// looks like, and the app must go on reading them.
 const FROZEN_AT = '0.21.3';
 
-test('every fixture project is the file that was generated, frozen at the build that saved it', () => {
+test('every generated fixture is the file that was generated, read and committed', () => {
+  for (const rel of Object.keys(GENERATED)) {
+    assert.equal(digest(rel), GENERATED[rel],
+      `tests/fixtures/${rel} is not the file this test was written against. If it was regenerated on purpose ` +
+      '(GENGIS_UPDATE_FIXTURES=1), read what changed in it and put its new digest in GENERATED, in the same commit.');
+  }
   for (const name of fixtures.all()) {
     const p = fixtures.saved(name);
     assert.equal(p.format, 'gengis-project', name + ' is a project file');
     assert.equal(p.schema, 2, name + ' is of the current schema');
-    assert.equal(p.generator && p.generator.version, FROZEN_AT,
-      `${name} was saved by GenGIS ${p.generator && p.generator.version}, and the fixtures are frozen at ${FROZEN_AT}. ` +
-      'Regenerate them all with GENGIS_UPDATE_FIXTURES=1 and change FROZEN_AT, or leave the files alone.');
+    assert.equal(p.generator && p.generator.version, FROZEN_AT, `${name} was saved by GenGIS ${p.generator && p.generator.version}, and the fixtures are frozen at ${FROZEN_AT}`);
     assert.ok(Array.isArray(p.features), name + ' holds its objects');
     assert.ok(Array.isArray(p.layers) && p.layers.length, name + ' holds its layers');
   }
@@ -246,7 +278,12 @@ test('the fixture projects use every object type, line style, fill pattern, mark
  * Every base map is built by js/store.js from a template, a set of options and (for WMS) request parameters. What
  * it hands the library for each one is pinned in tests/fixtures/tiles/templates.json through a fake library that
  * records instead of drawing, so the whole of buildBaseLayer is covered without a browser. Turning a template into
- * one tile's address is the library's own work, and is pinned in the browser (tests/e2e/tiles.spec.js). */
+ * one tile's address is the library's own work, and is pinned in the browser (tests/e2e/tiles.spec.js).
+ *
+ * templates.json is the current engine's shape, not a cross-engine oracle: its option names (keepBuffer,
+ * updateInterval, zoomOffset, crossOrigin) and its kinds ("quadkey" and "blended" come from the two classes the app
+ * builds with TileLayer.extend) are this library's own vocabulary. It is a regression pin for as long as the app
+ * draws with this library, and it is deleted with it. What has to survive the move is urls.json: the addresses. */
 
 const TILES_DIR = path.join(ROOT, 'tests', 'fixtures', 'tiles');
 const tilesJson = f => JSON.parse(fs.readFileSync(path.join(TILES_DIR, f), 'utf8'));
@@ -323,7 +360,7 @@ function handedOver(l) {
   return JSON.parse(JSON.stringify(out));
 }
 
-test('every base map hands the map library the same address template, options and parameters as always', () => {
+test('every base map hands the map library (this one) the same address template, options and parameters as always', () => {
   const MB = storeWithRecordingLibrary();
   const build = key => handedOver(MB.buildBaseLayer(key));
   const got = { builtin: {}, cartoOptions: {}, custom: {} };
@@ -359,4 +396,131 @@ test('a provider cannot set an option of the map library through its WMS paramet
   assert.equal(MB.mapSources.safeWmsParams({ tileSize: '4096', crs: 'EPSG:1', BBOX: '0,0,1,1', request: 'GetCapabilities' }), null);
   // (the modules run in a sandbox of their own, so what they make is compared by its contents)
   assert.deepEqual(Object.assign({}, MB.mapSources.safeWmsParams({ time: '2024-01-01', attribution: 'no', 'bad name!': 'no' })), { time: '2024-01-01' });
+});
+
+/* ---------------------------------------------------------------- the pinned addresses, worked out again by hand
+ * urls.json is what the migration is measured against: whatever draws the map next must ask for these same
+ * addresses, or every offline area a user has downloaded (kept under the address it was fetched with) is lost. It
+ * was recorded from the running app, so here it is worked out a second time from the provider definitions and
+ * plain slippy-map arithmetic written out below - which tile a point falls in, the quadkey, the subdomain, the row
+ * counted from the south, the WMS bounding box - with none of the app's own code in the way. A fixture recorded
+ * from the thing it is meant to hold to account is worth little; this is what makes it an address and not a
+ * recording.
+ *
+ * Three things in urls.json are the current engine's doing, and are written down here as such:
+ *   - the subdomain for a tile is chosen by (x + y) % count;
+ *   - `zoomAt` is the map being pulled into the base map's own zoom range (a provider whose range starts at 6
+ *     cannot be looked at from zoom 3, and one that ends at 14 cannot be looked at from 17);
+ *   - the WMS `bbox` numbers come out of a floating-point projection, so they are compared to a tolerance rather
+ *     than as text: 1e-5 m for EPSG:3857 and 1e-9 degrees for EPSG:4326. One pixel at the deepest zoom these
+ *     fixtures use (17) is 1.19 m, or 1.07e-5 degrees, so either tolerance is some five orders of magnitude
+ *     smaller than anything that could be seen on the map. */
+
+// The built-in base maps, copied by hand from js/store.js (the point of the exercise: a typo in either is a
+// mismatch here).
+const BUILTIN = {
+  osm: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZoom: 19 },
+  hot: { url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', maxZoom: 19 },
+  topo: { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxZoom: 17 },
+  cartoLight: { url: 'https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png', maxZoom: 20 },
+  cartoDark: { url: 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png', maxZoom: 20 },
+  cartoVoyager: { url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', maxZoom: 20 },
+  esriSat: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', maxZoom: 19 },
+  cyclosm: { url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', maxZoom: 20 }
+};
+// The places and zooms the fixture was recorded at (tests/e2e/tiles.spec.js).
+const SPOTS = [{ zoom: 3, lat: 10, lng: 20 }, { zoom: 12, lat: 40.7128, lng: -74.006 }, { zoom: 17, lat: -33.8688, lng: 151.2093 }];
+
+const RAD = Math.PI / 180, EARTH = 6378137;
+// Which tile of the 256 px grid at zoom z a point falls in (the slippy-map formula, as every tile server states it).
+function tileOf(lat, lng, z) {
+  const n = 2 ** z, r = lat * RAD;
+  return { x: Math.floor((lng + 180) / 360 * n), y: Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n) };
+}
+// The north-west corner of a tile, in degrees, and a point in web-mercator meters.
+const tileCornerLL = (x, y, z) => ({ lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / RAD, lng: x / 2 ** z * 360 - 180 });
+const mercator = ll => ({ x: EARTH * ll.lng * RAD, y: EARTH * Math.log(Math.tan(Math.PI / 4 + ll.lat * RAD / 2)) });
+// A tile's quadkey: one digit per level, x in bit 0 and y in bit 1.
+function quadkeyOf(x, y, z) {
+  let q = '';
+  for (let i = z; i > 0; i--) { const m = 1 << (i - 1); q += ((x & m) ? 1 : 0) + ((y & m) ? 2 : 0); }
+  return q;
+}
+// The subdomains of a provider: a list when it is written as one, otherwise the letters of the word.
+const subsOf = s => (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : String(s || 'abc').split(''));
+
+// One tile's address from a template, filled in by hand.
+function addressOf(template, t, subs, dpr, key, tms) {
+  const flipped = 2 ** t.z - 1 - t.y;
+  return String(template)
+    .replace(/\{key\}/g, encodeURIComponent(key || ''))
+    .replace(/\{s\}/g, subs[(t.x + t.y) % subs.length])
+    .replace(/\{q\}/g, quadkeyOf(t.x, t.y, t.z))
+    .replace(/\{z\}/g, String(t.z))
+    .replace(/\{x\}/g, String(t.x))
+    .replace(/\{y\}/g, String(tms ? flipped : t.y))
+    .replace(/\{-y\}/g, String(flipped))
+    .replace(/\{r\}/g, dpr === 'dpr2' ? '@2x' : '');
+}
+
+// A WMS address: the server's own address, the parameters WMS is asked with, and the box of ground the tile covers.
+function checkWms(where, p, t, url) {
+  const u = new URL(url);
+  assert.equal(u.origin + u.pathname, p.url.split('?')[0], where + ': the server address');
+  const geo = p.crs === 'EPSG:4326', v13 = p.version === '1.3.0';
+  const nw = tileCornerLL(t.x, t.y, t.z), se = tileCornerLL(t.x + 1, t.y + 1, t.z);
+  const a = geo ? { x: nw.lng, y: se.lat } : mercator({ lat: se.lat, lng: nw.lng });
+  const b = geo ? { x: se.lng, y: nw.lat } : mercator({ lat: nw.lat, lng: se.lng });
+  // 1.3.0 in lat/long sends latitude first (the axis order of EPSG:4326); everything else sends x first
+  const want = geo && v13 ? [a.y, a.x, b.y, b.x] : [a.x, a.y, b.x, b.y];
+  const got = u.searchParams.get('bbox').split(',').map(Number);
+  const tolerance = geo ? 1e-9 : 1e-5;
+  assert.equal(got.length, 4, where + ': the box has four corners');
+  got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < tolerance, `${where}: the box, corner ${i}: ${v} is not ${want[i]}`));
+
+  const params = { service: 'WMS', request: 'GetMap', layers: p.layers, styles: p.styles || '', format: p.format, transparent: String(!!p.transparent), version: p.version, width: '256', height: '256' };
+  params[v13 ? 'crs' : 'srs'] = geo ? 'EPSG:4326' : 'EPSG:3857';
+  if (p.wmsParams && p.wmsParams.time) params.time = p.wmsParams.time;
+  if (p.key) params.token = p.key; // this fixture's own key parameter, from the address it was given
+  const sent = {};
+  for (const [k, v] of u.searchParams) if (k !== 'bbox') sent[k] = v;
+  assert.deepEqual(sent, params, where + ': the parameters WMS is asked with');
+}
+
+test('the pinned tile addresses are the ones plain slippy-map arithmetic gives, with no app code in the way', () => {
+  const pinned = tilesJson('urls.json');
+  assert.ok(pinned.dpr1 && pinned.dpr2, 'both pixel densities are pinned');
+  assert.ok(Array.isArray(pinned._note) && pinned._note.length, 'and the file says what it is');
+  let xyz = 0, wms = 0;
+  for (const dpr of ['dpr1', 'dpr2']) {
+    for (const key of Object.keys(pinned[dpr])) {
+      const p = key.startsWith('custom:') ? PROVIDERS.find(q => 'custom:' + q.id === key) : null;
+      assert.ok(p || BUILTIN[key], key + ' is a base map this test knows');
+      const cases = pinned[dpr][key];
+      assert.equal(cases.length, SPOTS.length, key + ' is pinned at every spot');
+      cases.forEach((e, i) => {
+        const where = `${dpr} ${key} at ${SPOTS[i].zoom}`;
+        const maxZoom = p ? +p.maxZoom : BUILTIN[key].maxZoom, minZoom = p && +p.minZoom > 0 ? +p.minZoom : 0;
+        assert.equal(e.zoom, SPOTS[i].zoom, where + ': the zoom asked for');
+        assert.equal(e.zoomAt, Math.max(minZoom, Math.min(maxZoom, SPOTS[i].zoom)), where + ': the zoom the map is held to');
+        // a 512 px provider's tiles are the 256 px grid one level up, addressed with that level
+        const z = p && +p.tileSize === 512 ? e.zoomAt - 1 : e.zoomAt;
+        const t = Object.assign(tileOf(SPOTS[i].lat, SPOTS[i].lng, z), { z });
+        assert.deepEqual(e.tile, t, where + ': the tile the point falls in');
+        if (p && p.type === 'wms') { assert.equal(e.urls.length, 1, where + ': one address'); checkWms(where, p, t, e.urls[0]); wms++; return; }
+        let want;
+        if (p && p.type === 'multi') { // each sublayer that covers this level, at its own address
+          want = p.sublayers.filter(s => z >= s.minZoom && z <= s.maxZoom)
+            .map(s => addressOf(s.url, t, subsOf(s.subdomains), 'dpr1', '', s.tms)); // (a blended tile is never asked for at @2x)
+        } else {
+          want = [addressOf(p ? p.url : BUILTIN[key].url, t, subsOf(p ? p.subdomains : 'abc'), dpr, p ? p.key : '', p && p.tms)];
+        }
+        assert.deepEqual(e.urls, want, where + ': the addresses');
+        xyz += want.length;
+      });
+    }
+  }
+  // every base map, at every spot, at both pixel densities, and one more for the blended source's second layer
+  assert.equal(xyz, 110, 'tile addresses worked out again');
+  assert.equal(wms, 30, 'WMS addresses worked out again');
 });

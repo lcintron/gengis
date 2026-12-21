@@ -1184,8 +1184,8 @@
     "zoom": 12
   },
   "basemap": {
-    "name": "Esri World Imagery",
-    "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "name": "OpenStreetMap",
+    "tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     "options": {
       "cartoLabels": "all"
     }

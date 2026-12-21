@@ -57,6 +57,8 @@ module.exports = {
   latlonGrid: { enabled: true },
   gridLabels: 'center',
   autoColor: false,
+  // Named in part on purpose: what a file does not say about the defaults is filled in from the app's own, so this
+  // is the one fixture whose saved file follows a change to MB.defaultStyle (the others state them in full).
   defaults: {
     shape: { color: '#00b8d9', weight: 5, fillColor: '#00b8d9', fillOpacity: 0.4, fillPattern: 'grid', dash: 'dashed' },
     measure: { color: '#d81b60', weight: 2, fillColor: '#d81b60', fillOpacity: 0.3 }

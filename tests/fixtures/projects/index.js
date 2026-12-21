@@ -1,15 +1,17 @@
 // The fixture projects, for the tests that use them (tests/e2e/fixtures.spec.js, tests/parity.test.js).
 //
 // `canonical`: a hand-written project under src/ and, beside it, the .gengis file the app saves after loading it.
-// Loading that file and saving it again must give the same file back, byte for byte but for the time it was saved
-// and the version that saved it: a project a user saved today must still open, and still save back, after the map
-// library is replaced.
+// Loading that file and saving it again must give the same project back - the same keys with the same values
+// throughout, but for the time it was saved and the version that saved it, which are left out of the comparison
+// (the files themselves are checked against a digest in tests/parity.test.js, which is what keeps them the files
+// somebody read). A project a user saved today must still open, and still save back, after the map library is
+// replaced.
 //
 // `migrations`: an older file (.in.json) and the file the app saves after opening it (.expected.gengis).
 //
 // The .gengis files are generated (GENGIS_UPDATE_FIXTURES=1 npx playwright test tiles.spec.js fixtures.spec.js) and
-// then read and committed, so what changed is reviewed by eye. tests/parity.test.js records the version they were
-// generated with.
+// then read and committed, so what changed is reviewed by eye. tests/parity.test.js holds a digest of each of them,
+// so regenerating one means changing that test in the same commit - which is where the reviewing happens.
 'use strict';
 const fs = require('fs');
 const path = require('path');

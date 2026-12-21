@@ -3,26 +3,20 @@
 // highlighter, and one saved before strokes recorded their tip. The .gengis file beside it is what the app saves
 // after loading this.
 'use strict';
+const display = require('./display-state');
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect width="40" height="20" rx="3" fill="#44aaff"/><circle cx="10" cy="10" r="6" fill="#ffffff"/></svg>';
 // A 2x2 transparent PNG, as small as one gets.
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/wn4EIwDiqkL4KAV6+Ef0LTCGeAAAAAElFTkSuQmCC';
 
 const L1 = 'lay-pictures', L2 = 'lay-annotations';
+const BASE = display.SHAPE;
 
-const BASE = {
-  color: '#e4572e', weight: 3, opacity: 1, dash: 'solid',
-  fill: true, fillColor: '#e4572e', fillOpacity: 0.25, fillPattern: 'solid',
-  textColor: '#ffffff', textSize: 14, textBg: '#1b1f27', textBgOn: true, textBgOpacity: 1, textFont: 'default',
-  textShadowOn: true, textShadowColor: '#000000', textShadowOpacity: 0.6, textShadowBlur: 2, textShadowOffset: 0,
-  textBold: false, textItalic: false, textUnderline: false, textStrike: false,
-  textAlign: 'center', textHAnchor: 'center', textVAnchor: 'middle', textScale: 'screen'
-};
-
-module.exports = {
+module.exports = Object.assign({}, display.state, {
   format: 'gengis-project', schema: 2,
   id: 'fixture-images-ink',
   name: 'Images and ink fixture',
+  basemap: display.BASEMAPS.esriSat,
   units: { system: 'nautical', shortDistances: 'm', coordinates: 'dm' },
   editing: { showMeasurements: false, continueDrawing: true, snapping: true },
   layers: [
@@ -51,7 +45,5 @@ module.exports = {
       latlngs: [[40.7500, -73.9960], [40.7506, -73.9940], [40.7498, -73.9920]] },
     { id: 'nk-old', layerId: L2, type: 'ink', name: '', style: { color: '#2f80ed', weight: 4, opacity: 1, dash: 'solid', fill: false },
       latlngs: [[40.7470, -73.9960], [40.7476, -73.9946]] }
-  ],
-  dataSources: [],
-  autoColor: true
-};
+  ]
+});
