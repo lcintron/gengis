@@ -134,9 +134,15 @@ test('a saved project carries no API key out of the device', async ({ page }) =>
 test('the view a project was left at comes back after a reload', async ({ page }) => {
   test.skip(UPDATE, 'the fixtures are being written, not checked');
   await start(page);
+  // The empty project start() made is written out first. Without this wait the test would ride on that save,
+  // which is still pending when the map moves below and would be written with whatever view it finds: the map
+  // would never have had to save a move of its own, and the test would pass with nothing listening for one.
+  await page.waitForFunction(() => MB.projects.status === 'saved');
+
   await page.evaluate(() => MB.test.setView(41.5062, -72.5321, 11));
   await page.waitForFunction(() => MB.test.view().zoom === 11);
-  await page.evaluate(() => MB.projects.flush()); // the project saved, view and all, as it is after every move
+  // the save that moving the map asks for, written out now instead of on its own timer
+  await page.evaluate(() => MB.projects.flush());
 
   await page.reload();
   await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());

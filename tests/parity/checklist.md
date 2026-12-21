@@ -52,14 +52,16 @@ with "expected to fail, but passed" (a red run, which is the point: it asks to b
 line is then taken out of the test.
 
 - **512 px providers.** Their tiles are the 256 px grid one level up, addressed with that level, but a download
-  counts tiles on the 256 px grid of the level on screen and labels each with the level below, so every address it
-  stores names a tile of somewhere else. North of the equator and west of Greenwich — North America, Iberia,
+  counts tiles on the 256 px grid of each level it covers and labels each with the level below, so every address
+  it stores names a tile of somewhere else. North of the equator and west of Greenwich — North America, Iberia,
   Ireland — those tiles exist, so the download reports success with nothing failed; elsewhere the row or column is
-  past the end of that level's grid and every tile fails. Either way the area is blank offline. The download also
-  fetches three to four times as many tiles as the view needs, and the dialog's tile count and size estimate are
-  inflated the same way. It reaches any XYZ or quadkey provider whose tiles are 512 px: the MapTiler Streets and
-  both Mapbox presets (which need the user's own key) and any provider a user sets to 512 px — no built-in base
-  map, no WMS, no blended source and no ATAK import, none of which is ever 512 px here.
+  past the end of that level's grid and every tile fails. Either way the area is blank offline, but for the tiles
+  it had already been looked at with online, which the rolling cache (OFF-04) goes on answering — never the area
+  that was downloaded. The download also fetches three to four times as many tiles as the view needs, and the
+  dialog's tile count and size estimate are inflated the same way. It reaches any XYZ or quadkey provider whose
+  tiles are 512 px: the MapTiler Streets and both Mapbox presets (which need the user's own key) and any provider a
+  user sets to 512 px — no built-in base map, no WMS, no blended source and no ATAK import, none of which is ever
+  512 px here.
 - **Rows counted from the south (`{-y}` or TMS).** The row is flipped against the level the map is looking at
   instead of the level being addressed, so every level but the one on screen is wrong, shallower ones as much as
   deeper ones: a download straight out of the dialog (the view's level less two to plus three) is wrong on five of

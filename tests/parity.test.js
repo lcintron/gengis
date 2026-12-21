@@ -206,16 +206,31 @@ const GENERATED = {
   'projects/settings.gengis': '009ce6d1cba2583fe6cdfc58049ffb668304e8174d49a9e409af53bbdc7b818e',
   'projects/sparse.expected.gengis': '0fe61e04c5ca609e02413d60694960f0422f79e7d3f7e5e835e305c0daae1aad',
   'projects/schema1.expected.gengis': '2489dd2242e8e84ca5fac7a302633a0bf2816f38567739150d4e7003c26660ab',
-  'tiles/urls.json': '3de1387f258d7175b394dd63d137321cc1c2d05c396c40399662d75f51a7a0e4',
+  'tiles/urls.json': '3d39ef3b91073bed5d68134c82f057fa0a22c075b2e61aec58fb9277f4d4f43d',
   'tiles/atak-providers.json': '425064356f1959451249e6a05bd1aa1e08b88d857b9a949da00b547298870e52',
   'tiles/templates.json': 'c0778c28c87478c4f72cf2f01eee7bd0b56b5918f7c4c84eacd55b32166e7b00'
 };
+
+// The files a generator writes, as they are on disk: every saved project (a .gengis beside its hand-written
+// source or its .in.json), and everything among the tile fixtures but the ones written by hand - the provider
+// definitions and the MOBAC sources they are read with. A file added here later and left out of GENERATED would
+// be a fixture nothing pins, so the two lists are held to each other.
+const HAND_WRITTEN_TILES = ['providers.json'];
+function generatedOnDisk() {
+  const out = fs.readdirSync(path.join(FIXTURES, 'projects')).filter(f => f.endsWith('.gengis')).map(f => 'projects/' + f);
+  for (const e of fs.readdirSync(path.join(FIXTURES, 'tiles'), { withFileTypes: true })) {
+    if (e.isFile() && !HAND_WRITTEN_TILES.includes(e.name)) out.push('tiles/' + e.name);
+  }
+  return out.sort();
+}
 
 // The build the fixture projects were saved by. They are frozen on purpose: they are what a user's saved project
 // looks like, and the app must go on reading them.
 const FROZEN_AT = '0.21.3';
 
 test('every generated fixture is the file that was generated, read and committed', () => {
+  assert.deepEqual(Object.keys(GENERATED).sort(), generatedOnDisk(),
+    'every file a generator writes has a digest here, and every digest here is of a file that is still there');
   for (const rel of Object.keys(GENERATED)) {
     assert.equal(digest(rel), GENERATED[rel],
       `tests/fixtures/${rel} is not the file this test was written against. If it was regenerated on purpose ` +
@@ -412,9 +427,11 @@ test('a provider cannot set an option of the map library through its WMS paramet
  *   - `zoomAt` is the map being pulled into the base map's own zoom range (a provider whose range starts at 6
  *     cannot be looked at from zoom 3, and one that ends at 14 cannot be looked at from 17);
  *   - the WMS `bbox` numbers come out of a floating-point projection, so they are compared to a tolerance rather
- *     than as text: 1e-5 m for EPSG:3857 and 1e-9 degrees for EPSG:4326. One pixel at the deepest zoom these
- *     fixtures use (17) is 1.19 m, or 1.07e-5 degrees, so either tolerance is some five orders of magnitude
- *     smaller than anything that could be seen on the map. */
+ *     than as text. The tolerance this test uses is 1e-5 m for EPSG:3857 and 1e-9 degrees for EPSG:4326 (the
+ *     browser spec compares the same boxes against the fixture to 5e-6 m and 5e-10 degrees, which is the nearest
+ *     toBeCloseTo gives). One pixel at the deepest zoom these fixtures use (17) is 1.19 m, or 1.07e-5 degrees, so
+ *     both are far under anything that could be seen on the map: five orders of magnitude for the one in meters,
+ *     four for the one in degrees. */
 
 // The built-in base maps, copied by hand from js/store.js (the point of the exercise: a typo in either is a
 // mismatch here).

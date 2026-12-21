@@ -46,7 +46,10 @@ const URLS_NOTE = [
   'Three details here are the current engine\'s own, not part of the bargain: the subdomain for a tile is chosen by',
   '(x + y) % count; "zoomAt" is the map being held to the base map\'s own zoom range, which is why a provider whose',
   'range is 6-14 answers zoom 3 at 6 and zoom 17 at 14; and the digits of a WMS "bbox" come out of a floating-point',
-  'projection, so a box is compared as numbers to a tolerance (5e-6 m, or 5e-10 degrees) and never as text.'
+  'projection, so a box is always compared as numbers to a tolerance and never as text - 5e-6 m or 5e-10 degrees',
+  'where tiles.spec.js compares a box with the one pinned here, 1e-5 m or 1e-9 degrees where parity.test.js works',
+  'the box out from scratch. Each is far under one pixel of the deepest zoom here (at 17: 1.19 m, or 1.07e-5',
+  'degrees).'
 ];
 
 // Three tiles: a wide view, a city at a middling zoom, and a close view in the southern and eastern hemisphere.
@@ -73,9 +76,11 @@ function watchRequests(page) {
 
 // A case just read against the pinned one. Everything is compared as it stands but for a WMS bounding box: its
 // numbers come out of the engine's own floating-point projection, so they are compared as numbers to a tolerance
-// instead of as text - within 5e-6 m in EPSG:3857 and 5e-10 degrees in EPSG:4326, which are five orders of
-// magnitude under one pixel at the deepest zoom these fixtures use (at zoom 17 a pixel is 1.19 m, or 1.07e-5
-// degrees), so a box that passes is the same ground to anything an eye or a server could tell apart.
+// instead of as text. This comparison's tolerance is 5e-6 m in EPSG:3857 and 5e-10 degrees in EPSG:4326 (what
+// toBeCloseTo gives at 5 and 9 digits); the node test that works the same boxes out from scratch allows itself
+// 1e-5 m and 1e-9 degrees. Both are far under one pixel at the deepest zoom these fixtures use - at zoom 17 a
+// pixel is 1.19 m, or 1.07e-5 degrees, so five orders of magnitude in meters and four in degrees - and a box that
+// passes is the same ground to anything an eye or a server could tell apart.
 const BBOX = /([?&])(bbox=)([^&]*)/i;
 function expectCase(got, want, where) {
   expect(want, where + ': there is a pinned case to compare with').toBeTruthy();
@@ -223,15 +228,17 @@ test('an offline download of a 512 px provider covers the addresses that provide
 
   // Everything above is set-up and fails this test for real; only the assertion below is the known bug. A 512 px
   // provider's tiles are the 256 px grid one level up, addressed with that level; an offline download counts its
-  // tiles on the 256 px grid of the level on screen and labels each with the level below, so every address it
+  // tiles on the 256 px grid of each level it covers and labels each with the level below, so every address it
   // stores names a tile of somewhere else. North of the equator and west of Greenwich - North America, Iberia,
   // Ireland - those tiles exist, so the download reports success with nothing failed; anywhere else the row or the
-  // column is past the end of that level's grid and every tile fails. Either way the area is blank offline. It
-  // also fetches three to four times as many tiles as the view needs, and the dialog's tile count and size
-  // estimate are inflated the same way. This is any xyz or quadkey provider whose tiles are 512 px: the MapTiler
-  // Streets and both Mapbox presets (which need the user's own key) and any provider a user sets to 512 px - no
-  // built-in base map, no WMS, no blended source and no ATAK import, which are never 512 px here. When it is
-  // fixed in js/offline.js this test fails with "expected to fail, but passed" and the line below comes off.
+  // column is past the end of that level's grid and every tile fails. Either way the area is blank offline, but
+  // for the tiles it had already been looked at with online, which the rolling cache goes on answering - never the
+  // area that was downloaded. The download also fetches three to four times as many tiles as the view needs, and
+  // the dialog's tile count and size estimate are inflated the same way. This is any xyz or quadkey provider whose
+  // tiles are 512 px: the MapTiler Streets and both Mapbox presets (which need the user's own key) and any provider
+  // a user sets to 512 px - no built-in base map, no WMS, no blended source and no ATAK import, which are never
+  // 512 px here. When it is fixed in js/offline.js this test fails with "expected to fail, but passed" and the
+  // line below comes off.
   test.fail(true, 'an offline area for a 512 px provider stores tiles of the wrong place (js/offline.js, tileUrl)');
   expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
 });
