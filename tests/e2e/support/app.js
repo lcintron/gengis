@@ -42,8 +42,13 @@ async function start(page, opts) {
   await page.waitForFunction(() => MB.test.view().zoom === 14);
 }
 
-// The map has arrived where it was going (a zoom animation, the glide a drag leaves behind).
-const still = page => page.waitForFunction(() => !MB.test.moving());
+// The map has arrived where it was going (a zoom animation, the glide a drag leaves behind). Two frames first: a
+// zoom asked for by the click that just happened only starts on the next frame, and a map that has not started yet
+// reads as a map that has arrived.
+async function still(page) {
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.waitForFunction(() => !MB.test.moving());
+}
 // Where the map is looking: { lat, lng, zoom }.
 const view = page => page.evaluate(() => MB.test.view());
 

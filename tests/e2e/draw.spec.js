@@ -138,8 +138,12 @@ test('the rectangle draws in each of its three modes, and a turned one keeps its
   f = (await features(page))[2];
   expect(f.type).toBe('rectangle');
   expect(await page.evaluate(i => !!MB.rectRing(MB.test.ring(i)), f.id), 'a three-point rectangle is not axis-aligned').toBe(true);
-  const angle = await page.evaluate(i => MB.test.angle(i), f.id);
-  expect(angle % 180, 'it lies at the angle of the side that was drawn').toBeGreaterThan(1);
+  // its sides follow the side the first two clicks drew: along it or square to it, which a right angle makes the
+  // same claim (an upright rectangle, or one at any other angle, is 22 degrees off here and fails)
+  const drawn = await page.evaluate(ps => MB.ringAngle(ps.map(p => MB.test.toLatLng(p.x, p.y))), [{ x: 300, y: 400 }, { x: 420, y: 450 }]);
+  const turnedTo = await page.evaluate(i => MB.test.angle(i), f.id);
+  const off = Math.abs(((turnedTo - drawn) % 90 + 90) % 90);
+  expect(Math.min(off, 90 - off), `drawn at ${drawn}, the rectangle lies at ${turnedTo}`).toBeLessThan(2);
 
   // and it is still that rectangle after a save and an open (never straightened into its bounding box)
   const before = (await features(page)).map(x => x.latlngs);
@@ -311,16 +315,18 @@ test('a point drawn near another shape snaps to its line end, its vertices and i
 // still snaps nothing, but every one after it snaps again - adding an object makes the app refresh the draw tools,
 // and that pushes the drawing plugin's own "snappable" default back onto them (js/tools.js, refreshDraw). When that
 // is fixed on main, this test turns green and the annotation comes off.
+// (test.fail() takes any failure in the body for the expected one, so every step up to the pinned assertion is
+//  given a short wait of its own: a set-up that broke would time out in seconds and read as a failure of its own.)
 test.fail('with snapping switched off in Settings, nothing snaps', async ({ page }) => {
   await start(page);
   await page.locator('.tabs button[data-tab="settings"]').click();
-  await page.locator('#setSnap').uncheck();
+  await page.locator('#setSnap').uncheck({ timeout: 5000 });
   expect(await page.evaluate(() => MB.state.snapping)).toBe(false);
 
   await tool(page, 'line');
   await click(page, { x: 300, y: 250 });
   await dblclick(page, { x: 400, y: 250 });
-  await count(page, 1);
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1, null, { timeout: 5000 });
   const end = (await features(page))[0].latlngs[1];
 
   // the same tool, still armed: a point 8 px from the first line's end must stay where it is put
@@ -329,7 +335,7 @@ test.fail('with snapping switched off in Settings, nothing snaps', async ({ page
   await expect(page.locator('.mb-snap-tip')).toHaveCount(0, { timeout: 1500 }); // (the pointer is already there)
   await click(page, { x: 408, y: 254 });
   await dblclick(page, { x: 320, y: 420 });
-  await count(page, 2);
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2, null, { timeout: 5000 });
   expect((await features(page))[1].latlngs[1]).not.toEqual(end);
 });
 

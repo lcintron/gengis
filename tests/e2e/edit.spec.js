@@ -11,6 +11,8 @@ const vertices = (page, id) => page.evaluate(i => MB.test.vertices(i), id);
 const center = (page, id) => page.evaluate(i => MB.test.center(i), id);
 const hit = (page, id) => page.evaluate(i => MB.test.hitPoint(i), id);
 const angle = (page, id) => page.evaluate(i => MB.test.angle(i), id);
+// how far the drawing on the map really is turned, from the element the map put there
+const shownAngle = (page, id) => page.evaluate(i => MB.test.shownAngle(i), id);
 const multi = page => page.evaluate(() => MB.multi.size);
 const lastStep = page => page.evaluate(() => (MB.history.undo[MB.history.undo.length - 1] || {}).label);
 const box = vs => {
@@ -271,9 +273,19 @@ test('a style is copied from one object and pasted onto another', async ({ page 
   const b = await addFeature(page, { type: 'polygon', points: [{ x: 520, y: 250 }, { x: 640, y: 250 }, { x: 640, y: 360 }, { x: 520, y: 360 }] });
   await tool(page, 'select');
 
+  // the first one given a look of its own, so what the second takes can only have come from it
   await pick(page, a);
+  await page.locator('#propsBody [data-k="color"]').fill('#00ff88');
+  await page.locator('#propsBody [data-k="fillColor"]').fill('#00ff88');
   await page.locator('#propsBody [data-k="dash"]').selectOption('dotted');
-  await page.waitForFunction(i => MB.serializeProject().features.find(f => f.id === i).style.dash === 'dotted', a);
+  await typeInto(page, sliderBox(page, '#propsBody [data-k="weight"]'), 7);
+  await page.waitForFunction(i => {
+    const s = MB.serializeProject().features.find(f => f.id === i).style;
+    return s.dash === 'dotted' && s.color === '#00ff88' && s.weight === 7;
+  }, a);
+  const other = (await features(page)).find(f => f.id === b).style;
+  expect(other, 'the second one still looks as it was').toMatchObject({ color: '#e4572e', weight: 3, dash: 'solid' });
+
   await page.locator('#propsBody [data-act="copy-style"]').click();
   await expect(page.locator('#mb-toast.show')).toContainText('Style copied');
 
@@ -281,8 +293,10 @@ test('a style is copied from one object and pasted onto another', async ({ page 
   await page.locator('#propsBody [data-act="paste-style"]').click();
   await page.waitForFunction(i => MB.serializeProject().features.find(f => f.id === i).style.dash === 'dotted', b);
   const [fa, fb] = await features(page);
-  expect(fb.style.color, 'the border color came with it').toBe(fa.style.color);
-  expect(fb.style.fillColor).toBe(fa.style.fillColor);
+  expect(fb.style, 'the whole look came with it, not just one field').toMatchObject({
+    color: '#00ff88', fillColor: '#00ff88', weight: 7, dash: 'dotted'
+  });
+  expect(fb.style.color).toBe(fa.style.color);
 });
 
 test('a locked object is picked and read, but not changed, moved or deleted', async ({ page }) => {
@@ -441,7 +455,10 @@ test('an image on the ground is moved by its handle, resized and turned', async 
   await page.waitForFunction(() => MB.serializeProject().features[0].svg.width > 600);
   await dragHandle(page, '.mb-rot-h', 100, 70);
   await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'rotate'));
-  expect(await angle(page, id), 'it is turned now').toBeGreaterThan(1);
+  const turned = await angle(page, id);
+  expect(turned, 'it is turned now').toBeGreaterThan(1);
+  // and it is really drawn turned, not merely written down as turned
+  expect(Math.abs(await shownAngle(page, id) - turned), 'the picture on the map is turned that far').toBeLessThan(1);
 });
 
 test('a text is turned by the angle in Properties, and keeps it across a save and an open', async ({ page }) => {
@@ -458,9 +475,12 @@ test('a text is turned by the angle in Properties, and keeps it across a save an
   await typeInto(page, sliderBox(page, '#propRot'), 30);
   await page.waitForFunction(i => MB.test.angle(i) === 30, id);
   expect((await features(page))[0].rotation, 'the angle is part of the project').toBe(30);
+  expect(Math.abs(await shownAngle(page, id) - 30), 'and the box on the map is drawn turned that far').toBeLessThan(1);
 
   await page.evaluate(() => MB.loadProject(MB.serializeProject()));
   await page.waitForFunction(() => MB.serializeProject().features.length === 1);
-  expect((await features(page))[0].rotation).toBe(30);
-  expect(await angle(page, (await features(page))[0].id), 'and the text on the map is still turned').toBe(30);
+  const again = (await features(page))[0];
+  expect(again.rotation).toBe(30);
+  expect(await angle(page, again.id), 'and the text on the map is still turned').toBe(30);
+  expect(Math.abs(await shownAngle(page, again.id) - 30), 'drawn turned after the project was opened again').toBeLessThan(1);
 });

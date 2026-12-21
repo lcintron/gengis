@@ -82,6 +82,11 @@ the date. They stay empty until then.
 | DRAW-13 | Tool hint per tool | e2e:draw.spec.js | | |
 | DRAW-14 | Tool keys V G K M T L P R C S N I D A F | e2e:draw.spec.js | | |
 
+DRAW-11's last half, "off when disabled", is a known failure today, pinned by a `test.fail()` in `draw.spec.js`: with
+"Snap to other shapes" off, only the first object drawn really ignores snapping, because adding an object refreshes
+the draw tools and that pushes the drawing plugin's own `snappable` default back onto them. The test turns green, and
+the annotation comes off, when that is fixed on main.
+
 ## Text
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |

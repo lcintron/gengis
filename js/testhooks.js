@@ -23,6 +23,16 @@ window.MB = window.MB || {};
     if (l.getLatLng) return [l.getLatLng()];
     return [MB.svgCenter(l)];
   }
+  // The element the map really draws an object with: a text's box, and for a marker or an image the drawing inside
+  // the box the map places (that is what carries the turn). A line or a shape has no element of its own here.
+  function drawnEl(l) {
+    const t = l && l.mb && l.mb.type;
+    if (t === 'text') return (l.pm && l.pm.textArea) || null;
+    if (t !== 'marker' && t !== 'svg') return null;
+    const el = l.getElement ? l.getElement() : null;
+    if (!el) return null;
+    return (el.querySelector && el.querySelector('img, svg')) || el;
+  }
   // What an element covers, in pixels relative to #map.
   function elBox(el) {
     const r = el.getBoundingClientRect(), m = MB.map.getContainer().getBoundingClientRect();
@@ -49,9 +59,12 @@ window.MB = window.MB || {};
     objects() { return Object.keys(MB.featureLayers).length; },
 
     // Where the map is looking, and putting it somewhere exactly (no animation: the view is there when this returns).
+    // The zoom is the app's own zoom number - the one project files, zoom rules and the status line use, where a whole
+    // level is a whole level of tiles - so specs never carry a number of any engine's own: a later body translates it.
     view() { const c = MB.map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: MB.map.getZoom() }; },
     setView(lat, lng, zoom) { MB.map.setView([lat, lng], zoom, { animate: false }); },
-    // Whether the map is still on its way somewhere (a zoom animation, the glide a drag leaves behind).
+    // Whether the map is still on its way somewhere (a zoom animation, the glide a drag leaves behind). A zoom asked
+    // for in this frame only starts on the next one, so a test waits a frame or two before reading this.
     moving() { return !!(MB.map._animatingZoom || (MB.map._panAnim && MB.map._panAnim._inProgress)); },
 
     toPoint(lat, lng) { return cp(L.latLng(lat, lng)); },
@@ -59,18 +72,32 @@ window.MB = window.MB || {};
 
     // Every vertex of an object, in pixels relative to #map; one point for a point object.
     vertices(id) { return latlngs(id).map(cp); },
-    // The same points on the ground: what the app's own geometry helpers (MB.rectRing, MB.isRectRing) read.
+    // The same points on the ground: what the app's own geometry helpers (MB.rectRing, MB.isRectRing) read. Every
+    // ring and part comes back as one flat list, which is a rectangle's or a simple shape's corners; a shape with a
+    // hole comes back as its outline and its hole together.
     ring(id) { return latlngs(id).map(p => ({ lat: p.lat, lng: p.lng })); },
 
     // The middle of the object, in pixels relative to #map.
     center(id) { const l = at(id), c = l && MB.featureCenter(l); return c ? cp(c) : null; },
 
     // How far the object is turned, in degrees: its own angle where it has one (a text, an image, an icon marker),
-    // otherwise the angle its first edge lies at (a rectangle, a shape).
+    // otherwise the angle its first edge lies at (a rectangle, a shape). This is the angle the project keeps.
     angle(id) {
       const l = at(id);
       if (!l) return 0;
       return MB.hasRotation(l) ? MB.getRotation(l) : MB.ringAngle(MB.test.ring(id));
+    },
+
+    // How far the object's drawing is really turned on screen, from the element the map put there: what the eye
+    // sees, which is not the same question as the angle above (an object can hold an angle nothing draws).
+    // Null when the object is not drawn with an element of its own (a line or a shape: its points carry the turn).
+    shownAngle(id) {
+      const el = drawnEl(at(id));
+      if (!el) return null;
+      const t = getComputedStyle(el).transform;
+      if (!t || t === 'none') return 0;
+      const m = new DOMMatrixReadOnly(t);
+      return MB.normAngle(Math.atan2(m.b, m.a) * 180 / Math.PI);
     },
 
     // A point where a click picks the object.
