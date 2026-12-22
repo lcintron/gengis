@@ -27,6 +27,13 @@ window.MB = window.MB || {};
   });
   // Which server a tile is asked through: the letters of a word ("abc"), or a list (["mt0", "mt1"]), by column + row.
   const pick = (subs, x, y) => { const s = subs && subs.length ? subs : 'abc'; return s[Math.abs(x + y) % s.length]; };
+  // A blended source's sublayer names its servers its own way (js/mapsources.js, subUrl): a word split on spaces
+  // where that gives more than one name, otherwise by letter - so a padded " abc " is one name there, not three.
+  const subParts = v => {
+    if (Array.isArray(v)) return v;
+    const s = String(v || 'abc'), words = s.split(/\s+/);
+    return words.length > 1 ? words : s.split('');
+  };
   // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
   // too, so an address template may name one of them ({tileSize}, {minZoom}...). Copied from the vendored library
   // (vendor/leaflet/leaflet.js: the grid layer's defaults, then the tile layer's over them), and held to it by
@@ -39,6 +46,8 @@ window.MB = window.MB || {};
     minZoom: 0, maxZoom: 18, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false, zoomReverse: false,
     detectRetina: false, crossOrigin: false, referrerPolicy: false
   };
+  // Literal text of an address, as a pattern that matches that text and nothing else.
+  const quote = t => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Whether a blended source's sublayer is drawn at this level, written as js/mapsources.js createTile asks it: a
   // sublayer that names no zoom range (a definition from a project file) is drawn at every level, so it is fetched
   // at every level too.
@@ -58,9 +67,12 @@ window.MB = window.MB || {};
       return s;
     },
     // No spec, no address template (a key that is a name of Object's own answers a spec with no url), or a WMS
-    // source that is not the one on screen: nothing can be worked out, so nothing is downloaded, deleted or preloaded.
-    can: s => !!(s && s.url) && (s.kind !== 'wms' || !!s.live),
+    // source that is not the one on screen: nothing can be worked out, so nothing is downloaded, deleted or
+    // preloaded. A blended source is addressed by its sublayers alone, so an address of its own is not asked of it.
+    can: s => !!s && (s.kind === 'blended' ? !!(s.sublayers && s.sublayers.length) : !!s.url && (s.kind !== 'wms' || !!s.live)),
     retina: () => !!(window.L && L.Browser && L.Browser.retina), // the one question put to the map library
+    // Which density a spec's tiles are: this screen's, or the one a spec was stored with (an area keeps its own).
+    density(s) { return s && s.retina !== undefined ? !!s.retina : this.retina(); },
     box: b => [[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]],
     level: (s, z) => z + (s.options.zoomOffset || 0),
 
@@ -90,10 +102,12 @@ window.MB = window.MB || {};
       const q = MB.mapSources ? MB.mapSources.quadkey(x, y, g) : ''; // Bing's quadkey addresses ({q})
       if (s.kind === 'blended') {
         return s.sublayers.filter(l => covers(l, g))
-          .map(l => fill(l.url, { x, y: l.tms ? Math.pow(2, g) - 1 - y : y, z: g, s: pick(l.subdomains, x, y), q, r: '', key: '' }));
+          .map(l => fill(l.url, { x, y: l.tms ? Math.pow(2, g) - 1 - y : y, z: g, s: pick(subParts(l.subdomains), x, y), q, r: '', key: '' }));
       }
-      // "@2x" on any high-density screen (the map requests those tiles there, so an area must hold the same ones)
-      const data = { r: this.retina() ? '@2x' : '', s: pick(s.options.subdomains, x, y), x, y, z: g, q };
+      // "@2x" on any high-density screen (the map requests those tiles there, so an area must hold the same ones).
+      // A spec that says which density it was stored at is taken at its word: an area downloaded on one screen is
+      // found again on another (js/offline.js, areaSpec).
+      const data = { r: this.density(s) ? '@2x' : '', s: pick(s.options.subdomains, x, y), x, y, z: g, q };
       // Rows counted from the south, flipped against the level being addressed and not the one on screen. Only for
       // xyz: a quadkey address holds the row in its digits and is never flipped (js/mapsources.js, QuadKeyTileLayer).
       if (s.kind === 'xyz') {
@@ -102,6 +116,27 @@ window.MB = window.MB || {};
         data['-y'] = south;
       }
       return [fill(s.url, Object.assign(data, LIB_OPTIONS, s.options))]; // (the options win over the tile's own values, as the library)
+    },
+
+    // What this base map's addresses look like, as a pattern: its own template with a pattern where a tile's numbers
+    // go, and every literal part of it - the host, each path segment, a key, a version - matching exactly. Two
+    // providers that differ only by a path segment are never taken for one another. Used to recognize an address
+    // already in the offline cache as this base map's (js/offline.js, the one-off clean-up); null where the template
+    // cannot be filled in at all. Rows counted from the south reached negative numbers before the fix, so a row may
+    // carry a minus sign. Another screen density's "@2x" is another address and is not matched.
+    pattern(s) {
+      // Only a base map that addresses a tile by one template of its own: a blended source asks per sublayer, and a
+      // WMS address is the map library's own box of ground rather than a template.
+      if (!s || !s.url || (s.kind !== 'xyz' && s.kind !== 'quadkey')) return null;
+      const marks = { x: '\u0000x', y: '\u0000y', '-y': '\u0000y', z: '\u0000z', q: '\u0000q', s: '\u0000s', key: '', r: this.density(s) ? '@2x' : '' };
+      let filled;
+      try { filled = fill(s.url, Object.assign(marks, LIB_OPTIONS, s.options)); } catch (e) { return null; }
+      const subs = s.options.subdomains && s.options.subdomains.length ? s.options.subdomains : 'abc';
+      const server = Array.from(subs).map(quote).join('|'); // "abc" by letter, a list by entry, as pick() takes them
+      return new RegExp('^' + quote(filled)
+        .replace(/\u0000[xyz]/g, '-?\\d{1,10}')
+        .replace(/\u0000q/g, '[0-3]{0,24}')
+        .replace(/\u0000s/g, '(?:' + server + ')') + '$');
     },
 
     // Every address of a box of ground, over map zooms zMin to zMax.

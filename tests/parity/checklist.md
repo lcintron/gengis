@@ -38,10 +38,10 @@ brought it in with no name. Never with the FAA's. Imported files add no credit a
 |---|---|---|---|---|
 | BASE-01 | Each built-in base map requests the expected tile URLs | e2e:tiles.spec.js + unit:parity.test.js | | |
 | BASE-02 | CARTO key and label options change the URLs | e2e:tiles.spec.js + unit:parity.test.js | | |
-| BASE-03 | User XYZ: letter and list subdomains, `{key}`, TMS, `{-y}`, 512 px, `{r}`, zoom limits, bounds | e2e:tiles.spec.js + unit:parity.test.js | | |
-| BASE-04 | User WMS: 1.1.1 and 1.3.0, EPSG:3857 and 4326, styles, extra parameters | e2e:tiles.spec.js + unit:parity.test.js | | |
+| BASE-03 | User XYZ: letter and list subdomains, `{key}`, TMS, `{-y}`, 512 px, `{r}`, an option of the map library named in the address (`{tileSize}`), zoom limits, bounds | e2e:tiles.spec.js + unit:parity.test.js + unit:offline.test.js (the library's own defaults) | | |
+| BASE-04 | User WMS: 1.1.1 and 1.3.0, EPSG:3857 and 4326, styles, extra parameters | e2e:tiles.spec.js (its addresses, and that a download of the view covers the ones the map asks for) + unit:parity.test.js | | |
 | BASE-05 | Quadkey addresses | e2e:tiles.spec.js + unit:parity.test.js | | |
-| BASE-06 | Blended source requests every sublayer; drawn at its opacities | e2e:tiles.spec.js + manual:W | | |
+| BASE-06 | Blended source requests every sublayer; drawn at its opacities | e2e:tiles.spec.js + unit:offline.test.js (its sublayers' own addresses) + manual:W | | |
 | BASE-07 | ATAK/MOBAC `.xml` and `.zip` import adds or updates providers, with a summary | e2e:tiles.spec.js (`.xml`) + manual:B (`.zip`) | | |
 | BASE-08 | Base map is saved with the project; an unknown one falls back | e2e:fixtures.spec.js | | |
 | BASE-09 | Tile fade setting | manual:W | | |
@@ -58,12 +58,13 @@ over.
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| OFF-01 | Download area: estimate, cap, progress, cancel | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px) | | |
-| OFF-02 | Area listed; Go to; Re-download; Delete removes only tiles no other area covers | e2e:offline.spec.js + unit:offline.test.js (download then delete, and two overlapping areas) | | |
+| OFF-01 | Download area: estimate, cap, progress, cancel (which leaves no tiles behind) | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px; a cancelled download) | | |
+| OFF-02 | Area listed; Go to; Re-download (leaving exactly what the new area covers); Delete removes only tiles no other area holds under the same address, whatever base map that area is on, and is refused while a download is running | e2e:offline.spec.js + unit:offline.test.js (download then delete, overlapping areas, one address under two providers and two tile sizes, a provider edited since, a narrower re-download, a delete during a download) | | |
 | OFF-03 | Downloaded tiles are served with the network off | e2e:sw.spec.js + manual:A,B | | |
 | OFF-04 | Viewed tiles are kept and served from the rolling cache | e2e:sw.spec.js + manual:B | | |
 | OFF-05 | Enabled data layers included in an area | manual:B | | |
 | OFF-06 | App starts offline once installed; update notice | manual:B,A | | |
+| OFF-07 | An area stored under the old tile addresses is flagged for downloading again, with one notice, and its stray tiles are taken out of the cache once per device; a re-download clears the flag | e2e:offline.spec.js + unit:offline.test.js (what is deleted and what stays, the flags, the marker, a run cut short) | | |
 
 ## Layers
 

@@ -499,6 +499,31 @@ test('every base map is plain data as well (MB.baseMapSpec), with what a tile\'s
   assert.equal(MB.buildBaseLayer('nosuchbasemap'), null);
 });
 
+test('only a base map addressed by a template of its own is 512 px: a WMS or blended provider of that size is left as it is', () => {
+  const MB = storeWithRecordingLibrary();
+  // Providers written here and not in the fixtures: the settings form lets a WMS source be given a tile size, and a
+  // hand-made multi-layer source can carry one too. The 512 px grid (tileSize with zoomOffset: -1, one level
+  // coarser) belongs to an address the app fills in itself; a WMS tile's box of ground and a blended source's
+  // sublayers are not that, so neither takes it - which is what MB.tileAddress.level reads.
+  const local = [
+    { id: 'big-wms', name: 'WMS, 512 px', type: 'wms', url: 'https://wms.example.com/wms', layers: 'a', version: '1.3.0', format: 'image/png', tileSize: 512, maxZoom: 19, key: '', attribution: 'test fixture' },
+    { id: 'big-multi', name: 'Blended, 512 px', type: 'multi', url: 'https://tiles.example.com/a/{z}/{x}/{y}.png', tileSize: 512, maxZoom: 18, alphas: [1], key: '', attribution: 'test fixture',
+      sublayers: [{ type: 'xyz', url: 'https://tiles.example.com/a/{z}/{x}/{y}.png', subdomains: 'abc', minZoom: 0, maxZoom: 18, tileSize: 512, format: 'image/png' }] },
+    { id: 'big-xyz', name: 'XYZ, 512 px', type: 'xyz', url: 'https://tiles.example.com/b/{z}/{x}/{y}.png', subdomains: 'abc', tileSize: 512, maxZoom: 20, key: '', attribution: 'test fixture' }
+  ];
+  MB.settings.providers = local;
+  MB.getProvider = id => local.find(p => p.id === id);
+  for (const id of ['big-wms', 'big-multi']) {
+    const s = MB.baseMapSpec('custom:' + id);
+    assert.equal(s.options.tileSize, undefined, id + ': no tile size of its own');
+    assert.equal(s.options.zoomOffset, undefined, id + ': and no level to shift, so its grid is the map\'s own');
+    assert.equal(MB.buildBaseLayer('custom:' + id).options.tileSize, undefined, id + ': the layer the app builds says the same');
+  }
+  const xyz = MB.baseMapSpec('custom:big-xyz');
+  assert.equal(xyz.options.tileSize, 512, 'a plain address template does take it');
+  assert.equal(xyz.options.zoomOffset, -1);
+});
+
 test('the base map the app builds is the one its spec describes, and nothing else', () => {
   const MB = storeWithRecordingLibrary();
   // the spec the app reads, edited on its way to buildBaseLayer: what the library is handed has to follow the edit,
