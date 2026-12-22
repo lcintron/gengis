@@ -75,7 +75,11 @@ window.MB = window.MB || {};
   MB.builtinOption = (k, dflt) => (MB.settings && MB.settings.keys && MB.settings.keys[k]) || dflt;
   MB.builtinKey = group => (MB.settings && MB.settings.keys && MB.settings.keys[group]) || '';
 
-  MB.buildBaseLayer = function (key) {
+  // A base map as plain data: its kind, the address template with the key filled in, the options the map library is
+  // given, its coverage as plain corners, and what a blended or WMS source needs besides. Nothing of the library is
+  // in it, so a tile's address can be worked out without building a layer - which is what the offline areas and the
+  // move to the next map library need. buildBaseLayer below is its only caller in the app for now.
+  MB.baseMapSpec = function (key) {
     if (key && key.startsWith('custom:')) {
       const p = MB.getProvider && MB.getProvider(key.slice(7));
       if (!p) return null;
@@ -83,27 +87,30 @@ window.MB = window.MB || {};
       // subdomains: letters ("abc") as before, or a list ("1 2 3 4", "mt0,mt1": map sources imported from MOBAC)
       const subs = s => (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : (s || 'abc'));
       const url = withKey(p.url);
-      const common = { attribution: MB.safeAttribution(p.attribution), maxZoom: +p.maxZoom || 19, subdomains: subs(p.subdomains), crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 };
-      if (+p.minZoom > 0) common.minZoom = +p.minZoom;
-      if (p.tms) common.tms = true;
-      if (Array.isArray(p.bounds) && p.bounds.length === 2) { const b = L.latLngBounds(p.bounds); if (b.isValid()) common.bounds = b; } // its coverage: no requests outside
-      if (p.type === 'multi' && MB.BlendedTileLayer && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
-        const layers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
-        common.subdomains = layers[0].subdomains; // (the layer's own address is its first sub-layer's)
-        return new MB.BlendedTileLayer(layers, p.alphas || [], common);
+      const options = { attribution: MB.safeAttribution(p.attribution), maxZoom: +p.maxZoom || 19, subdomains: subs(p.subdomains), crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 };
+      if (+p.minZoom > 0) options.minZoom = +p.minZoom;
+      if (p.tms) options.tms = true;
+      const spec = { kind: 'xyz', url, options };
+      if (Array.isArray(p.bounds) && p.bounds.length === 2) spec.bounds = p.bounds; // its coverage: no requests outside
+      if (p.type === 'multi' && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
+        spec.kind = 'blended';
+        spec.sublayers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
+        spec.alphas = p.alphas || [];
+        options.subdomains = spec.sublayers[0].subdomains; // (the layer's own address is its first sub-layer's)
+        return spec;
       }
       if (p.type === 'wms') {
-        const o = { layers: p.layers || '', format: p.format || 'image/png', transparent: !!p.transparent, version: p.version || '1.1.1' };
-        if (p.styles) o.styles = p.styles;
-        if (p.crs === 'EPSG:4326') o.crs = L.CRS.EPSG4326;
-        const layer = L.tileLayer.wms(url, Object.assign(common, o));
+        spec.kind = 'wms';
+        Object.assign(options, { layers: p.layers || '', format: p.format || 'image/png', transparent: !!p.transparent, version: p.version || '1.1.1' });
+        if (p.styles) options.styles = p.styles;
+        spec.crs = p.crs === 'EPSG:4326' ? 'EPSG:4326' : ''; // the projection by name: the library's own object is made in buildBaseLayer
         const extra = MB.mapSources ? MB.mapSources.safeWmsParams(p.wmsParams) : null;
-        if (extra) layer.setParams(extra, true); // request parameters only: never options of the layer (credits, CRS, tile size…)
-        return layer;
+        if (extra) spec.params = extra; // the extra parameters the provider asks with, already sifted (mapsources.js)
+        return spec;
       }
-      if (+p.tileSize === 512) Object.assign(common, { tileSize: 512, zoomOffset: -1 });
-      if (/\{q\}/.test(url) && MB.QuadKeyTileLayer) return new MB.QuadKeyTileLayer(url, common); // Bing's quadkey addresses
-      return L.tileLayer(url, common);
+      if (+p.tileSize === 512) Object.assign(options, { tileSize: 512, zoomOffset: -1 });
+      if (/\{q\}/.test(url)) spec.kind = 'quadkey'; // Bing's quadkey addresses
+      return spec;
     }
     const def = MB.basemaps[key];
     if (!def) return null;
@@ -119,7 +126,24 @@ window.MB = window.MB || {};
     }
     // keepBuffer keeps a ring of already-loaded tiles around the view so small pans never reload; updateInterval
     // makes new tiles appear sooner while dragging.
-    return L.tileLayer(url, { maxZoom: def.maxZoom, attribution: def.attribution, crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 });
+    return { kind: 'xyz', url, options: { maxZoom: def.maxZoom, attribution: def.attribution, crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 } };
+  };
+
+  // The layer itself, built from that spec and from nothing else, so the two can never drift apart.
+  MB.buildBaseLayer = function (key) {
+    const spec = MB.baseMapSpec(key);
+    if (!spec) return null;
+    const options = Object.assign({}, spec.options);
+    if (spec.bounds) { const b = L.latLngBounds(spec.bounds); if (b.isValid()) options.bounds = b; }
+    if (spec.kind === 'blended' && MB.BlendedTileLayer) return new MB.BlendedTileLayer(spec.sublayers, spec.alphas, options);
+    if (spec.kind === 'wms') {
+      if (spec.crs === 'EPSG:4326') options.crs = L.CRS.EPSG4326;
+      const layer = L.tileLayer.wms(spec.url, options);
+      if (spec.params) layer.setParams(spec.params, true); // request parameters only: never options of the layer (credits, CRS, tile size…)
+      return layer;
+    }
+    if (spec.kind === 'quadkey' && MB.QuadKeyTileLayer) return new MB.QuadKeyTileLayer(spec.url, options);
+    return L.tileLayer(spec.url, options);
   };
 
   MB.setBasemap = function (key) {
