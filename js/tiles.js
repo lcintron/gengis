@@ -27,6 +27,18 @@ window.MB = window.MB || {};
   });
   // Which server a tile is asked through: the letters of a word ("abc"), or a list (["mt0", "mt1"]), by column + row.
   const pick = (subs, x, y) => { const s = subs && subs.length ? subs : 'abc'; return s[Math.abs(x + y) % s.length]; };
+  // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
+  // too, so an address template may name one of them ({tileSize}, {minZoom}...). Copied from the vendored library
+  // (vendor/leaflet/leaflet.js: the grid layer's defaults, then the tile layer's over them), and held to it by
+  // tests/offline.test.js. One is the device's own, so it is read when a template names it; two have no value there
+  // either, and naming one of those is the same error in the library as it is here.
+  const LIB_OPTIONS = {
+    tileSize: 256, opacity: 1, updateWhenIdle: () => !!(window.L && L.Browser && L.Browser.mobile), updateWhenZooming: true,
+    updateInterval: 200, zIndex: 1, bounds: null, maxNativeZoom: undefined, minNativeZoom: undefined, noWrap: false,
+    pane: 'tilePane', className: '', keepBuffer: 2,
+    minZoom: 0, maxZoom: 18, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false, zoomReverse: false,
+    detectRetina: false, crossOrigin: false, referrerPolicy: false
+  };
   // Whether a blended source's sublayer is drawn at this level, written as js/mapsources.js createTile asks it: a
   // sublayer that names no zoom range (a definition from a project file) is drawn at every level, so it is fetched
   // at every level too.
@@ -67,7 +79,14 @@ window.MB = window.MB || {};
     // Every address column x, row y of level g is asked for by: a blended source asks once per sublayer that covers
     // that level (as js/mapsources.js blends them), any other source once.
     urlsAt(s, x, y, g) {
-      if (s.kind === 'wms') return [s.live.getTileUrl({ x, y, z: g })];
+      if (s.kind === 'wms') {
+        // A WMS address carries a box of ground, which the map library works out by unprojecting the tile's own
+        // corner pixels: it has to be handed a point of the library's (a plain object has no arithmetic on it), and
+        // the zoom those pixels are measured at is the map's own, not the level named above.
+        const at = L.point(x, y);
+        at.z = g - (s.options.zoomOffset || 0);
+        return [s.live.getTileUrl(at)];
+      }
       const q = MB.mapSources ? MB.mapSources.quadkey(x, y, g) : ''; // Bing's quadkey addresses ({q})
       if (s.kind === 'blended') {
         return s.sublayers.filter(l => covers(l, g))
@@ -82,7 +101,7 @@ window.MB = window.MB || {};
         if (s.options.tms) data.y = south;
         data['-y'] = south;
       }
-      return [fill(s.url, Object.assign(data, s.options))]; // (the options win over the tile's own values, as the library)
+      return [fill(s.url, Object.assign(data, LIB_OPTIONS, s.options))]; // (the options win over the tile's own values, as the library)
     },
 
     // Every address of a box of ground, over map zooms zMin to zMax.

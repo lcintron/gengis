@@ -250,6 +250,49 @@ test('an offline download one level deeper covers the addresses a TMS provider a
   expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
 });
 
+// A WMS address carries the box of ground the tile covers, which the map library works out by unprojecting the
+// tile's own corner pixels - so a download has to ask the live layer for the very same boxes, to the digit. One
+// provider per version and projection, told apart by the layers and the version they ask for.
+test('an offline download of a WMS base map covers the addresses the map asks for', async ({ page }) => {
+  await start(page, { tiles: true });
+  await useFixtureProviders(page);
+  const watch = watchRequests(page);
+  for (const [key, layers, version] of [['custom:wms111', 'layers=test%3aroads', 'version=1.1.1'], ['custom:wms130geo', 'layers=test%3aplaces', 'version=1.3.0']]) {
+    await tileAt(page, key, NY);
+    const at = watch.mark();
+    await page.evaluate(k => MB.setBasemap(k), key); // again, so the requests counted are the settled view's
+    await still(page);
+    const asked = () => watch.since(at).filter(u => u.toLowerCase().includes(layers) && u.toLowerCase().includes(version));
+    await expect.poll(() => asked().length, `${key}: the map asked for the view's tiles`).toBeGreaterThan(3);
+    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+    expect(stored.length, `${key}: the download has tiles to store`).toBeGreaterThan(3);
+    expect(stored, `${key}: every address the map asked for was downloaded`).toEqual(expect.arrayContaining(asked()));
+  }
+});
+
+// The library hands its template filling the whole merged set of options, its own defaults included, so a provider
+// may name one of them in its address - as more than one real 512 px provider does with {tileSize}.
+test('a provider whose address names an option of the map library is downloaded as the map asks for it', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.evaluate(() => {
+    const base = { type: 'xyz', subdomains: 'abc', format: 'image/png', key: '', attribution: 'Example option tiles (test fixture)' };
+    MB.settings.providers = [
+      Object.assign({ id: 'opt256', name: 'Options, 256 px', url: 'https://tiles.example.com/opt/{tileSize}/{zoomOffset}/{minZoom}/{z}/{x}/{y}.png', maxZoom: 19, tileSize: 256 }, base),
+      Object.assign({ id: 'opt512', name: 'Options, 512 px', url: 'https://tiles.example.com/opt/{tileSize}/{zoomOffset}/{z}/{x}/{y}.png', maxZoom: 20, tileSize: 512 }, base)
+    ];
+    MB.saveSettings();
+  });
+  const watch = watchRequests(page);
+  for (const [key, path, level] of [['custom:opt256', '/opt/256/0/0', 12], ['custom:opt512', '/opt/512/-1', 11]]) {
+    const here = await tileAt(page, key, NY);
+    expect(here.urls[0], `${key}: the options are in the address`).toContain(`${path}/${level}/`);
+    const asked = await askedForView(page, watch, key, path, level);
+    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+    expect(stored.length, `${key}: the download has tiles to store`).toBeGreaterThan(3);
+    expect(stored, `${key}: every address the map asked for was downloaded`).toEqual(expect.arrayContaining(asked()));
+  }
+});
+
 test('a CARTO key and its label option change the addresses asked for', async ({ page }) => {
   await start(page, { tiles: true });
   const watch = watchRequests(page);
