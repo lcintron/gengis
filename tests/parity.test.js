@@ -346,9 +346,13 @@ function recordingLibrary() {
     Made.prototype = Object.assign({}, proto);
     return Made;
   }
+  // A box of ground: valid when its two corners are two finite numbers each, as the library itself demands (a
+  // provider's bounds are raw data and may hold anything at all).
+  const validCorners = raw => Array.isArray(raw) && raw.length === 2 &&
+    raw.every(c => Array.isArray(c) && c.length === 2 && c.every(v => typeof v === 'number' && isFinite(v)));
   const L = {
     tileLayer,
-    latLngBounds: raw => ({ isValid: () => true, __bounds: raw }),
+    latLngBounds: raw => ({ isValid: () => validCorners(raw), __bounds: raw }),
     CRS: { EPSG4326: '<the library\'s EPSG:4326>' },
     Browser: { retina: false },
     Util: { template: (s, data) => s.replace(/\{ *([\w_ -]+) *\}/g, (m, k) => data[k]) },
@@ -432,6 +436,11 @@ function dataOnly(where, v, copy) {
     return;
   }
   assert.ok(v && typeof v === 'object', `${where}: a ${typeof v} is not data`);
+  // Only a plain object or an array. A Map, a Set or an instance of a class keeps its contents where a JSON round
+  // trip cannot see them, so the keys below would find nothing to disagree about. (The modules run in a sandbox of
+  // their own, so what a value is made from is read off its prototype by name and not by identity.)
+  const proto = Object.getPrototypeOf(v), made = proto === null ? 'Object' : ((proto.constructor && proto.constructor.name) || '');
+  assert.ok(made === 'Object' || made === 'Array', `${where}: a plain object or an array, not a ${made || 'nameless kind'}`);
   assert.equal(Array.isArray(v), Array.isArray(copy), where + ': an array stays an array');
   const keys = Object.keys(v);
   assert.deepEqual(keys, Object.keys(copy || {}), where + ': the same keys after a JSON round trip');
@@ -511,11 +520,26 @@ test('the base map the app builds is the one its spec describes, and nothing els
   assert.equal(built('custom:quad', s => Object.assign(s, { kind: 'xyz' })).kind, 'xyz');
   assert.equal(built('custom:blend', s => Object.assign(s, { kind: 'xyz' })).kind, 'xyz');
 
-  // the coverage area, as the library was given it (the recording library keeps the corners it was made from)
+  // the coverage area, as the library was given it (the recording library keeps the corners it was made from), for
+  // every kind of source and not only for the one fixture provider that has one
   assert.deepEqual(built('custom:bounded').options.bounds.__bounds, [[40.4, -74.3], [41, -73.6]]);
   assert.deepEqual(built('custom:bounded', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]]);
   assert.equal('bounds' in built('custom:bounded', s => { delete s.bounds; return s; }).options, false);
   assert.deepEqual(built('custom:letters', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]]);
+  assert.deepEqual(built('custom:wms111', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]], 'a WMS source too');
+  assert.deepEqual(built('custom:blend', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]], 'and a blended one');
+  // corners that are no corners: a provider's bounds are raw data, and the box is only taken when the library made
+  // one of it (the layer is then asked for the whole world, as a provider with no coverage area is)
+  for (const bad of [['a', 'b'], [[1, 2], [3]], [[1, 2], ['x', 4]], [[1, 2], [3, NaN]]]) {
+    assert.equal('bounds' in built('custom:bounded', s => Object.assign(s, { bounds: bad })).options, false, 'bounds ' + JSON.stringify(bad) + ' is no box of ground');
+  }
+
+  // the options reach every kind of layer, not only the plain tiles: 512 px tiles among them
+  for (const key of ['custom:wms111', 'custom:blend', 'custom:quad']) {
+    const big = built(key, s => { s.options.tileSize = 512; s.options.zoomOffset = -1; return s; });
+    assert.equal(big.options.tileSize, 512, key + ': the tile size the spec names');
+    assert.equal(big.options.zoomOffset, -1, key + ': and the level its grid is on');
+  }
 
   // WMS: the projection by name becomes the library's own, and the extra parameters are sent as parameters
   assert.equal(built('custom:wms130geo').options.crs, '<the library\'s EPSG:4326>');
@@ -528,9 +552,62 @@ test('the base map the app builds is the one its spec describes, and nothing els
   assert.equal(blend.kind, 'blended');
   assert.deepEqual(blend.alphas, [0.5]);
   assert.equal(blend.url, 'https://one.example.com/{z}/{x}/{y}.png');
+  // and a source that says it blends layers but lists none is plain tiles, never a blended layer with nothing in it
+  const nosubs = (id, sublayers) => Object.assign({ id, name: 'Says multi, lists nothing', type: 'multi', url: 'https://tiles.example.com/none/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '' }, sublayers ? { sublayers } : {});
+  MB.settings = Object.assign({}, MB.settings, { providers: PROVIDERS.concat([nosubs('empty', []), nosubs('nolist')]) });
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
+  for (const id of ['empty', 'nolist']) {
+    assert.equal(MB.baseMapSpec('custom:' + id).kind, 'xyz', id + ': plain tiles');
+    assert.equal(MB.baseMapSpec('custom:' + id).sublayers, undefined, id + ': and no sub-layers');
+    assert.equal(built('custom:' + id).kind, 'xyz', id + ': the layer too');
+  }
 
   // no spec, no layer
   assert.equal(MB.buildBaseLayer('custom:no-such-provider'), null);
+});
+
+// "and nothing else" said as a question the code cannot talk its way out of: every base map built while the spec
+// handed over is another base map's. If buildBaseLayer reads one thing of its own - a provider's URL, its tms, its
+// maxZoom, or what kind of source it is - the layer it makes is a mixture of the two, and the pair that differs in
+// that one thing shows it. The pin above can only catch what an edited value is used for; this catches a value
+// taken from somewhere else entirely.
+test('a base map built from another one\'s spec is that other base map, in every detail', () => {
+  const MB = storeWithRecordingLibrary();
+  const real = MB.baseMapSpec;
+  let instead = null;
+  MB.baseMapSpec = key => real(instead || key);
+  const keys = Object.keys(MB.basemaps).concat(PROVIDERS.map(p => 'custom:' + p.id));
+  const own = {};
+  for (const key of keys) { instead = null; own[key] = handedOver(MB.buildBaseLayer(key)); }
+  for (const asked of keys) {
+    for (const spec of keys) {
+      instead = spec;
+      assert.deepEqual(handedOver(MB.buildBaseLayer(asked)), own[spec],
+        `${asked} built from ${spec}'s spec must be ${spec} and nothing of ${asked}`);
+    }
+  }
+});
+
+test('a spec is a copy: nothing that reads one can write into the user\'s own providers', () => {
+  const MB = storeWithRecordingLibrary();
+  const was = JSON.parse(JSON.stringify(PROVIDERS));
+  const spec = MB.baseMapSpec('custom:bounded');
+  spec.bounds[0][0] = 1; spec.bounds.push([9, 9]);
+  const blend = MB.baseMapSpec('custom:blend');
+  blend.alphas[0] = 0.1; blend.sublayers[1].url = 'https://elsewhere.example.com/{z}/{x}/{y}.png';
+  blend.sublayers[1].subdomains.push('o3');
+  const list = MB.baseMapSpec('custom:list');
+  list.options.subdomains.length = 1;
+  // one subdomain written as a list of one: the shape that used to come back as the user's own array
+  MB.settings = Object.assign({}, MB.settings, { providers: PROVIDERS.concat([{ id: 'onesub', name: 'One server', type: 'xyz', url: 'https://{s}.tiles.example.com/one/{z}/{x}/{y}.png', subdomains: ['mt0'], maxZoom: 19, tileSize: 256, key: '' }]) });
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
+  const one = MB.settings.providers.find(p => p.id === 'onesub');
+  MB.baseMapSpec('custom:onesub').options.subdomains.push('mt9');
+  assert.deepEqual(JSON.parse(JSON.stringify(one.subdomains)), ['mt0'], 'a single subdomain stays the one the user entered');
+  assert.deepEqual(JSON.parse(JSON.stringify(PROVIDERS)), was, 'the providers are as they were');
+  // and the spec the next reader gets is the provider's own again
+  assert.deepEqual(JSON.parse(JSON.stringify(MB.baseMapSpec('custom:bounded').bounds)), [[40.4, -74.3], [41, -73.6]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(MB.baseMapSpec('custom:blend').alphas)), [1, 0.45]);
 });
 
 test('a provider cannot set an option of the map library through its WMS parameters', () => {

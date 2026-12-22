@@ -84,18 +84,19 @@ window.MB = window.MB || {};
       const p = MB.getProvider && MB.getProvider(key.slice(7));
       if (!p) return null;
       const withKey = u => String(u || '').replace(/\{key\}/g, encodeURIComponent(p.key || ''));
-      // subdomains: letters ("abc") as before, or a list ("1 2 3 4", "mt0,mt1": map sources imported from MOBAC)
-      const subs = s => (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : (s || 'abc'));
+      // subdomains: letters ("abc") as before, or a list ("1 2 3 4", "mt0,mt1": map sources imported from MOBAC).
+      // A list comes back as a list of its own, never the user's own array: a spec is read, never written into.
+      const subs = s => { const v = (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : (s || 'abc')); return Array.isArray(v) ? v.slice() : v; };
       const url = withKey(p.url);
       const options = { attribution: MB.safeAttribution(p.attribution), maxZoom: +p.maxZoom || 19, subdomains: subs(p.subdomains), crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 };
       if (+p.minZoom > 0) options.minZoom = +p.minZoom;
       if (p.tms) options.tms = true;
       const spec = { kind: 'xyz', url, options };
-      if (Array.isArray(p.bounds) && p.bounds.length === 2) spec.bounds = p.bounds; // its coverage: no requests outside
+      if (Array.isArray(p.bounds) && p.bounds.length === 2) spec.bounds = p.bounds.map(c => (Array.isArray(c) ? c.slice() : c)); // its coverage: no requests outside
       if (p.type === 'multi' && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
         spec.kind = 'blended';
         spec.sublayers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
-        spec.alphas = p.alphas || [];
+        spec.alphas = (p.alphas || []).slice();
         options.subdomains = spec.sublayers[0].subdomains; // (the layer's own address is its first sub-layer's)
         return spec;
       }
