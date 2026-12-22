@@ -239,19 +239,32 @@ window.MB = window.MB || {};
    * off, so the credits name only what is drawn. The map's credits control counts each text, so a credit several
    * datasets share (the FAA layers, the two border overlays) stays up until the last of them is off.
    * A service the user added is credited with what the service itself declares (copyrightText in its layer
-   * metadata), or with the name the user gave it until that arrives: never with the FAA's. That text comes from a
-   * remote server or from a project file, so it goes on the map as escaped plain text and never as markup. */
+   * metadata), or, until that arrives or when it declares nothing, with the name the user gave it (or the host it
+   * came from, for one a project file brought in unnamed): never with the FAA's. That text comes from a remote
+   * server or from a project file, so it goes on the map as its words alone and never as markup. */
   const CREDIT = {
     faa: '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>',
     esri: 'Boundaries &copy; Esri'
   };
+  // Characters that are not words: the C0 and C1 controls, and the direction marks and isolates - with those a
+  // remote text could reorder the whole one-line credits strip, the base map's own required credit included.
+  const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
+  // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half.
+  const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n - 1).join('') + '…' : s; };
+  const urlHost = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  // Remote or project-file words as a credit: cleaned, cut and escaped, inside one element of the app's own. The
+  // <bdi> keeps the text's writing direction to itself, and it keeps the credits control - which counts its texts
+  // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
   const plainCredit = s => {
-    s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
-    return esc(s.length > 120 ? s.slice(0, 119) + '…' : s);
+    s = String(s == null ? '' : s).replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+    return s ? '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>' : '';
   };
   function creditOf(ds) {
     const d = ds.def;
-    if (d.custom) return plainCredit((ds.meta && ds.meta.copyright) || d.name);
+    // a service of the user's own: what it declares about itself, else the name it was added under, else at least
+    // the host it comes from (a project file can carry a service with no name at all)
+    if (d.custom) return plainCredit((ds.meta && ds.meta.copyright) || d.name || urlHost(d.url));
     if (d.group === 'Boundaries') return CREDIT.esri;
     return d.source === 'faa' ? CREDIT.faa : '';
   }
@@ -436,7 +449,7 @@ window.MB = window.MB || {};
         }
         // copyrightText: what the service declares as its credit (the ArcGIS layer resource's own field; often empty)
         ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name,
-          copyright: typeof info.copyrightText === 'string' ? info.copyrightText.replace(/\s+/g, ' ').trim().slice(0, 300) : '' };
+          copyright: typeof info.copyrightText === 'string' ? cut(info.copyrightText.replace(/\s+/g, ' ').trim(), 300) : '' };
         await DB.set('meta', ds.def.id, ds.meta);
         if (!changed) ds.status = '';
         ds.error = null;

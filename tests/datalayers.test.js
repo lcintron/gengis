@@ -1,9 +1,9 @@
 'use strict';
 // The credits the data layers put on the map (js/datalayers.js): a layer credits its source while it is on and takes
 // that credit back when it goes off, a credit several layers share stays until the last of them is off, and a service
-// the user added is credited with what the service itself declares - as text, never as markup - or with the name it
-// was added under. The real module runs in a sandbox with a stub map whose credits control counts each text exactly
-// as the map library's does.
+// the user added is credited with what the service itself declares - its words alone, inside one element of the app's
+// own - or with the name it was added under, or with the host it came from. The real module runs in a sandbox with a
+// stub map whose credits control counts each text as the map library's does.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -21,10 +21,12 @@ function makeData(opts) {
   opts = opts || {};
   // The map's credits control: a text is shown while its count is positive (vendor/leaflet/leaflet.js,
   // Control.Attribution). Counting here is what proves add and remove stay balanced.
+  // A remove of a text that is not up is ignored by the library and counted below zero here, so a removal too many
+  // shows up: on the real control it would take a shared credit off a layer that still needs it.
   const counts = new Map(), calls = [];
   const attributionControl = {
     addAttribution(t) { if (!t) return; counts.set(t, (counts.get(t) || 0) + 1); calls.push('+' + t); },
-    removeAttribution(t) { if (!t) return; if (counts.get(t)) { counts.set(t, counts.get(t) - 1); calls.push('-' + t); } }
+    removeAttribution(t) { if (!t) return; counts.set(t, (counts.get(t) || 0) - 1); calls.push('-' + t); }
   };
   const group = () => {
     const g = { layers: new Set(), on: false };
@@ -92,6 +94,8 @@ function makeData(opts) {
 
 const CUSTOM = 'https://gis.example.com/arcgis/rest/services/Pads/FeatureServer/0';
 const custom = extra => Object.assign({ id: 'pads', name: 'Launch pads', url: CUSTOM, color: '#ff44aa', minZoom: 8 }, extra || {});
+// How a service's own words reach the map: its text alone, in the one element the app puts around it.
+const bdi = text => '<bdi>' + text + '</bdi>';
 
 /* ---------------------------------------------------------------- on, off, and off again */
 
@@ -128,14 +132,25 @@ test('data credits: the two border overlays share theirs the same way', async ()
 });
 
 test('data credits: enabling twice and disabling twice stay balanced', async () => {
+  // with another layer of the same source on throughout: a removal too many would take the credit off that one
   const app = makeData();
+  await app.A.enable('stadiums');
   await app.A.enable('fria');
   await app.A.enable('fria');
-  assert.equal(app.countOf(FAA_CREDIT), 1, 'the second enable is no second credit');
+  assert.equal(app.countOf(FAA_CREDIT), 2, 'the second enable is no second credit');
   app.A.disable('fria');
   app.A.disable('fria');
-  assert.deepEqual(app.shown(), [], 'and the second disable takes nothing more off');
-  assert.deepEqual(app.negative(), [], 'nor anything it never put up');
+  assert.equal(app.countOf(FAA_CREDIT), 1, 'and the second disable takes nothing from the layer still on');
+  assert.deepEqual(app.shown(), [FAA_CREDIT], 'whose credit is still up');
+  assert.deepEqual(app.negative(), [], 'nothing was taken off that was never put up');
+
+  // and with nothing else on, the second disable is not a second removal either
+  const alone = makeData();
+  await alone.A.enable('fria');
+  alone.A.disable('fria');
+  alone.A.disable('fria');
+  assert.deepEqual(alone.shown(), [], 'the credit is off the map');
+  assert.deepEqual(alone.negative(), [], 'and was taken off once, not twice');
 });
 
 /* ---------------------------------------------------------------- a project opened and switched */
@@ -145,8 +160,18 @@ test('data credits: a project that has the layers off takes their credits off th
   app.A.applyState();                                   // the first project: the border overlays are on by default
   await new Promise(r => setTimeout(r, 0));
   assert.deepEqual(app.shown(), [ESRI_CREDIT], 'the defaults are on and credited');
+  assert.equal(app.countOf(ESRI_CREDIT), 2, 'once for each of the two overlays');
 
-  // the next project has them off (as js/app.js does it on 'project')
+  // the next project has one of them off (as js/app.js does it on 'project'); the same state applied again changes
+  // nothing, and the overlay that is still on keeps its credit
+  app.MB.state.dataLayers = { countries: { on: false, off: [] } }; // (admin1 is not listed: its own default keeps it on)
+  app.A.applyState();
+  app.A.applyState();
+  assert.deepEqual(app.shown(), [ESRI_CREDIT], 'the overlay that is still on is still credited');
+  assert.equal(app.countOf(ESRI_CREDIT), 1, 'once, by the one layer that needs it');
+  assert.deepEqual(app.negative(), [], 'nothing was taken off that was never put up');
+
+  // and a project with both of them off
   app.MB.state.dataLayers = { countries: { on: false, off: [] }, admin1: { on: false, off: [] } };
   app.A.applyState();
   assert.deepEqual(app.shown(), [], 'opening a project with them off clears what the last one credited');
@@ -159,36 +184,70 @@ test('data credits: a service of the user\'s own is credited with the text it de
   app.services[CUSTOM] = { name: 'Pads', copyrightText: 'City of Example, 2026', editingInfo: { dataLastEditDate: 1700000000000 } };
   await app.A.enable('custom:pads');
   assert.ok(!app.calls.some(c => /FAA/.test(c)), 'the FAA was never credited for it: ' + app.calls.join(' | '));
-  assert.deepEqual(app.shown(), ['City of Example, 2026'], 'what the service says about itself, and nothing else');
+  assert.deepEqual(app.shown(), [bdi('City of Example, 2026')], 'what the service says about itself, and nothing else');
   app.A.disable('custom:pads');
   assert.deepEqual(app.shown(), [], 'and the credit goes with the layer');
 });
 
-test('data credits: a declared credit is shown as text, whitespace collapsed and cut to 120 characters', async () => {
+test('data credits: a declared credit is shown as text, whitespace collapsed and cut to 60 characters', async () => {
   const app = makeData({ services: [custom()] });
   app.services[CUSTOM] = { name: 'Pads', copyrightText: '  <img src=x onerror=alert(1)> City of\n\tX  ', editingInfo: { dataLastEditDate: 1 } };
   await app.A.enable('custom:pads');
   const credit = app.shown()[0];
-  assert.equal(credit, '&lt;img src=x onerror=alert(1)&gt; City of X', 'escaped, and its whitespace collapsed');
-  assert.ok(!/<img/.test(credit), 'no element reaches the page: ' + credit);
+  assert.equal(credit, bdi('&lt;img src=x onerror=alert(1)&gt; City of X'), 'escaped, and its whitespace collapsed');
+  assert.ok(!/<img/.test(credit), 'no element of the service\'s own reaches the page: ' + credit);
 
+  // 60 characters, so that the base map's own credit stays in view beside it
   const long = makeData({ services: [custom()] });
   long.services[CUSTOM] = { name: 'Pads', copyrightText: 'A'.repeat(300), editingInfo: { dataLastEditDate: 1 } };
   await long.A.enable('custom:pads');
-  assert.equal(long.shown()[0], 'A'.repeat(119) + '…', 'a long credit is cut to 120 characters');
+  assert.equal(long.shown()[0], bdi('A'.repeat(59) + '…'), 'a long credit is cut to 60 characters');
+
+  // counted in characters, not in code units: a pair is never cut in half (half of one is not even text)
+  const pairs = makeData({ services: [custom()] });
+  pairs.services[CUSTOM] = { name: 'Pads', copyrightText: '🛰'.repeat(400), editingInfo: { dataLastEditDate: 1 } };
+  await pairs.A.enable('custom:pads');
+  assert.equal(pairs.shown()[0], bdi('🛰'.repeat(59) + '…'), 'cut between two of them');
+  assert.equal(pairs.A.sets['custom:pads'].meta.copyright, '🛰'.repeat(299) + '…', 'and what is stored is cut the same way');
 });
 
-test('data credits: a service that declares nothing is credited by the name it was added under', async () => {
+test('data credits: the marks that reorder a line are not words and never reach the credits', async () => {
+  // U+202E and the isolates would turn the rest of the one-line credits strip around, the base map's own with it
+  const app = makeData({ services: [custom()] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: 'City \u202eof\u2066 Ex\u0007ample\u2069', editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.deepEqual(app.shown(), [bdi('City of Example')], 'the words alone');
+
+  // the same cleaning for a name, which a project file can carry
+  const named = makeData({ services: [custom({ name: '\u202eGniltnamsid' })] });
+  named.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await named.A.enable('custom:pads');
+  assert.deepEqual(named.shown(), [bdi('Gniltnamsid')]);
+});
+
+test('data credits: a service that declares nothing is credited by its name, and one with no name by its host', async () => {
   const app = makeData({ services: [custom()] });
   app.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await app.A.enable('custom:pads');
-  assert.deepEqual(app.shown(), ['Launch pads'], 'the user\'s own name for it');
+  assert.deepEqual(app.shown(), [bdi('Launch pads')], 'the user\'s own name for it');
 
   // a name is the user's words and goes on the map escaped too
   const rude = makeData({ services: [custom({ name: '<b>Pads</b>' })] });
   rude.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await rude.A.enable('custom:pads');
-  assert.deepEqual(rude.shown(), ['&lt;b&gt;Pads&lt;/b&gt;']);
+  assert.deepEqual(rude.shown(), [bdi('&lt;b&gt;Pads&lt;/b&gt;')]);
+
+  // a project file can carry a service with no name: a layer that is on is credited with where it came from
+  const unnamed = makeData({ services: [custom({ name: '' })] });
+  unnamed.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await unnamed.A.enable('custom:pads');
+  assert.deepEqual(unnamed.shown(), [bdi('gis.example.com')], 'the host of the service');
+
+  // and one whose URL is no URL either is credited with nothing rather than with an empty credit
+  const nowhere = makeData({ services: [custom({ name: '', url: 'not a url' })] });
+  await nowhere.A.enable('custom:pads');
+  assert.deepEqual(nowhere.shown(), [], 'nothing to credit, and nothing put up');
+  assert.deepEqual(nowhere.negative(), []);
 });
 
 test('data credits: the declared text replaces the name instead of being added to it', async () => {
@@ -197,10 +256,10 @@ test('data credits: the declared text replaces the name instead of being added t
   app.services[CUSTOM] = () => new Promise(res => { answer = res; });
   const on = app.A.enable('custom:pads');
   await new Promise(r => setTimeout(r, 0));
-  assert.deepEqual(app.shown(), ['Launch pads'], 'the name is up at once, while the metadata is still on its way');
+  assert.deepEqual(app.shown(), [bdi('Launch pads')], 'the name is up at once, while the metadata is still on its way');
   answer({ name: 'Pads', copyrightText: 'City of Example', editingInfo: { dataLastEditDate: 1 } });
   await on;
-  assert.deepEqual(app.shown(), ['City of Example'], 'the declared text takes the name\'s place');
+  assert.deepEqual(app.shown(), [bdi('City of Example')], 'the declared text takes the name\'s place');
 });
 
 test('data credits: a layer switched off while its metadata is in flight gets no credit back', async () => {
@@ -220,12 +279,12 @@ test('data credits: a service renamed or removed while it is on takes its credit
   const app = makeData({ services: [custom()] });
   app.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await app.A.enable('custom:pads');
-  assert.deepEqual(app.shown(), ['Launch pads']);
+  assert.deepEqual(app.shown(), [bdi('Launch pads')]);
 
   // renamed in its settings (what 'providers' leads to)
   app.MB.settings.dataServices[0].name = 'Pads of my own';
   app.A.buildSets();
-  assert.deepEqual(app.shown(), ['Pads of my own'], 'the credit follows the name');
+  assert.deepEqual(app.shown(), [bdi('Pads of my own')], 'the credit follows the name');
 
   // and removed altogether
   app.MB.settings.dataServices = [];
@@ -250,14 +309,28 @@ test('data credits: the service metadata kept for a layer holds the copyright te
   old.services[CUSTOM] = { name: 'Pads', copyrightText: 'City of Example', editingInfo: { dataLastEditDate: 1700000000000 } };
   await old.A.enable('custom:pads');
   assert.ok(old.fetched.includes(CUSTOM), 'the service was asked again');
-  assert.deepEqual(old.shown(), ['City of Example']);
+  assert.deepEqual(old.shown(), [bdi('City of Example')]);
 
-  // and once it is stored, a layer switched on again inside the check interval asks nothing
-  const kept = old.A.sets['custom:pads'].meta;
+  // and once it is known, a layer switched on again inside the check interval asks nothing
   old.A.disable('custom:pads');
   old.fetched.length = 0;
-  old.A.sets['custom:pads'].meta = kept;
   await old.A.enable('custom:pads');
   assert.deepEqual(old.fetched, [], 'nothing was asked for a second time');
-  assert.deepEqual(old.shown(), ['City of Example'], 'the credit comes from what was stored');
+  assert.deepEqual(old.shown(), [bdi('City of Example')], 'the credit comes from what is already known');
+
+  // The common case is a service that declares nothing: one that answered with an empty text, and one that has no
+  // copyrightText at all, are both done with - neither is read again on every check for the sake of a credit.
+  const answers = [{ name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } }, { name: 'Pads', editingInfo: { dataLastEditDate: 1 } }];
+  for (const says of answers) {
+    const quiet = makeData({ services: [custom()] });
+    quiet.services[CUSTOM] = says;
+    await quiet.A.enable('custom:pads');
+    assert.deepEqual(quiet.fetched, [CUSTOM], 'asked once: ' + JSON.stringify(says));
+    assert.equal(quiet.A.sets['custom:pads'].meta.copyright, '', 'and what it declares is known to be nothing');
+    quiet.A.disable('custom:pads');
+    quiet.fetched.length = 0;
+    await quiet.A.enable('custom:pads');
+    assert.deepEqual(quiet.fetched, [], 'and not asked again while the check interval holds: ' + JSON.stringify(says));
+    assert.deepEqual(quiet.shown(), [bdi('Launch pads')], 'credited by its name');
+  }
 });

@@ -350,11 +350,11 @@ test('the credits name the base map, as text and as links, and nothing else', as
   await expect(credits, 'and the words inside the elements that were dropped').toContainText('bold');
   await expect(credits, 'including those of a link whose address was no address').toContainText('tapped');
   // What the credits are made of now: one link and nothing else. The <b> and its onclick, the <img> and its
-  // onerror, the javascript: link and the <script> are all gone - the <img> is the one that would really have run
-  // something, so window.pwned says so too.
+  // onerror, the javascript: link and the <script> are all gone. (Nothing is asked about window.pwned: the page's
+  // own policy - index.html, Content-Security-Policy - allows no inline handler and no inline script to run at all,
+  // so such a check would hold whether or not the credit was ever cleaned. The elements are the question.)
   const left = await credits.evaluate(el => Array.from(el.querySelectorAll('*')).map(e => e.localName + '[' + e.getAttributeNames().sort().join(',') + ']'));
   expect(left, 'one link, carrying nothing but its address and how to open it').toEqual(['a[href,rel,target]']);
-  expect(await page.evaluate(() => window.pwned), 'and nothing in the credit ran').toBe(undefined);
 });
 
 test('an imported ATAK map source becomes the provider it always did', async ({ page }) => {

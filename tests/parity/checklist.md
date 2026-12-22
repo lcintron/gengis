@@ -27,9 +27,10 @@ the date. They stay empty until then.
 What MAP-10 covers: a data layer puts its credit up when it goes on and takes that very text back when it goes off,
 including a border overlay unticked in Settings and a project opened with the layers off after one that had them on;
 a credit several layers share (the FAA's, the boundary one) stays until the last of them is off; and a service the
-user added is credited with the copyright text the service itself declares — shown as plain text, never as markup —
-or with the name it was added under while the service has declared nothing, never with the FAA's. Imported files add
-no credit at all.
+user added is credited with the copyright text the service itself declares — its words alone, cleaned of the marks
+that would reorder the line, cut to 60 characters and escaped inside one `<bdi>` of the app's own, never as markup —
+or, while it declares nothing, with the name it was added under, or with the host it came from when a project file
+brought it in with no name. Never with the FAA's. Imported files add no credit at all.
 
 ## Base maps and tiles
 

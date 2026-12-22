@@ -344,7 +344,8 @@ test('a data service\'s own copyright text is credited as text, and never as mar
   const credits = page.locator('[data-mb="credits"]');
   // What the credits are made of before the layer is on: the base map's own credit and whatever the overlays add.
   // The service's text may hold markup, and the credits are the one place a service's or a project's HTML would
-  // reach the page, so what is there is compared element by element and not by what it reads as.
+  // reach the page, so what is there is compared element by element and not by what it reads as. All the layer may
+  // add is the app's own bare <bdi>, which holds its words and nothing of the service's own.
   const elements = () => credits.evaluate(el => Array.from(el.querySelectorAll('*')).map(e => e.localName + '[' + e.getAttributeNames().sort().join(',') + ']'));
   const before = await elements();
 
@@ -358,6 +359,40 @@ test('a data service\'s own copyright text is credited as text, and never as mar
   expect(await text(), 'what the service declares takes the place of the name, rather than joining it').not.toContain('Launch pads');
   expect(await text(), 'the declared text itself: its markup shown as the text it is, its whitespace collapsed')
     .toContain('City of <img src=x onerror="window.pwned = 1">Example (2026)');
-  expect(await elements(), 'the declared text added no element of its own').toEqual(before);
+  expect(await elements(), 'the declared text added no element of its own').toEqual(before.concat(['bdi[]']));
   expect(await text(), 'and a service of the user\'s own is not the FAA\'s').not.toContain('FAA');
+});
+
+test('a credit that reads like a name every object has is still shown, and still goes', async ({ page }) => {
+  // The credits control counts its texts as the keys of a plain object, so a credit that reads "constructor" or
+  // "__proto__" would be lost or never shown if the words went in as the key themselves.
+  await start(page);
+  const credits = page.locator('[data-mb="credits"]');
+  const base = new URL(page.url()).origin + '/__e2e/arcgis/';
+  const own = [{ id: 'declared', name: 'Odd credit', copyright: 'constructor' }, { id: 'named', name: '__proto__', copyright: '' }];
+  for (const s of own) {
+    const url = base + s.id + '/FeatureServer/0';
+    await page.route(url + '?f=json', route => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ name: 'Layer', copyrightText: s.copyright, editingInfo: { dataLastEditDate: 1700000000000 } })
+    }));
+    await page.route(url + '/query?**', route => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({ type: 'FeatureCollection', features: [] })
+    }));
+  }
+  await page.evaluate(([b, list]) => {
+    MB.settings.dataServices = list.map(s => ({ id: s.id, name: s.name, url: b + s.id + '/FeatureServer/0', color: '#ff44aa', minZoom: 8 }));
+    MB.saveSettings();
+    MB.data.buildSets();
+  }, [base, own]);
+
+  await page.locator('.tabs button[data-tab="data"]').click();
+  const box = s => page.locator(`.data-item[data-id="custom:${s.id}"] input[data-act="toggle"]`);
+  for (const s of own) await box(s).check();
+  await expect(credits, 'the service that declares a text every object already answers to').toContainText('constructor');
+  await expect(credits, 'and the one named after the one name an object cannot be given').toContainText('__proto__');
+
+  for (const s of own) await box(s).uncheck();
+  await expect(credits, 'switched off, both go').not.toContainText('constructor');
+  await expect(credits).not.toContainText('__proto__');
 });
