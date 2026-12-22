@@ -23,60 +23,30 @@ window.MB = window.MB || {};
 
     supported() { return !!(window.caches && location.protocol.startsWith('http')); },
 
-    /* ----- tile math ----- */
-    tileRange(bounds, z) {
-      const n = Math.pow(2, z);
-      const lng2x = lng => Math.floor((lng + 180) / 360 * n);
-      const lat2y = lat => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n); };
-      const clamp = v => Math.max(0, Math.min(n - 1, v));
-      return { z, x0: clamp(lng2x(bounds.getWest())), x1: clamp(lng2x(bounds.getEast())), y0: clamp(lat2y(bounds.getNorth())), y1: clamp(lat2y(bounds.getSouth())) };
-    },
-    countTiles(bounds, zMin, zMax) {
-      let n = 0;
-      for (let z = zMin; z <= zMax; z++) { const r = this.tileRange(bounds, z); n += (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1); }
-      return n;
+    /* ----- tile math (MB.tileAddress, js/tiles.js: the addresses the map itself asks for) ----- */
+
+    // The addresses an area's tiles are kept under, over its own zoom range. Null when the base map it was
+    // downloaded from is gone, or when it is a WMS source that is not the one on screen.
+    areaUrls(a) {
+      const A = MB.tileAddress, spec = A.spec(a.basemap);
+      return A.can(spec) ? A.urls(spec, a.bounds, a.zMin, a.zMax) : null;
     },
 
-    // URL exactly as Leaflet will request it at runtime for the given base layer.
-    tileUrl(layer, x, y, z) {
-      if (layer instanceof L.TileLayer.WMS) return layer.getTileUrl({ x, y, z });
-      const o = layer.options;
-      // as Leaflet 1.9.4's _getZoomForUrl: reversed first, then offset
-      const zz = (o.zoomReverse ? o.maxZoom - z : z) + (o.zoomOffset || 0);
-      const data = {
-        // as Leaflet 1.9.4's getTileUrl: "@2x" on any high-density screen, whatever detectRetina says (the map
-        // requests those tiles there, so offline areas and prefetching must fetch the same ones)
-        r: L.Browser.retina ? '@2x' : '',
-        s: layer._getSubdomain({ x, y }), x, y, z: zz,
-        q: MB.mapSources ? MB.mapSources.quadkey(x, y, zz) : '' // Bing's quadkey addresses ({q}: imported map sources)
-      };
-      if (layer._map && !layer._map.options.crs.infinite) { const inv = layer._globalTileRange.max.y - y; if (o.tms) data.y = inv; data['-y'] = inv; }
-      return L.Util.template(layer._url, L.extend(data, o));
+    // A 512 px tile covers four times the ground of a 256 px one, and weighs about four times as much.
+    estimateMB(tiles, basemapKey, spec) {
+      const kb = (KB_PER_TILE[basemapKey] || KB_PER_TILE.default) * (spec && spec.options.tileSize === 512 ? 4 : 1);
+      return tiles * kb / 1024;
     },
-
-    // One tile's addresses: a blended map's tile is each of its layers' tiles (mapsources.js), any other one address.
-    tileUrlsAt(layer, x, y, z) {
-      if (MB.BlendedTileLayer && layer instanceof MB.BlendedTileLayer) return layer._subs.filter(s => z >= s.minZoom && z <= s.maxZoom).map(s => layer.subUrl(s, x, y, z));
-      return [this.tileUrl(layer, x, y, z)];
-    },
-
-    *tileUrls(layer, bounds, zMin, zMax) {
-      for (let z = zMin; z <= zMax; z++) {
-        const r = this.tileRange(bounds, z);
-        for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) yield* this.tileUrlsAt(layer, x, y, z);
-      }
-    },
-
-    estimateMB(tiles, basemapKey) { return tiles * (KB_PER_TILE[basemapKey] || KB_PER_TILE.default) / 1024; },
 
     capFor(basemapKey) { return COMMUNITY[basemapKey] || MAX_TILES; },
 
     /* ----- download ----- */
     async download(opts, onProgress) {
       if (this.job) throw new Error('A download is already running');
-      const layer = MB.baseLayer;
-      const bounds = L.latLngBounds(opts.bounds);
-      const urls = Array.from(this.tileUrls(layer, bounds, opts.zMin, opts.zMax));
+      const bounds = L.latLngBounds(opts.bounds); // (the data layers below are loaded by cells of ground)
+      const want = this.areaUrls({ basemap: MB.state.basemap, bounds: MB.tileAddress.box(bounds), zMin: opts.zMin, zMax: opts.zMax });
+      if (!want) throw new Error('This base map cannot be saved for offline use');
+      const urls = Array.from(want);
       const job = { cancelled: false, done: 0, failed: 0, bytes: 0, total: urls.length, ctrl: new AbortController() };
       this.job = job;
       const cache = await caches.open(CACHE);
@@ -140,18 +110,19 @@ window.MB = window.MB || {};
       if (!area) return;
       this.areas = this.areas.filter(a => a.id !== id);
       this.save();
-      // Delete its tiles unless another area with the same base map still covers them.
+      // Delete its tiles unless another area with the same base map still covers them. Its addresses are worked out
+      // as they were downloaded, from the base map as plain data - no layer of the map library's is built for this.
+      const A = MB.tileAddress, spec = A.spec(area.basemap);
+      if (!A.can(spec)) return; // its provider is gone, or it is a WMS source that is not on screen
       const cache = await caches.open(CACHE);
-      const layer = MB.buildBaseLayer(area.basemap);
-      if (!layer) return;
-      layer._map = MB.map; layer._globalTileRange = MB.baseLayer._globalTileRange; // enough for URL templating
       const others = this.areas.filter(a => a.basemap === area.basemap);
-      const bounds = L.latLngBounds(area.bounds);
       for (let z = area.zMin; z <= area.zMax; z++) {
-        const r = this.tileRange(bounds, z);
+        const r = A.range(spec, area.bounds, z);
+        if (!r) continue;
+        const keep = others.filter(o => z >= o.zMin && z <= o.zMax).map(o => A.range(spec, o.bounds, z)).filter(Boolean);
         for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
-          const covered = others.some(o => z >= o.zMin && z <= o.zMax && (() => { const rr = this.tileRange(L.latLngBounds(o.bounds), z); return x >= rr.x0 && x <= rr.x1 && y >= rr.y0 && y <= rr.y1; })());
-          if (!covered) { try { for (const u of this.tileUrlsAt(layer, x, y, z)) await cache.delete(u); } catch (e) { /* provider needs a live map for URL templating; leave the tile */ } }
+          if (keep.some(k => x >= k.x0 && x <= k.x1 && y >= k.y0 && y <= k.y1)) continue;
+          try { for (const u of A.urlsAt(spec, x, y, r.z)) await cache.delete(u); } catch (e) { /* no address to be had for this tile: leave it */ }
         }
       }
       MB.emit('offline');
@@ -194,7 +165,8 @@ window.MB = window.MB || {};
       const bm = MB.state.basemap, cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
       const zNow = Math.round(MB.map.getZoom());
-      const maxZ = (MB.baseLayer && MB.baseLayer.options.maxZoom) || 19;
+      const A = MB.tileAddress, spec = A.spec(bm), box = A.box(bounds);
+      const maxZ = (spec && spec.options.maxZoom) || 19;
       const anyData = MB.data.catalog().some(ds => ds.enabled);
       const el = document.createElement('div');
       el.className = 'modal';
@@ -215,9 +187,9 @@ window.MB = window.MB || {};
         let zMin = +$('#oaMin').value, zMax = +$('#oaMax').value;
         if (zMin > zMax) { zMax = zMin; $('#oaMax').value = zMax; $('#oaMax').dispatchEvent(new Event('input')); } // its number box follows (update runs once more, unclamped)
         $('#oaMinVal').textContent = zMin; $('#oaMaxVal').textContent = zMax;
-        const tiles = this.countTiles(bounds, zMin, zMax);
+        const tiles = A.can(spec) ? A.count(spec, box, zMin, zMax) : 0; // exactly the addresses the download will store
         const over = tiles > cap;
-        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`;
+        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`;
         $('#oaStart').disabled = over || tiles === 0;
         return { zMin, zMax, tiles };
       };

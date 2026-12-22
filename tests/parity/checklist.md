@@ -45,7 +45,7 @@ brought it in with no name. Never with the FAA's. Imported files add no credit a
 | BASE-07 | ATAK/MOBAC `.xml` and `.zip` import adds or updates providers, with a summary | e2e:tiles.spec.js (`.xml`) + manual:B (`.zip`) | | |
 | BASE-08 | Base map is saved with the project; an unknown one falls back | e2e:fixtures.spec.js | | |
 | BASE-09 | Tile fade setting | manual:W | | |
-| BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js | | |
+| BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js + unit:offline.test.js (the addresses it asks for) | | |
 
 What `unit:parity.test.js` proves differs between the two fixtures it reads. `urls.json` holds the addresses
 themselves and is what the next engine is held to: the node test works every one of them out again from the
@@ -54,39 +54,12 @@ holds what the app hands the map library — option names and layer kinds that a
 so it is a regression pin for as long as the app draws with Leaflet, and it is deleted with Leaflet, not carried
 over.
 
-Two offline-download failures are known today and pinned by `test.fail()` in `tiles.spec.js`; they are bugs of
-`js/offline.js` as it stands, not of the move to another map library. When one is fixed on main its test fails
-with "expected to fail, but passed" (a red run, which is the point: it asks to be looked at), and the `test.fail`
-line is then taken out of the test.
-
-- **512 px providers.** Their tiles are the 256 px grid one level up, addressed with that level, but a download
-  counts tiles on the 256 px grid of each level it covers and labels each with the level below, so every address
-  it stores names a tile of somewhere else. North of the equator and west of Greenwich — North America, Iberia,
-  Ireland — those tiles exist, so the download reports success with nothing failed; elsewhere the row or column is
-  past the end of that level's grid and every tile fails. Either way the area is blank offline, but for the tiles
-  it had already been looked at with online, which the rolling cache (OFF-04) goes on answering — never the area
-  that was downloaded. The download also fetches three to four times as many tiles as the view needs, and the
-  dialog's tile count and size estimate are inflated the same way. It reaches any XYZ or quadkey provider whose
-  tiles are 512 px: the MapTiler Streets and both Mapbox presets (which need the user's own key) and any provider a
-  user sets to 512 px — no built-in base map, no WMS, no blended source and no ATAK import, none of which is ever
-  512 px here.
-- **Rows counted from the south (`{-y}` or TMS).** The row is flipped against the level the map is looking at
-  instead of the level being addressed, so every level but the one on screen is wrong, shallower ones as much as
-  deeper ones: a download straight out of the dialog (the view's level less two to plus three) is wrong on five of
-  its six levels, an area re-downloaded from another zoom is wrong, and deleting an area while looking at another
-  level leaves its tiles behind in the offline cache. The next level's prefetch asks for the wrong tiles too, but
-  that only fills the browser's own cache, so there it costs wasted requests and no missing map. It reaches
-  single-layer providers only — `tms` from an ATAK/MOBAC import with `<invertYCoordinate>true` or a definition
-  carried in a project, and `{-y}` from an address typed in by hand; a blended source flips the row per level
-  itself (`js/mapsources.js`, `subUrl`), and no built-in or preset base map is affected. The user sees missing or
-  wrong tiles offline.
-
 ## Offline
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| OFF-01 | Download area: estimate, cap, progress, cancel | e2e:offline.spec.js | | |
-| OFF-02 | Area listed; Go to; Re-download; Delete removes only tiles no other area covers | e2e:offline.spec.js | | |
+| OFF-01 | Download area: estimate, cap, progress, cancel | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px) | | |
+| OFF-02 | Area listed; Go to; Re-download; Delete removes only tiles no other area covers | e2e:offline.spec.js + unit:offline.test.js (download then delete, and two overlapping areas) | | |
 | OFF-03 | Downloaded tiles are served with the network off | e2e:sw.spec.js + manual:A,B | | |
 | OFF-04 | Viewed tiles are kept and served from the rolling cache | e2e:sw.spec.js + manual:B | | |
 | OFF-05 | Enabled data layers included in an area | manual:B | | |

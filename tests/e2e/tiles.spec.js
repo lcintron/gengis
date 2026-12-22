@@ -225,21 +225,6 @@ test('an offline download of a 512 px provider covers the addresses that provide
   const asked = await askedForView(page, watch, 'custom:big512', '/hd', 11); // 512 px tiles: the view's level, less one
   const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
   expect(stored.length, 'the download has tiles to store').toBeGreaterThan(3);
-
-  // Everything above is set-up and fails this test for real; only the assertion below is the known bug. A 512 px
-  // provider's tiles are the 256 px grid one level up, addressed with that level; an offline download counts its
-  // tiles on the 256 px grid of each level it covers and labels each with the level below, so every address it
-  // stores names a tile of somewhere else. North of the equator and west of Greenwich - North America, Iberia,
-  // Ireland - those tiles exist, so the download reports success with nothing failed; anywhere else the row or the
-  // column is past the end of that level's grid and every tile fails. Either way the area is blank offline, but
-  // for the tiles it had already been looked at with online, which the rolling cache goes on answering - never the
-  // area that was downloaded. The download also fetches three to four times as many tiles as the view needs, and
-  // the dialog's tile count and size estimate are inflated the same way. This is any xyz or quadkey provider whose
-  // tiles are 512 px: the MapTiler Streets and both Mapbox presets (which need the user's own key) and any provider
-  // a user sets to 512 px - no built-in base map, no WMS, no blended source and no ATAK import, which are never
-  // 512 px here. When it is fixed in js/offline.js this test fails with "expected to fail, but passed" and the
-  // line below comes off.
-  test.fail(true, 'an offline area for a 512 px provider stores tiles of the wrong place (js/offline.js, tileUrl)');
   expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
 });
 
@@ -262,20 +247,6 @@ test('an offline download one level deeper covers the addresses a TMS provider a
   const stored = await page.evaluate(z => MB.test.offlineUrls(z + 1, z + 1), NY.zoom);
   expect(stored.length, 'the download has tiles to store').toBeGreaterThan(3);
   const asked = await askedOneLevelIn(page, watch, '/tms', NY.zoom + 1);
-
-  // Everything above is set-up and fails this test for real; only the assertion below is the known bug. A provider
-  // whose rows are counted from the south has its row flipped against the level the map is looking at instead of
-  // the level being addressed, so every level but the one on screen is wrong - shallower ones as much as deeper
-  // ones. The download dialog offers the view's level less two to plus three, so a download straight out of it is
-  // wrong on five of its six levels; so is re-downloading an area from another zoom, and so is deleting one while
-  // looking at another level (its tiles are left behind in the offline cache). The next level's prefetch
-  // (js/tiles.js) asks for the wrong tiles too, but that only fills the browser's own cache: there the cost is
-  // wasted requests, not a missing map. It reaches single-layer providers only - tms through an ATAK import with
-  // <invertYCoordinate>true or a definition carried in a project, {-y} through an address typed in by hand - and
-  // no built-in or preset base map: a blended source flips the row per level itself (js/mapsources.js, subUrl).
-  // The user sees missing or wrong tiles offline. When it is fixed in js/offline.js this test fails with
-  // "expected to fail, but passed" and the line below comes off.
-  test.fail(true, 'tile rows counted from the south are flipped at the view\'s zoom, not the tile\'s (js/offline.js, tileUrl)');
   expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
 });
 

@@ -192,8 +192,9 @@ window.MB = window.MB || {};
     // service worker then answers the map's own tile requests from (js/offline.js), so a download of what is on
     // screen must cover every address the map asks for.
     offlineUrls(zMin, zMax) {
-      if (!MB.baseLayer || !MB.offline) return [];
-      return Array.from(MB.offline.tileUrls(MB.baseLayer, MB.map.getBounds(), zMin, zMax));
+      if (!MB.offline || !MB.tileAddress) return [];
+      const urls = MB.offline.areaUrls({ basemap: MB.state.basemap, bounds: MB.tileAddress.box(MB.map.getBounds()), zMin, zMax });
+      return urls ? Array.from(urls) : [];
     }
   };
 })(window.MB);
