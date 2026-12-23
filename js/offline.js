@@ -33,12 +33,27 @@ window.MB = window.MB || {};
     // The one-off clean-up, started at every start of the app and over with at once on all but the first after the
     // fix. It is not put in this window's chain: a turn there would be held for as long as it waits for the lock -
     // which, in a window opened while another downloads, is the whole of that download - and a delete asked
-    // meanwhile would sit behind it instead of being answered. The lock alone keeps it from running beside another
-    // window's work, which is all it needs. Where there are no locks to be had the chain is the whole of the
-    // mutual exclusion, so there it goes through the chain as everything else does.
+    // meanwhile would sit behind it instead of being answered.
     cleanUp() {
       if (!this.supported() || localStorage.getItem(ADDR_KEY) === String(ADDR)) return Promise.resolve(); // nothing to do on this device
-      return locks() ? held(LOCK, () => this.migrate()) : this.queue(() => this.migrate());
+      if (!locks()) return this.queue(() => this.migrate()); // the chain is the whole of the mutual exclusion here
+      // A turn of this window's is taken now, so whatever the window is asked for next comes after the clean-up
+      // rather than in the middle of it. The lock is then asked for without waiting: held here and then, the work
+      // is done in this turn; held by another window, the turn is given up and the lock waited for outside the
+      // chain, because a turn held while waiting is held for the whole of that window's download and a delete asked
+      // meanwhile would sit behind it; refused altogether, the chain is again all there is, so the work is done in
+      // this turn as well.
+      let later = null;
+      return this.chain(async () => {
+        let got = false;
+        try {
+          await navigator.locks.request(LOCK, { ifAvailable: true }, h => { got = !!h; return h ? this.migrate() : undefined; });
+        } catch (e) {
+          if (got) throw e;
+          return this.migrate();
+        }
+        if (!got) later = held(LOCK, () => this.migrate());
+      }).then(() => later);
     },
 
     // The stored list, read afresh. Another window of the app keeps its own copy and may have written since, so
@@ -73,7 +88,7 @@ window.MB = window.MB || {};
     // own lock carries the turn across windows; the chain below keeps this window's own turns in the order they were
     // asked for (and is the whole of it where there are no locks to be had).
     // The steps inside a turn (prune, dropOld) are never queued again - that would wait for itself.
-    queue(fn) { return this.chain(() => held(LOCK, fn)); },
+    queue(fn, signal) { return this.chain(() => held(LOCK, fn, signal)); },
 
     // A place in this window's own chain, taken the moment it is asked for - before the browser's lock is waited
     // for, so that two things asked for in one turn of the page happen in the order they were asked: a delete and
@@ -184,8 +199,18 @@ window.MB = window.MB || {};
       this.job = job;
       // It waits for a delete, for a prune and for the one-off clean-up, in this window or another: all of them are
       // at work in the same cache. While it runs it holds a lock of its own, which is how a delete in another window
-      // knows to refuse rather than wait for it.
-      return this.queue(() => held(DOWNLOAD_LOCK, () => this.runDownload(job, opts, onProgress)))
+      // knows to refuse rather than wait for it. The job's own signal ends the wait as well as the fetches: canceled
+      // before it began, the turn leaves this window's chain there and then - a download that is not going to happen
+      // must not keep the next delete waiting for another window's download to end. Nothing of it touched the cache,
+      // so there is nothing to clear up either.
+      return this.queue(() => held(DOWNLOAD_LOCK, () => this.runDownload(job, opts, onProgress), job.ctrl.signal), job.ctrl.signal)
+        .catch(e => {
+          if (!(job.cancelled && e && e.name === 'AbortError')) throw e;
+          // Nothing of it reached the cache, but a cache left standing empty by an earlier session is still nobody
+          // else's to find: it is looked for with the lock alone, outside this window's chain, so that whatever the
+          // user asks for next is answered rather than queued behind that look.
+          return held(LOCK, () => this.dropEmptyCache()).then(() => job, () => job);
+        })
         .finally(() => { if (this.job === job) this.job = null; });
     },
 
@@ -588,17 +613,18 @@ window.MB = window.MB || {};
 
   // What an error may be told about: its name, and its message with anything that reads like an address taken out.
   // A message from the cache or the network carries the address it was handed, and an address can hold an API key or
-  // a password, which may never reach a log. Every shape one comes in: a scheme and what follows it, a bare host
-  // with or without a path (an address the app resolves against the page has no scheme of its own), and a query
-  // string on its own, which is where a key rides. Over-scrubbing a word of prose costs a little detail; leaving one
-  // of these in costs the user their key. The message is cut short only after all of that, so the cut can never
-  // leave half an address behind.
+  // a password, which may never reach a log. What counts as one, and nothing else, so that the rest of the message
+  // is still worth reading: a scheme and what follows it (or a bare //host/...); a name and password against a host;
+  // a dotted host with a port or a path after it, or one that says www; and a query of its own with a key=value in
+  // it. A decimal, a file name, a dotted name and a question in prose are none of those and come through as
+  // written. The message is cut short only after all of that, so the cut can never leave half an address behind.
   const why = e => {
     const name = (e && e.name) || 'Error';
     const text = String((e && e.message) || '')
       .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')
-      .replace(/[\w-]+(?:\.[\w-]+)+(?:[:/?#]\S*)?/g, '<address>')
-      .replace(/[?#]\S*/g, '<address>')
+      .replace(/[\w.%+-]+:[^\s:@/]*@[\w-]+(?:\.[\w-]+)*\S*/g, '<address>')
+      .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*|[\w-]+(?:\.[\w-]+)+(?=[:/]))\S*/gi, '<address>')
+      .replace(/\?[\w.%+-]+=\S*/g, '<address>')
       .slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };
@@ -612,11 +638,19 @@ window.MB = window.MB || {};
   // Where the lock itself cannot be had - a browser that refuses these names, a context that is not allowed them -
   // the turn falls back to this window's own chain, which is how the app works where there are no locks at all. (A
   // failure of the work itself is not that: it is handed back as it is, and nothing is run twice.)
-  const held = (name, fn) => {
+  // The browser's lock around fn, with the chain as the only mutual exclusion where it cannot be had at all. A
+  // signal may be given to give up waiting for it: the request then leaves the browser's queue and this rejects
+  // with its AbortError, rather than falling back to doing the work unlocked.
+  const held = (name, fn, signal) => {
     if (!locks()) return fn();
     let ran = false;
-    return navigator.locks.request(name, () => { ran = true; return fn(); })
-      .catch(e => (ran ? Promise.reject(e) : fn()));
+    const run = () => { ran = true; return fn(); };
+    const req = signal ? navigator.locks.request(name, { signal }, run) : navigator.locks.request(name, run);
+    return req.catch(e => {
+      if (ran) return Promise.reject(e);                       // it ran, and failed on its own account
+      if (signal && signal.aborted) return Promise.reject(e);  // the wait was given up on purpose
+      return fn();                                             // no lock to be had: the chain is the whole of it
+    });
   };
 
   // Whether the addresses this base map's tiles were stored under before the fix (MB.tileAddress, js/tiles.js) could
