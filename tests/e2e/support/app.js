@@ -5,7 +5,9 @@
 'use strict';
 const { expect } = require('@playwright/test');
 
-// A 1x1 transparent PNG: what a tile request is answered with when a spec asks for tiles.
+// A 1x1 PNG, green at half opacity: what a tile request is answered with when a spec asks for tiles. (Its color is
+// the map's own in those specs - export.spec.js reads the exported picture against it - so it is not transparent and
+// not a color anything else here draws in.)
 const TILE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const looksLikeTile = url => /\.(png|jpe?g|webp)(\?|$)/i.test(url) || /\/tile\//i.test(url) || /[?&]service=wms/i.test(url);
 
@@ -140,4 +142,4 @@ function addFeature(page, spec) {
 // Two points within px of each other.
 const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
 
-module.exports = { guard, start, blockOutside, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view };
+module.exports = { guard, start, blockOutside, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view, TILE_PNG };

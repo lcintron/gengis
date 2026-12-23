@@ -1,0 +1,287 @@
+// Exporting the map in a real browser: the picture the app writes is read back pixel by pixel - the size it declares
+// in its own header, a shape's own fill where that shape is, nothing but the map where the zoom buttons were, twice
+// the pixels at 2x; a JPEG that is a JPEG and a PDF that is a PDF, carrying the map at the size it was drawn, on the
+// paper and in the orientation chosen and inside its margins; the base map's credits drawn into the corner; and a
+// selection that is left out of the picture and is still there afterwards. (Run with: npm run e2e)
+//
+// Nothing here is ever saved to disk. The export is kept real to its last step and only the saving is stopped: the
+// app hands the browser an anchor carrying a download attribute (js/util.js, MB.download), so that one click does
+// nothing while a case runs and the file it was about to write is read in the page instead. A browser writes a
+// download into the person's own Downloads folder - with a downloads path of its own too - and a test suite has no
+// business leaving anything there. (tests/e2e/elevation.spec.js stops the same click for the same reason.)
+'use strict';
+const { test, expect } = require('@playwright/test');
+const { guard, start, addFeature, click, selected } = require('./support/app');
+
+guard(test);
+
+// A shape whose fill cannot be mistaken for anything else on the map: a solid magenta fill, drawn with a yellow
+// outline, so a pixel read from its edge instead of its middle says so. (Neither is the color of the tiles these
+// specs are answered with, which is what the map itself shows here.)
+const FILL = { r: 255, g: 0, b: 255 };
+const SHAPE = { type: 'polygon', points: [{ x: 300, y: 250 }, { x: 620, y: 250 }, { x: 620, y: 470 }, { x: 300, y: 470 }],
+  style: { color: '#ffff00', weight: 3, opacity: 1, fill: true, fillColor: '#ff00ff', fillOpacity: 1, fillPattern: 'solid' } };
+// A patch of map with nothing of the app's own on it: left of the shape, above the credit line, clear of the logo.
+const BARE = { x: 100, y: 600 };
+
+const size = page => page.evaluate(() => MB.test.size());
+const center = (page, id) => page.evaluate(i => MB.test.center(i), id);
+const credits = page => page.locator('[data-mb="credits"]');
+
+// The file the app was about to save, caught in the page: its name and the blob itself, so the real bytes can still
+// be read. Restored by letSaveAgain() in a finally - nothing outside one case may have a stubbed click.
+async function catchSaves(page) {
+  await page.evaluate(() => {
+    window.savedFiles = [];
+    const made = URL.createObjectURL.bind(URL);
+    let last = null;
+    window.URL.createObjectURL = blob => { last = blob; return made(blob); };
+    const anchor = HTMLAnchorElement.prototype, clicked = anchor.click;
+    anchor.click = function () {
+      if (this.hasAttribute('download')) { window.savedFiles.push({ name: this.getAttribute('download'), blob: last }); return undefined; }
+      return clicked.apply(this, arguments);
+    };
+    window.letSaveAgain = () => { anchor.click = clicked; window.URL.createObjectURL = made; };
+  });
+}
+const letSaveAgain = page => page.evaluate(() => window.letSaveAgain && window.letSaveAgain());
+
+// The export dialog from the project menu, with a format and a resolution chosen (the fields are drawn again after
+// each choice, so the format is chosen first and anything else after this).
+async function openExport(page, format, scale) {
+  await page.locator('#moreBtn').click();
+  await page.locator('#moreMenu [data-act="export"]').click();
+  await expect(page.locator('#exportDialog')).toBeVisible();
+  await page.locator(`#exportDialog [data-k="format"][data-v="${format}"]`).click();
+  await page.locator(`#exportDialog [data-k="scale"][data-v="${scale}"]`).click();
+}
+
+// The file written: the index of the one the app handed over to be saved. The dialog is left closed, so a case can
+// export again.
+async function runExport(page) {
+  const before = await page.evaluate(() => window.savedFiles.length);
+  await page.locator('#exportDialog [data-act="export"]').click();
+  // The file handed over is what says this export is done - not the toast, which may still be the one before it.
+  await page.waitForFunction(n => window.savedFiles.length > n, before);
+  await expect(page.locator('#mb-toast.show'), 'and the export says what it wrote').toContainText('Exported ');
+  const saved = await page.evaluate(() => window.savedFiles.map(s => s.name));
+  expect(saved.length, 'exactly one file was handed over to be saved').toBe(before + 1);
+  await page.locator('#exportDialog [data-act="close"]').first().click();
+  await expect(page.locator('#exportDialog')).toBeHidden();
+  return { at: saved.length - 1, name: saved[saved.length - 1] };
+}
+async function exportMap(page, format, scale) {
+  await openExport(page, format, scale);
+  return runExport(page);
+}
+
+// The first bytes of one of those files, and the last ones.
+const headOf = (page, at, n) => page.evaluate(([i, len]) =>
+  window.savedFiles[i].blob.slice(0, len).arrayBuffer().then(b => Array.from(new Uint8Array(b))), [at, n]);
+const tailOf = (page, at, n) => page.evaluate(([i, len]) =>
+  window.savedFiles[i].blob.slice(-len).arrayBuffer().then(b => Array.from(new Uint8Array(b))), [at, n]);
+const asText = bytes => Buffer.from(bytes).toString('latin1');
+
+// What a PNG says about itself in its first chunk: the signature, the chunk's name and the size in it. Written out
+// here from the PNG format (8 signature bytes, then a chunk of length + name + 13 bytes of header, big-endian), with
+// none of the app's code in it.
+function pngHeader(bytes) {
+  const be = i => bytes[i] * 16777216 + bytes[i + 1] * 65536 + bytes[i + 2] * 256 + bytes[i + 3];
+  return {
+    signature: bytes.slice(0, 8).join(' '),
+    chunk: String.fromCharCode.apply(null, bytes.slice(12, 16)),
+    w: be(16), h: be(20)
+  };
+}
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10].join(' ');
+
+// The picture decoded in the page, and the pixels at the points asked about ({x, y} in the picture's own pixels).
+const pixelsOf = (page, at, points) => page.evaluate(async ([i, pts]) => {
+  const bitmap = await createImageBitmap(window.savedFiles[i].blob);
+  const el = document.createElement('canvas');
+  el.width = bitmap.width; el.height = bitmap.height;
+  const ctx = el.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0);
+  return pts.map(p => Array.from(ctx.getImageData(Math.round(p.x), Math.round(p.y), 1, 1).data));
+}, [at, points]);
+
+// A pixel named as a color, so a failure says which color was there.
+const rgb = px => ({ r: px[0], g: px[1], b: px[2] });
+const isColor = (px, want, tol) => Math.abs(px[0] - want.r) <= tol && Math.abs(px[1] - want.g) <= tol && Math.abs(px[2] - want.b) <= tol;
+
+// Where the zoom buttons sit, in the map's own pixels: the corner a picture must show the map through, because the
+// map's controls are no part of it.
+async function zoomButtonPoint(page) {
+  const map = await page.locator('#map').boundingBox();
+  const btn = await page.locator('[data-mb-act="zoom-in"]').boundingBox();
+  expect(btn, 'the zoom buttons are on the map').not.toBeNull();
+  return { x: btn.x + btn.width / 2 - map.x, y: btn.y + btn.height / 2 - map.y };
+}
+
+test('a PNG at 1x is the size of the map, with the shape\'s own fill on it and the map behind the zoom buttons', async ({ page }) => {
+  await start(page, { tiles: true });
+  const id = await addFeature(page, SHAPE);
+  const sz = await size(page);
+  const middle = await center(page, id);
+  const corner = await zoomButtonPoint(page);
+  await catchSaves(page);
+  try {
+    const file = await exportMap(page, 'png', 1);
+    expect(file.name, 'a PNG').toMatch(/\.png$/);
+
+    const head = pngHeader(await headOf(page, file.at, 24));
+    expect(head.signature, 'the file really is a PNG').toBe(PNG_SIGNATURE);
+    expect(head.chunk, 'and its first chunk is the header').toBe('IHDR');
+    expect({ w: head.w, h: head.h }, 'the picture is the size of the map').toEqual({ w: sz.x, h: sz.y });
+
+    const [fill, controls, bare] = await pixelsOf(page, file.at, [middle, corner, BARE]);
+    expect(isColor(fill, FILL, 6), `the middle of the shape is its own fill, not ${JSON.stringify(rgb(fill))}`).toBe(true);
+    expect(isColor(bare, FILL, 6), 'and a patch of bare map is not that fill').toBe(false);
+    // The map's controls are no part of the picture, so where the zoom buttons sit there is nothing but the map -
+    // pixel for pixel what a patch of bare map shows (a button drawn in would be its own light color).
+    expect(rgb(controls), 'the map, not its controls, where the zoom buttons are').toEqual(rgb(bare));
+  } finally { await letSaveAgain(page); }
+});
+
+test('at 2x the picture is twice the map in each direction, and the shape is where it belongs in it', async ({ page }) => {
+  await start(page, { tiles: true });
+  const id = await addFeature(page, SHAPE);
+  const sz = await size(page);
+  const middle = await center(page, id);
+  await catchSaves(page);
+  try {
+    const file = await exportMap(page, 'png', 2);
+    const head = pngHeader(await headOf(page, file.at, 24));
+    expect({ w: head.w, h: head.h }, 'every pixel of the map is two').toEqual({ w: sz.x * 2, h: sz.y * 2 });
+    const [fill] = await pixelsOf(page, file.at, [{ x: middle.x * 2, y: middle.y * 2 }]);
+    expect(isColor(fill, FILL, 6), `the middle of the shape, twice as far in (${JSON.stringify(rgb(fill))})`).toBe(true);
+  } finally { await letSaveAgain(page); }
+});
+
+test('a PDF is a PDF, and carries the map as a picture of the map\'s own size', async ({ page }) => {
+  await start(page, { tiles: true });
+  await addFeature(page, SHAPE);
+  const sz = await size(page);
+  await catchSaves(page);
+  try {
+    const file = await exportMap(page, 'pdf', 1);
+    expect(file.name, 'a PDF').toMatch(/\.pdf$/);
+    // The head of the file, as a reader reads it: the version marker, then the objects. The picture inside is a
+    // JPEG of the canvas, so its width and height are the map's own at 1x.
+    const head = asText(await headOf(page, file.at, 1024));
+    expect(head.slice(0, 8), 'it begins as a PDF does').toBe('%PDF-1.4');
+    expect(head, 'with the map inside it, at the map\'s own size').toContain(`/Subtype /Image /Width ${sz.x} /Height ${sz.y}`);
+    expect(head, 'drawn with the JPEG filter').toContain('/Filter /DCTDecode');
+  } finally { await letSaveAgain(page); }
+});
+
+test('a JPEG is a JPEG, and a PDF takes the paper, the orientation and the margins it was given', async ({ page }) => {
+  await start(page, { tiles: true });
+  await addFeature(page, SHAPE);
+  const sz = await size(page);
+  await catchSaves(page);
+  try {
+    const jpeg = await exportMap(page, 'jpeg', 1);
+    expect(jpeg.name, 'a JPEG is saved as one').toMatch(/\.jpg$/);
+    expect((await headOf(page, jpeg.at, 3)).join(' '), 'and begins as a JPEG does').toBe([255, 216, 255].join(' '));
+
+    // A4 upright with half-inch margins: the page is the paper, and the map lies inside the margins, in its own
+    // shape. The numbers are the paper's own (595.28 x 841.89 points) and 36 points to the half inch.
+    await openExport(page, 'pdf', 1);
+    await page.locator('#exportPaper').selectOption('a4');
+    await page.locator('#exportDialog [data-k="orient"][data-v="portrait"]').click();
+    await page.locator('#exportDialog [data-k="margin"][data-v="normal"]').click();
+    const upright = await runExport(page);
+    expect(asText(await headOf(page, upright.at, 1024)), 'the page is A4, upright').toContain('/MediaBox [0 0 595.28 841.89]');
+    // Where the map is drawn on it, from the page's own content stream: width, height and the corner it starts at.
+    const drawn = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm/.exec(asText(await tailOf(page, upright.at, 800)));
+    expect(drawn, 'the map is drawn on the page').not.toBeNull();
+    const [w, h, x, y] = drawn.slice(1).map(Number);
+    expect(x, 'inside the left margin').toBeGreaterThanOrEqual(35.9);
+    expect(y, 'inside the bottom margin').toBeGreaterThanOrEqual(35.9);
+    expect(x + w, 'inside the right margin').toBeLessThanOrEqual(595.28 - 35.9);
+    expect(y + h, 'inside the top margin').toBeLessThanOrEqual(841.89 - 35.9);
+    expect(w / h, 'and in the shape of the map').toBeCloseTo(sz.x / sz.y, 2);
+
+    await openExport(page, 'pdf', 1);
+    await page.locator('#exportDialog [data-k="orient"][data-v="landscape"]').click();
+    const sideways = await runExport(page);
+    expect(asText(await headOf(page, sideways.at, 1024)), 'the same paper, turned on its side').toContain('/MediaBox [0 0 841.89 595.28]');
+  } finally { await letSaveAgain(page); }
+});
+
+test('the base map\'s credits are drawn into the corner of the picture', async ({ page }) => {
+  await start(page, { tiles: true });
+  const said = (await credits(page).textContent()).trim();
+  expect(said, 'the base map credits someone on the map').not.toBe('');
+  await catchSaves(page);
+  // Every word the export draws onto the canvas, so what the picture carries can be named and not only seen.
+  await page.evaluate(() => {
+    window.drawnText = [];
+    const proto = CanvasRenderingContext2D.prototype, was = proto.fillText;
+    proto.fillText = function (text) { window.drawnText.push(String(text)); return was.apply(this, arguments); };
+  });
+  try {
+    const file = await exportMap(page, 'png', 1);
+    // The credit line is the only text the export writes onto the canvas itself. The control on the map writes a
+    // comma between its sources and the picture a middle dot, so they are compared source by source.
+    const drawn = await page.evaluate(() => window.drawnText);
+    expect(drawn.length, 'the picture carries one line of text: the credits').toBe(1);
+    expect(drawn[0].length, 'the whole line, not a word of it').toBeGreaterThan(20);
+    for (const source of drawn[0].split(' · ')) {
+      expect(said, `"${source}" is credited on the map as well as in the picture`).toContain(source);
+    }
+
+    // And they are really on the pixels: the band at the bottom right is drawn over the map, and the words in it are
+    // light where everything around them is dark.
+    const sz = await size(page);
+    const light = await page.evaluate(async ([i, w, h]) => {
+      const bitmap = await createImageBitmap(window.savedFiles[i].blob);
+      const el = document.createElement('canvas');
+      el.width = bitmap.width; el.height = bitmap.height;
+      const ctx = el.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0);
+      const band = ctx.getImageData(Math.round(w / 2), h - 15, Math.round(w / 2), 15).data; // the right half of the last 15 rows
+      let n = 0;
+      for (let p = 0; p < band.length; p += 4) if (band[p] > 150 && band[p + 1] > 150 && band[p + 2] > 150) n++;
+      return n;
+    }, [file.at, sz.x, sz.y]);
+    expect(light, 'the words of the credit line are on the picture').toBeGreaterThan(20);
+  } finally { await letSaveAgain(page); }
+});
+
+test('a selected shape is exported as it looks unselected, and is still selected afterwards', async ({ page }) => {
+  await start(page, { tiles: true });
+  const id = await addFeature(page, SHAPE);
+  await catchSaves(page);
+  try {
+    const plain = await exportMap(page, 'png', 1); // nothing selected
+
+    await click(page, { x: 460, y: 360 }); // a click inside the filled shape selects it
+    const picked = await selected(page);
+    expect(picked, 'the shape is selected').toMatchObject({ id, type: 'polygon' });
+
+    const chosen = await exportMap(page, 'png', 1);
+    expect(await selected(page), 'and it is still selected once the export is over').toEqual(picked);
+    // Its handles are no part of the picture: not one pixel differs from the picture of the same map with nothing
+    // selected (a vertex handle over the shape's own edge would show up here as a few hundred).
+    const differing = await page.evaluate(async ([a, b]) => {
+      const read = async i => {
+        const bitmap = await createImageBitmap(window.savedFiles[i].blob);
+        const el = document.createElement('canvas');
+        el.width = bitmap.width; el.height = bitmap.height;
+        const ctx = el.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(bitmap, 0, 0);
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      };
+      const one = await read(a), two = await read(b);
+      if (one.length !== two.length) return -1;
+      let n = 0;
+      for (let p = 0; p < one.length; p += 4) {
+        if (one[p] !== two[p] || one[p + 1] !== two[p + 1] || one[p + 2] !== two[p + 2] || one[p + 3] !== two[p + 3]) n++;
+      }
+      return n;
+    }, [plain.at, chosen.at]);
+    expect(differing, 'the two pictures are the same picture').toBe(0);
+  } finally { await letSaveAgain(page); }
+});

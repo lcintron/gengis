@@ -45,7 +45,7 @@ brought it in with no name. Never with the FAA's. Imported files add no credit a
 | BASE-07 | ATAK/MOBAC `.xml` and `.zip` import adds or updates providers, with a summary | e2e:tiles.spec.js (`.xml`) + manual:B (`.zip`) | | |
 | BASE-08 | Base map is saved with the project; an unknown one falls back | e2e:fixtures.spec.js | | |
 | BASE-09 | Tile fade setting | manual:W | | |
-| BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js + unit:offline.test.js (the addresses it asks for) | | |
+| BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js (the level below the view really is fetched once the map is still, nothing is fetched on a volunteer-run server, and nothing at all when it is off) + unit:offline.test.js (the addresses it asks for) | | |
 
 What `unit:parity.test.js` proves differs between the two fixtures it reads. `urls.json` holds the addresses
 themselves and is what the next engine is held to: the node test works every one of them out again from the
@@ -58,13 +58,15 @@ over.
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| OFF-01 | Download area: estimate, cap, progress, cancel or a failure part-way (either leaves no tiles behind and no job running) | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px; a canceled download; one that stops on an error) | | |
-| OFF-02 | Area listed, with the tiles the areas themselves say they hold; Go to; Re-download (leaving exactly what the new area covers); Delete removes only tiles no other area holds under the same address, whatever base map that area is on and however that address is spelled, and says what really happened; a download and a delete never run at once | e2e:offline.spec.js + unit:offline.test.js (download then delete, overlapping areas, one address under two providers, two tile sizes and two spellings, a provider or a key changed since, a narrower re-download, a delete during a download and a download during a delete, another window's areas) | | |
-| OFF-03 | Downloaded tiles are served with the network off | e2e:sw.spec.js + manual:A,B | | |
-| OFF-04 | Viewed tiles are kept and served from the rolling cache | e2e:sw.spec.js + manual:B | | |
+| OFF-01 | Download area: estimate, cap, progress, cancel or a failure part-way (either leaves no tiles behind and no job running) | e2e:offline.spec.js (the count and the size the dialog promises against what the cache then holds; the cap on a volunteer-run server, which cannot be started over; the progress part-way through; a cancel that leaves no area and takes the cache with it) + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px; a canceled download; one that stops on an error) | | |
+| OFF-02 | Area listed, with the tiles the areas themselves say they hold; Go to; Re-download (leaving exactly what the new area covers); Delete removes only tiles no other area holds under the same address, whatever base map that area is on and however that address is spelled, and says what really happened; a download and a delete never run at once | e2e:offline.spec.js (the list and its count; a re-download; a delete from the panel, with its question and what it says; two areas over the same ground, where the first one deleted leaves everything the second covers) + unit:offline.test.js (download then delete, overlapping areas, one address under two providers, two tile sizes and two spellings, a provider or a key changed since, a narrower re-download, a delete during a download and a download during a delete, another window's areas) | | |
+| OFF-03 | Downloaded tiles are served with the network off | e2e:sw.spec.js (an area downloaded on purpose, served with its server closed) + manual:A,B | | |
+| OFF-04 | Viewed tiles are kept and served from the rolling cache | e2e:sw.spec.js (a tile the map drew, served with its server closed, where a tile nothing has in hand cannot be had at all) + manual:B | | |
 | OFF-05 | Enabled data layers included in an area | manual:B | | |
-| OFF-06 | App starts offline once installed; update notice | manual:B,A | | |
+| OFF-06 | App starts offline once installed | e2e:sw.spec.js (reloaded with the browser offline, the app comes up from the cache its worker installed) + manual:B,A | | |
 | OFF-07 | An area that is missing tiles it should hold is flagged for downloading again, with one notice, and what it stored under the old addresses is taken out of the cache once per device, without ever listing the cache (which a browser refuses above about 15,000 entries); a re-download clears the flag | e2e:offline.spec.js + unit:offline.test.js (what is deleted and what stays, the flags, the marker, a run cut short, a cache too large to list) | | |
+| OFF-08 | The area cache is never left behind empty: deleting the last area takes it, and a tile drawn in the seconds after that does not make it again (a worker looking in an empty area cache for every tile, for ever) | e2e:sw.spec.js + e2e:offline.spec.js (the app's side of it) | | |
+| OFF-09 | Update notice when a new release has installed itself | manual:B,A | | |
 
 ## Layers
 
@@ -211,11 +213,12 @@ over.
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| EX-01 | PNG at 1x and 2x: size, shapes present, controls absent | e2e:export.spec.js | | |
-| EX-02 | JPEG; PDF paper, orientation, margins | e2e:export.spec.js + unit:storage.test.js | | |
+| EX-01 | PNG at 1x and 2x: the size the picture declares is the map's own (twice it at 2x), the pixel at a shape's middle is that shape's fill, and where the zoom buttons sit the picture shows nothing but the map | e2e:export.spec.js | | |
+| EX-02 | JPEG is written as a JPEG; a PDF is a PDF, carrying the map at the size it was drawn, on the paper and orientation chosen, inside the margins chosen | e2e:export.spec.js + unit:storage.test.js (the saving itself waits for the file) | | |
 | EX-03 | Sharper tiles above 1x, with the fallback note | manual:B | | |
-| EX-04 | Selection handles stay out of the picture and come back | e2e:export.spec.js | | |
+| EX-04 | Selection handles stay out of the picture and come back: the picture of a selected shape is the same picture, pixel for pixel, as of the unselected one | e2e:export.spec.js | | |
 | EX-05 | Android share sheet | manual:A | | |
+| EX-06 | The base map's credits are drawn into the picture (the providers require them), as the only words the export writes onto it | e2e:export.spec.js + e2e:elevation.spec.js (and not the elevation readout's own credit) | | |
 | PR-01 | Autosave and reload | e2e:text.spec.js | | |
 | PR-02 | Recent projects | e2e:project-switch.spec.js | | |
 | PR-03 | Every fixture loads and saves back identically | e2e:fixtures.spec.js | | |
