@@ -296,8 +296,8 @@ function figure(label, was, now, unit, inPoints) {
   const runs = xs => xs.map(v => round(v)).join(', ');
   const said = !apart ? ' - within the runs\' own spread'
     : big ? ` - ${by}, beyond this machine's own drift between runs`
-      : ` - ${by}, which is this machine's own drift between runs, not the code's`;
-  return { finding: apart && big, text: `${label} ${round(from)} -> ${round(to)}${unit} (was ${runs(was)}; now ${runs(now)})` + said };
+      : ` - ${by}, too small to tell from this machine's drift between runs (up to 1.4x measured)`;
+  return { finding: apart && big, apart, text: `${label} ${round(from)} -> ${round(to)}${unit} (was ${runs(was)}; now ${runs(now)})` + said };
 }
 function compare(key, a, b) {
   const out = [];
@@ -360,15 +360,20 @@ test.afterAll(() => {
   if (fs.existsSync(against) && !process.env.GENGIS_PERF_BASELINE) {
     const before = JSON.parse(fs.readFileSync(against, 'utf8'));
     console.log(`\nAgainst ${path.relative(path.join(DIR, '..', '..'), against)} (${before.engine} ${before.version}, commit ${before.commit}, ${before.ran}):`);
-    let findings = 0;
+    let findings = 0, apart = 0;
     for (const key of WANTED) {
       const a = before.scenarios[key], b = results.scenarios[key];
       if (!a) { console.log(`  ${key}: not in that run`); continue; }
-      for (const line of compare(key, a, b)) { console.log('  ' + line.text); if (line.finding) findings++; }
+      for (const line of compare(key, a, b)) { console.log('  ' + line.text); if (line.finding) findings++; else if (line.apart) apart++; }
     }
+    // Said in two parts: what moved beyond this machine's own drift, which is worth reading, and what moved clear of
+    // both runs' spreads but by less than that - which is not a finding, and must not be reported as nothing either.
+    const alsoApart = apart
+      ? ` ${apart} figure${apart === 1 ? '' : 's'} moved clear of both runs' spreads, by too little to tell from this machine's drift.`
+      : '';
     console.log(findings
-      ? `\n${findings} figure${findings === 1 ? '' : 's'} moved beyond what the runs themselves vary by: read ${findings === 1 ? 'it' : 'them'} first.`
-      : '\nNothing moved beyond what the runs themselves vary by.');
+      ? `\n${findings} figure${findings === 1 ? '' : 's'} moved beyond what the runs themselves vary by: read ${findings === 1 ? 'it' : 'them'} first.` + alsoApart
+      : '\nNothing moved beyond what the runs themselves vary by.' + alsoApart);
   } else if (!process.env.GENGIS_PERF_BASELINE) {
     console.log(`\nNothing to compare with: ${path.relative(path.join(DIR, '..', '..'), against)} is not there.`);
   }
