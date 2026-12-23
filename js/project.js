@@ -35,19 +35,29 @@ window.MB = window.MB || {};
     return s.slice(0, q) + '?' + params.join('&');
   }
   MB.sanitizeUrl = sanitizeUrl;
-  // An address with a control character in it - a line break, a tab, a NUL - is no address at all: no server can be
-  // asked for one, and it is the shape that makes a pattern reaching for the end of a text walk it again from every
-  // step on the way (see the two cuts below). A file carrying one is read as carrying no address, so the source it
-  // belongs to is left out exactly as one with no address at all is (importDefinitions).
+  // An address with a control character inside it - a line break, a tab, a NUL between its words - is no address at
+  // all: no server can be asked for one, and it is the shape that makes a pattern reaching for the end of a text
+  // walk it again from every step on the way (see the two cuts below). A file carrying one is read as carrying no
+  // address, so the source it belongs to is left out exactly as one with no address at all is (importDefinitions).
+  // At the ends they are nothing of the sort: a file written by hand, or by a tool that wraps its lines, has a tab
+  // or a line break around a perfectly good address, and those are trimmed off as they always were (sanitizeUrl).
   const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-  const realUrl = u => typeof u === 'string' && !!u.trim() && !CONTROL.test(u);
+  const realUrl = u => typeof u === 'string' && !!u.trim() && !CONTROL.test(u.trim());
   // The /query an ArcGIS layer's address may end with, and the slashes it may trail, cut off by index and not by a
   // pattern: `/\/query.*$/` is retried from every /query in an address with a line break after one, each try
   // reading to the end before it fails - 20,000 of them cost a tenth of a second in a browser and seconds in Node,
   // and they arrive with every project opened. The trailing slashes go the same way: `/\/+$/` has the same shape,
   // which the browsers' engine happens to shortcut and Node's does not, and one rule for both reads better than a
   // pattern saved. (js/datalayers.js cuts /query the same way, for the same reason.)
-  const cutQuery = s => { const at = s.toLowerCase().indexOf('/query'); return at < 0 ? s : s.slice(0, at); };
+  // (an endpoint only - one past a layer id, or a last segment that is the word itself - and read as it is
+  // written: js/datalayers.js describes the rule, and cuts the addresses it fetches from by the same two steps)
+  const LAYER_QUERY = /\/(?:feature|map)server\/\d+\/query/i;
+  const cutQuery = s => {
+    const after = LAYER_QUERY.exec(s);
+    if (after) return s.slice(0, after.index + after[0].length - 6);
+    const at = s.search(/\/query(?=[?#]|\/?$)/i);
+    return at < 0 ? s : s.slice(0, at);
+  };
   const cutSlashes = s => { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1; return end === s.length ? s : s.slice(0, end); };
   // URLs compare without credentials, a /query suffix or trailing slashes, so a definition on this device (with
   // its key) matches the same one from a file (with the placeholder). Only the scheme and host are case-insensitive:

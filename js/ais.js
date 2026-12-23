@@ -201,7 +201,11 @@ window.MB = window.MB || {};
     let u = String(input || '').trim();
     if (!u) return [];
     if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
-    u = u.replace(/[?#].*$/, '');
+    // the query and the fragment cut off by index: `/[?#].*$/` is retried from every one of them in an address that
+    // has a line break after one - a project file can carry such a thing - and each try reads to the end before it
+    // fails, which costs seconds on a few tens of thousands of them
+    const mark = u.search(/[?#]/);
+    if (mark >= 0) u = u.slice(0, mark);
     if (/\.json$/i.test(u)) return [u];
     u = u.replace(/\/(index\.html?)?$/i, '').replace(/\/+$/, '');
     try { new URL(u); } catch (e) { return []; }

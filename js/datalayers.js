@@ -293,9 +293,27 @@ window.MB = window.MB || {};
   const urlHost = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
   // The /query an ArcGIS layer's address may end with, cut off by index: `/\/query.*$/` is retried from every
   // /query in an address that has a line break after one - a project file can carry such a thing - and each try
-  // reads to the end before it fails, which costs seconds on a text of a few tens of thousands of them.
-  // (js/project.js cuts it the same way for the addresses it compares.)
-  const cutQuery = s => { const at = s.toLowerCase().indexOf('/query'); return at < 0 ? s : s.slice(0, at); };
+  // reads to the end before it fails, which costs seconds on a text of a few tens of thousands of them. The search
+  // below cannot be retried that way (a literal and a one-character look-ahead), and it reads the address as it is
+  // written: lower-casing it first moves the letters of an address that holds a capital dotted I (U+0130 becomes
+  // two code units), and the cut would land inside a word.
+  // What is cut is a query endpoint, and only that. Two ways of knowing one, in this order:
+  //  - after a layer: an ArcGIS address names its service kind and then the layer ("/FeatureServer/0", "/MapServer/3"),
+  //    and everything past that layer is an endpoint of it, so a segment there that begins with "query" takes the
+  //    rest with it - "/query", "/query/x", "/queryRelatedRecords", "/queryAttachments", whatever follows;
+  //  - with no layer named (a service address, or one from somewhere else altogether): a last segment that is the
+  //    word itself, with nothing after it but a query string, a fragment or one slash.
+  // A name before the service kind is a name and never an endpoint: "Query_Results/FeatureServer/0",
+  // "Hosted/Query/FeatureServer/0", "query_points/MapServer/3" are addresses as they stand, and cutting there - as
+  // one pattern over the whole address used to - left nothing of the service to fetch.
+  // (js/project.js cuts both the same way for the addresses it compares.)
+  const LAYER_QUERY = /\/(?:feature|map)server\/\d+\/query/i; // the layer id, then an endpoint whose name begins with it
+  const cutQuery = s => {
+    const after = LAYER_QUERY.exec(s);
+    if (after) return s.slice(0, after.index + after[0].length - 6); // back to the slash before "query"
+    const at = s.search(/\/query(?=[?#]|\/?$)/i);
+    return at < 0 ? s : s.slice(0, at);
+  };
   // Remote or project-file words as a credit: cleaned, cut and escaped, inside one element of the app's own. The
   // <bdi> keeps the text's writing direction to itself, and it keeps the credits control - which counts its texts
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".

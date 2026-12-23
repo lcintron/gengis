@@ -444,23 +444,63 @@ test('a service address with many /query in it is read through once', async () =
   // `/\/query.*$/` is retried from every /query in an address that has a line break after one - which a project
   // file or an older device's settings can carry - and each try reads to the end before it fails: 30,000 of them
   // took three seconds of the page's time, every time the sets were built.
-  const url = 'https://gis.example.com/air/FeatureServer/0' + '/query'.repeat(30000) + '\n/query';
+  const many = '/query'.repeat(30000);
+  const url = 'https://gis.example.com/air/FeatureServer/0' + many + '\n/query';
   const app = makeData({ services: [custom({ url })] });
   const t0 = Date.now();
   app.A.buildSets();
   const took = Date.now() - t0;
   assert.ok(took < 1000, 'the sets are built without the page being held up (' + took + ' ms)');
   const def = app.A.sets['custom:pads'].def;
-  assert.equal(def.url, 'https://gis.example.com/air/FeatureServer/0', 'and the address is cut at the first /query, as it always was');
+  assert.equal(def.url, 'https://gis.example.com/air/FeatureServer/0', 'and the address is cut at the layer, whatever follows it');
 
-  // and the shapes a real address comes in are cut exactly as they were before
+  // the same for an address that names no layer, where the last segment is what is looked for instead
+  const noLayer = makeData({ services: [custom({ url: 'https://gis.example.com/air/FeatureServer' + many + '\nq' })] });
+  const t1 = Date.now();
+  noLayer.A.buildSets();
+  const tookToo = Date.now() - t1;
+  assert.ok(tookToo < 1000, 'that one too (' + tookToo + ' ms)');
+  assert.equal(noLayer.A.sets['custom:pads'].def.url, 'https://gis.example.com/air/FeatureServer' + many + '\nq',
+    'with no segment of it an endpoint - none is last - nothing is cut');
+
+  // What is cut is a query endpoint: anything past a layer id whose segment begins with that word, and - where no
+  // layer is named - a last segment that is the word itself. A folder or a service whose own name begins with it,
+  // or is it, is a name, and the service is what follows it.
+  const base = 'https://gis.example.com/rest/services';
   const shapes = [
-    ['https://gis.example.com/air/FeatureServer/0/query', 'https://gis.example.com/air/FeatureServer/0'],
-    ['https://gis.example.com/air/FeatureServer/0/query?where=1%3D1&outFields=*', 'https://gis.example.com/air/FeatureServer/0'],
-    ['https://gis.example.com/air/FeatureServer/0/', 'https://gis.example.com/air/FeatureServer/0'],
-    ['https://gis.example.com/air/FeatureServer/0', 'https://gis.example.com/air/FeatureServer/0'],
-    ['https://gis.example.com/air/FeatureServer/0/QUERY', 'https://gis.example.com/air/FeatureServer/0'], // (as the project file's own cut has always read it)
-    ['https://gis.example.com/query-results/FeatureServer/0', 'https://gis.example.com'] // (the first /query, wherever it is: unchanged)
+    [base + '/air/FeatureServer/0/query', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/query?where=1%3D1&outFields=*', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/query#part', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/query/', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/Query', base + '/air/FeatureServer/0'],      // the endpoint in capitals, as the
+    [base + '/air/FeatureServer/0/QUERY?f=json', base + '/air/FeatureServer/0'], // app's own comparison always read it
+    [base + '/air/FeatureServer/0/', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0', base + '/air/FeatureServer/0'],
+    // the other endpoints of a layer, which a person pastes from the service's own pages as readily as /query
+    [base + '/air/FeatureServer/0/queryRelatedRecords', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/queryAttachments?f=json', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/0/QueryTopFeatures', base + '/air/FeatureServer/0'],
+    [base + '/air/MapServer/3/queryDomains', base + '/air/MapServer/3'],
+    [base + '/air/FeatureServer/0/query/relatedRecords', base + '/air/FeatureServer/0'],
+    [base + '/air/FeatureServer/12/query?f=json', base + '/air/FeatureServer/12'],
+    // names, every one of them: the service is at the address as written
+    [base + '/Query_Results/FeatureServer/0', base + '/Query_Results/FeatureServer/0'],
+    [base + '/QueryLayer/FeatureServer/0', base + '/QueryLayer/FeatureServer/0'],
+    [base + '/query_points/FeatureServer/0', base + '/query_points/FeatureServer/0'],
+    [base + '/Hosted/Query/FeatureServer/0', base + '/Hosted/Query/FeatureServer/0'],
+    [base + '/Inquery/FeatureServer/0', base + '/Inquery/FeatureServer/0'],
+    [base + '/Parks/queryable/FeatureServer/0', base + '/Parks/queryable/FeatureServer/0'],
+    [base + '/QueryLayer/MapServer/3', base + '/QueryLayer/MapServer/3'],
+    // a service named exactly that word, in either case: the layer under it is the address, and an endpoint of
+    // that layer is still cut from it
+    [base + '/Hosted/Query/MapServer/3', base + '/Hosted/Query/MapServer/3'],
+    [base + '/query/FeatureServer/0', base + '/query/FeatureServer/0'],
+    [base + '/query/FeatureServer/0/query', base + '/query/FeatureServer/0'],
+    [base + '/query/FeatureServer/0/queryRelatedRecords', base + '/query/FeatureServer/0'],
+    // and the address is read as it is written: lower-casing a capital dotted I first (U+0130 becomes two code
+    // units) moved every letter after it, and the cut landed inside a word
+    [base + '/\u0130\u0130/Roads/FeatureServer/0/query', base + '/\u0130\u0130/Roads/FeatureServer/0'],
+    [base + '/\u0130stanbul/FeatureServer/0/Query', base + '/\u0130stanbul/FeatureServer/0']
   ];
   for (const [url2, want] of shapes) {
     const one = makeData({ services: [custom({ url: url2 })] });

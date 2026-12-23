@@ -362,3 +362,35 @@ test('ADS-B: merging hundreds of aircraft from three sources each second stays c
   app.checkMarkers();
   assert.ok(ms < 150, `a cycle of three polls took ${ms.toFixed(1)} ms`);
 });
+
+test('a receiver address with a long run of ? in it is read through once, for air traffic and for vessels', () => {
+  // `/[?#].*$/` is retried from every one of them when the address has a line break after one - a project file can
+  // carry such an address, and it reaches this on every connection attempt - and each try reads to the end before
+  // it fails: 60,000 of them took two seconds of the page's time, 320,000 held it for two.
+  const air = makeAdsb().A;
+  // js/ais.js needs nothing of the page to be read, so it is run here beside it rather than in a harness of its own
+  const sea = (() => {
+    const ctx = { window: {}, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, URL, setTimeout, clearTimeout,
+      setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ style: {}, appendChild() {} }), getElementById: () => null },
+      L: {}, fetch: async () => ({}), navigator: {}, performance: { now: () => 0 } };
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/ais.js'), 'utf8'), ctx, { filename: 'js/ais.js' });
+    return ctx.window.MB.ais;
+  })();
+
+  for (const [what, mod] of [['air traffic', air], ['vessels', sea]]) {
+    const nasty = 'rx.test:8080/' + '?'.repeat(60000) + '\nx';
+    const t0 = Date.now();
+    const urls = mod.receiverUrls(nasty);
+    const took = Date.now() - t0;
+    assert.ok(took < 500, what + ': the address is read without the page being held up (' + took + ' ms)');
+    assert.ok(urls.length > 0 && urls.every(u => !u.includes('?')), what + ': and the query is cut off it: ' + urls[0]);
+
+    // and the addresses a receiver is really tried at are unchanged
+    // (the modules run in sandboxes of their own, so what they answer is compared as plain text)
+    const list = u => Array.from(mod.receiverUrls(u));
+    assert.deepEqual(list('rx.test:8080/?a=1#b'), list('rx.test:8080'), what + ': the query and the fragment are cut, as they always were');
+    assert.deepEqual(list('http://rx.test:8080/data/aircraft.json?x=1'), ['http://rx.test:8080/data/aircraft.json'], what + ': a file is asked for as it is');
+    assert.deepEqual(list(''), [], what + ': and nothing at all is no address');
+  }
+});

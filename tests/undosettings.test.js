@@ -295,6 +295,38 @@ test('a project file\'s addresses are read once each, however many /query they h
   }
 });
 
+test('a project file\'s address is taken with its ends trimmed, and refused only for what is inside it', () => {
+  // A file written by hand, or by a tool that wraps its lines, carries a tab or a line break around a perfectly
+  // good address: those are trimmed, as they always were. One inside the address is another matter - no server can
+  // be asked for it - and then the source it belongs to is left out, exactly as one with no address is.
+  const { MB } = app();
+  const good = 'https://gis.example.com/air/FeatureServer/0';
+  const tile = 'https://t.example.com/{z}/{x}/{y}.png';
+  const file = (url, tiles) => ({
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p' + Math.random(), name: 'Theirs',
+    customDataSources: [{ id: 'c' + Math.random(), name: 'From the file', url }],
+    tileProviders: [{ id: 'tp' + Math.random(), name: 'Tiles from the file', type: 'xyz', url: tiles }],
+    layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
+  });
+
+  for (const around of ['\n', '\t', '\r\n', ' ']) {
+    MB.settings.dataServices = []; MB.settings.providers = [];
+    MB.loadProject(file(good + around, around + tile));
+    assert.deepEqual(MB.settings.dataServices.map(d => d.name), ['From the file'],
+      JSON.stringify(around) + ' around the address: the service is taken on');
+    assert.equal(MB.settings.dataServices[0].url.trim(), good, 'at the address itself');
+    assert.deepEqual(MB.settings.providers.map(d => d.name), ['Tiles from the file'], 'and so is the base map');
+  }
+
+  for (const inside of ['\n', '\t', '\u0000', '\u0085']) {
+    MB.settings.dataServices = []; MB.settings.providers = [];
+    const broken = 'https://gis.example.com/air' + inside + '/FeatureServer/0';
+    MB.loadProject(file(broken, 'https://t.example.com/' + inside + '{z}/{x}/{y}.png'));
+    assert.deepEqual(MB.settings.dataServices, [], JSON.stringify(inside) + ' inside it: no address, so no service');
+    assert.deepEqual(MB.settings.providers, [], 'and no base map either');
+  }
+});
+
 test('the addresses a project file carries are still matched the way they always were', () => {
   const { MB } = app();
   const known = 'https://gis.example.com/air/FeatureServer/0';
@@ -304,9 +336,15 @@ test('the addresses a project file carries are still matched the way they always
     layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
   });
   // the same service, written the ways a server, a person or an export writes it: taken as the one already here
-  const same = [known, known + '/query', known + '/query?where=1%3D1&outFields=*', known + '/', known + '///',
+  const same = [known, known + '/query', known + '/query?where=1%3D1&outFields=*', known + '/query#part',
+    known + '/query/', known + '/', known + '///',
+    // the layer's other endpoints, which a person pastes as readily as /query
+    known + '/queryRelatedRecords', known + '/queryAttachments?f=json', known + '/query/relatedRecords',
     'https://GIS.EXAMPLE.COM/air/FeatureServer/0', 'HTTPS://gis.example.com/air/FeatureServer/0/QUERY',
-    'https://user:pw@gis.example.com/air/FeatureServer/0'];
+    'https://user:pw@gis.example.com/air/FeatureServer/0',
+    // the ends of an address are trimmed, as they always were: a file written by hand, or by a tool that wraps its
+    // lines, has a tab or a line break around a perfectly good address
+    known + '\n', '\t' + known, known + '\r\n', '  ' + known + '  '];
   for (const url of same) {
     MB.settings.dataServices = [{ id: 'c1', name: 'Pads', url: known }];
     MB.loadProject(file(url));
@@ -316,7 +354,11 @@ test('the addresses a project file carries are still matched the way they always
   // and these are not that service: the path and the parameters are the server's business, letter by letter (a key
   // among them becomes the {key} placeholder, which is a parameter the address here does not have)
   const other = [known.replace('/0', '/1'), 'https://gis.example.com/AIR/FeatureServer/0',
-    'https://gis.example.org/air/FeatureServer/0', known + '?token=abc'];
+    'https://gis.example.org/air/FeatureServer/0', known + '?token=abc',
+    // and a name of its own is not the endpoint: what follows such a name is the service, so these are services in
+    // their own right and not the one above
+    // a service of its own whose name begins with that word, or is it: a name, not an endpoint
+    'https://gis.example.com/query_results/FeatureServer/0', 'https://gis.example.com/query/FeatureServer/0'];
   for (const url of other) {
     MB.settings.dataServices = [{ id: 'c1', name: 'Pads', url: known }];
     MB.loadProject(file(url));
