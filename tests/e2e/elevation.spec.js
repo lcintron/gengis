@@ -532,15 +532,29 @@ test('an exported picture carries the base map\'s credit and not the readout\'s'
     window.drawnText = [];
     const proto = CanvasRenderingContext2D.prototype, was = proto.fillText;
     proto.fillText = function (text) { window.drawnText.push(String(text)); return was.apply(this, arguments); };
+
+    // The export is kept real to its last step, and only the saving of the file is stopped: a browser writes a
+    // download into the person's own Downloads folder, and a test suite has no business leaving anything there. The
+    // app hands the browser an anchor carrying a download attribute (js/util.js, MB.download), so that one click
+    // does nothing while this case runs - everything before it, the drawing included, happens as it always does.
+    window.savedFiles = [];
+    const anchor = HTMLAnchorElement.prototype, click = anchor.click;
+    anchor.click = function () {
+      if (this.hasAttribute('download')) { window.savedFiles.push(this.getAttribute('download')); return undefined; }
+      return click.apply(this, arguments);
+    };
+    window.letSaveAgain = () => { anchor.click = click; };
   });
   await page.locator('#moreBtn').click(); // the project menu lives in the panel that slides in from the left
   await page.locator('#moreMenu [data-act="export"]').click();
   await expect(page.locator('#exportDialog')).toBeVisible();
   await page.locator('#exportDialog [data-k="scale"][data-v="1"]').click(); // the map at screen detail: no deeper tiles to wait for
-  const saved = page.waitForEvent('download');
   await page.locator('#exportDialog [data-act="export"]').click();
   await expect(page.locator('#mb-toast.show'), 'the picture was written').toContainText('Exported ');
-  await saved;
+  // the export really did reach the save: the file it handed the browser is the picture it had just drawn
+  expect(await page.evaluate(() => window.savedFiles), 'one picture was handed over to be saved')
+    .toEqual([expect.stringMatching(/\.png$/)]);
+  await page.evaluate(() => window.letSaveAgain());
 
   const drawn = await page.evaluate(() => window.drawnText);
   expect(drawn.join(' | '), 'the base map is credited in the picture').toContain('Esri');
