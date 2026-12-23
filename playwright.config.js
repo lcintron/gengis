@@ -65,6 +65,9 @@ module.exports = defineConfig({
     trace: 'retain-on-failure',
     launchOptions: { args: ARGS }
   },
+  // The pending list's run-level half (tests/e2e/pending.js): it clears what the last run wrote down, and the
+  // function it hands back is run when every project has finished, to catch an entry that matched no case.
+  globalSetup: './tests/e2e/support/pending-run.js',
   projects: [
     // (the spec files are matched by their whole name, so "mobile.spec.js" never catches "car-mobile.spec.js")
     { name: 'chromium', use: desktop, testIgnore: [/[\\/]mobile\.spec\.js$/, /[\\/]sw(-installed)?\.spec\.js$/] },

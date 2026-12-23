@@ -226,6 +226,142 @@ test('nothing in the tile-address work names the map library or asks a layer of 
   assert.match(addresses, /const wmsBox =/, 'a WMS tile\'s box of ground is this file\'s own');
 });
 
+/* ---------------------------------------------------------------- the cases the port has not reached yet
+ * While the map library is being replaced the browser suite cannot pass whole, and tests/e2e/pending.js is the one
+ * place that says which of its cases may be red, with the area of the app each is waiting for.
+ * tests/e2e/support/app.js skips those cases, or (GENGIS_PENDING=audit) runs them and expects them to fail.
+ *
+ * What is held here is what makes that list worth anything:
+ *   - no other case of the browser suites is skipped, failed or singled out by hand, so the list is the whole truth;
+ *   - every spec goes through the hook, so a listed case cannot be missed in a spec that forgot to call it;
+ *   - every entry is well formed: a spec file that is there, a title or a pattern, one of the fixed areas;
+ *   - the list is a subset of the copy frozen at the switch commit, whose digest is pinned below. A case that
+ *     passed at the switch can therefore never be parked later: entries can only go. */
+
+const E2E_DIR = path.join(ROOT, 'tests', 'e2e');
+const PENDING = require('./e2e/pending');
+const FROZEN = path.join(ROOT, 'tests', 'parity', 'pending-at-switch.json');
+// The digest of tests/parity/pending-at-switch.json, printed by scripts/freeze-pending.js when it writes the file at
+// the switch commit. Empty while there is no frozen file, which is only ever true before the switch (the list is
+// empty then) and after the port is complete (both files are gone, and so is this section).
+const PENDING_AT_SWITCH = '';
+
+// The only skips the browser suites may hold, by file and by what the line says - never by line number, which
+// moves. Each is a case the suite writes itself out of on purpose, with the reason it does so; everything else that
+// has to be red while the engine is replaced belongs on the pending list.
+const ALLOWED_SKIPS = [
+  { file: 'tests/e2e/fixtures.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the fixture projects instead of checking them',
+    line: /^test\.skip\(UPDATE, 'the fixtures are being written, not checked'\);$/ },
+  { file: 'tests/e2e/tiles.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned tile addresses instead of checking them',
+    line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
+  { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
+    line: /^(if \(AUDIT\) |else )test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
+];
+// test.skip, test.fixme, test.fail and .only, however they are written: on test itself, on a describe of its own,
+// or on a chain in between (test.describe.skip, test.describe.serial.only).
+const BY_HAND = [
+  [/(^|[^\w$.])test\s*(\.\s*[\w$]+\s*)*\.\s*(skip|fixme|fail)\s*\(/, 'a case skipped, fixmed or failed by hand'],
+  [/(^|[^\w$.])(test|describe|suite)\s*(\.\s*[\w$]+\s*)*\.\s*only\s*\(/, 'a case singled out with .only'],
+  [/\.\s*only\s*\(/, 'a case singled out with .only']
+];
+
+test('nothing in the browser suites is skipped, failed or singled out by hand: the pending list is the only way', () => {
+  const seen = ALLOWED_SKIPS.map(() => 0);
+  for (const file of BROWSER_SUITES.map(filesUnder).flat()) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    fs.readFileSync(file, 'utf8').split('\n').forEach((raw, i) => {
+      const line = raw.trim();
+      const broken = BY_HAND.find(([re]) => re.test(line));
+      if (!broken) return;
+      const allowed = ALLOWED_SKIPS.findIndex(a => a.file === rel && a.line.test(line));
+      assert.ok(allowed >= 0, `${rel}:${i + 1} holds ${broken[1]}. A case that cannot pass while the engine is ` +
+        'replaced goes on tests/e2e/pending.js with its area, and nothing else in these suites is skipped or ' +
+        `singled out; if this line really belongs here, add it to ALLOWED_SKIPS with the reason.\n  ${line}`);
+      seen[allowed]++;
+    });
+  }
+  ALLOWED_SKIPS.forEach((a, i) => assert.ok(seen[i] > 0,
+    `ALLOWED_SKIPS still allows a line in ${a.file} that is not there any more (${a.why}); take it out`));
+});
+
+test('every spec of the browser suite goes through the pending hook', () => {
+  const specs = filesUnder(E2E_DIR).filter(f => f.endsWith('.spec.js'));
+  assert.ok(specs.length >= 15, 'the specs were found');
+  for (const file of specs) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    assert.match(fs.readFileSync(file, 'utf8'), /^(guard|pending)\(test\);$/m,
+      `${rel} calls neither guard(test) nor pending(test), so a pending entry for one of its cases would never be ` +
+      'read. (guard(test) calls the pending hook; a spec that wants nothing else calls pending(test).)');
+  }
+});
+
+test('every entry of the pending list names a spec that is there, a title or a pattern, and one of the fixed areas', () => {
+  assert.ok(Array.isArray(PENDING.AREAS) && PENDING.AREAS.length, 'the areas are listed');
+  assert.deepEqual(PENDING.AREAS, Array.from(new Set(PENDING.AREAS)), 'each area is named once');
+  for (const area of PENDING.AREAS) assert.match(area, /^[a-z]{3,10}$/, `${area}: an area is one short word`);
+  assert.ok(Array.isArray(PENDING.ENTRIES), 'the entries are a list');
+  const seen = new Set();
+  PENDING.ENTRIES.forEach((e, i) => {
+    const where = `tests/e2e/pending.js entry ${i + 1}`;
+    assert.ok(Array.isArray(e) && e.length === 3, `${where}: [spec file, title or pattern, area]`);
+    const [spec, match, area] = e;
+    assert.match(String(spec), /^[\w.-]+\.spec\.js$/, `${where}: a spec file of tests/e2e (got ${spec})`);
+    assert.ok(fs.existsSync(path.join(E2E_DIR, spec)), `${where}: tests/e2e/${spec} is not there`);
+    assert.ok((typeof match === 'string' && match.trim()) || match instanceof RegExp,
+      `${where}: a case's title, or a regular expression for a family of them`);
+    assert.ok(PENDING.AREAS.includes(area), `${where}: ${area} is not one of the areas (${PENDING.AREAS.join(', ')})`);
+    const key = `${spec}\u0000${match instanceof RegExp ? 're:' + match.source + '/' + match.flags : 't:' + match}\u0000${area}`;
+    assert.ok(!seen.has(key), `${where}: the same entry is on the list twice`);
+    seen.add(key);
+  });
+});
+
+// How an entry is compared with the frozen copy: by what it matches, not by where it sits in the list.
+const pendingKey = ([spec, match, area]) => (match instanceof RegExp
+  ? `pattern\u0000${spec}\u0000${match.source}\u0000${match.flags}\u0000${area}`
+  : `title\u0000${spec}\u0000${match}\u0000\u0000${area}`);
+const frozenKey = e => `${e.kind}\u0000${e.spec}\u0000${e.match}\u0000${e.flags || ''}\u0000${e.area}`;
+
+test('the pending list is a subset of the one frozen at the switch, and that file is still the one that was frozen', () => {
+  if (!fs.existsSync(FROZEN)) {
+    // Before the switch commit: nothing is pending, so there is nothing to freeze. After the port: both files are
+    // gone, and this section goes with them.
+    assert.equal(PENDING.ENTRIES.length, 0,
+      'tests/e2e/pending.js has entries but tests/parity/pending-at-switch.json is not there. The list is only ' +
+      'worth something against the copy frozen at the switch: run node scripts/freeze-pending.js and pin the ' +
+      'digest it prints.');
+    assert.equal(PENDING_AT_SWITCH, '', 'a digest is pinned here but the frozen file is gone; put it back, or ' +
+      'empty PENDING_AT_SWITCH in the commit that deletes both lists');
+    return;
+  }
+  // The digest is taken as the fixtures' are: line endings out first, so a checkout with CRLF is the same file.
+  const text = fs.readFileSync(FROZEN, 'utf8');
+  const digestOfFrozen = require('crypto').createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
+  assert.ok(PENDING_AT_SWITCH, 'tests/parity/pending-at-switch.json is there but no digest is pinned here: paste ' +
+    'the line scripts/freeze-pending.js printed into PENDING_AT_SWITCH');
+  assert.equal(digestOfFrozen, PENDING_AT_SWITCH,
+    'tests/parity/pending-at-switch.json is not the file that was frozen at the switch. It is written once and ' +
+    'never edited: without that, a case that passed at the switch could be added to it and parked afterwards.');
+
+  const frozen = JSON.parse(text);
+  assert.ok(Array.isArray(frozen.entries) && frozen.entries.length, 'the frozen list holds the entries of the switch');
+  const was = new Set(frozen.entries.map(frozenKey));
+  for (const e of PENDING.ENTRIES) {
+    assert.ok(was.has(pendingKey(e)), `tests/e2e/pending.js parks a case that was not pending at the switch: ` +
+      `${e[0]} | ${e[1]} | ${e[2]}. The list may only shrink - that case passed when the engine changed, so a ` +
+      'failure in it now is a regression to fix, not an entry to add.');
+    assert.ok(frozen.areas.includes(e[2]), `${e[2]} is not an area of the switch: the areas are fixed with the list`);
+  }
+  console.log(`pending: ${PENDING.ENTRIES.length} of the ${frozen.entries.length} cases frozen at the switch are ` +
+    `still listed, in ${new Set(PENDING.ENTRIES.map(e => e[2])).size} areas`);
+
+  /* The app's own half, when the switch commit brings it: js/mapkit/pending.js holds the areas the running app
+   * refuses, one per temporary stand-in. Tie the two here, in this test, once that file exists: read its area list
+   * (MB.pending.areas) the way styleCatalogs() below loads a module with a stub library, and assert that every area
+   * with an entry in tests/e2e/pending.js is still on the app's list, and that an area the app no longer names has
+   * no entries left. Both files are deleted together when the port is complete. */
+});
+
 /* ---------------------------------------------------------------- the fixture projects
  * tests/fixtures/projects holds a hand-written project per area and, beside it, the file the app saves after
  * opening it. The browser suite (tests/e2e/fixtures.spec.js) proves those files still open and save back as

@@ -2,6 +2,12 @@
 // finishes saving, and an open that fails says so and leaves the dialog up. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
+const { pending } = require('./support/app');
+
+// The cases the port has not reached yet (tests/e2e/pending.js). This spec never asks the map to draw anything, so
+// it has no use for the rest of support/app.js and does not call guard(test); the pending hook it does need, or an
+// entry of the list would go unread in exactly one spec.
+pending(test);
 
 // Two projects saved in this browser: "E2E Alpha" (1 object) open, "E2E Bravo" (3 objects) in Recent projects.
 async function twoProjects(page) {

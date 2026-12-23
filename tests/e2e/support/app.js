@@ -4,6 +4,9 @@
 // next engine. (Run with: npm run e2e)
 'use strict';
 const { expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+const PENDING = require('../pending');
 
 // A 1x1 PNG, green at half opacity: what a tile request is answered with when a spec asks for tiles. It is not
 // transparent, and it is a color nothing else here draws in, because it is the base map in those specs:
@@ -12,16 +15,110 @@ const { expect } = require('@playwright/test');
 const TILE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const looksLikeTile = url => /\.(png|jpe?g|webp)(\?|$)/i.test(url) || /\/tile\//i.test(url) || /[?&]service=wms/i.test(url);
 
+/* ---------------------------------------------------------------- the cases the port has not reached yet
+ * tests/e2e/pending.js lists the cases the app cannot pass while the map engine is being replaced. A listed case is
+ * skipped, with its area as the reason. With GENGIS_PENDING=audit it is run and expected to fail instead, so that
+ * the list cannot quietly hold a case that has started passing: a listed case that passes fails the run, and so
+ * does an entry that matches no case the run went through (a stale entry).
+ *
+ * Why a hook per spec and not a fixture: a fixture would have to be added to the `test` object, and each spec
+ * imports that straight from @playwright/test. A beforeEach is the one thing that runs for every case of a spec in
+ * every project - so every spec calls pending(test), guard(test) does it for the specs that call that, and
+ * tests/parity.test.js holds every spec to one of the two.
+ *
+ * A case that runs out of time is not an expected failure. Playwright counts "timed out" as neither the expected
+ * failure nor a pass, so the audit already fails on it, and the hook below says why: a listed case must fail with a
+ * real error - the app refusing an area it has not ported - and never by waiting for something that never comes.
+ * The alternative (taking a hang as proof) would let an entry sit on the list for a case that hangs for some other
+ * reason entirely, which is the one thing the audit is there to catch.
+ */
+const AUDIT = process.env.GENGIS_PENDING === 'audit';
+const E2E_DIR = path.join(__dirname, '..');
+// The spec file as the list names it, and the case's title with any describe titles in front of it.
+const specOf = info => path.relative(E2E_DIR, info.file).split(path.sep).join('/');
+const titleOf = info => info.titlePath.slice(1).join(' > ');
+const matches = (entry, spec, title) => entry[0] === spec &&
+  (entry[1] instanceof RegExp ? entry[1].test(title) : entry[1] === title);
+const entryFor = info => {
+  const spec = specOf(info), title = titleOf(info);
+  return PENDING.ENTRIES.findIndex(e => matches(e, spec, title));
+};
+
+// What a run went through, for the stale-entry check after it: the spec files it ran and the entries it matched.
+// It is written under Playwright's own output directory, which Playwright empties at the start of every run, so one
+// run never reads another's - and because the file says which spec files ran, a run of part of the suite only ever
+// checks the entries of the specs it covered.
+const recordFile = outputDir => path.join(outputDir, 'pending-run.txt');
+function record(outputDir, line) {
+  fs.mkdirSync(outputDir, { recursive: true });
+  fs.appendFileSync(recordFile(outputDir), line + '\n');
+}
+
+function pending(test) {
+  if (!PENDING.ENTRIES.length) return; // nothing is listed: no case is touched at all
+  test.beforeEach(() => {
+    const info = test.info();
+    record(info.project.outputDir, 'ran ' + specOf(info));
+    const i = entryFor(info);
+    if (i < 0) return;
+    const area = PENDING.ENTRIES[i][2];
+    record(info.project.outputDir, 'matched ' + i);
+    if (AUDIT) test.fail(true, `not ported yet: ${area} (tests/e2e/pending.js, audited: it must still fail)`);
+    else test.skip(true, `not ported yet: ${area} (tests/e2e/pending.js)`);
+  });
+  test.afterEach(() => {
+    const info = test.info();
+    if (!AUDIT || info.status !== 'timedOut' || entryFor(info) < 0) return;
+    throw new Error('this case is listed in tests/e2e/pending.js and ran out of time instead of failing. The audit ' +
+      'takes a real failure as proof that an area is not ported, never a hang: make the app refuse the area it ' +
+      'cannot do, or take the entry off the list.');
+  });
+}
+
+// The stale-entry check, run once after the whole run (tests/e2e/support/pending-run.js, from playwright.config.js).
+// An entry that matched no case in a spec file the run really ran is an entry for a case that has been renamed,
+// removed or has already been ported: the list can only shrink, so it is a failure of the run and not a note.
+function checkPendingRun(outputDir) {
+  if (!PENDING.ENTRIES.length) return;
+  const file = recordFile(outputDir);
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : [];
+  const ran = new Set(), matched = new Set();
+  for (const line of lines) {
+    if (line.startsWith('ran ')) ran.add(line.slice(4));
+    else if (line.startsWith('matched ')) matched.add(+line.slice(8));
+  }
+  const stale = [], unchecked = [];
+  PENDING.ENTRIES.forEach((e, i) => {
+    if (matched.has(i)) return;
+    (ran.has(e[0]) ? stale : unchecked).push(`${e[0]} | ${e[1]} | ${e[2]}`);
+  });
+  const entries = n => n + (n === 1 ? ' entry' : ' entries');
+  if (unchecked.length) {
+    console.log('tests/e2e/pending.js: ' + entries(unchecked.length) + ' left unchecked, in spec files this run did ' +
+      'not go through:\n  ' + unchecked.join('\n  '));
+  }
+  if (stale.length) {
+    throw new Error('tests/e2e/pending.js holds ' + entries(stale.length) + ' with no case to match, in spec files ' +
+      'this run went through:\n  ' + stale.join('\n  ') + '\nA renamed, removed or ported case leaves nothing to ' +
+      'park: take the entry off the list.');
+  }
+}
+
 // Anything the page throws is a failure of the test that was running (a handler that runs while the map is taking a
 // layer off, say, shows up here and nowhere else).
 function guard(test) {
+  pending(test); // first: a listed case is then skipped before a page is ever opened for it
   let raised = [];
   test.beforeEach(({ page }) => {
     raised = [];
     page.on('pageerror', e => raised.push(String(e && e.message ? e.message : e)));
   });
   test.afterEach(() => {
-    expect(raised, 'the page raised nothing').toEqual([]);
+    // read and cleared in one go: a case that pending() skipped never reached the beforeEach above, so what is left
+    // here from the case before it must not be laid at its door
+    const was = raised;
+    raised = [];
+    expect(was, 'the page raised nothing').toEqual([]);
   });
 }
 
@@ -150,4 +247,4 @@ function addFeature(page, spec) {
 // Two points within px of each other.
 const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
 
-module.exports = { guard, start, blockOutside, LOCAL, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view, TILE_PNG };
+module.exports = { guard, pending, checkPendingRun, start, blockOutside, LOCAL, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view, TILE_PNG };
