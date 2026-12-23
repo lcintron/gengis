@@ -23,6 +23,11 @@ const SHAPE = { type: 'polygon', points: [{ x: 300, y: 250 }, { x: 620, y: 250 }
   style: { color: '#ffff00', weight: 3, opacity: 1, fill: true, fillColor: '#ff00ff', fillOpacity: 1, fillPattern: 'solid' } };
 // A patch of map with nothing of the app's own on it: left of the shape, above the credit line, clear of the logo.
 const BARE = { x: 100, y: 600 };
+// And what the base map itself looks like there: the tile these specs are answered with is green at half opacity
+// (tests/e2e/support/app.js), drawn over #map's own background #0f1218 (css/app.css), which is
+// (0, 255, 0) / 2 + (15, 18, 24) / 2. A picture with no base map in it shows the background alone, so this is the
+// pixel that says the tiles made it into the export.
+const MAP_TILE = { r: 8, g: 136, b: 12 };
 
 const size = page => page.evaluate(() => MB.test.size());
 const center = (page, id) => page.evaluate(i => MB.test.center(i), id);
@@ -75,9 +80,11 @@ async function exportMap(page, format, scale) {
   return runExport(page);
 }
 
-// The first bytes of one of those files, and the last ones.
-const headOf = (page, at, n) => page.evaluate(([i, len]) =>
-  window.savedFiles[i].blob.slice(0, len).arrayBuffer().then(b => Array.from(new Uint8Array(b))), [at, n]);
+// A stretch of one of those files, by byte: the first bytes, the last ones, or any range of them. (The files run to
+// hundreds of kilobytes, so only the parts a case reads are brought out of the page.)
+const bytesOf = (page, at, from, to) => page.evaluate(([i, a, b]) =>
+  window.savedFiles[i].blob.slice(a, b).arrayBuffer().then(r => Array.from(new Uint8Array(r))), [at, from, to]);
+const headOf = (page, at, n) => bytesOf(page, at, 0, n);
 const tailOf = (page, at, n) => page.evaluate(([i, len]) =>
   window.savedFiles[i].blob.slice(-len).arrayBuffer().then(b => Array.from(new Uint8Array(b))), [at, n]);
 const asText = bytes => Buffer.from(bytes).toString('latin1');
@@ -136,9 +143,11 @@ test('a PNG at 1x is the size of the map, with the shape\'s own fill on it and t
 
     const [fill, controls, bare] = await pixelsOf(page, file.at, [middle, corner, BARE]);
     expect(isColor(fill, FILL, 6), `the middle of the shape is its own fill, not ${JSON.stringify(rgb(fill))}`).toBe(true);
-    expect(isColor(bare, FILL, 6), 'and a patch of bare map is not that fill').toBe(false);
-    // The map's controls are no part of the picture, so where the zoom buttons sit there is nothing but the map -
-    // pixel for pixel what a patch of bare map shows (a button drawn in would be its own light color).
+    // The base map is in the picture: a patch of bare map is the tile's own color over the map's background, which
+    // the background alone is not (a picture drawn without its tiles would be the background everywhere).
+    expect(isColor(bare, MAP_TILE, 4), `the base map is in the picture: ${JSON.stringify(rgb(bare))} where the tiles make ${JSON.stringify(MAP_TILE)}`).toBe(true);
+    // The map's controls are no part of it, so where the zoom buttons sit there is nothing but that same map -
+    // pixel for pixel what the patch of bare map shows (a button drawn in would be its own light color).
     expect(rgb(controls), 'the map, not its controls, where the zoom buttons are').toEqual(rgb(bare));
   } finally { await letSaveAgain(page); }
 });
@@ -153,8 +162,9 @@ test('at 2x the picture is twice the map in each direction, and the shape is whe
     const file = await exportMap(page, 'png', 2);
     const head = pngHeader(await headOf(page, file.at, 24));
     expect({ w: head.w, h: head.h }, 'every pixel of the map is two').toEqual({ w: sz.x * 2, h: sz.y * 2 });
-    const [fill] = await pixelsOf(page, file.at, [{ x: middle.x * 2, y: middle.y * 2 }]);
+    const [fill, bare] = await pixelsOf(page, file.at, [{ x: middle.x * 2, y: middle.y * 2 }, { x: BARE.x * 2, y: BARE.y * 2 }]);
     expect(isColor(fill, FILL, 6), `the middle of the shape, twice as far in (${JSON.stringify(rgb(fill))})`).toBe(true);
+    expect(isColor(bare, MAP_TILE, 4), `and the base map with it (${JSON.stringify(rgb(bare))})`).toBe(true);
   } finally { await letSaveAgain(page); }
 });
 
@@ -172,6 +182,24 @@ test('a PDF is a PDF, and carries the map as a picture of the map\'s own size', 
     expect(head.slice(0, 8), 'it begins as a PDF does').toBe('%PDF-1.4');
     expect(head, 'with the map inside it, at the map\'s own size').toContain(`/Subtype /Image /Width ${sz.x} /Height ${sz.y}`);
     expect(head, 'drawn with the JPEG filter').toContain('/Filter /DCTDecode');
+
+    // And it ends as a PDF does: the table of its objects, where the end of the file says it is, and the end marker.
+    // A reader that cannot find those opens nothing at all.
+    const tail = asText(await tailOf(page, file.at, 200));
+    expect(tail.trimEnd().endsWith('%%EOF'), `it ends with the end marker (${JSON.stringify(tail.slice(-40))})`).toBe(true);
+    const says = /startxref\s+(\d+)\s+%%EOF/.exec(tail);
+    expect(says, 'and says where its table of objects is').not.toBeNull();
+    const xrefAt = +says[1];
+    expect(asText(await bytesOf(page, file.at, xrefAt, xrefAt + 4)), 'which is where the table really is').toBe('xref');
+
+    // The picture itself: a JPEG, and as many bytes as the object says it is - a stream shorter or longer than its
+    // own /Length is a file no reader will draw.
+    const stream = /\/Filter \/DCTDecode \/Length (\d+) >>\nstream\n/.exec(head);
+    expect(stream, 'the picture says how long it is').not.toBeNull();
+    const at = stream.index + stream[0].length, length = +stream[1];
+    expect(length, 'a picture of the whole map, not a token one').toBeGreaterThan(10000);
+    expect((await bytesOf(page, file.at, at, at + 3)).join(' '), 'the picture inside begins as a JPEG does').toBe('255 216 255');
+    expect(asText(await bytesOf(page, file.at, at + length, at + length + 10)), 'and is exactly as long as it says').toBe('\nendstream');
   } finally { await letSaveAgain(page); }
 });
 

@@ -18,6 +18,16 @@ delete desktop.viewport;
 delete desktop.deviceScaleFactor;
 const phone = Object.assign({}, devices['Pixel 7'], channel ? { channel } : {});
 
+// WebGL in software, so a map that draws with it works on a build machine with no graphics card.
+const ARGS = ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+// The app under a name that is not localhost, which is the only way the installed branch of the service worker runs
+// (sw.js serves the shell from the network first on localhost, from its own cache anywhere else). The name is
+// resolved to this machine inside the browser and nothing leaves it (".test" is reserved for exactly this and
+// resolves nowhere on the internet), and the browser is told to treat that origin as secure, because a service
+// worker only installs on one. Both are the browser's own switches: the app is served as it always is.
+const INSTALLED = 'http://gengis.test:8080';
+const INSTALLED_ARGS = ARGS.concat(['--host-resolver-rules=MAP *.test 127.0.0.1', '--unsafely-treat-insecure-origin-as-secure=' + INSTALLED]);
+
 module.exports = defineConfig({
   testDir: 'tests/e2e',
   timeout: 60000,
@@ -34,15 +44,17 @@ module.exports = defineConfig({
     locale: 'en-US',
     timezoneId: 'UTC',
     trace: 'retain-on-failure',
-    // WebGL in software, so a map that draws with it works on a build machine with no graphics card
-    launchOptions: { args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] }
+    launchOptions: { args: ARGS }
   },
   projects: [
     // (the spec files are matched by their whole name, so "mobile.spec.js" never catches "car-mobile.spec.js")
-    { name: 'chromium', use: desktop, testIgnore: [/[\\/]mobile\.spec\.js$/, /[\\/]sw\.spec\.js$/] },
+    { name: 'chromium', use: desktop, testIgnore: [/[\\/]mobile\.spec\.js$/, /[\\/]sw(-installed)?\.spec\.js$/] },
     { name: 'mobile', use: phone, testMatch: /[\\/]mobile\.spec\.js$/ },
     // the service worker is what these test: the page is the installed app, not the files as they are now
     { name: 'sw', use: Object.assign({}, desktop, { serviceWorkers: 'allow' }), testMatch: /[\\/]sw\.spec\.js$/ },
+    // the same worker's installed branch, which only a host that is not localhost ever runs
+    { name: 'sw-installed', testMatch: /[\\/]sw-installed\.spec\.js$/,
+      use: Object.assign({}, desktop, { serviceWorkers: 'allow', baseURL: INSTALLED, launchOptions: { args: INSTALLED_ARGS } }) },
     // the tile addresses again on a high-density screen (@2x tiles)
     { name: 'dpr2', use: Object.assign({}, desktop, { deviceScaleFactor: 2 }), testMatch: /[\\/]tiles\.spec\.js$/ }
   ],

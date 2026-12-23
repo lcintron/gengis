@@ -5,9 +5,10 @@
 'use strict';
 const { expect } = require('@playwright/test');
 
-// A 1x1 PNG, green at half opacity: what a tile request is answered with when a spec asks for tiles. (Its color is
-// the map's own in those specs - export.spec.js reads the exported picture against it - so it is not transparent and
-// not a color anything else here draws in.)
+// A 1x1 PNG, green at half opacity: what a tile request is answered with when a spec asks for tiles. It is not
+// transparent, and it is a color nothing else here draws in, because it is the base map in those specs:
+// export.spec.js reads the exported picture against the color this tile makes over #map's own background, which is
+// how it tells a picture with the base map in it from one without.
 const TILE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const looksLikeTile = url => /\.(png|jpe?g|webp)(\?|$)/i.test(url) || /\/tile\//i.test(url) || /[?&]service=wms/i.test(url);
 
@@ -24,13 +25,19 @@ function guard(test) {
   });
 }
 
+// This machine, and only this machine: the app's own server (localhost), the loopback address the suite's own tile
+// server listens on, and the .test names the app is served under where a spec needs a host that is not localhost
+// (sw-installed.spec.js: the service worker treats localhost as a development host). ".test" is reserved for exactly
+// this and resolves nowhere on the internet; the browser is also told to resolve it here.
+const LOCAL = /^https?:\/\/([a-z0-9-]+\.)*(localhost|test|127\.0\.0\.1)(:\d+)?(\/|$)/i;
+
 // Nothing outside the app is fetched: every request that does not go to the server under test is blocked.
 // opts.tiles answers tile requests with a 1x1 PNG instead of blocking them. start() does this before it opens the
 // app; a spec that has to open an address of its own (the URL parameters) blocks the outside first and then goes
 // there itself.
 async function blockOutside(page, opts) {
   opts = opts || {};
-  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
+  await page.route(url => !LOCAL.test(url.href), route => {
     if (opts.tiles && looksLikeTile(route.request().url())) {
       // never cached: a spec that watches what the map asks for must see every request, not a browser's own copy
       return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, body: TILE_PNG });
@@ -142,4 +149,4 @@ function addFeature(page, spec) {
 // Two points within px of each other.
 const near = (a, b, px) => !!a && !!b && Math.abs(a.x - b.x) <= px && Math.abs(a.y - b.y) <= px;
 
-module.exports = { guard, start, blockOutside, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view, TILE_PNG };
+module.exports = { guard, start, blockOutside, LOCAL, at, click, dblclick, rightClick, drag, touchDrag, tool, features, selected, steps, addFeature, near, still, view, TILE_PNG };

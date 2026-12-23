@@ -327,13 +327,20 @@ test('a second area over the same ground keeps the tiles they share when the fir
   // Two boxes that overlap: the dialog downloads the view, so these are asked for by the same call the dialog makes.
   const west = { name: 'West', bounds: [[40.5, -74.3], [40.9, -73.9]], zMin: 11, zMax: 12 };
   const east = { name: 'East', bounds: [[40.5, -74.1], [40.9, -73.7]], zMin: 11, zMax: 12 };
+  const jobs = [];
   for (const area of [west, east]) {
     const job = await page.evaluate(a => MB.offline.download(a).then(j => ({ done: j.done, failed: j.failed })), area);
     expect(job.failed, `${area.name}: every tile of it was stored`).toBe(0);
     expect(job.done, `${area.name}: and there are some`).toBeGreaterThan(3);
+    jobs.push(job);
   }
 
   const one = await areaUrls(page, 0), two = await areaUrls(page, 1);
+  // Each area holds exactly the addresses it covers - the second one counting the tiles it shares with the first,
+  // which were in the cache already and are its tiles too.
+  expect(jobs[0].done, 'the first area stored every address it covers').toBe(one.length);
+  expect(jobs[1].done, 'and the second one every address it covers, shared tiles and all').toBe(two.length);
+  expect(await areas(page), 'as the records say').toMatchObject([{ name: 'West', tiles: one.length }, { name: 'East', tiles: two.length }]);
   const shared = one.filter(u => two.includes(u));
   expect(shared.length, 'the two areas really do cover some of the same tiles').toBeGreaterThan(0);
   expect(one.filter(u => !two.includes(u)).length, 'and each has tiles of its own').toBeGreaterThan(0);
@@ -371,15 +378,20 @@ test('the next zoom level is preloaded when that is switched on, and never from 
   await page.evaluate(ps => { MB.settings.providers = ps; MB.settings.prefetchTiles = 'on'; MB.saveSettings(); }, PROVIDERS);
   const watch = watchRequests(page);
 
-  // A volunteer-run server first: their usage policies ask for no bulk loading, so nothing of the level below the
-  // view is asked for - not even when a round is asked for outright, which is how this waits for no clock at all.
+  // The volunteer-run servers first: their usage policies ask for no bulk loading, so nothing of the level below the
+  // view is asked for on any of them - not even when a round is asked for outright, which is how this waits for no
+  // clock at all. Every one of the four, so that dropping one from the app's list is caught: the host or the path
+  // each of them is asked at, one level below the view.
+  const COMMUNITY = [['osm', 'tile.openstreetmap.org/15/'], ['hot', '/hot/15/'], ['topo', '.tile.opentopomap.org/15/'], ['cyclosm', '/cyclosm/15/']];
   const community = watch.mark();
-  await page.evaluate(() => MB.setBasemap('osm'));
-  await page.waitForFunction(() => MB.state.basemap === 'osm');
-  await still(page);
-  await page.evaluate(() => MB.tilePrefetch.run());
-  expect(watch.since(community).filter(u => u.includes('tile.openstreetmap.org/15/')),
-    'a round on a volunteer-run server fetches nothing').toEqual([]);
+  for (const [key, deeper] of COMMUNITY) {
+    await page.evaluate(k => MB.setBasemap(k), key);
+    await page.waitForFunction(k => MB.state.basemap === k, key);
+    await still(page);
+    await page.evaluate(() => MB.tilePrefetch.run());
+    expect(watch.since(community).filter(u => u.includes(deeper)),
+      `a round on ${key}, a volunteer-run server, fetches nothing`).toEqual([]);
+  }
 
   // Then a provider of the user's own, at the same view: the center of it, one level in, is fetched - and this one
   // is left to start by itself, once the map has been still for a while.
@@ -389,10 +401,14 @@ test('the next zoom level is preloaded when that is switched on, and never from 
   await still(page);
   await expect.poll(() => watch.since(own).filter(u => u.includes('/plain/15/')).length,
     { message: 'the level below the view is preloaded', timeout: 15000 }).toBeGreaterThan(3);
-  expect(watch.since(community).filter(u => u.includes('tile.openstreetmap.org/15/')),
-    'and the volunteer-run server is still being left alone').toEqual([]);
+  for (const [key, deeper] of COMMUNITY) {
+    expect(watch.since(community).filter(u => u.includes(deeper)), `and ${key} is still being left alone`).toEqual([]);
+  }
 
-  // Switched off, a round asks for nothing below the view at all, on anyone's server.
+  // Switched off, a round asks for nothing below the view at all, on anyone's server. The round that is running has
+  // to be over first: its own last tiles would otherwise arrive after the mark below and read as a round that should
+  // never have started.
+  await page.waitForFunction(() => !MB.tilePrefetch.running && !MB.tilePrefetch.inflight.size);
   await page.evaluate(() => { MB.settings.prefetchTiles = 'off'; MB.saveSettings(); });
   const off = watch.mark();
   await page.evaluate(() => MB.test.setView(40.2, -100.2, 14));
