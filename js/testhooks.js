@@ -195,6 +195,12 @@ window.MB = window.MB || {};
       if (!MB.offline || !MB.tileAddress) return [];
       const urls = MB.offline.areaUrls({ basemap: MB.state.basemap, bounds: MB.tileAddress.box(MB.map.getBounds()), zMin, zMax });
       return urls ? Array.from(urls) : [];
-    }
+    },
+
+    // The height of the ground at a point, in meters (null: no data, or the feature is off), looked up at the detail
+    // the map's zoom calls for - the same tile the status line reads. And: nothing left to ask for or to wait for,
+    // which is what a spec waits on instead of sleeping.
+    elevation(lat, lng) { return MB.elevation.at(lat, lng, { zoom: MB.map.getZoom() }); },
+    elevationIdle() { return MB.elevation.idle(); }
   };
 })(window.MB);

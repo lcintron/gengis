@@ -83,10 +83,12 @@ window.MB = window.MB || {};
   function whenLoaded(layer, ms) {
     return new Promise(res => { let done = false; const end = () => { if (!done) { done = true; res(); } }; layer.once('load', end); setTimeout(end, ms); });
   }
-  // The base map's credits, as plain text (they may be links).
+  // The base map's credits, as plain text (they may be links). The elevation credit is left out: it belongs to the
+  // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit.
   function credits() {
     const a = MB.map.attributionControl, t = document.createElement('div');
-    const parts = a && a._attributions ? Object.keys(a._attributions).filter(k => a._attributions[k]) : [];
+    const elev = MB.elevation && MB.elevation.creditNow ? MB.elevation.creditNow() : '';
+    const parts = a && a._attributions ? Object.keys(a._attributions).filter(k => a._attributions[k] && k !== elev) : [];
     return parts.map(h => { t.innerHTML = h; return t.textContent.trim(); }).filter(Boolean).join(' · ');
   }
 

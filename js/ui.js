@@ -1977,6 +1977,7 @@ window.MB = window.MB || {};
           <p class="field-hint">Map center: ${esc(MB.formatLatLng(MB.map.getCenter()))}</p></div>
       </div>
       <div class="section"><h3>Map overlays</h3><div id="overlaySection"></div></div>
+      <div class="section"><h3>Terrain</h3><div id="elevationSection"></div></div>
       <div class="section"><h3>Data sources</h3><div id="dataSettingsSection"></div></div>
       <div class="section"><h3>Grid systems</h3><div id="gridSection"></div></div>
       <div class="section"><h3>Offline areas</h3><div id="offlineSection"></div></div>
@@ -2002,6 +2003,7 @@ window.MB = window.MB || {};
       </div>
 `;
     if (MB.data && MB.data.renderOverlays) MB.data.renderOverlays();
+    if (MB.elevation && MB.elevation.renderSection) MB.elevation.renderSection();
     if (MB.data && MB.data.renderSettingsSection) MB.data.renderSettingsSection();
     if (MB.grids) MB.grids.renderSection();
     if (MB.offline && MB.offline.renderSection) MB.offline.renderSection();
@@ -2212,21 +2214,55 @@ window.MB = window.MB || {};
     });
     const ctl = new Status({ position: 'bottomleft' }).addTo(MB.map);
     MB.statusControl = ctl;
-    // the zoom level after a magnifier, not the word
-    ctl._div.innerHTML = '<span class="coords"></span><span class="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="sr-only">Zoom </span><span></span></span>';
+    // the zoom level after a magnifier, not the word; the elevation after a mountain, beside the point it belongs to
+    ctl._div.innerHTML = '<span class="coords"></span><span class="elev" hidden>' + MB.ICON.mountain + '<span class="sr-only">Elevation </span><span></span></span>'
+      + '<span class="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="sr-only">Zoom </span><span></span></span>';
     const coords = ctl._div.querySelector('.coords'), zoom = ctl._div.querySelector('.zoom'), zoomText = zoom.lastChild;
+    const elev = ctl._div.querySelector('.elev'), elevText = elev.lastChild;
+    const TERRAIN = ' A terrain model: expect errors of several meters; forests and buildings can read high.';
+    let last = null, elevShown = ''; // the point the line is showing, and what the elevation says about it now
+
+    // The height of the ground at the point beside it. Read anew for that point on every pointer move and on every
+    // 'elevation' event: a tile arriving only says "ask again", so what is shown always belongs to these coordinates.
+    const renderElev = p => {
+      const E = MB.elevation;
+      // Presenter mode hides the whole status line (app.css), so there is nothing to look up for it either.
+      const hide = !p || !E || !E.config().on || !!(MB.presenter && MB.presenter.active);
+      if (hide) {
+        if (E && E.pause) E.pause(); // and let go of whatever was being waited for
+        if (!elev.hidden) { elev.hidden = true; elevText.textContent = ''; elev.title = ''; elevShown = ''; }
+        return;
+      }
+      elev.hidden = false;
+      // The zoom the app counts in (256 px tiles), which is what the module expects.
+      const r = E.read(p.lat, p.lng, MB.map.getZoom());
+      let text = '—', title = E.reasonText(r.reason);
+      if (r.state === 'loading') { text = '…'; title = ''; }
+      else if (r.state === 'value') {
+        text = E.format(r.m, MB.state.units, r.approx);
+        title = 'Elevation above sea level, from ' + E.source().name + '.' + TERRAIN
+          + (r.approx ? ' Zoomed out, this is an average; zoom in for full detail.' : '');
+      }
+      if (elevShown === text + '\n' + title) return; // written only when it changed
+      elevShown = text + '\n' + title;
+      elevText.textContent = text;
+      elev.title = title;
+    };
     const upd = ll => {
       const z = MB.formatZoom(MB.map.getZoom());
       const p = ll || MB.map.getCenter(), g = MB.mgrs && MB.mgrs.on ? MB.mgrs.forward(p.lat, p.lng, 5) : null; // with the MGRS grid shown
       coords.textContent = MB.formatLatLng(p) + (g ? '  ·  ' + g.text : '');
       if (zoomText.textContent !== z) { zoomText.textContent = z; zoom.title = 'Zoom ' + z; } // (screen readers: the hidden "Zoom ")
+      last = p;
+      renderElev(p);
     };
     let at = null, frame = 0;
     MB.map.on('mousemove', e => { at = e.latlng; if (!frame) frame = requestAnimationFrame(() => { frame = 0; upd(at); }); }); // one write per frame
     MB.map.on('moveend zoomend', () => upd());
     MB.on('project', () => upd());
     MB.on('mgrs', () => upd());
-    MB.on('units', () => upd()); // the coordinate format
+    MB.on('units', () => upd()); // the coordinate format, and meters or feet
+    MB.on('elevation', () => renderElev(last)); // a tile arrived, or the setting changed
     upd();
   }
 

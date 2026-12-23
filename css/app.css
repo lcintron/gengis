@@ -442,8 +442,9 @@ body.presenting #mapwrap.narrow :is(.mb-alt-legend, .mb-zoom-hint, .mb-clock) { 
 .mb-clock-line .z { color: var(--text-dim); }
 .mb-clock-line + .mb-clock-line { padding-left: 6px; border-left: 1px solid var(--border); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; } /* read aloud, not shown */
-.mb-status .zoom { display: inline-flex; align-items: center; gap: 3px; color: var(--text); }
-.mb-status .zoom svg { width: 1.15em; height: 1.15em; fill: none; stroke: var(--text-dim); stroke-width: 2.4; stroke-linecap: round; flex: 0 0 auto; }
+/* the zoom level, and the height of the ground under the pointer (elevation.js): an icon then the value */
+.mb-status :is(.zoom, .elev) { display: inline-flex; align-items: center; gap: 3px; color: var(--text); }
+.mb-status :is(.zoom, .elev) svg { width: 1.15em; height: 1.15em; fill: none; stroke: var(--text-dim); stroke-width: 2.4; stroke-linecap: round; flex: 0 0 auto; }
 .leaflet-popup-content-wrapper { background: var(--bg-2); color: var(--text); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 .leaflet-popup-tip { background: var(--bg-2); }
 .leaflet-popup-content { margin: 10px 12px; }
@@ -1027,6 +1028,8 @@ button.link:hover { text-decoration: underline; }
 .about-update { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 10px; }
 .about-update .note:empty { display: none; }
 .about-update .note .btn { display: flex; width: fit-content; margin: 8px auto 0; } /* "Reload to update" on its own row, under the version (flex: its icon beside its words) */
+/* the attribution a data source requires word for word (the terrain tiles): smaller and dimmer than the entry it belongs to */
+.about-credit { margin: 4px 0 0; padding-left: 18px; color: var(--text-dim); font-size: 11px; }
 
 /* ---------- saving: status, recent projects, a map open in another tab ---------- */
 /* the save status is a dot in .topbar-right, before undo: its words are in its tooltip and read by screen readers */

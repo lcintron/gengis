@@ -1136,3 +1136,84 @@ test('the circle tool\'s radius box on a phone: its "type a value" watermark fit
   assert.ok(narrow, 'css/app.css: the phone block with the radius box');
   assert.ok(boxWidth(narrow) > 66, 'a narrow window widens the box too: ' + boxWidth(narrow) + 'px');
 });
+
+test('the status line shows the height of the ground beside the coordinates it belongs to', () => {
+  const ui = js['ui.js'];
+  const line = (ui.match(/ctl\._div\.innerHTML = [\s\S]*?';\n/) || [''])[0];
+  assert.ok(line.indexOf('class="coords"') < line.indexOf('class="elev"') && line.indexOf('class="elev"') < line.indexOf('class="zoom"'),
+    'between the coordinates and the zoom');
+  assert.match(line, /<span class="elev" hidden>' \+ MB\.ICON\.mountain \+ '<span class="sr-only">Elevation <\/span><span><\/span>/,
+    'the mountain, the word for a screen reader, and the value');
+  assert.match(js['util.js'], /^\s+mountain: ic\(/m, 'MB.ICON.mountain is the app\'s one drawing for it');
+  assert.match(css, /\.mb-status :is\(\.zoom, \.elev\) \{ display: inline-flex;/, 'drawn like the zoom beside it');
+  assert.match(css, /\.mb-status :is\(\.zoom, \.elev\) svg \{ width: 1\.15em;/);
+
+  // read anew for the point being shown, on every move and whenever a tile arrives: never written from a promise
+  assert.match(ui, /MB\.on\('elevation', \(\) => renderElev\(last\)\)/);
+  assert.match(ui, /last = p;\s*\r?\n\s*renderElev\(p\);/, 'the point the line is showing is the point read about');
+  assert.match(ui, /const r = E\.read\(p\.lat, p\.lng, MB\.map\.getZoom\(\)\);/);
+  assert.doesNotMatch(ui, /elevation[\s\S]{0,200}?\.at\(/, 'the readout never waits on a lookup of its own');
+  // off, or presenting (where the whole line is hidden by CSS): nothing is shown and nothing is looked up for it
+  assert.match(ui, /const hide = !p \|\| !E \|\| !E\.config\(\)\.on \|\| !!\(MB\.presenter && MB\.presenter\.active\);/);
+  assert.match(ui, /if \(E && E\.pause\) E\.pause\(\);/, 'and what it was waiting for is let go of');
+  // what it says, and what the tooltip explains about it
+  assert.match(ui, /text = E\.format\(r\.m, MB\.state\.units, r\.approx\);/, 'meters or feet by the unit setting');
+  assert.match(ui, /'Elevation above sea level, from ' \+ E\.source\(\)\.name \+ '\.' \+ TERRAIN/);
+  assert.match(ui, /TERRAIN = ' A terrain model: expect errors of several meters; forests and buildings can read high\.'/);
+  assert.match(ui, /' Zoomed out, this is an average; zoom in for full detail\.'/);
+  assert.match(ui, /if \(r\.state === 'loading'\) \{ text = '…'; title = ''; \}/);
+  // and where there is no height, the module says why: one wording for the readout and the map menu
+  assert.match(ui, /let text = '—', title = E\.reasonText\(r\.reason\);/);
+  assert.match(ui, /if \(elevShown === text \+ '\\n' \+ title\) return;/, 'written only when it changed');
+});
+
+test('Settings → Terrain: the switch, the source, and a hint naming the host that is contacted', () => {
+  const ui = js['ui.js'], el = js['elevation.js'];
+  assert.match(ui, /<div class="section"><h3>Terrain<\/h3><div id="elevationSection"><\/div><\/div>/);
+  assert.ok(ui.indexOf('id="overlaySection"') < ui.indexOf('id="elevationSection"'), 'after Map overlays');
+  assert.match(ui, /if \(MB\.elevation && MB\.elevation\.renderSection\) MB\.elevation\.renderSection\(\);/, 'filled in beside the other sections');
+
+  assert.match(el, /<input type="checkbox" id="setElevation"\$\{cfg\.on \? ' checked' : ''\}> Elevation at the pointer/);
+  assert.match(el, /mapterhorn: 'Mapterhorn \(30 m worldwide, finer in many countries\)'/);
+  // (its sea depths are not to be relied on: zeros in deep trenches, and nonsense off the coast of Africa)
+  assert.match(el, /aws: 'AWS Terrain Tiles \(older data; sea depths are unreliable\)'/);
+  assert.match(el, /<label class="field-label" for="setElevSource">Source<\/label>/, 'the list is named for a screen reader');
+  assert.match(el, /<select id="setElevSource" aria-describedby="setElevHint"\$\{off\}>/, 'and is left alone while it is off');
+  assert.match(el, /const esc = MB\.escapeHtml, cfg = this\.config\(\), off = cfg\.on \? '' : ' disabled';/);
+  assert.match(el, /<p class="field-hint" id="setElevHint">Looks up elevation tiles from \$\{esc\(hostOf\(this\.source\(cfg\.source\)\)\)\} around the pointer\. A terrain model, not a survey\.<\/p>/);
+  // every source's own text reaches the page escaped, as a user-defined source's would
+  for (const m of el.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)</g)) {
+    for (const part of [m[1], m[2]]) assert.ok(!/\$\{/.test(part) || /esc\(/.test(part), 'escaped in the source list: ' + part);
+  }
+  // ticking it is the whole consent, so what it costs is said where it is asked for and in the privacy policy
+  const privacy = read('privacy.html');
+  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\)\./);
+  assert.match(read('README.md'), /^\| Elevation \| .*Mapterhorn.*AWS Terrain Tiles.*Settings → Terrain \|$/m);
+  // the About panel names the sources, with the attribution the terrain tiles require word for word
+  assert.match(html, /<li><b>Elevation<\/b> \(Settings → Terrain, off until you turn it on\)/);
+  for (const required of [
+    'ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;',
+    'Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017;',
+    'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich;',
+    'Canada terrain data contains information licensed under the Open Government Licence – Canada;',
+    'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers;',
+    'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration',
+    'Mexico terrain data source: INEGI, Continental relief, 2016;',
+    'New Zealand terrain data Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved);',
+    'Norway terrain data © Kartverket;',
+    'United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved;',
+    'United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.'
+  ]) assert.ok(html.includes('<li>' + required + '</li>'), 'the About panel carries: ' + required.slice(0, 40));
+});
+
+test('the map menu offers the height of the point it was opened at, and only while elevation is on', () => {
+  const cm = js['contextmenu.js'];
+  assert.match(cm, /E && E\.config\(\)\.on \? \[\{ label: 'Elevation'/, 'the line is there only while it is on');
+  assert.ok(cm.indexOf("label: 'Elevation'") < cm.indexOf('label: "What\'s here?"'), 'beside the other lookups of a point');
+  assert.doesNotMatch((cm.match(/label: 'Elevation'[\s\S]*?What's here/) || [''])[0], /MB\.ICON|icon:/, 'no item in this menu has an icon');
+  assert.match(cm, /MB\.toast\('Looking up elevation…'\)/, 'it says it is working, as the address lookup beside it does');
+  // the source's own full detail for the point pressed (so no "≈"), and the module's words where there is no height
+  assert.match(cm, /const r = await E\.lookup\(ll\.lat, ll\.lng, \{ mapZoom: z \}\);/);
+  assert.match(cm, /MB\.toast\(r\.state === 'value' \? E\.format\(r\.m, MB\.state\.units\) : E\.reasonText\(r\.reason\)\);/);
+  assert.match(cm, /if \(!\(z >= E\.minZoom\(\)\)\) \{ MB\.toast\(E\.reasonText\('zoom'\)\); return; \}/);
+});

@@ -217,6 +217,16 @@ window.MB = window.MB || {};
           MB.measure._click({ latlng: ll, containerPoint: MB.map.latLngToContainerPoint(ll) });
         } },
         { sep: true },
+        // Only while the feature is on: nothing in this menu may be the first thing to contact the elevation service.
+        // A touch screen has no pointer to read the status line with, so this is how a phone asks about a point.
+        ...((E => E && E.config().on ? [{ label: 'Elevation', action: async () => {
+          const z = MB.map.getZoom(); // the app's own zoom number, which is what the module counts in (256 px tiles)
+          if (!(z >= E.minZoom())) { MB.toast(E.reasonText('zoom')); return; } // a press at world scale is not a place
+          MB.toast('Looking up elevation…');
+          // At the source's full detail, not the zoom on screen: the best height it has for the point pressed.
+          const r = await E.lookup(ll.lat, ll.lng, { mapZoom: z });
+          MB.toast(r.state === 'value' ? E.format(r.m, MB.state.units) : E.reasonText(r.reason));
+        } }] : [])(MB.elevation)),
         { label: "What's here?", action: async () => {
           MB.toast('Looking up address…');
           try {

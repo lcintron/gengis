@@ -10,11 +10,13 @@ window.MB = window.MB || {};
   'use strict';
 
   const DEFAULT = { on: false, source: 'mapterhorn' };
-  const MIN_ZOOM = 8;         // below this map zoom nothing is shown: the value would be an average over a county
   const DWELL = 120;          // ms the wanted tile must stay the same before it is asked for (a sweep asks for nothing)
   const MAX_POINTER = 2;      // tile requests in flight at once for the readout
+  const MAX_LOOKUP = 6;       // and for lookups (at, lookup): the rest wait their turn, however many are asked for
   const FAIL_FOR = 15000;     // ms a failed tile is left alone
-  const FUSE = 300, FUSE_WINDOW = 600000; // a guard against a regression that asks once per pointer move, not a quota
+  // A guard against a regression that asks once per pointer move, not a quota. It counts tiles, so it is scaled by
+  // what a tile covers: a 256 px source needs four of them for the same ground a 512 px one covers with one.
+  const FUSE = 300, FUSE_WINDOW = 600000;
   const MAX_ABSENT = 2000;    // tiles remembered as "not there" (a 404 is cacheable for a week anyway)
   const LO = -12000, HI = 9000; // meters: a value outside the deepest trench and the highest peak is no data
   const MAX_LAT = 85.0511;    // the Web Mercator limit: there are no tiles past it
@@ -29,6 +31,7 @@ window.MB = window.MB || {};
       maxZoom: 12,   // always there on land
       deepZoom: 17,  // may be a 404: how deep the data goes varies by place (the cap below learns it)
       fullZoom: 12,  // the level at which the worldwide data is at its own detail
+      minZoom: 8,    // below this map zoom its value would be an average over a county: nothing is shown
       credit: 'Elevation: &copy; <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>'
     },
     {
@@ -36,9 +39,23 @@ window.MB = window.MB || {};
       url: 'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png',
       encoding: 'terrarium', tileSize: 256,
       maxZoom: 15, fullZoom: 13,
+      // Its coarse levels are bedrock under the ice sheets (Greenland Summit reads 259 m against a 3,216 m surface,
+      // Vostok -93 m), and only from level 11 is the surface right: nothing is shown below that.
+      minZoom: 11,
       credit: 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Mapzen, USGS and others</a>'
     }
   ];
+
+  // Why there is no value, and what to say about it. One table for both readers (the status line's tooltip and the
+  // map menu's message), so a point with no height is explained the same way wherever it is asked about.
+  const REASONS = {
+    off: '',
+    zoom: 'Zoom in for elevation',
+    range: 'No elevation data here',
+    absent: 'No elevation data here',
+    failed: 'Elevation is not available right now',
+    limit: 'Too many elevation lookups; try again in a few minutes'
+  };
 
   const cache = new Map();    // tile key -> grid, in use order (the first key is the least recently used)
   const pending = new Map();  // tile key -> { promise, ctrl, pointer } (one request per tile)
@@ -46,25 +63,50 @@ window.MB = window.MB || {};
   const failed = new Map();   // tile key -> when it failed
   const caps = new Map();     // source and the zoom-12 ancestor tile -> the deepest level known to exist there
   const stamps = [];          // when each request went out (the fuse)
+  const slots = [];           // lookups waiting for one of the MAX_LOOKUP places to fetch in
   let bytes = 0;              // what the cache holds
   let wanted = null;          // the tile the pointer is waiting on: { key, src, z, x, y }
-  let dwell = null, inflight = 0, busy = 0, credit = '', waiters = [];
+  let dwell = null, inflight = 0, lookups = 0, busy = 0, credit = '', waiters = [], started = false;
 
+  const num = v => typeof v === 'number' && Number.isFinite(v); // a number to work with (null and NaN are not)
   const tileKey = (src, z, x, y) => src.id + '/' + z + '/' + x + '/' + y;
-  // The zoom-12 ancestor of a deeper tile: one cap covers roughly a 10 km square.
-  const capKey = (src, z, x, y) => { const d = z - src.maxZoom; return src.id + '/' + (x >> d) + '/' + (y >> d); };
+  // How deep this source may be asked, and the level below which it is not worth asking at all.
+  const deepestOf = src => { const d = src.deepZoom == null ? src.maxZoom : src.deepZoom; return num(d) ? d : null; };
+  const alwaysOf = src => (num(src.maxZoom) ? src.maxZoom : 0); // the deepest level the source states it always has
+  // The ancestor tile at that level: one cap covers roughly a 10 km square.
+  const capKey = (src, z, x, y) => { const d = z - alwaysOf(src); return src.id + '/' + (x >> d) + '/' + (y >> d); };
   const clampTo = (v, s) => Math.max(0, Math.min(s - 1, v));
-  const none = () => ({ state: 'none' });
+  const hostOf = src => String(src.url).replace(/^[a-z]+:\/\//i, '').split('/')[0]; // who the tiles come from, for the hint
+  const none = reason => ({ state: 'none', reason });
 
   function failedRecently(key) { const t = failed.get(key); return t != null && E._now() - t < FAIL_FOR; }
   function markFailed(key) { failed.set(key, E._now()); }
   function markAbsent(key) { absent.set(key, true); if (absent.size > MAX_ABSENT) absent.delete(absent.keys().next().value); }
 
-  // The fuse: how many tiles have been asked for in the last ten minutes.
-  function fuseOk() {
+  // The service answered "not that deep here": remember how deep this square goes, never deeper than it was already
+  // known to go. Written before the arrival is announced, so a readout asking again sees the level that is left.
+  function noteCap(src, z, x, y) {
+    if (!deepestOf(src) || !(z > alwaysOf(src))) return;
+    const k = capKey(src, z, x, y), had = caps.get(k);
+    caps.set(k, had == null ? z - 1 : Math.min(had, z - 1));
+  }
+
+  // The fuse: how many tiles have been asked for in the last ten minutes (as many as cover the same ground, whatever
+  // the tile size).
+  const fuseLimit = src => Math.round(FUSE * Math.pow(512 / (num(src.tileSize) ? src.tileSize : 512), 2));
+  function fuseOk(src) {
     const now = E._now();
     while (stamps.length && now - stamps[0] > FUSE_WINDOW) stamps.shift();
-    return stamps.length < FUSE;
+    return stamps.length < fuseLimit(src);
+  }
+
+  // Why a tile did not answer, in the words the readers use.
+  function whyNot(src, z, x, y) {
+    if (!E.config().on) return 'off';
+    const key = tileKey(src, z, x, y);
+    if (absent.has(key)) return 'absent';
+    if (!fuseOk(src)) return 'limit';
+    return 'failed';
   }
 
   /* ----- the cache: decoded grids, bounded by bytes ----- */
@@ -104,11 +146,13 @@ window.MB = window.MB || {};
     }
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; ctx = null; }
     if (!ctx) ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(bmp, 0, 0);
-    const img = ctx.getImageData(0, 0, w, h);
-    if (bmp.close) bmp.close();
-    return img;
+    try {
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(bmp, 0, 0);
+      return ctx.getImageData(0, 0, w, h);
+    } finally {
+      if (bmp.close) bmp.close(); // let the bitmap go even where the draw or the read threw
+    }
   }
 
   // Those pixels as meters, in the image's own size: a tile of another size than the record says still reads right.
@@ -134,17 +178,19 @@ window.MB = window.MB || {};
   function fetchTile(src, z, x, y, pointer) {
     const key = tileKey(src, z, x, y);
     const have = pending.get(key);
-    if (have) { if (!pointer) have.pointer = false; return have.promise; } // asked for twice: one request
+    // asked for twice: one request. One already called off is not joined, though - it is about to answer nothing.
+    if (have && !have.ctrl.signal.aborted) { if (!pointer) have.pointer = false; return have.promise; }
     const cached = cacheGet(key);
     if (cached) return Promise.resolve(cached);
-    if (absent.has(key) || failedRecently(key) || !fuseOk()) return Promise.resolve(null);
+    // switched off between the want and the ask: no request leaves this module while it is off
+    if (!E.config().on || absent.has(key) || failedRecently(key) || !fuseOk(src)) return Promise.resolve(null);
     const ctrl = new AbortController();
     const entry = { ctrl, pointer: !!pointer };
     stamps.push(E._now());
     entry.promise = (async () => {
       try {
         const res = await E._fetch(E.url(src, z, x, y), { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctrl.signal });
-        if (res.status === 404) { markAbsent(key); return null; }
+        if (res.status === 404) { markAbsent(key); noteCap(src, z, x, y); return null; } // the cap before the news
         if (!res.ok) { markFailed(key); return null; }
         const g = toGrid(src, await E._decodeImage(await res.blob()));
         if (!g) { markFailed(key); return null; } // garbage, or not a square tile
@@ -154,7 +200,7 @@ window.MB = window.MB || {};
         if (!ctrl.signal.aborted) markFailed(key); // an abort is not a failure: the tile may be wanted again at once
         return null;
       } finally {
-        pending.delete(key);
+        if (pending.get(key) === entry) pending.delete(key); // (a fresh request for the same tile keeps its place)
         MB.emit('elevation'); // the status line recomputes for the point it is showing now
       }
     })();
@@ -162,22 +208,38 @@ window.MB = window.MB || {};
     return entry.promise;
   }
 
+  // One of the places to fetch in that a lookup has to hold: a thousand lookups at once are a thousand tiles, and
+  // this module is a guest on someone else's server. Null while a place is free, so a lookup started in the same
+  // breath as something else reaches its tile without a turn of the event loop in between.
+  function takeSlot() {
+    if (lookups < MAX_LOOKUP) { lookups++; return null; }
+    return new Promise(r => slots.push(r)).then(() => { lookups++; });
+  }
+  function freeSlot() {
+    lookups--;
+    const next = slots.shift();
+    if (next) next();
+  }
+
   // A tile with Mapterhorn's fall-back: where the data does not go that deep the service answers 404, so remember
-  // how deep this square goes and try the level above at once. Answers { g, z, x, y }, or null.
+  // how deep this square goes and try the level above at once. Answers { g, z, x, y }, or { reason }.
   async function load(src, z, x, y, pointer) {
     busy++;
     if (pointer) inflight++;
+    else { const turn = takeSlot(); if (turn) await turn; }
     try {
       for (;;) {
         const g = await fetchTile(src, z, x, y, pointer);
         if (g) return { g, z, x, y };
-        if (!absent.has(tileKey(src, z, x, y)) || !src.deepZoom || z <= src.maxZoom) return null;
-        caps.set(capKey(src, z, x, y), z - 1);
+        if (!absent.has(tileKey(src, z, x, y))) return { reason: whyNot(src, z, x, y) };
+        // not that deep here: one level out, as long as the source says it goes deeper than it always has
+        if (!deepestOf(src) || !(z > alwaysOf(src))) return { reason: 'absent' };
+        noteCap(src, z, x, y);
         z -= 1; x >>= 1; y >>= 1;
       }
     } finally {
       busy--;
-      if (pointer) { inflight--; pump(); }
+      if (pointer) { inflight--; pump(); } else freeSlot();
       checkIdle();
     }
   }
@@ -192,6 +254,11 @@ window.MB = window.MB || {};
     abortPointer(null);
   }
 
+  // Everything in flight, whoever asked for it: the setting it was asked under is gone.
+  function abortAll() {
+    pending.forEach(entry => entry.ctrl.abort());
+  }
+
   // The pointer has moved to another tile: drop a want it has left behind and let go of the requests for it.
   function forget(key) {
     if (wanted && wanted.key !== key) { clearTimeout(dwell); dwell = null; wanted = null; }
@@ -203,7 +270,9 @@ window.MB = window.MB || {};
       const w = wanted;
       wanted = null;
       if (cache.has(w.key) || absent.has(w.key) || failedRecently(w.key)) continue; // answered while it waited
-      load(w.src, w.z, w.x, w.y, true).catch(() => null);
+      // The readout is showing "…" for this tile: tell it how the want ended, even where nothing was asked for
+      // (the fuse, a tile already known to be missing) - a fetch of its own announces itself, a refusal does not.
+      load(w.src, w.z, w.x, w.y, true).then(() => MB.emit('elevation'), () => null);
     }
     checkIdle();
   }
@@ -228,6 +297,12 @@ window.MB = window.MB || {};
     credit = text;
   }
 
+  // What the Settings section calls each source: the name, and in one line what picking it gets you.
+  const CHOICE = {
+    mapterhorn: 'Mapterhorn (30 m worldwide, finer in many countries)',
+    aws: 'AWS Terrain Tiles (older data; sea depths are unreliable)'
+  };
+
   const E = MB.elevation = {
     SOURCES,
 
@@ -235,7 +310,7 @@ window.MB = window.MB || {};
     config() {
       const s = (MB.settings && MB.settings.elevation) || {};
       const known = SOURCES.some(x => x.id === s.source);
-      return { on: s.on == null ? DEFAULT.on : !!s.on, source: known ? s.source : DEFAULT.source };
+      return { on: s.on === true, source: known ? s.source : DEFAULT.source }; // only a stored true is on
     },
 
     set(patch) {
@@ -246,11 +321,14 @@ window.MB = window.MB || {};
       applyCredit();
       failed.clear();
       cancelPointer(); // whatever the pointer had started belongs to the old setting
+      abortAll();      // and so does everything else in flight
       MB.emit('elevation');
     },
 
     init() {
       applyCredit();
+      if (started) return; // (a second init must not listen a second time)
+      started = true;
       // Back online: a tile that failed while the connection was down deserves another try. Not a gate on
       // navigator.onLine, though - a tile still fresh in the browser's cache answers offline.
       window.addEventListener('online', () => { failed.clear(); MB.emit('elevation'); });
@@ -261,6 +339,19 @@ window.MB = window.MB || {};
       return SOURCES.find(s => s.id === key) || SOURCES[0];
     },
 
+    // The map zoom below which this source has nothing worth showing (and so neither has the readout).
+    minZoom(id) { const z = this.source(id).minZoom; return num(z) ? z : 0; },
+
+    // Why there is no value, in words for the reader. '' where there is nothing to say (it is switched off).
+    reasonText(reason) { return REASONS[reason] == null ? REASONS.failed : REASONS[reason]; },
+
+    // The credit this module has put on the map, '' when none: an export of the map leaves it out (js/export.js),
+    // because an exported picture shows no readout to credit.
+    creditNow() { return credit; },
+
+    // The readout has stopped showing a height (switched off, presenter mode): let go of what it was waiting on.
+    pause() { cancelPointer(); },
+
     /* ----- the math (pure) ----- */
     decode(encoding, r, g, b) {
       if (encoding === 'mapbox') return -10000 + (r * 65536 + g * 256 + b) * 0.1;
@@ -268,14 +359,18 @@ window.MB = window.MB || {};
     },
 
     // One data pixel per screen pixel: a 512 px tile at level g holds what a 256 px tile holds at g + 1.
+    // mapZoom is the app's own zoom number, the 256 px slippy-map convention (a MapLibre zoom is one lower: when the
+    // readout's one call moves onto the engine facade, that is where the two are reconciled).
+    // Null for a zoom that is not a number, or a source that does not say how deep it goes: there is no level then.
     levelFor(src, mapZoom) {
-      const deepest = src.deepZoom || src.maxZoom;
+      const deepest = deepestOf(src);
+      if (!num(mapZoom) || deepest == null) return null;
       return Math.max(0, Math.min(deepest, Math.round(mapZoom) - (src.tileSize === 512 ? 1 : 0)));
     },
 
     // Which tile of the level a point falls in, and where inside it (0 to 1).
     locate(lat, lng, level) {
-      if (!(Math.abs(lat) <= MAX_LAT)) return null;
+      if (!num(lat) || !num(lng) || !num(level) || Math.abs(lat) > MAX_LAT) return null;
       const n = Math.pow(2, level);
       const wrap = ((lng + 180) % 360 + 360) % 360 - 180; // the same ground, however many turns around the world
       const gx = (wrap + 180) / 360 * n;
@@ -313,7 +408,8 @@ window.MB = window.MB || {};
     format(m, units, approx) {
       if (m == null || isNaN(m)) return '';
       const feet = units === 'imperial' || units === 'nautical';
-      const v = Math.round(feet ? m * FEET : m);
+      let v = Math.round(feet ? m * FEET : m);
+      if (v === 0) v = 0; // (a height just below zero rounds to -0, which would read "-0 m")
       return (approx ? '≈ ' : '') + v.toLocaleString() + (feet ? ' ft' : ' m');
     },
 
@@ -321,41 +417,56 @@ window.MB = window.MB || {};
 
     // What to show for a point right now, and whatever is missing is set going. Never an older value for another
     // point: a tile's arrival only emits 'elevation', and the caller reads again for the point it is showing.
+    // This serves one reader, the status line: it holds one wanted tile, so a second caller would starve the first.
+    // mapZoom is the app's own zoom number (see levelFor).
     read(lat, lng, mapZoom) {
       const cfg = this.config();
-      if (!cfg.on) return none();
-      if (!(mapZoom >= MIN_ZOOM)) return none();
+      if (!cfg.on) { cancelPointer(); return none('off'); }
       const src = this.source(cfg.source);
+      if (!(mapZoom >= this.minZoom(src.id))) { cancelPointer(); return none('zoom'); } // (a zoom that is no number lands here too)
       const z = capped(src, this.levelFor(src, mapZoom), lat, lng);
       const loc = this.locate(lat, lng, z);
-      if (!loc) return none();
+      if (!loc) { cancelPointer(); return none('range'); } // past the Mercator limit, or no point at all
       const key = tileKey(src, z, loc.x, loc.y);
       forget(key); // the pointer is here now: anything else it was waiting for is stale
       const g = cacheGet(key);
       if (g) {
         const m = valueAt(g, loc);
-        return isNaN(m) ? none() : { state: 'value', m, approx: z < src.fullZoom };
+        return isNaN(m) ? none('absent') : { state: 'value', m, approx: z < src.fullZoom };
       }
-      if (absent.has(key) || failedRecently(key) || !fuseOk()) return none();
+      if (absent.has(key)) return none('absent');
+      if (failedRecently(key)) return none('failed');
+      if (!fuseOk(src)) return none('limit');
       if (pending.has(key)) return { state: 'loading' };
       schedule(src, z, loc.x, loc.y, key);
       return { state: 'loading' };
     },
 
-    // Meters at a point, or null. Asks at once (no dwell) and is not aborted when the pointer moves on.
-    async at(lat, lng, opts) {
+    // The height at a point, for a caller that can wait: a promise of { state: 'value', m, approx } or
+    // { state: 'none', reason }. It asks at once (no dwell) and is not called off when the pointer moves on.
+    // opts.zoom is a map zoom to sample at; with none it asks at the source's full detail. opts.mapZoom says which
+    // zoom the point was chosen at, measured against the source's floor only (a press at world scale is not a place).
+    async lookup(lat, lng, opts) {
       opts = opts || {};
       const cfg = this.config();
-      if (!cfg.on) return null;
+      if (!cfg.on) return none('off');
       const src = this.source(opts.source == null ? cfg.source : opts.source);
-      const z = capped(src, opts.zoom == null ? src.deepZoom || src.maxZoom : this.levelFor(src, opts.zoom), lat, lng);
+      if (opts.mapZoom != null && !(opts.mapZoom >= this.minZoom(src.id))) return none('zoom');
+      const want = opts.zoom == null ? deepestOf(src) : this.levelFor(src, opts.zoom);
+      const z = capped(src, want, lat, lng);
       const loc = this.locate(lat, lng, z);
-      if (!loc) return null;
+      if (!loc) return none('range');
       const r = await load(src, z, loc.x, loc.y, false);
-      if (!r) return null;
+      if (!r.g) return none(r.reason);
       const at = this.locate(lat, lng, r.z); // the fall-back may have answered from a level above
       const m = valueAt(r.g, at);
-      return isNaN(m) ? null : m;
+      return isNaN(m) ? none('absent') : { state: 'value', m, approx: r.z < src.fullZoom };
+    },
+
+    // The same, as meters or null, for a caller that only wants the number.
+    async at(lat, lng, opts) {
+      const r = await this.lookup(lat, lng, opts);
+      return r.state === 'value' ? r.m : null;
     },
 
     // Resolves once no tile is waiting to be asked for and none is in flight (the tests).
@@ -364,18 +475,36 @@ window.MB = window.MB || {};
       return new Promise(r => waiters.push(r));
     },
 
+    /* ----- Settings, Terrain ----- */
+    // The tick in this section is the whole consent: while it is clear, nothing here asks anyone for anything. The
+    // hint names the host the tiles come from, so the choice is made knowing who is contacted.
+    renderSection() {
+      const box = document.getElementById('elevationSection');
+      if (!box) return;
+      const esc = MB.escapeHtml, cfg = this.config(), off = cfg.on ? '' : ' disabled';
+      const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null;
+      box.innerHTML = `<label class="check"><input type="checkbox" id="setElevation"${cfg.on ? ' checked' : ''}> Elevation at the pointer</label>
+        <div class="field${off}"><label class="field-label" for="setElevSource">Source</label>
+          <select id="setElevSource" aria-describedby="setElevHint"${off}>${SOURCES.map(s => `<option value="${esc(s.id)}"${s.id === cfg.source ? ' selected' : ''}>${esc(CHOICE[s.id] || s.name)}</option>`).join('')}</select>
+          <p class="field-hint" id="setElevHint">Looks up elevation tiles from ${esc(hostOf(this.source(cfg.source)))} around the pointer. A terrain model, not a survey.</p></div>`;
+      box.querySelector('#setElevation').addEventListener('change', e => { E.set({ on: e.target.checked }); E.renderSection(); });
+      box.querySelector('#setElevSource').addEventListener('change', e => { E.set({ source: e.target.value }); E.renderSection(); });
+      if (focused) { const el = box.querySelector('#' + focused); if (el) el.focus(); } // the redraw keeps the keyboard where it was
+    },
+
     /* ----- seams the tests replace, and the cache bound they shrink ----- */
     _fetch: (u, o) => fetch(u, o),
     _decodeImage: decodeImage,
-    _now: () => Date.now(),
+    // How long ago, never what time it is: a clock put back an hour must not leave a failed tile refused for an hour.
+    _now: () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()),
     _budget: (navigator.deviceMemory && navigator.deviceMemory <= 4 ? 12 : 24) * 1024 * 1024,
-    _stats: () => ({ bytes, tiles: cache.size, pending: pending.size })
+    _stats: () => ({ bytes, tiles: cache.size, pending: pending.size, absent: absent.size, lookups })
   };
 
   // As deep as this square is known to go (Mapterhorn only: AWS states its depth and keeps to it).
   function capped(src, z, lat, lng) {
-    if (!src.deepZoom || z <= src.maxZoom) return z;
-    const a = E.locate(lat, lng, src.maxZoom);
+    if (!num(z) || !deepestOf(src) || z <= alwaysOf(src)) return z;
+    const a = E.locate(lat, lng, alwaysOf(src));
     if (!a) return z;
     const c = caps.get(src.id + '/' + a.x + '/' + a.y);
     return c == null ? z : Math.min(z, c);

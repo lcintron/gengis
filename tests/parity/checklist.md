@@ -177,6 +177,17 @@ over.
 | OV-07 | Presenter mode hides controls; objects still open popups | e2e:overlays.spec.js | | |
 | OV-08 | Cast dialog | manual:W,A | | |
 
+## Terrain
+
+| ID | Behavior | Verified by | Leaflet | MapLibre |
+|---|---|---|---|---|
+| ELEV-01 | Elevation in the status line for the coordinates shown, in meters or feet by the unit setting, `≈` when zoomed out | e2e:elevation.spec.js + unit:elevation.test.js | | |
+| ELEV-02 | Off by default; while off nothing is requested | e2e:elevation.spec.js + unit:elevation.test.js | | |
+| ELEV-03 | No data, a failed or an offline lookup shows no value, never a wrong or an old one, and says which of those it is | e2e:elevation.spec.js + unit:elevation.test.js | | |
+| ELEV-04 | The source is credited while on, and only then; a change of source changes the credit; the credit belongs to the readout, so an exported picture does not carry it | e2e:elevation.spec.js + unit:elevation.test.js (what an export leaves out) | | |
+| ELEV-05 | One lookup per tile; none while the pointer sweeps | unit:elevation.test.js | | |
+| ELEV-06 | On a touch screen: the map center after a move, a tapped point after a tap, and the long-press menu's "Elevation" line for a point chosen by hand | manual:A | | |
+
 ## Data and live
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |

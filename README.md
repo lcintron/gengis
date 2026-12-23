@@ -128,6 +128,7 @@ Not in the Android app yet: the aisstream.io stream, MAVLink over TCP or UDP (a 
 | FAA data | [FAA UAS Data Delivery System](https://udds-faa.opendata.arcgis.com/) |
 | Borders | [Esri Living Atlas](https://livingatlas.arcgis.com/) |
 | Place names | [Natural Earth](https://www.naturalearthdata.com/) (public domain) |
+| Elevation | [Mapterhorn](https://mapterhorn.com/attribution) (open data) or [AWS Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) (Mapzen, USGS and others), only when you turn it on in Settings → Terrain |
 | Magnetic declination | NOAA's [World Magnetic Model](https://www.ncei.noaa.gov/products/world-magnetic-model) (public domain) |
 | Air traffic | [adsb.fi](https://github.com/adsbfi/opendata) (personal, non-commercial use) and [adsb.lol](https://adsb.lol) (ODbL) |
 | Vessel traffic | [aisstream.io](https://aisstream.io), with your own free key, kept on your device |
