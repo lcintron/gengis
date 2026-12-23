@@ -184,7 +184,7 @@ over.
 | ELEV-01 | Elevation in the status line for the coordinates shown, in meters or feet by the unit setting, `≈` when zoomed out | e2e:elevation.spec.js + unit:elevation.test.js | | |
 | ELEV-02 | Off by default; while off nothing is requested | e2e:elevation.spec.js + unit:elevation.test.js | | |
 | ELEV-03 | No data, a failed or an offline lookup shows no value, never a wrong or an old one, and says which of those it is | e2e:elevation.spec.js + unit:elevation.test.js | | |
-| ELEV-04 | The source is credited while on, and only then; a change of source changes the credit; the credit belongs to the readout, so an exported picture does not carry it | e2e:elevation.spec.js (both, the export's own credit line included) | | |
+| ELEV-04 | The source is credited while on, and only then; a change of source changes the credit; the credit belongs to the readout, so an exported picture does not carry it | e2e:elevation.spec.js (both, with a real export whose drawn credit line is read) | | |
 | ELEV-05 | One request per tile of ground, whoever asks and however often; a pointer flicked across tiles asks for none of them (one it rests on for 120 ms is asked for) | unit:elevation.test.js | | |
 | ELEV-06 | On a touch screen: the map center after a move, a tapped point after a tap, and the long-press menu's "Elevation" line for a point chosen by hand | manual:A | | |
 

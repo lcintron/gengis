@@ -1363,12 +1363,165 @@ test('what is remembered about tiles is all bounded: missing, failed, and how de
   assert.ok(a.net.requests.length > 2000, 'the wander really asked for that many');
   assert.ok(a.E._stats().failed <= 2000, a.E._stats().failed + ' remembered as failed, at most 2,000');
 
-  // and the depth of each square a 404 taught it
+  // and the depth of each square a 404 taught it: one square a step, so the fuse lets the wander go far enough to
+  // reach the bound (a deeper wander spends its allowance on the walk and never gets there)
   const b = on();
-  b.net.answer = () => ({ status: 404 });
+  b.net.answer = u => (/\.com\/13\//.test(u) ? { status: 404 } : { status: 200, body: flat(2, 50) });
   for (let i = 0; i < 2100; i++) {
-    if (i % 250 === 0) await b.tick(10 * 60 * 1000 + 1);
-    await b.E.at(45, lngAt(i + 0.5, 17), { zoom: 18 });
+    if (i % 100 === 0) await b.tick(10 * 60 * 1000 + 1);
+    const p = centerOf({ x: 2 * (1000 + i), y: 3200, z: 13 }); // one level-13 tile per zoom-12 square
+    await b.E.at(p.lat, p.lng, { zoom: 14 });
   }
+  assert.ok(b.E._stats().absent > 1900, b.E._stats().absent + ' tiles were found missing, so the bound is being tested');
   assert.ok(b.E._stats().caps <= 2000, b.E._stats().caps + ' squares with a known depth, at most 2,000');
+});
+
+/* ---------------------------------------------------------------- nothing of a setting that is gone */
+
+test('a lookup waiting its turn when the source changes never asks the old service', async () => {
+  const a = on();
+  const y = tileOf(45, 0, 12).y;
+  const urls = [];
+  for (let i = 0; i < 8; i++) { urls.push(mt(12, i, y)); a.net.hold(urls[i]); }
+  const all = [];
+  for (let i = 0; i < 8; i++) all.push(a.E.lookup(45, lngAt(i + 0.5, 12), { zoom: 13 }));
+  await a.settle();
+  assert.equal(a.net.requests.length, 6, 'six in the air, two waiting their turn');
+
+  a.E.set({ source: 'aws' });
+  urls.forEach(u => a.net.release(u));
+  const answers = await Promise.all(all);
+  await a.settle();
+  assert.equal(a.net.requests.length, 6, 'the two that were still waiting never left the device');
+  assert.deepEqual([...new Set(answers.map(r => r.state))], ['none'], 'and not one of them answers with a height');
+  assert.deepEqual([...new Set(answers.map(r => r.reason))], ['canceled'], 'they were called off by the change');
+});
+
+test('a tile still being decoded when it is switched off is not kept, and no height comes of it', async () => {
+  const a = on();
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  let arrive;
+  a.E._decodeImage = blob => new Promise(r => { arrive = () => r(blob); }); // the decode, held
+  const pending = a.E.lookup(P.lat, P.lng, { zoom: 13 });
+  await a.settle();
+  assert.equal(a.net.requests.length, 1, 'the bytes are here and are being made sense of');
+
+  a.E.set({ on: false });
+  arrive();
+  assert.deepEqual(plain(await pending), nope('canceled'), 'no height comes of it');
+  await a.settle();
+  assert.equal(a.E._stats().tiles, 0, 'and the tile is not kept in memory while it is off');
+});
+
+test('a change of source keeps the tiles already in hand: a tile belongs to a source, not to a moment', async () => {
+  const a = on();
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  assert.equal(Math.round(await a.E.at(P.lat, P.lng, { zoom: 13 })), 1000);
+  assert.equal(a.net.requests.length, 1);
+  a.E.set({ source: 'aws' });
+  a.E.set({ source: 'mapterhorn' });
+  assert.equal(Math.round(await a.E.at(P.lat, P.lng, { zoom: 13 })), 1000);
+  assert.equal(a.net.requests.length, 1, 'the tile it already had was not thrown away with the choice');
+});
+
+test('a lookup that took no place to fetch in does not give one back', async () => {
+  const a = on();
+  const y = tileOf(45, 0, 12).y;
+  const near = centerOf({ x: 900, y, z: 12 });
+  await a.E.at(near.lat, near.lng, { zoom: 13 }); // in the cache now
+  for (let i = 0; i < 8; i++) a.net.hold(mt(12, i, y));
+  const waiting = [];
+  for (let i = 0; i < 8; i++) waiting.push(a.E.at(45, lngAt(i + 0.5, 12), { zoom: 13 }));
+  await a.settle();
+  assert.equal(a.net.requests.length, 7, 'the cached one, then six of the eight');
+
+  assert.equal(Math.round(await a.E.at(near.lat, near.lng, { zoom: 13 })), 1000, 'the tile in hand answers again');
+  await a.settle();
+  assert.equal(a.net.requests.length, 7, 'and it left the six places as it found them');
+  for (let i = 0; i < 8; i++) a.net.release(mt(12, i, y));
+  await Promise.all(waiting);
+});
+
+/* ---------------------------------------------------------------- what is forgotten, and in what order */
+
+test('what is forgotten is what was learned longest ago, never the newest', async () => {
+  // AWS states its depth and never walks, so one 404 leaves one remembered tile and nothing else
+  const a = on({ source: 'aws' });
+  a.net.answer = () => ({ status: 404 });
+  const pt = i => ({ lat: 45, lng: lngAt(i + 0.5, 13) });
+  for (let i = 0; i < 2000; i++) {
+    if (i % 1000 === 0) await a.tick(10 * 60 * 1000 + 1);
+    await a.E.at(pt(i).lat, pt(i).lng, { zoom: 13 });
+  }
+  assert.equal(a.E._stats().absent, 2000, 'two thousand tiles are remembered as missing');
+  const asked = a.net.requests.length;
+
+  await a.E.at(pt(0).lat, pt(0).lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, asked, 'the first of them is still remembered, so it is not asked for again');
+
+  await a.E.at(pt(2000).lat, pt(2000).lng, { zoom: 13 }); // one too many: something has to be forgotten
+  assert.equal(a.net.requests.length, asked + 1);
+  await a.E.at(pt(1999).lat, pt(1999).lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, asked + 1, 'what was learned last is still known');
+  await a.E.at(pt(0).lat, pt(0).lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, asked + 2, 'and what was learned first is what went');
+});
+
+// A square is not all of one depth: here one part of it has level-13 data and another has not, so the depth first
+// learned (13) is lowered later (12) - and a depth written again must not keep the place of the first writing, or it
+// is forgotten while tiles of that very square are still being read.
+test('a square whose depth is learned again is not the first thing forgotten', async () => {
+  const a = on();
+  const sq = { x: 1500, y: 1600 };
+  const shallow = { x: 2 * sq.x + 1, y: 2 * sq.y + 1 }; // the level-13 tile of this square that is not there
+  a.net.answer = u => {
+    const [, z, x, y] = u.match(/\.com\/(\d+)\/(\d+)\/(\d+)\./).map(Number);
+    if (z >= 14) return { status: 404 };                                        // nowhere goes that deep
+    if (z === 13 && x === shallow.x && y === shallow.y) return { status: 404 }; // and this corner not even to 13
+    return { status: 200, body: flat(2, 50) };
+  };
+  const at14 = (x, y) => centerOf({ x, y, z: 14 });
+  const A = at14(4 * sq.x, 4 * sq.y);         // in the part that has level-13 data
+  const B = at14(4 * sq.x + 2, 4 * sq.y + 2); // in the part that has not
+  const C = at14(4 * sq.x + 1, 4 * sq.y);     // a third point, back in the first part
+  const visit = p => a.E.at(p.lat, p.lng, { zoom: 15 });
+
+  assert.equal(Math.round(await visit(A)), 50);  // the square is found to stop at level 13
+  for (let i = 1; i <= 1999; i++) {
+    if (i % 100 === 0) await a.tick(10 * 60 * 1000 + 1); // (the fuse's window: a wander this long is allowed to go on)
+    await visit(at14(4 * (sq.x + i), 4 * sq.y));
+  }
+  assert.equal(Math.round(await visit(B)), 50);  // and here it is found to stop at level 12: written again
+  await a.tick(10 * 60 * 1000 + 1);
+  await visit(at14(4 * (sq.x + 2000), 4 * sq.y)); // one square too many: the depth learned longest ago is forgotten
+
+  const before = a.net.requests.length;
+  assert.equal(Math.round(await visit(C)), 50, 'a third point of that square still reads');
+  assert.equal(a.net.requests.length, before, 'from the level the square is known to have, with no knock at a deeper one');
+});
+
+test('a square whose depth has been forgotten still reads: the readout and a lookup never disagree', async () => {
+  const a = on();
+  a.net.answer = u => (/\.com\/13\//.test(u) ? { status: 404 } : { status: 200, body: flat(2, 50) });
+  const sq = { x: 1000, y: 1600 };
+  const A = centerOf({ x: 2 * sq.x, y: 2 * sq.y, z: 13 });          // one level-13 tile of the first square
+  const B = centerOf({ x: 2 * sq.x + 1, y: 2 * sq.y + 1, z: 13 });  // another one, in that same square
+  const other = i => centerOf({ x: 2 * (sq.x + i), y: 2 * sq.y, z: 13 });
+
+  await a.E.at(A.lat, A.lng, { zoom: 14 });
+  for (let i = 1; i <= 1999; i++) {
+    if (i % 100 === 0) await a.tick(10 * 60 * 1000 + 1);
+    await a.E.at(other(i).lat, other(i).lng, { zoom: 14 });
+  }
+  await a.E.at(B.lat, B.lng, { zoom: 14 });   // back in the first square, at its other tile
+  await a.tick(10 * 60 * 1000 + 1);
+  await a.E.at(other(2000).lat, other(2000).lng, { zoom: 14 }); // and one square too many
+
+  const shown = a.E.read(B.lat, B.lng, 14);
+  assert.notDeepEqual(plain(shown), nope('absent'), 'the readout does not claim there is no data where a lookup finds some');
+  assert.equal((await a.E.lookup(B.lat, B.lng, { zoom: 14 })).state, 'value', 'the lookup finds the height');
+  await a.tick(200);
+  const again = a.E.read(B.lat, B.lng, 14);
+  assert.equal(again.state, 'value', 'and so does the readout: the two agree');
+  assert.equal(Math.round(again.m), 50);
 });

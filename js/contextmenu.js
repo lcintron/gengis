@@ -84,8 +84,8 @@ window.MB = window.MB || {};
   let elevPress = 0;
   async function showElevation(ll) {
     const E = MB.elevation, z = MB.map.getZoom(); // the app's own zoom number, which is what the module counts in
+    const mine = ++elevPress; // counted before anything is answered, so even a press that is refused silences the ones before it
     if (!(z >= E.minZoom())) { MB.toast(E.reasonText('zoom')); return; } // a press at world scale is not a place
-    const mine = ++elevPress;
     MB.toast('Looking up elevation…');
     // At the source's full detail, not the zoom on screen: the best height it has for the point pressed.
     const r = await E.lookup(ll.lat, ll.lng, { mapZoom: z });

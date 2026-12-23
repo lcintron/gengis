@@ -402,10 +402,68 @@ test('a height from an earlier press never takes the place of the one just asked
   const said = shown(await toast.textContent());
   expect(Math.abs(said - wantSecond), `the toast says ${said} m, the ramp says ${wantSecond.toFixed(1)} m there`).toBeLessThanOrEqual(4);
 
+  // Every word the toast says from here on is written down, so a late answer cannot slip past between two reads.
+  await page.evaluate(() => {
+    window.toastSaid = [];
+    const el = document.getElementById('mb-toast');
+    new MutationObserver(() => window.toastSaid.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+  });
   hits.release(); // the first press's tile arrives at last
   await idle(page);
-  await page.waitForTimeout(150); // (long enough for a late answer to have put itself on the screen)
-  expect(shown(await toast.textContent()), 'the older press has nothing to say any more').toBe(said);
+
+  // a third press, at the second point again, is the marker: once its own words are on the screen, anything the
+  // first press had to say has long since had its chance
+  await rightClick(page, second);
+  await menuItem(page, 'Elevation').click();
+  await expect(toast).toHaveText(/^Elevation: [\d,]+ m$/);
+  const heard = await page.evaluate(() => window.toastSaid);
+  for (const height of heard.filter(t => /^Elevation: /.test(t)).map(shown)) {
+    expect(Math.abs(height - wantSecond), `"${height} m" was said, and only the point last pressed may speak`
+      + ` (the first press's point reads ${wantFirst.toFixed(1)} m; heard: ${heard.join(' / ')})`).toBeLessThanOrEqual(4);
+  }
+  expect(shown(await toast.textContent()), 'and what stands is the point last pressed').toBe(said);
+});
+
+test('a press that is refused silences the one before it', async ({ page }) => {
+  await start(page);
+  const sz = await size(page), v = await view(page);
+  const first = { x: 300, y: 250 };
+  const t = tileAt(groundAt(v, sz, first), 17, 512);
+  const hits = await routeTiles(page, { hold: u => u.includes(`/17/${t.x}/${t.y}.`) });
+  await switchOn(page);
+  await still(page);
+  await tool(page, 'select');
+  const toast = page.locator('#mb-toast');
+
+  await rightClick(page, first);
+  await menuItem(page, 'Elevation').click();
+  await expect(toast, 'the first press is waiting on the service').toHaveText('Looking up elevation\u2026');
+
+  // zoomed out past the floor, the next press is refused out of hand - and that refusal is the last word: the
+  // height of the point pressed before it must not arrive afterwards and stand there
+  await page.evaluate(() => MB.test.setView(40, -100, 7));
+  await still(page);
+  await page.evaluate(() => {
+    window.toastSaid = [];
+    const el = document.getElementById('mb-toast');
+    new MutationObserver(() => window.toastSaid.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  await rightClick(page, { x: 500, y: 300 });
+  await menuItem(page, 'Elevation').click();
+  await expect(toast).toHaveText('Zoom in for elevation');
+
+  hits.release();
+  await idle(page);
+  // the marker: a lookup of its own, made after the released answer, puts something on the screen
+  await page.evaluate(() => MB.test.setView(40, -100, 14));
+  await still(page);
+  await rightClick(page, { x: 520, y: 300 });
+  await menuItem(page, 'Elevation').click();
+  await expect(toast).toHaveText(/^Elevation: [\d,]+ m$/);
+  const heard = await page.evaluate(() => window.toastSaid);
+  expect(heard.indexOf('Zoom in for elevation'), 'the refusal was said').toBeGreaterThanOrEqual(0);
+  expect(heard.filter(t => /^Elevation: /.test(t)).length,
+    `only the last press spoke a height (heard: ${heard.join(' / ')})`).toBe(1);
 });
 
 test('presenting hides the height and looks nothing up, and leaving brings it back', async ({ page }) => {
@@ -415,8 +473,9 @@ test('presenting hides the height and looks nothing up, and leaving brings it ba
   await hover(page, { x: 520, y: 360 });
   await expect(elevText(page)).toHaveText(/^[\d,]+ m$/);
 
-  // The panel is put away first, so that entering presenter mode changes nothing about the map's size and sends no
-  // map event with it: what the readout learns, it learns from presenter mode itself.
+  // The panel is put away first, so the map keeps its width through what follows. (Entering presenter mode still
+  // resizes the map, because the top bar goes too, and the move that follows would make the readout notice a moment
+  // later anyway - so what is measured here is that it notices at once, in the same breath as the click.)
   await page.locator('#sidebarToggle').click();
   await still(page);
   await page.evaluate(() => MB.test.setView(44, -104, 14)); // ground none of whose tiles are in hand
@@ -429,13 +488,20 @@ test('presenting hides the height and looks nothing up, and leaving brings it ba
 
   const before = hits.total();
   const q = await at(page, p);
-  await page.mouse.move(q.x, q.y);                                            // a want, waiting out its 120 ms
-  await page.evaluate(() => document.getElementById('presentBtn').click());   // and presenting, before that is up
+  await page.mouse.move(q.x, q.y); // a want, waiting out its 120 ms
+  // presenter mode, and the readout's own state read in the same task as the click: the line is put away by
+  // presenter mode itself, with nothing of the map's in between
+  const awayAtOnce = await page.evaluate(() => {
+    document.getElementById('presentBtn').click();
+    return document.querySelector('#map .mb-status .elev').hidden;
+  });
+  expect(awayAtOnce, 'the height is put away the moment presenting starts').toBe(true);
   await expect(page.locator('body')).toHaveClass(/presenting/);
   await expect(page.locator('#map .mb-status'), 'the whole line is out of the way').toBeHidden();
-  await expect(elevBox(page)).toBeHidden();
   await idle(page);
-  await page.waitForTimeout(250); // (well past the dwell: a want still standing would have asked by now)
+  // a timer of the page's own, set after the hover: when it has fired, the 120 ms the readout waits before asking
+  // has certainly gone by, however busy the machine was
+  await page.evaluate(() => new Promise(r => setTimeout(r, 250)));
   expect(hits.total(), 'the tile the pointer was waiting for is not asked for once the line is hidden').toBe(before);
 
   // and a move of the map while presenting asks for nothing either
@@ -453,18 +519,33 @@ test('presenting hides the height and looks nothing up, and leaving brings it ba
 });
 
 test('an exported picture carries the base map\'s credit and not the readout\'s', async ({ page }) => {
-  await start(page);
+  // a real export, from the Project menu to the saved file: what the picture carries is what the export draws onto
+  // the canvas, so that is what is watched here - every word it writes with fillText
+  await start(page, { tiles: true });
   await routeTiles(page);
-  // MB.test.exportCredits() is the export's own credit line (js/export.js), the text it draws into the picture
-  const plain = await page.evaluate(() => MB.test.exportCredits());
-  expect(plain, 'the base map is credited in every picture').toContain('Esri');
-  expect(plain).not.toContain('Mapterhorn');
-
   await switchOn(page);
-  await expect(credits(page), 'the source is credited on the map while it is on').toContainText('Mapterhorn');
-  const line = await page.evaluate(() => MB.test.exportCredits());
-  expect(line, 'the base map is still credited').toContain('Esri');
-  expect(line, 'but a picture has no readout under a pointer to credit').not.toContain('Mapterhorn');
+  await hover(page, { x: 520, y: 360 });
+  await expect(elevText(page), 'a height is being shown').toHaveText(/^[\d,]+ m$/);
+  await expect(credits(page), 'and the source is credited on the map while it is on').toContainText('Mapterhorn');
+
+  await page.evaluate(() => {
+    window.drawnText = [];
+    const proto = CanvasRenderingContext2D.prototype, was = proto.fillText;
+    proto.fillText = function (text) { window.drawnText.push(String(text)); return was.apply(this, arguments); };
+  });
+  await page.locator('#moreBtn').click(); // the project menu lives in the panel that slides in from the left
+  await page.locator('#moreMenu [data-act="export"]').click();
+  await expect(page.locator('#exportDialog')).toBeVisible();
+  await page.locator('#exportDialog [data-k="scale"][data-v="1"]').click(); // the map at screen detail: no deeper tiles to wait for
+  const saved = page.waitForEvent('download');
+  await page.locator('#exportDialog [data-act="export"]').click();
+  await expect(page.locator('#mb-toast.show'), 'the picture was written').toContainText('Exported ');
+  await saved;
+
+  const drawn = await page.evaluate(() => window.drawnText);
+  expect(drawn.join(' | '), 'the base map is credited in the picture').toContain('Esri');
+  expect(drawn.join(' | '), 'the readout\'s source is not: a picture has no pointer and no readout')
+    .not.toContain('Mapterhorn');
 });
 
 test('the map menu looks up the point under the finger, and only while elevation is on', async ({ page }) => {

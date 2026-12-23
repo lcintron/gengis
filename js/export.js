@@ -254,6 +254,5 @@ window.MB = window.MB || {};
     }
   };
   MB.exportMap.buildPdf = buildPdf; // for tests
-  MB.exportMap.creditLine = credits; // the credit line a picture carries (js/testhooks.js, for tests)
   MB.exportMap.pageLayout = pageLayout;
 })(window.MB);

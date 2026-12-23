@@ -84,8 +84,10 @@ window.MB = window.MB || {};
   const none = reason => ({ state: 'none', reason });
 
   // What these maps remember is small and useful, but a session that wanders the world must not fill the memory with
-  // it: each is held to MAX_KEYS, the oldest entry going first.
+  // it: each is held to MAX_KEYS, the entry written longest ago going first. Writing a key again puts it at the back,
+  // so what is still being learned about (a square whose depth is lowered) is not the first thing forgotten.
   function remember(map, key, value) {
+    map.delete(key);
     map.set(key, value);
     if (map.size > MAX_KEYS) map.delete(map.keys().next().value);
   }
@@ -197,6 +199,7 @@ window.MB = window.MB || {};
     if (!E.config().on || absent.has(key) || failedRecently(key) || !fuseOk(src)) return Promise.resolve(null);
     const ctrl = new AbortController();
     const entry = { ctrl, pointer: !!pointer };
+    const madeAt = gen; // the setting this tile is being fetched under
     // A connection that stalls must not hold a place to fetch in for the rest of the session: after this long the
     // request is dropped and counts as a failure, which is tried again in its own good time.
     const timer = setTimeout(() => { entry.stalled = true; ctrl.abort(); }, REQUEST_TIMEOUT);
@@ -208,6 +211,9 @@ window.MB = window.MB || {};
         if (!res.ok) { markFailed(key); return null; }
         const g = toGrid(src, await E._decodeImage(await res.blob()));
         if (!g) { markFailed(key); return null; } // garbage, or not a square tile
+        // Switched off, or switched over, while these bytes were being decoded: the tile is not ours to keep, and
+        // nobody is owed a height from the setting that is gone.
+        if (madeAt !== gen) return null;
         cachePut(key, g);
         return g;
       } catch (e) {
@@ -247,11 +253,13 @@ window.MB = window.MB || {};
     if (pointer) inflight++;
     else if (!cache.has(tileKey(src, z, x, y))) { slot = true; const turn = takeSlot(); if (turn) await turn; }
     try {
+      // The setting may have changed while this waited its turn: nothing of the old one is asked for or answered.
+      if (mine !== gen) return { reason: 'canceled' };
       for (;;) {
         const g = await fetchTile(src, z, x, y, pointer);
-        if (g) return { g, z, x, y };
-        // the user changed the setting while this was in the air: their change is the answer, not a failure
+        // the user changed the setting while this was in the air: their change is the answer, not a height or a failure
         if (mine !== gen) return { reason: 'canceled' };
+        if (g) return { g, z, x, y };
         if (!absent.has(tileKey(src, z, x, y))) return { reason: whyNot(src, z, x, y) };
         // not that deep here: one level out, as long as the source says it goes deeper than it always has
         if (!deepestOf(src) || !(z > alwaysOf(src))) return { reason: 'absent' };
@@ -451,9 +459,18 @@ window.MB = window.MB || {};
       if (!cfg.on) { cancelPointer(); return none('off'); }
       const src = this.source(cfg.source);
       if (!(mapZoom >= this.minZoom(src.id))) { cancelPointer(); return none('zoom'); } // (a zoom that is no number lands here too)
-      const z = capped(src, this.levelFor(src, mapZoom), lat, lng);
-      const loc = this.locate(lat, lng, z);
+      let z = capped(src, this.levelFor(src, mapZoom), lat, lng);
+      let loc = this.locate(lat, lng, z);
       if (!loc) { cancelPointer(); return none('range'); } // past the Mercator limit, or no point at all
+      // A tile known to be missing, at a level the source only promises for some places, means the level above is
+      // the one to show - the same walk a lookup makes. (Its square's depth may have been forgotten to keep that
+      // memory small; the mark that is left says it again, so the readout cannot end up saying "no data" where a
+      // lookup at the same point finds a height.)
+      while (absent.has(tileKey(src, z, loc.x, loc.y)) && deepestOf(src) && z > alwaysOf(src)) {
+        noteCap(src, z, loc.x, loc.y);
+        z -= 1;
+        loc = this.locate(lat, lng, z);
+      }
       const key = tileKey(src, z, loc.x, loc.y);
       forget(key); // the pointer is here now: anything else it was waiting for is stale
       const g = cacheGet(key);

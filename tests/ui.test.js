@@ -1227,6 +1227,8 @@ test('the map menu offers the height of the point it was opened at, and only whi
   assert.match(cm, /if \(text\) MB\.toast\(text\);/, 'and an empty text is never shown as a message');
   assert.match(cm, /if \(!\(z >= E\.minZoom\(\)\)\) \{ MB\.toast\(E\.reasonText\('zoom'\)\); return; \}/);
   // only the latest press may say anything: a slow answer must not put an older point's height on the screen
-  assert.match(cm, /const mine = \+\+elevPress;/);
   assert.match(cm, /if \(mine !== elevPress\) return;/);
+  // and a press counts as a press even when it is refused out of hand, or the one before it would speak after it
+  assert.ok(cm.indexOf('const mine = ++elevPress;') < cm.indexOf("if (!(z >= E.minZoom()))"),
+    'the press is counted before anything can answer it');
 });

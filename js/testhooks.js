@@ -201,10 +201,6 @@ window.MB = window.MB || {};
     // the map's zoom calls for - the same tile the status line reads. And: nothing left to ask for or to wait for,
     // which is what a spec waits on instead of sleeping.
     elevation(lat, lng) { return MB.elevation.at(lat, lng, { zoom: MB.map.getZoom() }); },
-    elevationIdle() { return MB.elevation.idle(); },
-
-    // The credit line an exported picture carries, as the export itself builds it from what is credited on the map
-    // (js/export.js): the words of each credit, joined, with no markup. Nothing but a test reads it.
-    exportCredits() { return MB.exportMap.creditLine(); }
+    elevationIdle() { return MB.elevation.idle(); }
   };
 })(window.MB);
