@@ -338,9 +338,36 @@ function runsFile(config, project, file, where) {
   return !(ignore && anyMatches(ignore, file));
 }
 
+/* The configurations are read with Playwright stood in for, as the modules above are read with a stub of the map
+ * library: `npm test` runs on a checkout where nothing is installed (the job that gates a push is a checkout, Node
+ * and `npm test`, with no install step), and requiring a configuration pulls in @playwright/test. The stand-in is
+ * the whole of what a configuration asks of it - defineConfig hands the object straight back, and devices answers
+ * any device name with an empty set of options, which is all this test needs, since what it reads is the projects
+ * and their routing. Everything else a configuration requires is loaded for real: the two configurations require
+ * each other, and the port of the proxy that goes nowhere comes out of tests/e2e/support/noproxy.js (which starts
+ * no server when it is required). Anything else it might ask for stops this test rather than passing unseen. */
+const PLAYWRIGHT_STUB = { defineConfig: c => c, devices: new Proxy({}, { get: () => ({}) }) };
+function loadConfig(rel) {
+  const file = path.join(ROOT, rel);
+  const asked = what => {
+    if (what === '@playwright/test') return PLAYWRIGHT_STUB;
+    assert.ok(what.startsWith('.'), `${rel} requires ${what}: this test reads a configuration with @playwright/test ` +
+      'stood in for and its own files loaded for real; teach it about this one, or `npm test` stops working where ' +
+      'nothing is installed.');
+    const target = path.resolve(path.dirname(file), what);
+    return /playwright.*config/i.test(path.basename(target))
+      ? loadConfig(path.relative(ROOT, target)) : require(target);
+  };
+  const box = { exports: {} }; // (what the file will put its configuration into, as Node's own wrapper gives it)
+  const wrapped = vm.runInThisContext(
+    `(function (module, exports, require, __filename, __dirname) {${fs.readFileSync(file, 'utf8')}\n})`, { filename: file });
+  wrapped(box, box.exports, asked, file, path.dirname(file));
+  return box.exports;
+}
+
 test('every spec file is run by some project, and no run is narrowed by the titles it matches', () => {
   for (const rel of ['playwright.config.js', 'playwright.perf.config.js']) {
-    const config = require(path.join(ROOT, rel));
+    const config = loadConfig(rel);
     assert.ok(Array.isArray(config.projects) && config.projects.length, `${rel}: the projects are listed`);
     // narrowing by title, at the top or in a project
     const holders = [[rel, config]].concat(config.projects.map(p => [`${rel}, project "${p.name}"`, p]));
