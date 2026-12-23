@@ -252,9 +252,10 @@ window.MB = window.MB || {};
     const out = [], K = MB.kit;
     if (!K) return ['MB.kit is not loaded'];
 
-    const near = (a, b) => a === b ||
+    const near = (a, b, tol) => a === b ||
       (typeof a === 'number' && typeof b === 'number' &&
-        ((Number.isNaN(a) && Number.isNaN(b)) || Math.abs(a - b) <= KIT_TOL * Math.max(1, Math.abs(a), Math.abs(b))));
+        ((Number.isNaN(a) && Number.isNaN(b)) ||
+          Math.abs(a - b) <= (tol === undefined ? KIT_TOL * Math.max(1, Math.abs(a), Math.abs(b)) : tol)));
 
     // Any value as something comparable, whichever of the two made it: a place, a box of ground, a pixel, a list, or
     // a plain value. (Both libraries' own kinds are read by the names they answer to, never by identity.)
@@ -276,21 +277,23 @@ window.MB = window.MB || {};
     const show = v => { try { return JSON.stringify(v); } catch (e) { return String(v); } };
 
     // Both answers walked together; a difference anywhere is written down with the question that found it.
-    function walk(what, a, b) {
-      if (near(a, b)) return;
+    function walk(what, a, b, tol) {
+      if (near(a, b, tol)) return;
       if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
-        const keys = Object.keys(a).concat(Object.keys(b).filter(k => !(k in a)));
-        if (keys.length) { keys.forEach(k => walk(what + '.' + k, a[k], b[k])); return; }
+        const keys = Object.keys(a).concat(Object.keys(b).filter(k => !(k in a))); // (both sides' names, each once)
+        keys.forEach(k => walk(what + '.' + k, a[k], b[k], tol));
+        return;
       }
       out.push(what + ': the kit says ' + show(a) + ', the library says ' + show(b));
     }
 
-    // One question, asked of each. A throw is an answer too: both throwing is agreement, one throwing is not.
-    function ask(what, kitFn, libFn) {
+    // One question, asked of each. A throw is an answer too: both throwing is agreement, one throwing is not. A
+    // margin of its own is given only where the formula itself amplifies the last bits of a float (see the circles).
+    function ask(what, kitFn, libFn, tol) {
       let a, b;
       try { a = plain(kitFn()); } catch (e) { a = 'throws'; }
       try { b = plain(libFn()); } catch (e) { b = 'throws'; }
-      walk(what, a, b);
+      walk(what, a, b, tol);
     }
 
     /* ---- a place on the ground, however it is written */
@@ -416,6 +419,200 @@ window.MB = window.MB || {};
       ask('point ' + a + ' is left alone', () => { const p = kp(); p.add([1, 1]); p.round(); return p; },
         () => { const p = lp(); p.add([1, 1]); p.round(); return p; });
     });
+
+    /* ---- the object model: what each object answers about itself
+     * The library works a circle's box of ground, and the middle of a line or a shape, out through the map, so each
+     * of its objects is put on the map, asked, and taken off again. These are the library's own objects and not the
+     * app's (nothing is in MB.featureLayers, and the drawing plugin is told to leave them alone), so the open
+     * project is not touched. The kit's are asked as they are: it needs no map. */
+    const made = [];
+    const onMap = l => { made.push(l); l.addTo(MB.map); return l; };
+    const PLAIN = { pmIgnore: true, interactive: false };
+    const PRECISIONS = [undefined, 0, 7, false];
+
+    const RINGS = [
+      ['a line of two points', [[0, 0], [0, 10]]],
+      ['a line that bends', [[40.7, -74.1], [40.75, -74.0], [40.6, -73.9]]],
+      ['a line a few meters long', [[40.7128, -74.006], [40.71281, -74.00601]]],
+      ['a line over the antimeridian', [[-45, 170], [-45, -170]]],
+      ['a line between the poles', [[89, 0], [-89, 10]]],
+      ['a line of one point', [[10, 20]]],
+      ['a line of two parts', [[[0, 0], [0, 10]], [[20, 20], [20, 30]]]]
+    ];
+    const SHAPES = [
+      ['a square', [[0, 0], [0, 10], [10, 10], [10, 0]]],
+      ['a city block', [[40.7, -74.1], [40.7, -74.0], [40.75, -74.0], [40.75, -74.1]]],
+      ['a square a few meters across', [[40.7128, -74.006], [40.7128, -74.00599], [40.71281, -74.00599], [40.71281, -74.006]]],
+      ['a shape with a hole', [[[0, 0], [0, 10], [10, 10], [10, 0]], [[2, 2], [2, 4], [4, 4], [4, 2]]]],
+      ['two shapes in one', [[[[0, 0], [0, 1], [1, 1]]], [[[5, 5], [5, 6], [6, 6]]]]],
+      ['a shape of three points', [[1, 2], [3, 4], [5, 2]]],
+      ['a shape over the antimeridian', [[-45, 170], [-45, -170], [-30, -170], [-30, 170]]]
+    ];
+    const BOXED = [
+      ['an ordinary box', [[40.4, -74.3], [41, -73.6]]],
+      ['a box of no size', [[10, 20], [10, 20]]],
+      ['a box over the antimeridian', [[-45, 170], [-30, -170]]],
+      ['the whole world', [[-90, -180], [90, 180]]]
+    ];
+
+    RINGS.forEach(c => {
+      const what = c[0], pts = c[1];
+      const k = () => K.polyline(pts, PLAIN), l = () => onMap(L.polyline(pts, PLAIN));
+      ask('line, its points: ' + what, () => k().getLatLngs(), () => l().getLatLngs());
+      ask('line, its box: ' + what, () => k().getBounds(), () => l().getBounds());
+      ask('line, its middle: ' + what, () => k().getCenter(), () => l().getCenter());
+      ask('line, is it empty: ' + what, () => k().isEmpty(), () => l().isEmpty());
+      PRECISIONS.forEach(p => ask('line, as GeoJSON to ' + p + ': ' + what, () => k().toGeoJSON(p), () => l().toGeoJSON(p)));
+      // a point added, and the points replaced: the box has to follow both
+      ask('line, a point added: ' + what,
+        () => { const o = k(); o.addLatLng([1, 1]); return [o.getLatLngs(), o.getBounds()]; },
+        () => { const o = l(); o.addLatLng([1, 1]); return [o.getLatLngs(), o.getBounds()]; });
+      ask('line, its points replaced: ' + what,
+        () => { const o = k(); o.setLatLngs([[5, 6], [7, 8]]); return [o.getLatLngs(), o.getBounds()]; },
+        () => { const o = l(); o.setLatLngs([[5, 6], [7, 8]]); return [o.getLatLngs(), o.getBounds()]; });
+    });
+
+    SHAPES.forEach(c => {
+      const what = c[0], pts = c[1];
+      const k = () => K.polygon(pts, PLAIN), l = () => onMap(L.polygon(pts, PLAIN));
+      ask('shape, its rings: ' + what, () => k().getLatLngs(), () => l().getLatLngs());
+      ask('shape, its box: ' + what, () => k().getBounds(), () => l().getBounds());
+      ask('shape, its middle: ' + what, () => k().getCenter(), () => l().getCenter());
+      PRECISIONS.forEach(p => ask('shape, as GeoJSON to ' + p + ': ' + what, () => k().toGeoJSON(p), () => l().toGeoJSON(p)));
+      ask('shape, a point added: ' + what,
+        () => { const o = k(); o.addLatLng([1, 1]); return [o.getLatLngs(), o.getBounds()]; },
+        () => { const o = l(); o.addLatLng([1, 1]); return [o.getLatLngs(), o.getBounds()]; });
+    });
+
+    BOXED.forEach(c => {
+      const what = c[0], b = c[1];
+      ask('rectangle, its corners: ' + what, () => K.rectangle(b, PLAIN).getLatLngs(), () => L.rectangle(b, PLAIN).getLatLngs());
+      ask('rectangle, its box: ' + what, () => K.rectangle(b, PLAIN).getBounds(), () => L.rectangle(b, PLAIN).getBounds());
+      ask('rectangle, set to another box: ' + what,
+        () => { const o = K.rectangle([[0, 0], [1, 1]], PLAIN); o.setBounds(b); return [o.getLatLngs(), o.getBounds()]; },
+        () => { const o = L.rectangle([[0, 0], [1, 1]], PLAIN); o.setBounds(b); return [o.getLatLngs(), o.getBounds()]; });
+      ask('rectangle, as GeoJSON: ' + what, () => K.rectangle(b, PLAIN).toGeoJSON(7), () => L.rectangle(b, PLAIN).toGeoJSON(7));
+      ask('an image on the ground, its box: ' + what,
+        () => K.imageOverlay('x.png', b, PLAIN).getBounds(), () => L.imageOverlay('x.png', b, PLAIN).getBounds());
+      ask('an image on the ground, its middle: ' + what,
+        () => K.imageOverlay('x.png', b, PLAIN).getCenter(), () => L.imageOverlay('x.png', b, PLAIN).getCenter());
+    });
+
+    /* A circle's box of ground: the one answer of the model with a formula of its own behind it, and the one place
+     * a margin is needed. How far east and west the box reaches comes from an arc cosine of a quotient that is 1 for
+     * a circle of no size, and there the last bits of a float are amplified without bound - the library works it out
+     * in pixels of the view, the kit in projected meters, and for a circle of no size the two then part by up to
+     * 2e-6 of a degree (about 20 cm). Every circle with a size of its own agrees exactly. The margin below is
+     * 1e-5 degrees, about 1.1 m: five times the largest difference seen, and far under anything on a map. */
+    const CIRCLE_TOL = 1e-5;
+    const RADII = [0, 1, 100, 1000, 50000, 1000000];
+    KIT_PLACES.forEach(p => RADII.forEach(r => {
+      const where = 'a circle at ' + p + ' of ' + r + ' m';
+      ask(where + ': its box',
+        () => K.circle(p, kit0(r)).getBounds(),
+        () => onMap(L.circle(p, kit0(r))).getBounds(), CIRCLE_TOL);
+      ask(where + ': its radius and place', () => {
+        const o = K.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()];
+      }, () => { const o = L.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()]; });
+      ask(where + ': a radius set afterwards',
+        () => { const o = K.circle(p, kit0(1)); o.setRadius(r); return [o.getRadius(), o.getBounds()]; },
+        () => { const o = onMap(L.circle(p, kit0(1))); o.setRadius(r); return [o.getRadius(), o.getBounds()]; }, CIRCLE_TOL);
+    }));
+    function kit0(radius) { return { radius, pmIgnore: true, interactive: false }; }
+
+    // A marker and a dot: their place, and the dot's size in pixels (which no style may change by accident).
+    KIT_PLACES.forEach(p => {
+      ask('marker at ' + p, () => K.marker(p, PLAIN).getLatLng(), () => L.marker(p, PLAIN).getLatLng());
+      ask('marker at ' + p + ', as GeoJSON', () => K.marker(p, PLAIN).toGeoJSON(), () => L.marker(p, PLAIN).toGeoJSON());
+      ask('marker at ' + p + ', moved',
+        () => { const o = K.marker([0, 0], PLAIN); o.setLatLng(p); return o.getLatLng(); },
+        () => { const o = L.marker([0, 0], PLAIN); o.setLatLng(p); return o.getLatLng(); });
+      ask('a dot at ' + p, () => {
+        const o = K.circleMarker(p, { radius: 4, pmIgnore: true, interactive: false });
+        o.setStyle({ color: '#123456' });
+        return [o.getLatLng(), o.getRadius(), o.options.color, o.getBounds === undefined];
+      }, () => {
+        const o = L.circleMarker(p, { radius: 4, pmIgnore: true, interactive: false });
+        o.setStyle({ color: '#123456' });
+        return [o.getLatLng(), o.getRadius(), o.options.color, o.getBounds === undefined];
+      });
+    });
+
+    // Groups: what they hold, and the box of everything in them.
+    const groupOf = (make, lib) => {
+      const g = make.featureGroup([], PLAIN);
+      g.addLayer(make.polyline([[0, 0], [1, 1]], PLAIN));
+      g.addLayer(make.marker([-2, -3], PLAIN));
+      g.addLayer(make.circle([40, -74], { radius: 1000, pmIgnore: true, interactive: false }));
+      g.addLayer(make.circleMarker([5, 5], { radius: 3, pmIgnore: true, interactive: false }));
+      if (lib) onMap(g);
+      return g;
+    };
+    ask('a group, how much is in it', () => groupOf(K).getLayers().length, () => groupOf(L, true).getLayers().length);
+    ask('a group, its box', () => groupOf(K).getBounds(), () => groupOf(L, true).getBounds());
+    ask('a group with nothing in it has no box',
+      () => K.featureGroup([], PLAIN).getBounds().isValid(), () => L.featureGroup([], PLAIN).getBounds().isValid());
+    ask('a group, what it still holds after one is taken out', () => {
+      const g = groupOf(K), first = g.getLayers()[0];
+      g.removeLayer(first);
+      return [g.getLayers().length, g.hasLayer(first), g.getBounds()];
+    }, () => {
+      const g = groupOf(L, true), first = g.getLayers()[0];
+      g.removeLayer(first);
+      return [g.getLayers().length, g.hasLayer(first), g.getBounds()];
+    });
+    ask('a group, emptied', () => { const g = groupOf(K); g.clearLayers(); return g.getLayers().length; },
+      () => { const g = groupOf(L, true); g.clearLayers(); return g.getLayers().length; });
+    ask('a group, a style handed down', () => {
+      const g = groupOf(K); g.setStyle({ color: '#abcdef' });
+      return g.getLayers().map(l => l.options.color);
+    }, () => {
+      const g = groupOf(L, true); g.setStyle({ color: '#abcdef' });
+      return g.getLayers().map(l => l.options.color);
+    });
+
+    // A file of GeoJSON, read the way the app's data layers and file imports read one.
+    const GEOJSON = {
+      type: 'FeatureCollection',
+      features: [
+        { type: 'Feature', properties: { name: 'a dot' }, geometry: { type: 'Point', coordinates: [-74, 40, 120] } },
+        { type: 'Feature', properties: { name: 'a line' }, geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1], [2, 0]] } },
+        { type: 'Feature', properties: { name: 'a shape' }, geometry: { type: 'Polygon', coordinates: [[[0, 0], [0, 5], [5, 5], [5, 0], [0, 0]]] } },
+        { type: 'Feature', properties: { name: 'dots' }, geometry: { type: 'MultiPoint', coordinates: [[1, 2], [3, 4]] } },
+        { type: 'Feature', properties: { name: 'lines' }, geometry: { type: 'MultiLineString', coordinates: [[[0, 0], [1, 1]], [[2, 2], [3, 3]]] } },
+        { type: 'Feature', properties: { name: 'shapes' }, geometry: { type: 'MultiPolygon', coordinates: [[[[0, 0], [0, 1], [1, 1], [0, 0]]], [[[5, 5], [5, 6], [6, 6], [5, 5]]]] } },
+        { type: 'Feature', properties: { name: 'a mixture' }, geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [1, 2] }, { type: 'LineString', coordinates: [[0, 0], [1, 1]] }] } }
+      ]
+    };
+    const readFile = (make, lib) => {
+      const g = make.geoJSON(GEOJSON, {
+        pane: 'mb-data', pmIgnore: true,
+        style: f => ({ color: f.properties.name === 'a line' ? '#f00' : '#0f0', weight: 1 }),
+        pointToLayer: (f, ll2) => make.circleMarker(ll2, { radius: 2, pmIgnore: true, interactive: false }),
+        onEachFeature: (f, layer) => { layer.options.pmIgnore = true; layer.bindTooltip(String(f.properties.name)); }
+      });
+      if (lib) onMap(g);
+      return g;
+    };
+    // what each object of the file came out as, by what it answers about itself
+    const fileShape = g => g.getLayers().map(l => ({
+      points: l.getLatLngs ? l.getLatLngs() : (l.getLatLng ? l.getLatLng() : (l.getLayers ? l.getLayers().length : null)),
+      color: l.options.color,
+      radius: l.getRadius ? l.getRadius() : null,
+      name: l.feature && l.feature.properties && l.feature.properties.name
+    }));
+    ask('a file of GeoJSON, what it became', () => fileShape(readFile(K)), () => fileShape(readFile(L, true)));
+    ask('a file of GeoJSON, its box', () => readFile(K).getBounds(), () => readFile(L, true).getBounds());
+    PRECISIONS.forEach(p => ask('a file of GeoJSON, written back out to ' + p,
+      () => readFile(K).toGeoJSON(p), () => readFile(L, true).toGeoJSON(p)));
+    ask('a file of GeoJSON, its style put back',
+      () => { const g = readFile(K); g.setStyle({ color: '#00f' }); g.resetStyle(); return g.getLayers().map(l => l.options.color); },
+      () => { const g = readFile(L, true); g.setStyle({ color: '#00f' }); g.resetStyle(); return g.getLayers().map(l => l.options.color); });
+    ask('a file of GeoJSON, a bare geometry',
+      () => K.geoJSON(GEOJSON.features[2].geometry, PLAIN).getBounds(),
+      () => L.geoJSON(GEOJSON.features[2].geometry, PLAIN).getBounds());
+
+    made.forEach(l => { try { MB.map.removeLayer(l); } catch (e) { /* nothing of the project is in here */ } });
 
     return out;
   }

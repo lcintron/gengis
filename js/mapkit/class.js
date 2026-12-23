@@ -10,7 +10,7 @@
  *     an `initialize` constructor, and Parent.prototype.method.call(this, ...) for the parts it wants to keep;
  *   - Evented, the subset of the library's event object the app leans on: on/off/once/fire with space-separated type
  *     names, an object of handlers, and a context the handler is called with (so `off(type, fn, ctx)` can find it
- *     again). Events do not travel to a parent object here - only the map facade needs that, and that comes with it.
+ *     again), and the way an event reaches what the object belongs to (a group hears what is inside it).
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -151,9 +151,10 @@ window.MB = window.MB || {};
     },
 
     // Call everything listening for this type, with one event object: the data handed over, plus which type it is
-    // and what fired it.
-    fire(type, data) {
-      if (!this.listens(type)) return this;
+    // and what fired it. With propagate, whatever this object belongs to hears it too (a click on something inside
+    // a group is a click on the group).
+    fire(type, data, propagate) {
+      if (!this.listens(type, propagate)) return this;
       const event = extend({}, data, { type, target: this, sourceTarget: (data && data.sourceTarget) || this });
       const list = (this._events && this._events[type]) || [];
       for (const l of list.slice()) { // (a snapshot: a handler added by this event is not called by it)
@@ -161,12 +162,24 @@ window.MB = window.MB || {};
         if (l.once) this._off(type, fn, l.ctx);
         fn.call(l.ctx || this, event);
       }
+      if (propagate) this._propagateEvent(event);
       return this;
     },
 
-    listens(type) {
+    listens(type, propagate) {
       const list = this._events && this._events[type];
-      return !!(list && list.length);
+      if (list && list.length) return true;
+      if (propagate) for (const id in this._eventParents) if (this._eventParents[id].listens(type, propagate)) return true;
+      return false;
+    },
+
+    // What else hears what this object fires: a group adds itself to everything put into it.
+    addEventParent(obj) { this._eventParents = this._eventParents || {}; this._eventParents[stamp(obj)] = obj; return this; },
+    removeEventParent(obj) { if (this._eventParents) delete this._eventParents[stamp(obj)]; return this; },
+    _propagateEvent(e) {
+      for (const id in this._eventParents) {
+        this._eventParents[id].fire(e.type, extend({ layer: e.target, propagatedFrom: e.target }, e), true);
+      }
     },
 
     once(types, fn, context) {

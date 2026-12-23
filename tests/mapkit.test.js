@@ -20,7 +20,7 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 function loadKit() {
   const ctx = { window: {}, Math, Date, JSON, Number, isNaN, Array, Object, String };
   vm.createContext(ctx);
-  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js']) vm.runInContext(read(f), ctx, { filename: f });
+  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js']) vm.runInContext(read(f), ctx, { filename: f });
   assert.ok(ctx.window.MB && ctx.window.MB.kit, 'the kit is on MB');
   return ctx.window.MB.kit;
 }
@@ -40,13 +40,15 @@ const box = b => ({ sw: ll(b.getSouthWest()), ne: ll(b.getNorthEast()) });
 
 test('the page loads the kit, and the installed app keeps it', () => {
   const html = read('index.html'), sw = read('sw.js');
-  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js']) {
+  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js']) {
     assert.ok(html.includes(`<script src="${f}"></script>`), 'index.html loads ' + f);
     assert.ok(sw.includes(`'./${f}'`), 'the service worker keeps ' + f);
   }
-  // Before the app's own modules, which is where the engine's own scripts are too: the kit is their vocabulary.
+  // Before the app's own modules, which is where the engine's own scripts are too: the kit is their vocabulary. And
+  // each file before the one that is built on it.
   assert.ok(html.indexOf('js/mapkit/class.js') < html.indexOf('js/util.js'), 'the kit comes before the app');
-  assert.ok(html.indexOf('js/mapkit/class.js') < html.indexOf('js/mapkit/geo.js'), 'and the classes before the values');
+  assert.ok(html.indexOf('js/mapkit/class.js') < html.indexOf('js/mapkit/geo.js'), 'the classes before the values');
+  assert.ok(html.indexOf('js/mapkit/geo.js') < html.indexOf('js/mapkit/model.js'), 'and the values before the objects');
 });
 
 // The kit is groundwork: it is loaded, and nothing draws with it. The one place that may name it is the window the
