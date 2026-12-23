@@ -24,20 +24,17 @@ const blocked = blockOutsideEveryCase(test);
 
 // What the proxy that goes nowhere was asked for, read after every case: a request the browser makes on its own
 // account has nothing to do with what the page was doing at the time, so it is read per case and not per step.
-// The proxy connects to nothing, so none of it ever left this machine; what is checked here is the two things that
-// would matter if one ever did - that nothing carried the address the app is served under, and that no service
-// which is asked *about* an address was contacted at all. (Edge hands every navigation to a host that is not
-// localhost to its SmartScreen service; the project switches that off, and this is what holds it to it.)
-const PROXY = 'http://127.0.0.1:8139/__asked';
-const ABOUT_AN_ADDRESS = /smartscreen|safebrowsing|reputation|urlcheck/i;
-const askedFor = async () => (await fetch(PROXY, { cache: 'no-store' })).json();
+// Edge does ask services of its own here - its SmartScreen, handed the address of any navigation to a host that is
+// not localhost, and a few besides - and that is why the browser is started with this proxy (playwright.config.js):
+// it connects to nothing, so not one of those requests leaves this machine, and it writes down what it was asked for,
+// so a run can say what the browser did. What is checked after every case is the thing that would matter if one of
+// them ever did get out: that none of them carried the address the app is served under.
+const { PORT: PROXY_PORT, asked: askedFor } = require('./support/noproxy');
 
 test.afterEach(async ({}, info) => {
   const asked = await askedFor();
   const carried = asked.filter(a => a.mentions.length);
   expect(carried.map(a => a.host), `${info.title}: nothing was told the address this app is served under`).toEqual([]);
-  expect(asked.filter(a => ABOUT_AN_ADDRESS.test(a.host)).map(a => a.host),
-    `${info.title}: no service that is asked about an address was contacted`).toEqual([]);
   // What was asked of the proxy, refused every one: said out loud rather than passed over, so that a browser which
   // starts asking for something new is noticed by whoever reads the run.
   const hosts = Array.from(new Set(asked.map(a => a.host)));
@@ -45,20 +42,23 @@ test.afterEach(async ({}, info) => {
 });
 
 // And that reading means something only if the proxy is really in the way and really writing things down, so: one
-// request made through it by hand, from here, which is neither the browser's nor the page's.
+// request made through it by hand, from here, which is neither the browser's nor the page's. It is looked for by its
+// own host and not by how long the list is, because the proxy is one server for the whole run (and for a run that
+// reuses it, for the whole machine): the list is there from before and goes on growing.
+// (a host of this very case's own, so that a repeated run - or one that reuses the server - still finds exactly one)
+let asks = 0;
 test('the proxy that goes nowhere is in the way, and says what it was asked for', { tag: '@sw' }, async () => {
-  const before = (await askedFor()).length;
+  const MINE = `nowhere-${process.pid}-${++asks}.example.test:443`;
+  expect((await askedFor()).filter(a => a.host === MINE), 'nothing has asked for this host yet').toEqual([]);
   const answer = await new Promise((done, fail) => {
-    const socket = net.connect(8139, '127.0.0.1', () => socket.write('CONNECT nowhere.example.com:443 HTTP/1.1\r\nHost: nowhere.example.com:443\r\n\r\n'));
+    const socket = net.connect(PROXY_PORT, '127.0.0.1', () => socket.write(`CONNECT ${MINE} HTTP/1.1\r\nHost: ${MINE}\r\n\r\n`));
     let said = '';
     socket.on('data', d => { said += d; });
     socket.on('end', () => done(said));
     socket.on('error', fail);
   });
   expect(answer, 'a tunnel out of this machine is refused').toContain('502');
-  const asked = await askedFor();
-  expect(asked.length, 'and the refusal is written down').toBe(before + 1);
-  expect(asked[asked.length - 1].host, 'with the host that was asked for').toBe('nowhere.example.com:443');
+  expect((await askedFor()).filter(a => a.host === MINE).length, 'and the refusal is written down, once').toBe(1);
 });
 
 // The worker itself, which is the only place the branch it is on can be read. Asked of the worker and not guessed

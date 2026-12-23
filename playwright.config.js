@@ -34,17 +34,17 @@ const INSTALLED_ARGS = ARGS.concat([
   '--host-resolver-rules=MAP *.test 127.0.0.1',
   '--unsafely-treat-insecure-origin-as-secure=' + INSTALLED
 ]);
-// And everything that is not this machine goes to a proxy that connects to nothing and writes down what it was asked
-// for (tests/e2e/support/noproxy.js), so that a request the browser itself makes - which no route on a page or a
-// context can ever see - cannot leave, and cannot pass unnoticed either. The app's own hosts go straight out.
-// A browser sent to an address that is not localhost may hand that address to a service of its own to be checked
-// (Edge's SmartScreen does, which is why the host here says nothing about this app or this project). Behind this
-// proxy, measured both ways, this Edge asks for no such service at all; what it does ask for at start-up, on any
-// address, is one service of its own, and the proxy refuses that like everything else. A switch to turn SmartScreen
-// off was tried and dropped: any --disable-features of ours replaces the list Playwright disables by default, and
-// that cost more traffic than it saved (Edge then asked for a search service as well). If the proxy is ever taken
-// out of this project, that switch has to come back in its place.
-const NO_PROXY_PORT = 8139;
+// And the browser is started with a proxy for everything that is not this machine: one that connects to nothing,
+// writes down what it was asked for and refuses it (tests/e2e/support/noproxy.js). The app's own hosts go straight
+// out past it.
+// This is a browser-wide proxy (launchOptions below) and not the context's, because what it is here for are the
+// browser's own requests, which no route on a page or a context can see: pointed at an address that is not
+// localhost, Edge hands that address to its SmartScreen service to be checked, and asks a few services of its own
+// besides (a search host, an Edge service, an Office one). With the proxy on the context those went straight out;
+// started with it, every one of them is refused here and written into the record the spec reads - which is the only
+// reason this suite can say what the browser did. The host name itself carries nothing about this app or this
+// project, for the same reason: it is the one thing such a service would be handed.
+const NO_PROXY_PORT = require('./tests/e2e/support/noproxy.js').PORT;
 const NO_PROXY = { server: 'http://127.0.0.1:' + NO_PROXY_PORT, bypass: 'localhost,127.0.0.1,*.test' };
 
 module.exports = defineConfig({
@@ -73,7 +73,7 @@ module.exports = defineConfig({
     { name: 'sw', use: Object.assign({}, desktop, { serviceWorkers: 'allow' }), testMatch: /[\\/]sw\.spec\.js$/ },
     // the same worker's installed branch, which only a host that is not localhost ever runs
     { name: 'sw-installed', testMatch: /[\\/]sw-installed\.spec\.js$/,
-      use: Object.assign({}, desktop, { serviceWorkers: 'allow', baseURL: INSTALLED, proxy: NO_PROXY, launchOptions: { args: INSTALLED_ARGS } }) },
+      use: Object.assign({}, desktop, { serviceWorkers: 'allow', baseURL: INSTALLED, launchOptions: { args: INSTALLED_ARGS, proxy: NO_PROXY } }) },
     // the tile addresses again on a high-density screen (@2x tiles)
     { name: 'dpr2', use: Object.assign({}, desktop, { deviceScaleFactor: 2 }), testMatch: /[\\/]tiles\.spec\.js$/ }
   ],
