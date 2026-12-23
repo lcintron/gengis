@@ -23,6 +23,8 @@ const PROVIDERS = tilesJson('providers.json').providers;
 const URLS = tilesJson('urls.json');
 const providerOf = key => (key.startsWith('custom:') ? PROVIDERS.find(p => 'custom:' + p.id === key) : null);
 const CACHE = 'map-builder-offline';
+// Where this app is served from, for an address that has no scheme or no host of its own.
+const PAGE = 'https://app.example.com/gengis/index.html';
 
 /* ---------------------------------------------------------------- the arithmetic, by hand
  * The same slippy-map arithmetic every tile server states, written out here so the modules are measured against
@@ -135,8 +137,9 @@ function fakeCaches() {
   // As the browser names an entry: the parsed address, with no fragment - the cache leaves it out of the name and
   // out of a match. (A request, as Cache Storage itself makes one, and not the URL parser the app reaches for: the
   // two must agree without being the same expression. A request cannot be made from an address with a password in
-  // it at all, which is why the cache throws for one.)
-  const name0 = u => new Request(String(u).replace(/#[\s\S]*$/, '')).url;
+  // it at all, which is why the cache throws for one.) A request in a browser resolves what it is given against the
+  // page; there is no page in a sandbox, so it is given the one this app is pretending to be served from.
+  const name0 = u => new Request(new URL(String(u).replace(/#[\s\S]*$/, ''), PAGE).href).url;
   const stores = new Map();
   const counts = { keys: 0 };
   const limit = { keys: Infinity };
@@ -187,7 +190,13 @@ function fakeLocks() {
 }
 
 // One device: its storage, its cache and its locks. Hand it to offlineApp twice for two windows of the app.
-const newDevice = () => ({ cache: fakeCaches(), ls: new Map(), locks: fakeLocks() });
+// opts.locks: 'none' for a browser that has no Web Locks at all, 'refused' for one that will not give these out.
+const newDevice = opts => ({
+  cache: fakeCaches(), ls: new Map(),
+  locks: (opts && opts.locks === 'none') ? null
+    : (opts && opts.locks === 'refused') ? { request: async () => { const e = new Error('The request was denied.'); e.name = 'NotAllowedError'; throw e; } }
+      : fakeLocks()
+});
 
 function offlineApp(device) {
   const dev = device || newDevice();
@@ -215,10 +224,10 @@ function offlineApp(device) {
     window: {}, L, Math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal,
     console: { warn: (...a) => logs.push(a.map(v => String(v && v.message ? v.message : v)).join(' ')), log() {}, error() {} },
     document: { createElement: node, getElementById: id => (id === 'splash' ? dom.splash : null), body: { appendChild() {} }, addEventListener() {} },
-    navigator: { onLine: true, storage: {}, locks: dev.locks },
+    navigator: { onLine: true, storage: {}, locks: dev.locks || undefined },
     localStorage: { getItem: k => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k) },
     caches: cache.api, fetch,
-    location: { protocol: 'https:' },
+    location: { protocol: 'https:', href: PAGE }, // the page the app is served from: what an address with no scheme of its own is resolved against
     // every turn the app hands back to the page, so a test can see that long work is done in slices
     setTimeout: (fn, ms) => { timers.push(ms || 0); return setTimeout(fn, ms); },
     clearTimeout, setInterval: () => 0, clearInterval: () => {}
@@ -565,10 +574,18 @@ test('a delete is refused while a download is running, and the download keeps ev
   const running = O.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
   await tick();
   assert.ok(O.job, 'a download is in flight');
-  assert.equal(await O.remove(a.id), 'busy', 'the delete is refused, and says so');
-  assert.equal(O.areas.length, 1, 'the area is still listed');
-  release();
-  await running;
+  // raced against a wait of its own, and the download let go either way: a delete that queued behind it would
+  // answer only once it was over, and would leave this test waiting for an answer that never came
+  const asked = O.remove(a.id);
+  const said = await Promise.race([asked, new Promise(r => setTimeout(() => r('left waiting'), 300))]);
+  try {
+    assert.equal(said, 'busy', 'the delete is refused, and says so');
+    assert.equal(O.areas.length, 1, 'the area is still listed');
+  } finally {
+    release();
+    await running;
+    await asked;
+  }
 
   const p = providerOf('custom:letters');
   const want = new Set(addressesOf(p, WEST, 10, 11, false).concat(addressesOf(p, EAST, 10, 12, false)));
@@ -667,6 +684,64 @@ test('a download in another window of the app stops a delete here', async () => 
   assert.equal(await two.MB.offline.remove(id), 'deleted', 'once it is done the delete goes through');
 });
 
+test('a delete and the re-download that follows it in one turn of the page happen in that order', async () => {
+  const app = offlineApp(), O = app.MB.offline, p = providerOf('custom:letters');
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const id = O.areas[0].id;
+  const want = addressesOf(p, WEST, 10, 11, false);
+
+  // both asked for in the same turn, as a Delete and then a Download view are
+  const deleting = O.remove(id);
+  const again = O.download({ id, name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  assert.equal(await deleting, 'deleted', 'the delete was asked for first, so it is the first to happen');
+  const job = await again;
+  assert.equal(job.done, want.length, 'and the download that followed stored every tile itself');
+  assert.equal(O.areas.length, 1, 'the area is there, downloaded again');
+  assert.equal(O.areas[0].tiles, want.length, 'with every tile it says it has');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(want)));
+});
+
+test('two deletes and a download asked for in one turn of the page all happen, in that order', async () => {
+  const app = offlineApp(), O = app.MB.offline, p = providerOf('custom:letters');
+  const FAR = [[41.5, -73.0], [41.7, -72.8]];
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  await O.download({ name: 'B', bounds: FAR, zMin: 10, zMax: 11 });
+  const a = O.areas.find(x => x.name === 'A').id, b = O.areas.find(x => x.name === 'B').id;
+
+  const dA = O.remove(a), dB = O.remove(b), dC = O.download({ name: 'C', bounds: EAST, zMin: 10, zMax: 11 });
+  assert.equal(await dA, 'deleted', 'the first delete');
+  assert.equal(await dB, 'deleted', 'the second one too, rather than being told a download is running');
+  const job = await dC;
+  assert.equal(job.failed, 0);
+  assert.deepEqual(plain(O.areas.map(x => x.name)), ['C'], 'and the download that followed them is the one area left');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(addressesOf(p, EAST, 10, 11, false))), 'holding its own tiles and nothing else');
+});
+
+for (const kind of ['none', 'refused']) {
+  test(`a browser with ${kind === 'none' ? 'no lock to share between windows' : 'a lock it will not give out'}: this window still takes its turns one at a time`, async () => {
+    const app = offlineApp(newDevice({ locks: kind })), O = app.MB.offline, p = providerOf('custom:letters');
+    app.use('custom:letters');
+    await O.ready;
+    assert.deepEqual(app.logs, [], 'the clean-up ran without a word about it');
+    assert.equal(app.storage.get('gengis.offline.addr'), '2', 'and finished');
+
+    await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+    const want = addressesOf(p, WEST, 10, 11, false);
+    assert.deepEqual(sorted(app.cached()), sorted(new Set(want)), 'a download works as it does anywhere');
+
+    // and a download asked for while a delete is at work still waits for it: this window's own chain is the whole
+    // of the ordering here, and without it the record would say more than the cache holds
+    const deleting = O.remove(O.areas[0].id);
+    const job = await O.download({ name: 'B', bounds: WEST, zMin: 10, zMax: 11 });
+    assert.equal(await deleting, 'deleted');
+    assert.equal(job.done, want.length, 'the download stored every tile itself');
+    assert.equal(O.areas[0].tiles, job.done, 'and the record says what the cache holds');
+    assert.deepEqual(sorted(app.cached()), sorted(new Set(want)));
+  });
+}
+
 test('a delete asked for while a download is running is refused and touches nothing', async () => {
   const app = offlineApp(), O = app.MB.offline;
   app.use('custom:letters');
@@ -675,10 +750,18 @@ test('a delete asked for while a download is running is refused and touches noth
   const release = app.hold();
   const running = O.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
   await tick();
-  assert.equal(await O.remove(a.id), 'busy', 'a download can run for minutes: the delete is refused, not queued');
-  assert.equal(O.areas.length, 1, 'and the area is still listed');
-  release();
-  await running;
+  // raced against a wait of its own: a delete that queued behind the download instead of answering would say
+  // nothing until the download was over, which is what a user would see as the app ignoring the button
+  const asked = O.remove(a.id);
+  const said = await Promise.race([asked, new Promise(r => setTimeout(() => r('left waiting'), 300))]);
+  try {
+    assert.equal(said, 'busy', 'a download can run for minutes: the delete is refused, not queued');
+    assert.equal(O.areas.length, 1, 'and the area is still listed');
+  } finally { // (the download is let go whatever the answer was, so nothing is left hanging either way)
+    release();
+    await running;
+    await asked;
+  }
   assert.equal(await O.remove(a.id), 'deleted', 'once it is done the delete goes through');
 });
 
@@ -753,7 +836,13 @@ test('an address is named as the cache names it, however it is written', async (
     ['a host in another script', 'https://bücher.example.com/t/{z}/{x}/{y}.png', 'https://xn--bcher-kva.example.com/t/'],
     ['dot segments', 'https://dots.example.com/a/../t/{z}/{x}/{y}.png', 'https://dots.example.com/t/'],
     ['a backslash', 'https://back.example.com\\t/{z}/{x}/{y}.png', 'https://back.example.com/t/'],
-    ['a fragment', 'https://frag.example.com/t/{z}/{x}/{y}.png#a', 'https://frag.example.com/t/']
+    ['a fragment', 'https://frag.example.com/t/{z}/{x}/{y}.png#a', 'https://frag.example.com/t/'],
+    // and the addresses that have no scheme of their own: the browser resolves each of these against the page, and
+    // asks for a real tile, so every one of them has to be named the same way here
+    ['no scheme at all', '//sp.example.com/pr/{z}/{x}/{y}.png', 'https://sp.example.com/pr/'],
+    ['a path from the root', '/tiles/{z}/{x}/{y}.png', 'https://app.example.com/tiles/'],
+    ['a path beside the page', 'tiles/{z}/{x}/{y}.png', 'https://app.example.com/gengis/tiles/'],
+    ['the page\'s own scheme written out', 'https:host/{z}/{x}/{y}.png', 'https://app.example.com/gengis/host/']
   ];
   app.use('custom:letters');
   await O.download({ name: 'Keep', bounds: EAST, zMin: 10, zMax: 10 }); // a second area, so nothing is simply wiped
@@ -763,13 +852,42 @@ test('an address is named as the cache names it, however it is written', async (
     const id = 'spell' + (++n);
     app.providers.push(provider({ id, url }));
     app.use('custom:' + id);
+    // every address the cache is handed, exactly as it was handed over
+    const asked = [];
+    app.cache.setBetween(async (act, u) => { asked.push(u); });
     await O.download({ name: what, bounds: WEST, zMin: 10, zMax: 10 });
     const mine = app.cached().filter(u => !kept.includes(u));
     assert.ok(mine.length > 0, what + ': it stored tiles');
     assert.ok(mine.every(u => u.startsWith(starts) && !u.includes('#')), what + ': under the name the cache uses (' + mine[0] + ')');
     assert.equal(await O.remove(O.areas.find(a => a.name === what).id), 'deleted', what + ': and the delete finds them');
+    app.cache.setBetween(null);
     assert.deepEqual(sorted(app.cached()), kept, what + ': every one of them');
+    // The cache is asked under that name and never under the address as the provider writes it: a cache that parses
+    // what it is given would answer either way, and the app's own comparisons would then be against another string.
+    assert.ok(asked.length > 0, what + ': the cache was asked about it');
+    assert.ok(asked.every(u => u.startsWith(starts) && !u.includes('#') && !/[A-Z]| |\\\\/.test(u)),
+      what + ': each call was made with the name itself (' + asked.find(u => !u.startsWith(starts)) + ')');
   }
+});
+
+test('an address that is no address names no entry, and the cache is never asked about it', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // A space in the host: the page itself cannot be a base for it, so there is no address and no entry to find.
+  app.providers.push(provider({ id: 'nothing', url: 'https://ex ample.com/t/{z}/{x}/{y}.png' }));
+  app.use('custom:letters');
+  await O.download({ name: 'Keep', bounds: WEST, zMin: 10, zMax: 10 });
+  const kept = sorted(app.cached());
+  const asked = [];
+  app.cache.setBetween(async (act, u) => { asked.push(act + ' ' + u); });
+
+  app.use('custom:nothing');
+  const job = await O.download({ name: 'Nowhere', bounds: WEST, zMin: 10, zMax: 10 });
+  assert.equal(job.done, 0, 'nothing stored');
+  assert.ok(job.failed > 0, 'every tile of it counted as failed');
+  assert.equal(await O.remove(O.areas.find(a => a.name === 'Nowhere').id), 'kept', 'and the delete says the tiles could not be found');
+  app.cache.setBetween(null);
+  assert.deepEqual(sorted(app.cached()), kept, 'the other area is untouched');
+  assert.ok(!asked.some(a => a.includes('ex ample') || /^\w+ $/.test(a)), 'the cache was asked nothing about it: ' + asked.slice(0, 2));
 });
 
 test('one address with a fragment and one without are one entry, and a delete keeps the twin\'s tiles', async () => {
@@ -787,7 +905,10 @@ test('one address with a fragment and one without are one entry, and a delete ke
   assert.deepEqual(sorted(app.cached()), mine, 'and deleting one area leaves the other every tile');
 });
 
-test('an address with a password in it reaches no cache call, no log, no message and no record', async () => {
+// (The one place such an address does stay while the area exists is the record's own copy of the address template,
+// which is the address as the user typed it into the provider form - the settings hold the same text. That is the
+// user's own doing and is kept, but nothing else of it goes anywhere.)
+test('an address with a password in it reaches no cache call, no log and no message', async () => {
   const app = offlineApp(), O = app.MB.offline;
   const SECRET = 'pw-secret';
   app.providers.push(provider({ id: 'creds', url: 'https://user:' + SECRET + '@creds.example.com/t/{z}/{x}/{y}.png' }));
@@ -828,7 +949,60 @@ test('an address with a password in it reaches no cache call, no log, no message
   assert.ok(!asked.some(a => /^\w+ ?$/.test(a)), 'and nothing was asked in its place: ' + asked.filter(a => /^\w+ ?$/.test(a)).slice(0, 2));
   const said = app.logs.concat(app.toasts).join(' | ');
   assert.ok(!said.includes(SECRET), 'nothing carrying the password was logged or said: ' + said);
-  for (const [k, v] of app.storage) assert.ok(!String(v).includes(SECRET), 'and nothing stored it (' + k + ')');
+  for (const [k, v] of app.storage) assert.ok(!String(v).includes(SECRET), 'and nothing stored it once the area is gone (' + k + ')');
+});
+
+test('an area on such a provider keeps the address the user typed, and only that', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const SECRET = 'pw-secret';
+  app.providers.push(provider({ id: 'creds2', url: 'https://user:' + SECRET + '@creds.example.com/t/{z}/{x}/{y}.png' }));
+  app.use('custom:letters');
+  await O.download({ name: 'Keep', bounds: WEST, zMin: 10, zMax: 10 }); // a second area, so nothing is simply wiped
+  app.use('custom:creds2');
+  await O.download({ name: 'Creds', bounds: WEST, zMin: 10, zMax: 10 });
+  // The record keeps the provider's own template so that an edit to the provider cannot move the area's tiles. For
+  // an address written with a user name and a password that is the address as typed, which the settings hold too:
+  // the user's own doing, and the one place of this app's where it stays while the area is listed.
+  const rec = O.areas.find(a => a.name === 'Creds');
+  assert.equal(rec.spec.url, 'https://user:' + SECRET + '@creds.example.com/t/{z}/{x}/{y}.png', 'as the provider has it');
+  assert.ok(JSON.stringify(app.providers).includes(SECRET), 'which is what the settings hold as well');
+  // and nothing else: no toast, no log, and no second copy anywhere once the area is gone
+  assert.equal(await O.remove(rec.id), 'kept');
+  for (const [k, v] of app.storage) assert.ok(!String(v).includes(SECRET), 'nothing of it is left behind (' + k + ')');
+  assert.ok(!app.logs.concat(app.toasts).join(' | ').includes(SECRET), 'and nothing was said about it');
+});
+
+test('work that fails inside a turn is not run a second time', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  let asked = 0;
+  app.MB.data = { catalog() { asked++; throw new Error('the data layers failed'); } };
+  await assert.rejects(() => O.download({ name: 'Gone', bounds: WEST, zMin: 10, zMax: 10, includeData: true }), /the data layers failed/);
+  delete app.MB.data;
+  // The browser's lock is given up when the work inside it fails, and that failure is the work's own: it is handed
+  // back as it is. (A lock that cannot be had in the first place is another thing, and falls back to the chain.)
+  assert.equal(asked, 1, 'it was run once, not again on its own failure');
+});
+
+test('a failure is logged with what went wrong, and never with the address it went wrong on', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  await O.download({ name: 'Keep', bounds: [[41.5, -73.0], [41.7, -72.8]], zMin: 10, zMax: 10 });
+  await O.download({ name: 'Going', bounds: WEST, zMin: 10, zMax: 11 });
+  // storage that fails the way a browser's does: its message carries the address it was handed, key and all
+  const open = app.cache.api.open;
+  app.cache.api.open = async name => {
+    const c = await open(name);
+    c.delete = async u => { const e = new Error('Cache delete failed for ' + u + '?key=secret-key'); e.name = 'InvalidStateError'; throw e; };
+    return c;
+  };
+  assert.equal(await O.remove(O.areas.find(a => a.name === 'Going').id), 'kept');
+  app.cache.api.open = open;
+
+  const line = app.logs.join(' | ');
+  assert.match(line, /Offline areas: delete InvalidStateError: Cache delete failed for <address>/, 'what went wrong, in words someone can act on');
+  assert.ok(!line.includes('tiles.example.com'), 'with the address taken out of it: ' + line);
+  assert.ok(!line.includes('secret-key'), 'and nothing an address can carry');
 });
 
 test('a delete whose storage gives up part-way still says what happened', async () => {
@@ -956,6 +1130,18 @@ test('a list that could not be read stays unread through a download and a delete
     assert.equal(app.cache.stores.has(CACHE), true, what + ': and the cache is not wiped on the word of that list');
     assert.ok(theirs.every(u => app.cached().includes(u)), what + ': every tile nothing named is still there');
   }
+});
+
+test('what could not be read is written back once, however often the list is saved', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  await O.ready;
+  app.storage.set('gengis.offline', JSON.stringify([null, { id: 'junk' }, oldArea('good', 'custom:letters', WEST, 10, 10)]));
+  for (let i = 0; i < 5; i++) { O.read(); O.save(); } // as every turn does: read the list, change it, write it back
+  const list = JSON.parse(app.storage.get('gengis.offline'));
+  assert.equal(list.length, 3, 'three entries, as there were (' + JSON.stringify(list).slice(0, 120) + ')');
+  assert.equal(list.filter(a => a === null).length, 1, 'the one it cannot read is there once');
+  assert.equal(list.filter(a => a && a.id === 'junk').length, 1, 'and so is the other');
+  assert.equal(list.filter(a => a && a.id === 'good').length, 1, 'beside the record it can read');
 });
 
 test('an odd record in the stored list is dropped, and the good ones still work', async () => {
