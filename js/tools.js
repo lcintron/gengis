@@ -148,6 +148,10 @@ window.MB = window.MB || {};
     // there and send the next click there. With no tool really armed, or the pointer not over the map at all,
     // nothing is fired: a toggle of a checkbox, an undo, draws, arms and moves nothing.
     lookForCatch() {
+      // Down first, as it goes when the setting is changed: what it was on may not be there any more (an object
+      // taken away by an undo, a delete, a project switched), and with nothing left on the map to catch the plugin
+      // says nothing at all - the ring would stand over bare map until the pointer moved away.
+      if (MB.snap) MB.snap.hide();
       const armed = this.shapes[this.current] && MB.map.pm.Draw[this.shapes[this.current]];
       const at = MB.state.snapping && this.pointerAt && armed && armed.enabled && armed.enabled() ? this.pointerAt : null;
       if (!at) return;
@@ -178,13 +182,13 @@ window.MB = window.MB || {};
       // whoever is working with a finger is not working where that mouse was left.
       // A pen is not a finger: hovering above the glass it has a place of its own, like a mouse, and it reports it
       // without touching anything - over and over, which is why it may not start that moment. Pressed, it is drawing,
-      // and then it leaves nothing behind either. (A hovering pen's own moves reach the map as a mouse's do, with no
+      // and nothing more is needed for that here: a gesture's own moves carry its pointer type, and the rule below
+      // leaves nothing behind for any of them. (A hovering pen's own moves reach the map as a mouse's do, with no
       // pointer type on them at all, so the moves that arrive here carrying one are a gesture's: MB.drawDrag.)
       let touched = 0;
       const box = MB.map.getContainer();
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, e => {
         if (e.pointerType === 'touch') { touched = Date.now() + 500; this.pointerAt = null; }
-        else if (e.pointerType === 'pen' && e.buttons) this.pointerAt = null; // a pen drawing, not hovering
       }, true));
       MB.map.on('mousemove', e => {
         const oe = e.originalEvent, kind = oe && oe.pointerType;

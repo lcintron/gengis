@@ -526,6 +526,29 @@ test('an undo elsewhere leaves the catch under the pointer where it was', async 
   expect(made.latlngs[1], 'the point is the line end the indicator named').toEqual(endLL);
 });
 
+test('the object a catch was on being taken away takes the indicator with it', async ({ page }) => {
+  // With nothing left on the map to catch, the plugin says nothing at all - no catch, and no word that the last one
+  // is over - so the ring would stand over bare map until the pointer moved away. Whatever draws the objects afresh
+  // takes the indicator down first, the way the setting does.
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 560, y: 250 });
+  await dblclick(page, { x: 620, y: 250 });
+  await count(page, 1);
+  const line = (await features(page))[0];
+  const end = (await vertices(page, line.id))[1];
+  const tip = page.locator('.mb-snap-tip');
+
+  await click(page, { x: 300, y: 250 }); // the first point of the next line
+  await hover(page, { x: end.x + 6, y: end.y });
+  await expect(tip, 'the indicator says what it caught').toHaveText('line end');
+
+  // the object it is on is taken off the map, with the tool still in hand and the pointer where it was
+  await page.evaluate(id => MB.removeFeature(id), line.id);
+  await still(page);
+  expect(await snapShowing(page), 'the ring goes with the object it was on').toBe(false);
+});
+
 test('an undo that takes away the object under the pointer leaves nothing caught', async ({ page }) => {
   // The plugin marks its hint marker when it catches something and keeps that mark until the pointer moves again,
   // and a click takes the marker's point while it is there: with the caught object gone, the next click would land

@@ -274,7 +274,9 @@ test('the setting reaches the tool in hand and the object being edited the momen
   g.MB.state.snapping = false;
   g.tools.applySnapping();
   assert.equal(g.pm.Draw.Line.options.snappable, false, 'the armed tool follows at once');
-  assert.equal(g.hidden, 1, 'and an indicator left on the map goes');
+  // twice: once because the setting changed, once because the look for a catch takes it down before it looks (an
+  // object it was on may be gone by then - js/tools.js, lookForCatch)
+  assert.equal(g.hidden, 2, 'and an indicator left on the map goes');
 
   // a line whose handles are out: told, and its handles put out afresh (that is where they are wired up)
   const line = fakeLayer('line');
