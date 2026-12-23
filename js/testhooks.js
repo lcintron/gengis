@@ -218,6 +218,205 @@ window.MB = window.MB || {};
     // the map's zoom calls for - the same tile the status line reads. And: nothing left to ask for or to wait for,
     // which is what a spec waits on instead of sleeping.
     elevation(lat, lng) { return MB.elevation.at(lat, lng, { zoom: MB.map.getZoom() }); },
-    elevationIdle() { return MB.elevation.idle(); }
+    elevationIdle() { return MB.elevation.idle(); },
+
+    // Whether the map kit (js/mapkit, MB.kit) answers what the library running the map answers, input for input:
+    // the list of the ones that disagree, which is empty while the two agree. Only the browser can ask this - the
+    // library is the one on the page, with a live map under it - so it is asked here and nowhere else.
+    //
+    // TEMPORARY. This hook and its one case (tests/e2e/mapkit.spec.js) are deleted in the commit that makes window.L
+    // an alias of MB.kit: from then on the kit *is* the library and there is nothing left to compare.
+    kitAgrees() { return kitMismatches(); }
   };
+
+  /* ---------------------------------------------------------------- the map kit against the live library
+   * TEMPORARY, and deleted with MB.test.kitAgrees above.
+   *
+   * Every case below is one question put to both: to MB.kit (js/mapkit), and to Leaflet as the page has loaded it.
+   * Constructors and yes-or-no answers must match exactly; a number is allowed to differ by a billionth of itself
+   * (1e-9, relative), which is float rounding and nothing else - every formula in the kit is the library's own, so
+   * anything larger is a formula that is not.
+   *
+   * The places include the antimeridian, both poles, latitudes past the clamp the square world ends at, longitudes
+   * past a whole turn, and a place a ten-millionth of a degree from Null Island; the zooms include fractional ones,
+   * which is where a map sits mid-animation. */
+  const KIT_TOL = 1e-9;
+  const KIT_PLACES = [
+    [0, 0], [40.7128, -74.006], [-33.8688, 151.2093], [51.5074, -0.1278], [-54.8019, -68.303],
+    [85.0511287798, 180], [-85.0511287798, -180], [85.0511287798, -180], [89.9, 179.9999],
+    [90, 0], [-90, 0], [86, 200], [-86, -200], [0, 181], [0, -181], [0, 360], [45, 540], [1e-7, -1e-7]
+  ];
+  const KIT_ZOOMS = [0, 0.5, 1, 3.25, 7, 12, 12.5, 17, 19, 22];
+
+  function kitMismatches() {
+    const out = [], K = MB.kit;
+    if (!K) return ['MB.kit is not loaded'];
+
+    const near = (a, b) => a === b ||
+      (typeof a === 'number' && typeof b === 'number' &&
+        ((Number.isNaN(a) && Number.isNaN(b)) || Math.abs(a - b) <= KIT_TOL * Math.max(1, Math.abs(a), Math.abs(b))));
+
+    // Any value as something comparable, whichever of the two made it: a place, a box of ground, a pixel, a list, or
+    // a plain value. (Both libraries' own kinds are read by the names they answer to, never by identity.)
+    function plain(v) {
+      if (v === null || v === undefined || typeof v !== 'object') return v;
+      if (Array.isArray(v)) return v.map(plain);
+      if (typeof v.getSouthWest === 'function') {
+        return v.isValid() ? { sw: plain(v.getSouthWest()), ne: plain(v.getNorthEast()) } : 'no box';
+      }
+      if ('lat' in v && 'lng' in v) {
+        return v.alt === undefined ? { lat: v.lat, lng: v.lng } : { lat: v.lat, lng: v.lng, alt: v.alt };
+      }
+      if ('x' in v && 'y' in v) return { x: v.x, y: v.y };
+      const o = {};
+      Object.keys(v).sort().forEach(k => { o[k] = plain(v[k]); });
+      return o;
+    }
+
+    const show = v => { try { return JSON.stringify(v); } catch (e) { return String(v); } };
+
+    // Both answers walked together; a difference anywhere is written down with the question that found it.
+    function walk(what, a, b) {
+      if (near(a, b)) return;
+      if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
+        const keys = Object.keys(a).concat(Object.keys(b).filter(k => !(k in a)));
+        if (keys.length) { keys.forEach(k => walk(what + '.' + k, a[k], b[k])); return; }
+      }
+      out.push(what + ': the kit says ' + show(a) + ', the library says ' + show(b));
+    }
+
+    // One question, asked of each. A throw is an answer too: both throwing is agreement, one throwing is not.
+    function ask(what, kitFn, libFn) {
+      let a, b;
+      try { a = plain(kitFn()); } catch (e) { a = 'throws'; }
+      try { b = plain(libFn()); } catch (e) { b = 'throws'; }
+      walk(what, a, b);
+    }
+
+    /* ---- a place on the ground, however it is written */
+    const WRITTEN = [
+      ['two numbers', [40.5, -74.25]], ['two numbers as words', ['40.5', '-74.25']],
+      ['one number', [40.5]], ['an array', [[40.5, -74.25]]], ['an array with a height', [[40.5, -74.25, 120]]],
+      ['an array of one', [[40.5]]], ['an array of four', [[1, 2, 3, 4]]], ['an array of arrays', [[[1, 2], [3, 4]]]],
+      ['an object', [{ lat: 40.5, lng: -74.25 }]], ['an object with lon', [{ lat: 40.5, lon: -74.25 }]],
+      ['an object with a height', [{ lat: 40.5, lng: -74.25, alt: 120 }]],
+      ['an object with a height of zero', [{ lat: 40.5, lng: -74.25, alt: 0 }]],
+      ['an object with no longitude', [{ lat: 40.5 }]], ['nothing', [null]], ['nothing at all', [undefined]],
+      ['not a number', [NaN, 0]], ['a word', ['north', 'west']]
+    ];
+    WRITTEN.forEach(c => ask('latLng from ' + c[0], () => K.latLng.apply(null, c[1]), () => L.latLng.apply(null, c[1])));
+    KIT_PLACES.forEach(p => ask('latLng ' + p, () => K.latLng(p[0], p[1]), () => L.latLng(p[0], p[1])));
+
+    /* ---- what a place answers */
+    KIT_PLACES.forEach(p => {
+      const kll = () => K.latLng(p[0], p[1]), lll = () => L.latLng(p[0], p[1]);
+      ask('wrap ' + p, () => kll().wrap(), () => lll().wrap());
+      ask('clone ' + p, () => kll().clone(), () => lll().clone());
+      ask('toBounds(1000) ' + p, () => kll().toBounds(1000), () => lll().toBounds(1000));
+      ask('toBounds(0) ' + p, () => kll().toBounds(0), () => lll().toBounds(0));
+      KIT_PLACES.forEach(q => {
+        ask('distanceTo ' + p + ' -> ' + q, () => kll().distanceTo(q), () => lll().distanceTo(q));
+        ask('ground distance ' + p + ' -> ' + q, () => K.distance(p, q), () => MB.map.distance(p, q));
+        ask('equals ' + p + ' == ' + q, () => kll().equals(q), () => lll().equals(q));
+        ask('equals to 0.01 ' + p + ' == ' + q, () => kll().equals(q, 0.01), () => lll().equals(q, 0.01));
+      });
+    });
+
+    /* ---- the projection, at the map's own zoom numbers */
+    KIT_ZOOMS.forEach(z => {
+      ask('world pixels at ' + z, () => K.scale(z), () => MB.map.getPixelWorldBounds(z).getSize().x);
+      ask('the zoom that many pixels is', () => K.zoomForScale(K.scale(z)), () => z);
+      KIT_PLACES.forEach(p => {
+        ask('project ' + p + ' at ' + z, () => K.project(p, z), () => MB.map.project(L.latLng(p[0], p[1]), z));
+        const px = MB.map.project(L.latLng(p[0], p[1]), z);
+        ask('unproject ' + p + ' at ' + z, () => K.unproject([px.x, px.y], z), () => MB.map.unproject(L.point(px.x, px.y), z));
+      });
+      [[0, 0], [1, 1], [-5.5, 12.25], [1e7, -1e7]].forEach(xy => {
+        ask('unproject the pixel ' + xy + ' at ' + z, () => K.unproject(xy, z), () => MB.map.unproject(L.point(xy[0], xy[1]), z));
+      });
+    });
+    // and the projection in meters, which the shape arithmetic reads (js/geometry.js)
+    KIT_PLACES.forEach(p => {
+      ask('mercator ' + p, () => K.mercator(K.latLng(p)), () => L.Projection.SphericalMercator.project(L.latLng(p)));
+      const m = L.Projection.SphericalMercator.project(L.latLng(p));
+      ask('unmercator ' + p, () => K.unmercator(K.point(m.x, m.y)), () => L.Projection.SphericalMercator.unproject(L.point(m.x, m.y)));
+    });
+
+    /* ---- a box of ground */
+    const BOXES = [
+      ['an ordinary box', [[40.4, -74.3], [41, -73.6]]],
+      ['a box of no size', [[40.4, -74.3], [40.4, -74.3]]],
+      ['a box with its corners the wrong way round', [[41, -73.6], [40.4, -74.3]]],
+      ['a box over the antimeridian, written east to west', [[-45, 170], [-30, -170]]],
+      ['a box over the antimeridian, written west to east', [[-45, -170], [-30, 170]]],
+      ['the whole world', [[-90, -180], [90, 180]]],
+      ['a box past the poles', [[-95, -200], [95, 200]]],
+      ['a box of no width', [[40.4, -74], [41, -74]]],
+      ['a box of no height', [[40, -74.3], [40, -73.6]]]
+    ];
+    const kbox = c => K.latLngBounds(c[0], c[1]);
+    const lbox = c => L.latLngBounds(c[0], c[1]);
+    BOXES.forEach(b => {
+      const what = b[0], c = b[1];
+      ask('box: ' + what, () => kbox(c), () => lbox(c));
+      ask('box from a list: ' + what, () => K.latLngBounds(c), () => L.latLngBounds(c));
+      ask('box from nothing, extended by: ' + what, () => K.latLngBounds().extend(c), () => L.latLngBounds().extend(c));
+      ask('isValid: ' + what, () => kbox(c).isValid(), () => lbox(c).isValid());
+      ask('getCenter: ' + what, () => kbox(c).getCenter(), () => lbox(c).getCenter());
+      ask('toBBoxString: ' + what, () => kbox(c).toBBoxString(), () => lbox(c).toBBoxString());
+      ask('edges: ' + what,
+        () => [kbox(c).getWest(), kbox(c).getSouth(), kbox(c).getEast(), kbox(c).getNorth()],
+        () => [lbox(c).getWest(), lbox(c).getSouth(), lbox(c).getEast(), lbox(c).getNorth()]);
+      ask('corners: ' + what,
+        () => [kbox(c).getSouthWest(), kbox(c).getSouthEast(), kbox(c).getNorthEast(), kbox(c).getNorthWest()],
+        () => [lbox(c).getSouthWest(), lbox(c).getSouthEast(), lbox(c).getNorthEast(), lbox(c).getNorthWest()]);
+      [0, 0.1, 1, -0.25].forEach(r => ask('pad(' + r + '): ' + what, () => kbox(c).pad(r), () => lbox(c).pad(r)));
+      KIT_PLACES.forEach(p => {
+        ask('contains the place ' + p + ': ' + what, () => kbox(c).contains(p), () => lbox(c).contains(p));
+        ask('contains the place as an object ' + p + ': ' + what,
+          () => kbox(c).contains({ lat: p[0], lng: p[1] }), () => lbox(c).contains({ lat: p[0], lng: p[1] }));
+        ask('extended by the place ' + p + ': ' + what, () => kbox(c).extend(p), () => lbox(c).extend(p));
+      });
+      BOXES.forEach(b2 => {
+        const what2 = b2[0], c2 = b2[1];
+        ask('contains the box ' + what2 + ': ' + what, () => kbox(c).contains(kbox(c2)), () => lbox(c).contains(lbox(c2)));
+        ask('intersects ' + what2 + ': ' + what, () => kbox(c).intersects(kbox(c2)), () => lbox(c).intersects(lbox(c2)));
+        ask('overlaps ' + what2 + ': ' + what, () => kbox(c).overlaps(kbox(c2)), () => lbox(c).overlaps(lbox(c2)));
+        ask('equals ' + what2 + ': ' + what, () => kbox(c).equals(kbox(c2)), () => lbox(c).equals(lbox(c2)));
+        ask('extended by the box ' + what2 + ': ' + what, () => kbox(c).extend(kbox(c2)), () => lbox(c).extend(lbox(c2)));
+      });
+    });
+    ask('a box with no corners is no box', () => K.latLngBounds().isValid(), () => L.latLngBounds().isValid());
+
+    /* ---- a point in pixels */
+    const POINTS = [[0, 0], [3, 4], [-3.5, 7.5], [1e6, -1e6], [0.5, -0.5], [-0.5, 0.5], [2.5, 3.5], [-2.5, -3.5]];
+    const MADE = [
+      ['two numbers', [12, -5]], ['two numbers, rounded', [12.6, -5.4, true]], ['an array', [[12, -5]]],
+      ['an object', [{ x: 12, y: -5 }]], ['nothing', [null]], ['nothing at all', [undefined]]
+    ];
+    MADE.forEach(c => ask('point from ' + c[0], () => K.point.apply(null, c[1]), () => L.point.apply(null, c[1])));
+    POINTS.forEach(a => {
+      const kp = () => K.point(a[0], a[1]), lp = () => L.point(a[0], a[1]);
+      ['round', 'floor', 'ceil', 'trunc', 'clone'].forEach(m => ask('point ' + a + '.' + m + '()', () => kp()[m](), () => lp()[m]()));
+      ask('point ' + a + '.toString()', () => kp().toString(), () => lp().toString());
+      [2, 0.5, -3, 0].forEach(n => {
+        ask('point ' + a + '.multiplyBy(' + n + ')', () => kp().multiplyBy(n), () => lp().multiplyBy(n));
+        ask('point ' + a + '.divideBy(' + n + ')', () => kp().divideBy(n), () => lp().divideBy(n));
+      });
+      POINTS.forEach(b => {
+        ask('point ' + a + '.add(' + b + ')', () => kp().add(b), () => lp().add(b));
+        ask('point ' + a + '.subtract(' + b + ')', () => kp().subtract(b), () => lp().subtract(b));
+        ask('point ' + a + '.scaleBy(' + b + ')', () => kp().scaleBy(K.point(b)), () => lp().scaleBy(L.point(b)));
+        ask('point ' + a + '.unscaleBy(' + b + ')', () => kp().unscaleBy(K.point(b)), () => lp().unscaleBy(L.point(b)));
+        ask('point ' + a + '.distanceTo(' + b + ')', () => kp().distanceTo(b), () => lp().distanceTo(b));
+        ask('point ' + a + '.equals(' + b + ')', () => kp().equals(b), () => lp().equals(b));
+        ask('point ' + a + '.contains(' + b + ')', () => kp().contains(b), () => lp().contains(b));
+      });
+      // and reading a point never changes it
+      ask('point ' + a + ' is left alone', () => { const p = kp(); p.add([1, 1]); p.round(); return p; },
+        () => { const p = lp(); p.add([1, 1]); p.round(); return p; });
+    });
+
+    return out;
+  }
 })(window.MB);

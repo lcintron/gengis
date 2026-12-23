@@ -333,7 +333,10 @@ test('a layer with attributes has an attribute table button in its row', () => {
 
 test('every dialog box is a block, so its close button floats to the top-right corner', () => {
   const css = read('css/app.css');
-  const src = ['index.html'].concat(fs.readdirSync(path.join(ROOT, 'js')).map(f => 'js/' + f)).map(read).join('\n');
+  // every script the app has, the ones in folders of their own (js/mapkit) included
+  const scripts = fs.readdirSync(path.join(ROOT, 'js'), { recursive: true })
+    .map(f => 'js/' + String(f).replace(/\\/g, '/')).filter(f => f.endsWith('.js'));
+  const src = ['index.html'].concat(scripts).map(read).join('\n');
   const boxes = new Set([...src.matchAll(/class="modal-box ([a-z -]+)"/g)].flatMap(m => m[1].split(' ')));
   assert.ok(boxes.has('attr-box') && boxes.size > 5, 'the dialogs found');
   for (const b of boxes) for (const m of css.matchAll(new RegExp('^\\.' + b + '\\s*\\{([^}]*)\\}', 'gm'))) assert.doesNotMatch(m[1], /display:\s*(flex|grid)/, b + ' must not be a flex or grid box');
