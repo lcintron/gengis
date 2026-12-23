@@ -8,11 +8,14 @@ window.MB = window.MB || {};
   const esc = MB.escapeHtml;
   const KEY = 'gengis.offline', OLD_KEY = 'map-builder.offline.v1';
   const ADDR = 2, ADDR_KEY = 'gengis.offline.addr'; // which addressing an area was stored under, and the device's marker
+  const ASIDE_KEY = 'gengis.offline.unread'; // a stored list that was no list at all, kept rather than thrown away
+  const LOCK = 'gengis.offline', DOWNLOAD_LOCK = 'gengis.offline.download'; // held across every window of the app
   const CACHE = 'map-builder-offline';
   const COMMUNITY = { osm: 3000, hot: 3000, topo: 3000, cyclosm: 3000 }; // per-download caps for volunteer-run tile servers
   const MAX_TILES = 60000;
   const KB_PER_TILE = { esriSat: 40, default: 22 };
   const SLICE = 300; // tiles looked at before the clean-up and a delete hand the page back
+  const NAMES = 2000; // addresses named before the same (no cache call of their own: a slice of these is quick)
   // An area that is missing tiles it should hold: the Re-download button beside it puts it right (a new record has
   // no flag). True whether it lost all of them or some.
   const STALE_NOTE = '<span class="warn">Download again: some tiles are missing</span>';
@@ -24,36 +27,56 @@ window.MB = window.MB || {};
       this.read();
       // Areas downloaded before the addresses were fixed are put right here, once per device, in the background: a
       // download or a delete waits for it (the lock below), start-up never does and nothing it hits is thrown into it.
-      this.ready = this.queue(() => this.migrate()).catch(e => console.warn('Offline areas: clean-up', e));
+      this.ready = this.queue(() => this.migrate()).catch(e => console.warn('Offline areas: clean-up', e && e.name));
     },
 
     // The stored list, read afresh. Another window of the app keeps its own copy and may have written since, so
-    // everything that changes the list reads it again first. Anything in it that is not a record of an area is
-    // dropped; a list that cannot be read at all is not an empty one, and nothing is ever deleted on its word
-    // (listUnread) - those tiles are still being served to the map.
+    // everything that changes the list reads it again first. Anything in it that is not a record of an area is kept
+    // aside and written back untouched (save below), never thrown away: a list that cannot be read is not an empty
+    // one, and nothing in the cache is ever deleted on its word (listUnread) - those tiles are still being served to
+    // the map. A text that is no list at all is put aside under its own key for the same reason.
     read() {
       let raw = null;
       try { raw = MB.storedItem(KEY, OLD_KEY); } catch (e) { raw = null; }
       let list = [];
-      this.listUnread = false;
+      this.unread = [];
+      this.listUnread = !!localStorage.getItem(ASIDE_KEY); // once a list could not be read here, none is trusted again
       if (raw != null && String(raw) !== '') {
-        try { list = JSON.parse(raw); } catch (e) { this.listUnread = true; }
-        if (!Array.isArray(list)) { this.listUnread = true; list = []; }
+        let text = null;
+        try { list = JSON.parse(raw); } catch (e) { text = String(raw); }
+        if (!Array.isArray(list)) { text = text === null ? String(raw) : text; list = []; }
+        if (text !== null) { try { localStorage.setItem(ASIDE_KEY, text.slice(0, 20000)); } catch (e) { /* ignore */ } this.listUnread = true; }
       }
       this.areas = list.filter(isRecord);
-      if (this.areas.length !== list.length) this.listUnread = true; // something was there that this cannot read
+      this.unread = list.filter(a => !isRecord(a));
+      if (this.unread.length) this.listUnread = true; // something is there that this cannot read
     },
 
-    save() { localStorage.setItem(KEY, JSON.stringify(this.areas)); MB.emit('offline'); },
+    // The list as this window has it, with whatever it could not read still in it.
+    save() { localStorage.setItem(KEY, JSON.stringify(this.areas.concat(this.unread || []))); MB.emit('offline'); },
 
-    // One at a time. A download, a delete, the prune that follows either, and the one-off clean-up all change the
-    // same cache, and none of them may act on what it found there with another of them in between: a download that
-    // took a tile for stored while a delete was on its way to it recorded an area that holds almost nothing.
-    // The steps inside a queued turn (prune, dropOld) are never queued again - that would wait for itself.
+    // One at a time, in every window of the app at once. A download, a delete, the prune that follows either, and the
+    // one-off clean-up all change the same cache, and none of them may act on what it found there with another of
+    // them in between: a download that took a tile for stored while a delete was on its way to it recorded an area
+    // that holds almost nothing - and the other window's delete does that just as well as this one's. The browser's
+    // own lock carries the turn across windows; the chain below keeps this window's own turns in the order they were
+    // asked for (and is the whole of it where there are no locks to be had).
+    // The steps inside a turn (prune, dropOld) are never queued again - that would wait for itself.
     queue(fn) {
-      const run = this.lock.then(fn, fn); // (what happened in the turn before is not this turn's business)
+      const run = this.lock.then(() => held(LOCK, fn), () => held(LOCK, fn)); // (the turn before is not this one's business)
       this.lock = run.then(() => {}, () => {});
       return run;
+    },
+
+    // Whether a download is filling the cache - in this window, or in another one, which holds a lock of its own for
+    // as long as it runs. Asked before a delete takes its turn, so a delete is refused instead of waiting minutes
+    // for a download it cannot see.
+    async downloading() {
+      if (this.job) return true;
+      if (!locks()) return false;
+      let free = false;
+      try { await navigator.locks.request(DOWNLOAD_LOCK, { ifAvailable: true }, h => { free = !!h; }); } catch (e) { return false; }
+      return !free;
     },
 
     supported() { return !!(window.caches && location.protocol.startsWith('http')); },
@@ -69,10 +92,20 @@ window.MB = window.MB || {};
 
     // Every address of every one of these areas, each worked out by its own addressing and written as Cache Storage
     // itself names it: what a delete or the one-off clean-up must leave alone, whichever base map it belongs to.
-    addresses(areas) {
+    // In slices: at 60,000 tiles an area this is a tenth of a second of work, and nothing may hold the page up.
+    async addresses(areas) {
       const out = new Set();
+      let n = 0;
       for (const a of areas) {
-        try { const urls = this.areaUrls(a); if (urls) for (const u of urls) out.add(asCached(u)); } catch (e) { /* a template this app cannot fill: its tiles stay */ }
+        try {
+          const urls = this.areaUrls(a);
+          if (!urls) continue;
+          for (const u of urls) {
+            const key = asCached(u);
+            if (key) out.add(key); // (an address no entry can be named by is never in there to be kept)
+            if (++n % NAMES === 0) await pause();
+          }
+        } catch (e) { /* a template this app cannot fill: its tiles stay */ }
       }
       return out;
     },
@@ -134,12 +167,15 @@ window.MB = window.MB || {};
       if (this.job) return Promise.reject(new Error('A download is already running'));
       const job = { cancelled: false, done: 0, failed: 0, bytes: 0, total: 0, ctrl: new AbortController() };
       this.job = job;
-      // It waits for a delete, for a prune and for the one-off clean-up: all of them are at work in the same cache.
-      return this.queue(() => this.runDownload(job, opts, onProgress)).finally(() => { if (this.job === job) this.job = null; });
+      // It waits for a delete, for a prune and for the one-off clean-up, in this window or another: all of them are
+      // at work in the same cache. While it runs it holds a lock of its own, which is how a delete in another window
+      // knows to refuse rather than wait for it.
+      return this.queue(() => held(DOWNLOAD_LOCK, () => this.runDownload(job, opts, onProgress)))
+        .finally(() => { if (this.job === job) this.job = null; });
     },
 
     async runDownload(job, opts, onProgress) {
-      if (job.cancelled) return job; // canceled while it waited its turn
+      if (job.cancelled) { await this.dropEmptyCache(); return job; } // canceled while it waited its turn
       job.started = true; // from here it is filling the cache, and a delete is refused rather than queued behind it
       this.read(); // another window may have added or deleted an area while this waited
       const prev = opts.id ? this.areas.find(a => a.id === opts.id) : null; // what a re-download replaces, read before it does
@@ -158,7 +194,7 @@ window.MB = window.MB || {};
       try {
         return await this.fill(job, opts, onProgress, { urls, bounds, box, prev, addressing, dropped });
       } catch (e) {
-        try { await this.prune(dropped, this.areas); } catch (e2) { console.warn('Offline areas: download that stopped', e2); }
+        try { await this.prune(dropped, this.areas); } catch (e2) { console.warn('Offline areas: download that stopped', e2 && e2.name); }
         throw e;
       }
     },
@@ -171,8 +207,12 @@ window.MB = window.MB || {};
       const worker = async () => {
         while (i < urls.length && !job.cancelled) {
           const url = urls[i++];
+          const key = asCached(url);
+          // An address no entry can be named by (a user name or a password in it): neither the cache nor the network
+          // is asked for it - either would answer with an error carrying the address - and it counts as a failure.
+          if (!key) { job.failed++; if (onProgress) onProgress(job); continue; }
           try {
-            const hit = await cache.match(url);
+            const hit = await cache.match(key);
             if (hit) { job.done++; job.bytes += +(hit.headers.get('content-length') || 0); }
             else {
               const res = await fetch(url, { mode: 'cors', signal: job.ctrl.signal });
@@ -180,7 +220,7 @@ window.MB = window.MB || {};
               const buf = await res.arrayBuffer();
               job.bytes += buf.byteLength;
               const stored = new Response(buf, { headers: { 'Content-Type': res.headers.get('content-type') || 'image/png', 'Content-Length': String(buf.byteLength), 'X-MB-Offline': '1' } });
-              await cache.put(url, stored);
+              await cache.put(key, stored); // under the name the cache uses itself, which is what every comparison names
               job.done++;
             }
           } catch (e) { if (job.cancelled) break; job.failed++; }
@@ -208,13 +248,7 @@ window.MB = window.MB || {};
         }
       }
       if (job.cancelled) {
-        try {
-          await this.prune(dropped, this.areas);
-          // Nothing was listed and nothing is left: the cache itself goes, rather than stay as an empty one that the
-          // service worker then looks in on every tile the map draws (sw.js, hasOfflineAreas).
-          this.read();
-          if (!this.areas.length && !this.listUnread) await caches.delete(CACHE);
-        } catch (e) { console.warn('Offline areas: canceled download', e); }
+        try { await this.prune(dropped, this.areas); await this.dropEmptyCache(); } catch (e) { console.warn('Offline areas: canceled download', e && e.name); }
         return job;
       }
       const area = {
@@ -237,13 +271,13 @@ window.MB = window.MB || {};
     // Says what it did: "busy" (a download is running, so nothing was touched), "onscreen" (a WMS area whose own
     // base map is not the one on screen: its addresses cannot be worked out, so nothing was touched), "gone" (no
     // such area), "deleted", or "kept" (the record went; not one of its tiles could be found).
-    remove(id) {
-      if (this.job) return Promise.resolve('busy'); // a delete waits for nothing: a download can run for minutes
+    // A delete waits for nothing a download does: one can run for minutes, in this window or in another.
+    async remove(id) {
+      if (await this.downloading()) return 'busy';
       return this.queue(() => this.removeNow(id));
     },
 
     async removeNow(id) {
-      if (this.job && this.job.started) return 'busy'; // (a download that is only waiting its turn waits for this)
       this.read(); // another window may have changed the list since this one last saw it
       const area = this.areas.find(a => a.id === id);
       if (!area) return 'gone';
@@ -251,15 +285,26 @@ window.MB = window.MB || {};
       if (spec && spec.kind === 'wms' && !spec.live) return 'onscreen'; // the record stays: nothing of it can be found
       this.areas = this.areas.filter(a => a.id !== id);
       this.save();
-      const went = await this.prune(area, this.areas);
+      // Whatever the cache makes of it, the record is gone and the app says what really happened: an address the
+      // cache cannot be asked for (and nothing else about one) never reaches a message or a log.
+      let went = { addressed: 0, deleted: 0, kept: 0 };
+      try { went = await this.prune(area, this.areas); } catch (e) { console.warn('Offline areas: delete', e && e.name); }
       // The last area gone, nothing is left to keep: the cache itself goes, so tiles whose address the app can no
       // longer work out cannot be left behind either. The list is read once more first - another window may have
       // saved an area while this ran, and its tiles would go with it.
-      let emptied = false;
-      this.read();
-      if (!this.areas.length && !this.listUnread && !this.job) { try { await caches.delete(CACHE); emptied = true; } catch (e) { /* ignore */ } }
+      const emptied = await this.dropEmptyCache();
       MB.emit('offline');
       return went.deleted || went.kept || emptied ? 'deleted' : 'kept';
+    },
+
+    // With no area listed there is nothing to keep, so the cache itself goes rather than stay behind - empty, or
+    // holding tiles nothing can name any more - for the service worker to look in on every tile the map draws
+    // (sw.js, hasOfflineAreas). Never on the word of a list this app could not read. Only ever called from inside a
+    // turn, so no download of any window is filling the cache while it runs. Says whether it went.
+    async dropEmptyCache() {
+      this.read();
+      if (this.areas.length || this.listUnread) return false;
+      try { return await caches.delete(CACHE); } catch (e) { return false; }
     },
 
     // An area's tiles deleted, unless one of the areas that stay holds the very same address - whatever base map
@@ -272,7 +317,7 @@ window.MB = window.MB || {};
       const A = MB.tileAddress, spec = this.areaSpec(area), out = { addressed: 0, deleted: 0, kept: 0 };
       if (!A.can(spec)) return out; // its provider is gone, or it is a WMS source that is not on screen
       if (!(await caches.has(CACHE))) return out; // nothing was downloaded here (and none is made to look)
-      const keep = this.addresses(keepers);
+      const keep = await this.addresses(keepers);
       const cache = await caches.open(CACHE);
       let n = 0;
       for (let z = area.zMin; z <= area.zMax; z++) {
@@ -282,9 +327,11 @@ window.MB = window.MB || {};
           let urls = [];
           try { urls = A.urlsAt(spec, x, y, r.z); } catch (e) { continue; } // no address to be had for this tile: leave it
           for (const u of urls) {
+            const key = asCached(u);
+            if (!key) continue; // no entry can be named by it, and asking would carry it into an error
             out.addressed++;
-            if (keep.has(asCached(u))) { out.kept++; continue; }
-            if (await cache.delete(u)) out.deleted++;
+            if (keep.has(key)) { out.kept++; continue; }
+            if (await cache.delete(key)) out.deleted++;
             if (++n % SLICE === 0) await pause(); // a large area: the page gets its turn back
           }
         }
@@ -316,8 +363,11 @@ window.MB = window.MB || {};
       }
       if (changed) this.save();
       if (cache) {
-        const keep = this.addresses(this.areas); // what the listed areas hold now, whatever happens below
-        for (const a of this.areas) if (a.stale && !a.addr) await this.dropOld(cache, a, keep);
+        const keep = await this.addresses(this.areas); // what the listed areas hold now, whatever happens below
+        // Every area from before the stamp on such a base map, flagged or not: one that holds everything it should
+        // can still have stored tiles elsewhere as well (a row flipped against the level on screen landed on a row
+        // of another place), and nothing else will ever come looking for those.
+        for (const a of this.areas) if (!a.addr && couldBeAffected(this.areaSpec(a))) await this.dropOld(cache, a, keep);
       }
       done();
       // Said once, and not from behind the start-up splash, which covers a toast. Every flagged area is counted, not
@@ -337,7 +387,9 @@ window.MB = window.MB || {};
       let n = 0;
       try {
         for (const u of urls) {
-          if (!(await cache.match(u))) return true;
+          const key = asCached(u);
+          if (!key) return false; // no entry can be named by it, so nothing can be said about this area
+          if (!(await cache.match(key))) return true;
           if (++n % SLICE === 0) await pause();
         }
       } catch (e) { return false; } // an address this app cannot build: leave the area alone
@@ -358,8 +410,9 @@ window.MB = window.MB || {};
           let urls = [];
           try { urls = A.oldUrlsAt(spec, x, y, r.z); } catch (e) { continue; }
           for (const u of urls) {
-            if (keep.has(asCached(u))) continue;
-            await cache.delete(u);
+            const key = asCached(u);
+            if (!key || keep.has(key)) continue; // (an address no entry can be named by is never asked for)
+            await cache.delete(key); // a storage failure stops the run here, and the marker below is never set
             if (++n % SLICE === 0) await pause(); // a large area: the page gets its turn back
           }
         }
@@ -454,13 +507,18 @@ window.MB = window.MB || {};
         const t0 = Date.now();
         const includeData = anyData && $('#oaData').checked;
         try {
-          const job = await this.download({ id: existing && existing.id, name: $('#oaName').value.trim(), bounds, zMin, zMax, includeData }, j => {
+          const started = this.download({ id: existing && existing.id, name: $('#oaName').value.trim(), bounds, zMin, zMax, includeData }, j => {
             const pct = Math.round((j.done + j.failed) / j.total * 100);
             $('#oaBar').style.width = pct + '%';
             $('#oaStatus').textContent = `${(j.done + j.failed).toLocaleString()} / ${j.total.toLocaleString()} tiles · ${(j.bytes / 1048576).toFixed(1)} MB` + (j.failed ? ` · ${j.failed} failed` : '') + (j.dataCells ? ` · data cells ${j.dataCells}` : '');
           });
-          if (job.cancelled) { MB.toast('Download canceled'); }
-          else { MB.toast(`Offline area saved: ${job.done.toLocaleString()} tiles in ${Math.round((Date.now() - t0) / 1000)} s`); el.remove(); }
+          // It may be waiting for a delete or for the one-off clean-up, here or in another window: say so rather
+          // than show an empty bar. (After a moment, so a download that starts at once never flashes it.)
+          const job = this.job;
+          const waiting = setTimeout(() => { if (job && !job.started) $('#oaStatus').textContent = 'Waiting for the last change to the offline areas…'; }, 150);
+          const done = await started.finally(() => clearTimeout(waiting));
+          if (done.cancelled) { MB.toast('Download canceled'); }
+          else { MB.toast(`Offline area saved: ${done.done.toLocaleString()} tiles in ${Math.round((Date.now() - t0) / 1000)} s`); el.remove(); }
         } catch (e) { MB.toast('Download failed: ' + e.message); $('#oaStart').disabled = false; }
         this.renderSection();
       });
@@ -474,13 +532,29 @@ window.MB = window.MB || {};
     Array.isArray(a.bounds) && a.bounds.length === 2 && a.bounds.every(corner) &&
     typeof a.zMin === 'number' && isFinite(a.zMin) && typeof a.zMax === 'number' && isFinite(a.zMax);
 
-  // An address as Cache Storage itself names it: the parsed form, with the host in lower case, the default port
-  // dropped and a space written as %20. Every comparison with what is in the cache goes through this on both sides,
-  // or one spelling of an address would not find the other's tiles - and would delete them as nobody's.
-  const asCached = u => { try { return new Request(String(u)).url; } catch (e) { return String(u); } };
+  // An address as Cache Storage itself names it: the parsed form, with the host in lower case and punycode, the
+  // default port dropped, a space written as %20, dot segments resolved - and no fragment, which the cache leaves
+  // out of both the name and the match. Every comparison with what is in the cache goes through this on both sides,
+  // or one spelling of an address would not find the other's tiles and would delete them as nobody's.
+  // Empty where an address can name no entry at all: a user name or a password in it makes a request impossible, so
+  // the cache holds nothing under it and must not be asked for it either - the error would carry the password.
+  // (The URL parser and not a request: this runs once per tile of every area, and a request costs several times as
+  // much for the same string.)
+  const asCached = u => {
+    let p;
+    try { p = new URL(String(u)); } catch (e) { return ''; }
+    if (p.username || p.password) return '';
+    p.hash = '';
+    return p.href;
+  };
 
   // A turn handed back to the page, so long work never holds it up.
   const pause = () => new Promise(r => setTimeout(r));
+
+  // The browser's own locks, where it has them: they are held per origin, so every window of the app waits for the
+  // same turn. Without them (an older browser) a window only ever waits for itself.
+  const locks = () => !!(navigator.locks && navigator.locks.request);
+  const held = (name, fn) => (locks() ? navigator.locks.request(name, fn) : fn());
 
   // Whether the addresses this base map's tiles were stored under before the fix (MB.tileAddress, js/tiles.js) could
   // differ from the ones the map asks for. A 512 px provider's tiles were counted on a grid a level too fine and
