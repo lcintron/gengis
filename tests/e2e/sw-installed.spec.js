@@ -26,9 +26,12 @@ const blocked = blockOutsideEveryCase(test);
 // account has nothing to do with what the page was doing at the time, so it is read per case and not per step.
 // Edge does ask services of its own here - its SmartScreen, handed the address of any navigation to a host that is
 // not localhost, and a few besides - and that is why the browser is started with this proxy (playwright.config.js):
-// it connects to nothing, so not one of those requests leaves this machine, and it writes down what it was asked for,
-// so a run can say what the browser did. What is checked after every case is the thing that would matter if one of
-// them ever did get out: that none of them carried the address the app is served under.
+// it connects to nothing, so every request handed to it is refused instead of going out, and it writes down what it
+// was asked for, so a run can say what the browser did. What no proxy setting reaches is the browser's own start-up:
+// one connection a run goes out directly on port 443, in this project and in the plain "sw" one alike - a browser
+// starting, not anything this suite asked for, and nothing this or any other proxy can see or refuse. What is
+// checked after every case is the thing that would matter if one of the requests the proxy does see ever got out:
+// that none of them carried the address the app is served under.
 const { PORT: PROXY_PORT, asked: askedFor } = require('./support/noproxy');
 
 test.afterEach(async ({}, info) => {

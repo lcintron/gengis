@@ -234,6 +234,8 @@ test('nothing in the tile-address work names the map library or asks a layer of 
  * What is held here is what makes that list worth anything:
  *   - no other case of the browser suites is skipped, failed or singled out by hand, so the list is the whole truth;
  *   - every spec goes through the hook, so a listed case cannot be missed in a spec that forgot to call it;
+ *   - every spec file is run by some project and no run is narrowed by title, so a case cannot be parked by never
+ *     being run at all;
  *   - every entry is well formed: a spec file that is there, a title or a pattern, one of the fixed areas;
  *   - the list is a subset of the copy frozen at the switch commit, whose digest is pinned below. A case that
  *     passed at the switch can therefore never be parked later: entries can only go. */
@@ -259,11 +261,14 @@ const ALLOWED_SKIPS = [
   { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
     line: /^(if \(AUDIT\) |else )test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
 ];
-// test.skip, test.fixme, test.fail and .only, however they are written: on test itself, on a describe of its own,
-// or on a chain in between (test.describe.skip, test.describe.serial.only).
+// skip, fixme, fail and only, on whatever they are written on. The receiver is not named, because every way of
+// reaching a run's own switches ends in one of these four calls: `test.skip(...)`, a chain in between
+// (`test.describe.serial.only(...)`), the case's own information (`test.info().skip(true, '...')`, the `testInfo`
+// argument of a case or a hook, a local name it was put in). A lint that named the receiver let all of those
+// through, which is how a case could be parked with nothing on the list. Nothing in these suites calls a method of
+// one of these four names for any other reason, so the plain form costs nothing.
 const BY_HAND = [
-  [/(^|[^\w$.])test\s*(\.\s*[\w$]+\s*)*\.\s*(skip|fixme|fail)\s*\(/, 'a case skipped, fixmed or failed by hand'],
-  [/(^|[^\w$.])(test|describe|suite)\s*(\.\s*[\w$]+\s*)*\.\s*only\s*\(/, 'a case singled out with .only'],
+  [/\.\s*(skip|fixme|fail)\s*\(/, 'a case skipped, fixmed or failed by hand'],
   [/\.\s*only\s*\(/, 'a case singled out with .only']
 ];
 
@@ -297,6 +302,67 @@ test('every spec of the browser suite goes through the pending hook', () => {
   }
 });
 
+/* A case can also be parked by never running it at all: a spec file left out of every project, or a run narrowed by
+ * the titles it matches. Both live in the Playwright configurations, so both are read here.
+ *
+ * The rule, in full: a project runs a spec file when the file is under that project's test directory, the project's
+ * testMatch matches its path and the project's testIgnore does not; a project that names neither takes the
+ * configuration's, and with neither of those Playwright's own default, which every *.spec.js file meets. Every spec
+ * file must be run by at least one project. Sending a file to one project alone stays legal, because that is how
+ * this suite is built - mobile.spec.js belongs to "mobile", the two worker specs to theirs, tiles.spec.js runs in
+ * "chromium" and again in "dpr2" - what is caught is a file that no project runs at all. And grep or grepInvert is
+ * refused wherever it is written: it leaves cases out by their titles, which is what tests/e2e/pending.js is for.
+ *
+ * Paths are matched as Playwright matches them (lib/util.js, createFileMatcher): the absolute path, with this
+ * machine's own separators, and a pattern's lastIndex reset first. Only regular expressions are read; a glob string
+ * would have to be matched the way Playwright matches one, so meeting one fails this test instead of being waved
+ * through. */
+function routingPatterns(where, value) {
+  if (value === undefined || value === null) return null;
+  const list = Array.isArray(value) ? value : [value];
+  for (const v of list) {
+    assert.ok(v instanceof RegExp, `${where}: this test reads regular expressions only (got ${typeof v}: ${v}). ` +
+      'Write it as one, or teach this test how Playwright matches a glob.');
+  }
+  return list;
+}
+const anyMatches = (list, file) => list.some(re => { re.lastIndex = 0; return re.test(file); });
+
+function runsFile(config, project, file, where) {
+  const dir = path.resolve(ROOT, project.testDir || config.testDir || '.');
+  if (path.relative(dir, file).startsWith('..')) return false;
+  const match = routingPatterns(`${where}: testMatch`, project.testMatch !== undefined ? project.testMatch : config.testMatch);
+  const ignore = routingPatterns(`${where}: testIgnore`, project.testIgnore !== undefined ? project.testIgnore : config.testIgnore);
+  // no testMatch of anyone's own: Playwright's default, which every *.spec.js file of these suites meets
+  if (match && !anyMatches(match, file)) return false;
+  return !(ignore && anyMatches(ignore, file));
+}
+
+test('every spec file is run by some project, and no run is narrowed by the titles it matches', () => {
+  for (const rel of ['playwright.config.js', 'playwright.perf.config.js']) {
+    const config = require(path.join(ROOT, rel));
+    assert.ok(Array.isArray(config.projects) && config.projects.length, `${rel}: the projects are listed`);
+    // narrowing by title, at the top or in a project
+    const holders = [[rel, config]].concat(config.projects.map(p => [`${rel}, project "${p.name}"`, p]));
+    for (const [where, holder] of holders) {
+      for (const key of ['grep', 'grepInvert']) {
+        assert.equal(holder[key], undefined, `${where} sets ${key}, which leaves cases out of a run by their ` +
+          'titles. A case that cannot pass while the engine is replaced goes on tests/e2e/pending.js with its ' +
+          'area, where it is skipped by name and audited; nothing else drops a case.');
+      }
+    }
+    const dir = path.resolve(ROOT, config.testDir);
+    const specs = filesUnder(dir).filter(f => f.endsWith('.spec.js'));
+    assert.ok(specs.length, `${rel}: ${config.testDir} holds spec files`);
+    for (const file of specs) {
+      const by = config.projects.filter((p, i) => runsFile(config, p, file, `${rel}, project "${p.name || i}"`));
+      assert.ok(by.length, `${path.relative(ROOT, file).replace(/\\/g, '/')} is run by no project of ${rel}: no ` +
+        'project matches it, or the only ones that would are told to ignore it. A spec nothing runs is a whole ' +
+        'file of cases parked with nothing on tests/e2e/pending.js to say so.');
+    }
+  }
+});
+
 test('every entry of the pending list names a spec that is there, a title or a pattern, and one of the fixed areas', () => {
   assert.ok(Array.isArray(PENDING.AREAS) && PENDING.AREAS.length, 'the areas are listed');
   assert.deepEqual(PENDING.AREAS, Array.from(new Set(PENDING.AREAS)), 'each area is named once');
@@ -311,6 +377,12 @@ test('every entry of the pending list names a spec that is there, a title or a p
     assert.ok(fs.existsSync(path.join(E2E_DIR, spec)), `${where}: tests/e2e/${spec} is not there`);
     assert.ok((typeof match === 'string' && match.trim()) || match instanceof RegExp,
       `${where}: a case's title, or a regular expression for a family of them`);
+    // A pattern is asked the same question of one case after another, so it must answer the same way every time:
+    // with g or y it carries its own lastIndex from one call to the next and matches every other case only.
+    if (match instanceof RegExp) {
+      assert.ok(!/[gy]/.test(match.flags), `${where}: a pattern with the ${/g/.test(match.flags) ? 'g' : 'y'} flag ` +
+        'keeps its own place between cases and would match every other one; take the flag off.');
+    }
     assert.ok(PENDING.AREAS.includes(area), `${where}: ${area} is not one of the areas (${PENDING.AREAS.join(', ')})`);
     const key = `${spec}\u0000${match instanceof RegExp ? 're:' + match.source + '/' + match.flags : 't:' + match}\u0000${area}`;
     assert.ok(!seen.has(key), `${where}: the same entry is on the list twice`);

@@ -60,12 +60,16 @@ async function fingerDown(page, p) {
   }, [{ x: box.x, y: box.y }, p]);
 }
 
-// Whether the snap indicator is really showing. Its element stays in the map once it has been up, see-through, so
-// its presence alone says nothing.
+// Whether the snap indicator is really showing. Its element can be in the map and see-through, so its presence
+// alone says nothing - and it does not stay: hiding the indicator takes the marker off the map and the element goes
+// with it a moment later. Both halves are therefore asked in the page in one go: found and read in the same frame,
+// where it cannot go away in between (asked as a locator, counted first and read after, a run waits out its whole
+// timeout on the reading whenever the element goes between the two).
 async function snapShowing(page) {
-  const el = page.locator('.mb-snap-tip');
-  if (!(await el.count())) return false;
-  return (await el.evaluate(e => getComputedStyle(e).opacity)) !== '0';
+  return page.evaluate(() => {
+    const el = document.querySelector('.mb-snap-tip');
+    return !!el && getComputedStyle(el).opacity !== '0';
+  });
 }
 
 // The pointer moved onto a point of the map, without clicking (what arms the snapping for the next click).

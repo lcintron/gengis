@@ -42,8 +42,11 @@ const INSTALLED_ARGS = ARGS.concat([
 // localhost, Edge hands that address to its SmartScreen service to be checked, and asks a few services of its own
 // besides (a search host, an Edge service, an Office one). With the proxy on the context those went straight out;
 // started with it, every one of them is refused here and written into the record the spec reads - which is the only
-// reason this suite can say what the browser did. The host name itself carries nothing about this app or this
-// project, for the same reason: it is the one thing such a service would be handed.
+// reason this suite can say what the browser did. What a proxy setting does not cover is the browser's own start-up:
+// one connection a run goes out directly on port 443, the same in every project of this config, with a proxy or
+// without one; it is a browser starting rather than anything the suite asked for, and no proxy can see or refuse it.
+// The host name itself carries nothing about this app or this project, for the same reason as the rest: it is the
+// one thing such a service would be handed.
 const NO_PROXY_PORT = require('./tests/e2e/support/noproxy.js').PORT;
 const NO_PROXY = { server: 'http://127.0.0.1:' + NO_PROXY_PORT, bypass: 'localhost,127.0.0.1,*.test' };
 
