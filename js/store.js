@@ -75,6 +75,10 @@ window.MB = window.MB || {};
   MB.builtinOption = (k, dflt) => (MB.settings && MB.settings.keys && MB.settings.keys[k]) || dflt;
   MB.builtinKey = group => (MB.settings && MB.settings.keys && MB.settings.keys[group]) || '';
 
+  // A box of ground, as the map library will only take one: two corners of two finite numbers each.
+  const realCorners = b => Array.isArray(b) && b.length === 2 &&
+    b.every(c => Array.isArray(c) && c.length === 2 && c.every(v => typeof v === 'number' && isFinite(v)));
+
   // A base map as plain data: its kind, the address template with the key filled in, the options the map library is
   // given, its coverage as plain corners, and what a blended or WMS source needs besides. Nothing of the library is
   // in it, so a tile's address can be worked out without building a layer - which is what the offline areas and the
@@ -92,7 +96,10 @@ window.MB = window.MB || {};
       if (+p.minZoom > 0) options.minZoom = +p.minZoom;
       if (p.tms) options.tms = true;
       const spec = { kind: 'xyz', url, options };
-      if (Array.isArray(p.bounds) && p.bounds.length === 2) spec.bounds = p.bounds.map(c => (Array.isArray(c) ? c.slice() : c)); // its coverage: no requests outside
+      // Its coverage: no requests outside. Two corners of two finite numbers each, as the map library demands - a
+      // provider's bounds are raw data (an imported file, a project) and anything else would go to the library as it
+      // stands, where "a" and "b" for a corner run its own reading of them into the ground.
+      if (realCorners(p.bounds)) spec.bounds = p.bounds.map(c => c.slice());
       if (p.type === 'multi' && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
         spec.kind = 'blended';
         spec.sublayers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
@@ -113,7 +120,9 @@ window.MB = window.MB || {};
       if (/\{q\}/.test(url)) spec.kind = 'quadkey'; // Bing's quadkey addresses
       return spec;
     }
-    const def = MB.basemaps[key];
+    // A base map of the app's own, by name - and only a name the list really carries: "constructor" and the rest of
+    // Object's own names are not base maps, and answering with one of those made a spec with no address in it.
+    const def = Object.prototype.hasOwnProperty.call(MB.basemaps, key) ? MB.basemaps[key] : null;
     if (!def) return null;
     let url = def.url;
     if (def.keyGroup === 'carto') {

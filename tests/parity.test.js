@@ -499,6 +499,34 @@ test('every base map is plain data as well (MB.baseMapSpec), with what a tile\'s
   assert.equal(MB.buildBaseLayer('nosuchbasemap'), null);
 });
 
+test('a coverage that is not two pairs of numbers is no coverage, and a name of Object\'s own is no base map', () => {
+  const MB = storeWithRecordingLibrary();
+  const data = v => JSON.parse(JSON.stringify(v));
+  // A provider's bounds are raw data: an imported file or a project file can carry anything at all, and the map
+  // library reads a box of ground its own way - handed ['a','b'] it works its way into its own stack. Written here
+  // and not in the fixtures: these are the shapes a file should never have.
+  const xyz = (id, bounds) => ({ id, name: id, type: 'xyz', url: 'https://t.example.com/' + id + '/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '', attribution: 'test fixture', bounds });
+  const local = [xyz('two-words', ['a', 'b']), xyz('one-corner', [[1, 2]]), xyz('a-word-in-a-corner', [[1, 2], [3, 'x']]),
+    xyz('no-number', [[1, 2], [3, Infinity]]), xyz('nested', [[[1, 2], [3, 4]], [5, 6]]), xyz('real', [[40.4, -74.3], [41, -73.6]])];
+  MB.settings.providers = local;
+  MB.getProvider = id => local.find(p => p.id === id);
+  for (const p of local.slice(0, 5)) {
+    const spec = MB.baseMapSpec('custom:' + p.id);
+    assert.equal('bounds' in spec, false, p.id + ': no coverage at all, rather than one the library cannot read');
+    const layer = MB.buildBaseLayer('custom:' + p.id);
+    assert.ok(layer, p.id + ': the base map is still built');
+    assert.equal(layer.options.bounds, undefined, p.id + ': and the library is handed none');
+  }
+  assert.deepEqual(data(MB.baseMapSpec('custom:real').bounds), [[40.4, -74.3], [41, -73.6]], 'two real corners are kept');
+
+  // and a key that is a name every object has is not a base map: it used to answer with a spec that had no address
+  for (const key of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+    assert.equal(MB.baseMapSpec(key), null, key + ': no spec');
+    assert.equal(MB.buildBaseLayer(key), null, key + ': and no layer');
+  }
+  assert.ok(MB.baseMapSpec('osm'), 'a base map the app really has is one all the same');
+});
+
 test('only a base map addressed by a template of its own is 512 px: a WMS or blended provider of that size is left as it is', () => {
   const MB = storeWithRecordingLibrary();
   // Providers written here and not in the fixtures: the settings form lets a WMS source be given a tile size, and a
