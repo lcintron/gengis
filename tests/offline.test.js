@@ -7,8 +7,9 @@
 //
 // The real modules run in a sandbox with a map library that records instead of drawing (as tests/parity.test.js), a
 // Cache Storage of plain Maps, and the fixture providers as the device's own. WMS is in it too: the box of ground a
-// WMS address carries is js/tiles.js's own arithmetic now, and is held here to the pinned addresses as text - every
-// digit of it, which is what an offline area is found again by.
+// WMS address carries is js/tiles.js's own arithmetic now, and is held here, as text, to the addresses recorded from
+// the engine that drew the map (tests/fixtures/tiles/wms-engine.json) - all of them but the last digits of the box,
+// which are the recording browser's own to round and are read back in a browser instead (tests/e2e/wms-addresses.spec.js).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -290,12 +291,102 @@ test('every base map\'s addresses are the ones it is pinned asking for, at both 
   assert.equal(checked, 140, 'addresses checked against the pinned ones');
 });
 
-test('a WMS tile\'s box of ground is the one the map library works out, digit for digit', () => {
+/* ---------------------------------------------------------------- the WMS addresses, as text
+ * A WMS server is asked for a picture of a box of ground, which the address carries as four floating-point numbers,
+ * and an offline area is kept under the whole address. Two ways of writing one conversion between degrees and
+ * radians - dividing by pi/180, multiplying by 180/pi - give a different last digit for about a quarter of all
+ * tiles, and a box whose last digit differs is a tile a downloaded area no longer answers for. No comparison to a
+ * tolerance can see that: the wrong formula moves a box by about three parts in 10^15, and two JavaScript engines
+ * running the right one differ by up to four (Math.exp is theirs to round, and the difference grows through the
+ * atan, sin and log that follow). So the box has to be compared as text against an answer worked out in the very
+ * engine the comparison runs in - here, by the library's own expression sequence written out below.
+ *
+ * tests/fixtures/tiles/wms-engine.json is the addresses themselves, recorded tile by tile from the engine that drew
+ * the map (tests/e2e/wms-addresses.spec.js), and it is what the app is held to once that engine is gone. Everything
+ * in it but the box is compared here as text. The digits of the box are the recording browser's own and are
+ * compared, character for character, in the browser - by the same spec, which keeps doing it after the engine goes. */
+
+const ENGINE = tilesJson('wms-engine.json');
+
+// The map library's own arithmetic for a WMS box, step for step out of its source (vendor/leaflet/leaflet.js:
+// Map.unproject -> CRS.pointToLatLng -> Transformation.untransform -> SphericalMercator.unproject, then
+// CRS.project -> SphericalMercator.project or LonLat.project, then Bounds, then join). Written out here so that
+// js/tiles.js is measured against the library and not against itself - a conversion written the other way round
+// (dividing where the library multiplies) comes out of this with different digits.
+const L_EARTH = 6378137, L_MAX_LAT = 85.0511287798, L_RAD = Math.PI / 180, L_DEG = 180 / Math.PI;
+const libGround = (px, py, z) => {
+  const scale = 256 * Math.pow(2, z), a = 0.5 / (Math.PI * L_EARTH);
+  const x = (px / scale - 0.5) / a, y = (py / scale - 0.5) / -a;
+  return { lat: (2 * Math.atan(Math.exp(y / L_EARTH)) - Math.PI / 2) * L_DEG, lng: x * L_DEG / L_EARTH };
+};
+const libBoxPoint = (ll, geo) => {
+  if (geo) return { x: ll.lng, y: ll.lat };
+  const s = Math.sin(Math.max(Math.min(L_MAX_LAT, ll.lat), -L_MAX_LAT) * L_RAD);
+  return { x: L_EARTH * ll.lng * L_RAD, y: L_EARTH * Math.log((1 + s) / (1 - s)) / 2 };
+};
+function libBox(spec, x, y, z) {
+  const t = spec.options.tileSize || 256, mapZoom = z - (spec.options.zoomOffset || 0);
+  const geo = spec.crs === 'EPSG:4326', v13 = parseFloat(spec.options.version) >= 1.3;
+  const a = libBoxPoint(libGround(x * t, y * t, mapZoom), geo);
+  const b = libBoxPoint(libGround(x * t + t, y * t + t, mapZoom), geo);
+  const min = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) }, max = { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) };
+  return (geo && v13 ? [min.y, min.x, max.y, max.x] : [min.x, min.y, max.x, max.y]).join(',');
+}
+const BBOX_AT_END = /bbox=([^&]*)$/;
+
+test('every WMS address the engine asked for is the one the app works out, character for character', () => {
   const app = offlineApp(), A = app.MB.tileAddress;
-  // The pinned addresses above already hold the whole WMS address to the text it was recorded as. What is read here
-  // is the box itself: that it is the ground the tile covers (the tile's own corners, worked out a second time from
-  // the slippy-map formula), in the projection the server is asked in, with the axis order WMS 1.3.0 gives
-  // EPSG:4326 - latitude first. An address asked for with the corners swapped is a picture of somewhere else.
+  A.retina = () => !!ENGINE.retina; // the density the file was recorded at ({r} in a WMS address follows the device)
+  assert.ok(Array.isArray(ENGINE._note) && ENGINE._note.length, 'the file says what it is');
+  assert.ok(ENGINE.tiles.length > 150, 'a few hundred tiles');
+  assert.ok(ENGINE.cases.length > 10, 'and a base map per way a WMS address comes out');
+  let checked = 0, lastPlace = 0;
+  for (const c of ENGINE.cases) {
+    assert.equal(c.urls.length, ENGINE.tiles.length, c.name + ': an address per tile');
+    assert.equal(c.spec.kind, 'wms', c.name + ': a WMS base map');
+    ENGINE.tiles.forEach(([x, y, z], i) => {
+      // The base map is in the file as plain data, so this needs no provider list and no engine. (A fresh copy each
+      // time: nothing here may write into the file's own data.)
+      const spec = JSON.parse(JSON.stringify(c.spec));
+      const where = `${c.name}: tile ${x}/${y} at level ${z}`;
+      const mine = A.urlsAt(spec, x, y, z)[0], pinned = c.urls[i];
+      const pinnedBox = BBOX_AT_END.exec(pinned);
+      assert.ok(pinnedBox, where + ': the pinned address ends in the box of ground it asks for');
+      // the whole address, with the box this engine's own answer to the library's own arithmetic
+      assert.equal(mine, pinned.replace(BBOX_AT_END, 'bbox=' + libBox(spec, x, y, z)), where);
+      // and the digits the browser recorded are the same ground: the same number, or the last place of it
+      const want = pinnedBox[1].split(',').map(Number), got = BBOX_AT_END.exec(mine)[1].split(',').map(Number);
+      got.forEach((v, k) => {
+        if (v !== want[k]) lastPlace++;
+        assert.ok(Math.abs(v - want[k]) <= Math.abs(want[k]) * 1e-13, `${where}: corner ${k}: ${v} is not ${want[k]}`);
+      });
+      checked++;
+    });
+  }
+  // every case, at every tile - the count is here so that a file quietly emptied of cases cannot pass
+  assert.equal(checked, ENGINE.cases.length * ENGINE.tiles.length);
+  assert.ok(checked > 2000, 'addresses checked as text: ' + checked);
+  // The corners where this engine and the recording browser round differently: a few, and only ever the last place.
+  // (They are not the app's doing - the library itself gives the running engine's digits - and they are why the
+  // digits are compared in a browser rather than here.)
+  assert.ok(lastPlace < checked / 2, 'most corners come out with the very digits the browser recorded: ' + lastPlace + ' of ' + (checked * 4) + ' differ');
+
+  // and the file really holds the two tiles that tell the two ways of writing the conversion apart
+  for (const t of [[0, 14, 4], [0, 15, 4]]) {
+    assert.ok(ENGINE.tiles.some(([x, y, z]) => x === t[0] && y === t[1] && z === t[2]), 'tile ' + t.join('/') + ' is pinned');
+  }
+  const m = ENGINE.cases.find(c => c.name === 'm111');
+  assert.match(m.urls[ENGINE.tiles.findIndex(([x, y, z]) => x === 0 && y === 14 && z === 4)], /-17532819\.79994061/,
+    'and the digits the engine asked that one for');
+});
+
+test('a WMS tile\'s box of ground is the ground that tile covers', () => {
+  const app = offlineApp(), A = app.MB.tileAddress;
+  // The text of every address is pinned above. What is read here is what those numbers mean: that the box is the
+  // ground of the tile (its own corners, worked out a second time from the slippy-map formula), in the projection
+  // the server is asked in, with the axis order WMS 1.3.0 gives EPSG:4326 - latitude first. A box pinned with its
+  // corners swapped would be pinned wrong, and only this says otherwise. (To a tolerance on purpose: this is the
+  // meaning of the numbers, not their digits.)
   const box = (key, x, y, z) => {
     const u = new URL(A.urlsAt(A.spec(key), x, y, z)[0]);
     return { bbox: u.searchParams.get('bbox').split(',').map(Number), crs: u.searchParams.get('crs') || u.searchParams.get('srs') };
@@ -355,6 +446,61 @@ test('a WMS base map of another tile size, or with the row in its address, is as
   assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{y}/{-y}/wms'), 1205, 1540, 12)), '/12/1205/1540/2555/wms');
   assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{y}/{-y}/wms', { tms: true }), 1205, 1540, 12)), '/12/1205/2555/2555/wms');
   assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{-y}/wms'), 0, 0, 3)), '/3/0/7/wms', 'the last row of the level, not of the view');
+
+  // A source that asks the library to double its tiles on a high-density screen asks for a picture twice the size.
+  // (No base map the app builds says so - the option is the library's own - but a spec read back from an area can.)
+  const twice = (retina, options) => { A.retina = () => retina; const u = at(wms('https://w.example.com/wms', options), 1, 2, 3); A.retina = () => false; return u.searchParams.get('width') + 'x' + u.searchParams.get('height'); };
+  assert.equal(twice(false, { detectRetina: true }), '256x256', 'an ordinary screen asks for the tile\'s own size');
+  assert.equal(twice(true, { detectRetina: true }), '512x512', 'a high-density one asks for twice it');
+  assert.equal(twice(true, { detectRetina: true, tileSize: 512 }), '1024x1024', 'twice a 512 px tile');
+  assert.equal(twice(true, {}), '256x256', 'and a source that does not ask for it never gets it');
+
+  // What WMS itself is asked for when a base map names none of it: the library's own defaults for the request.
+  const bare = at({ kind: 'wms', crs: '', url: 'https://w.example.com/wms', options: {} }, 1, 2, 3);
+  assert.equal(bare.searchParams.get('format'), 'image/jpeg', 'the format the library asks for by default');
+  assert.equal(bare.searchParams.get('layers'), '', 'no layer named');
+  assert.equal(bare.searchParams.get('styles'), '');
+  assert.equal(bare.searchParams.get('service'), 'WMS');
+  assert.equal(bare.searchParams.get('request'), 'GetMap');
+  assert.equal(bare.searchParams.get('version'), '1.1.1');
+  assert.equal(bare.searchParams.get('srs'), 'EPSG:3857', 'and web mercator, under the name a 1.1.1 request gives it');
+});
+
+test('a template that names a value the map library keeps as an object of its own is filled as the library fills it', () => {
+  const app = offlineApp(), A = app.MB.tileAddress;
+  // A coverage area and a projection are objects the library makes, with no text of their own: a template that names
+  // one is filled with "[object Object]". Nonsense in an address, and nonsense is what the map really asks for - so
+  // it is what a download has to store, or the area it stores is one the map never looks in.
+  // (the address as it stands, not read back through a URL, which would spell a space in it as %20)
+  const path = s => A.urlsAt(s, 1, 2, 3)[0].replace(/^https?:\/\/[^/]+/, '').replace(/\?.*$/, '');
+  const xyz = (url, extra) => Object.assign({ kind: 'xyz', url, options: {} }, extra);
+  assert.equal(path(xyz('https://t.example.com/{bounds}/x.png')), '/null/x.png', 'a base map that covers everywhere');
+  assert.equal(path(xyz('https://t.example.com/{bounds}/x.png', { bounds: [[40.4, -74.3], [41, -73.6]] })), '/[object Object]/x.png',
+    'and one with a coverage area, which the library holds as a box of its own');
+  // A WMS layer carries two options the rest do not: the projection it is asked in, and whether the request is sent
+  // in capitals. The projection is a name here and an object there, so it reads as one or the other.
+  const wms = (url, crs) => ({ kind: 'wms', crs, url, options: { layers: 'a', format: 'image/png', transparent: false, version: '1.1.1' } });
+  assert.equal(path(wms('https://w.example.com/{crs}/wms', '')), '/null/wms', 'web mercator: the map\'s own, which the layer holds as nothing');
+  assert.equal(path(wms('https://w.example.com/{crs}/wms', 'EPSG:4326')), '/[object Object]/wms', 'and a projection of its own');
+  assert.equal(path(wms('https://w.example.com/{uppercase}/wms', '')), '/false/wms');
+  assert.equal(path(Object.assign(wms('https://w.example.com/{bounds}/wms', ''), { bounds: [[40.4, -74.3], [41, -73.6]] })), '/[object Object]/wms');
+  // but a plain tile layer has neither, so naming one is the same error as naming anything else it does not have
+  for (const n of ['crs', 'uppercase']) {
+    assert.throws(() => A.urlsAt(xyz('https://t.example.com/{' + n + '}/x.png'), 1, 2, 3), /No value provided/, '{' + n + '} is no option of a plain tile layer');
+  }
+});
+
+test('a WMS tile is @2x on a high-density screen whatever density an area was stored at', () => {
+  const app = offlineApp(), A = app.MB.tileAddress;
+  // {r} in a WMS address is filled from the screen, not from the density an area recorded, because that is what the
+  // map library does with it (it reads the device and nothing else). An area never records one for a WMS source -
+  // there is no addressing kept for those - so a spec that carries one must not move the address all the same.
+  const spec = retina => ({ kind: 'wms', crs: '', retina, url: 'https://w.example.com/wms{r}', options: { layers: 'a', format: 'image/png', transparent: false, version: '1.1.1' } });
+  const path = s => new URL(A.urlsAt(s, 1, 2, 3)[0]).pathname;
+  A.retina = () => false;
+  for (const stored of [undefined, false, true]) assert.equal(path(spec(stored)), '/wms', 'an ordinary screen, stored density ' + stored);
+  A.retina = () => true;
+  for (const stored of [undefined, false, true]) assert.equal(path(spec(stored)), '/wms@2x', 'a high-density screen, stored density ' + stored);
 });
 
 test('a tile count is the number of addresses, and a 512 px provider counts the level below', () => {
@@ -460,12 +606,73 @@ const LAYER_DEFAULTS = 'options:{pane:"overlayPane",attribution:null,bubblingMou
 const GRID_DEFAULTS = 'options:{tileSize:256,opacity:1,updateWhenIdle:b.mobile,updateWhenZooming:!0,updateInterval:200,zIndex:1,bounds:null,minZoom:0,maxZoom:void 0,maxNativeZoom:void 0,minNativeZoom:void 0,noWrap:!1,pane:"tilePane",className:"",keepBuffer:2}';
 const TILE_DEFAULTS = 'options:{minZoom:0,maxZoom:18,subdomains:"abc",errorTileUrl:"",zoomOffset:0,tms:!1,zoomReverse:!1,detectRetina:!1,crossOrigin:!1,referrerPolicy:!1}';
 
-test('an address is filled from the whole set of default tile-layer options, and from no others', () => {
+// Those three blocks read as a table: every name with the value the library gives it, innermost block first, so a
+// name in two of them keeps the value of the last. The minified forms are the library's own ("!0" true, "!1" false,
+// "void 0" nothing at all, and "b.mobile" the device's own answer).
+function libDefaults() {
+  const out = {};
+  for (const block of [LAYER_DEFAULTS, GRID_DEFAULTS, TILE_DEFAULTS]) {
+    for (const pair of block.replace(/^options:\{|\}$/g, '').split(',')) {
+      const i = pair.indexOf(':'), name = pair.slice(0, i), raw = pair.slice(i + 1);
+      out[name] = raw === '!0' ? true : raw === '!1' ? false : raw === 'void 0' ? undefined
+        : raw === 'null' ? null : raw === 'b.mobile' ? 'the device\'s own answer'
+          : /^"/.test(raw) ? raw.slice(1, -1) : Number(raw);
+    }
+  }
+  return out;
+}
+
+test('an address is filled from the whole set of default tile-layer options, with the values the library gives them', () => {
   const mine = read('js/tiles.js').match(/const LIB_OPTIONS = \{[\s\S]*?\n  \};/)[0];
-  const names = new Set((LAYER_DEFAULTS + GRID_DEFAULTS + TILE_DEFAULTS).match(/[A-Za-z]+:/g).map(s => s.slice(0, -1)).filter(n => n !== 'options'));
-  assert.equal(names.size, 25, 'the three blocks name 25 options between them (pane, minZoom and maxZoom are in two)');
+  const want = libDefaults();
+  const names = Object.keys(want);
+  assert.equal(names.length, 25, 'the three blocks name 25 options between them (pane, minZoom and maxZoom are in two)');
   for (const n of names) assert.match(mine, new RegExp('[{ ]' + n + ':'), 'js/tiles.js fills in ' + n);
   assert.equal((mine.match(/[A-Za-z]+:/g) || []).length, 25, 'and nothing else');
+
+  // and the value of each one, read out of a filled-in address: a base map that names every option in its template.
+  const app = offlineApp(), A = app.MB.tileAddress;
+  A.retina = () => false;
+  const named = names.filter(n => want[n] !== undefined); // (the two the library has no value for are an error there too)
+  const spec = { kind: 'xyz', url: 'https://t.example.com/' + named.map(n => '{' + n + '}').join('/') + '/x.png', options: {} };
+  const got = A.urlsAt(spec, 1, 2, 3)[0].slice('https://t.example.com/'.length, -'/x.png'.length).split('/');
+  const device = String(app.MB.tileAddress.urlsAt({ kind: 'xyz', url: '{updateWhenIdle}', options: {} }, 1, 2, 3)[0]);
+  named.forEach((n, i) => {
+    // A word of subdomains is split into its letters before a plain tile layer's template ever sees it (its own
+    // initialize does that) - and is not for a WMS layer, which has an initialize of its own.
+    const expected = n === 'subdomains' ? 'a,b,c'
+      : want[n] === 'the device\'s own answer' ? device : String(want[n]);
+    assert.equal(got[i], expected, `{${n}} is filled in with the value the library gives it`);
+  });
+  assert.ok(device === 'true' || device === 'false', 'and the device\'s own answer is yes or no');
+  const wms = { kind: 'wms', crs: '', url: 'https://w.example.com/{subdomains}/wms', options: { layers: 'a', format: 'image/png', transparent: false, version: '1.1.1' } };
+  assert.equal(new URL(A.urlsAt(wms, 1, 2, 3)[0]).pathname, '/abc/wms', 'a WMS layer leaves that word a word');
+  // the two the library carries with no value at all: naming one is the same error there as here
+  for (const n of names.filter(k => want[k] === undefined)) {
+    assert.throws(() => A.urlsAt({ kind: 'xyz', url: 'https://t.example.com/{' + n + '}.png', options: {} }, 1, 2, 3),
+      /No value provided/, '{' + n + '} is no value to fill an address with');
+  }
+});
+
+test('a name the tile layer takes as an option of its own is one however it is spelled', () => {
+  const app = offlineApp();
+  const is = app.MB.mapSources.isLibOption;
+  // Deliberately stricter than the library, which looks a name up as it is written: a WMS parameter called
+  // "Attribution" or "tileSize" from an imported file or a project would be sent to the server by the library, but
+  // it reads as an attempt at the layer's own options and is dropped here. (The address work asks the same question
+  // of a base map's own options, where every name is spelled as js/store.js writes it.)
+  for (const k of ['attribution', 'Attribution', 'ATTRIBUTION', 'aTTriBUTion', 'tileSize', 'TILESIZE', 'tilesize', 'crs', 'CRS', 'uppercase', 'UPPERCASE']) {
+    assert.equal(is(k), true, k + ' is an option of the layer');
+  }
+  for (const k of ['time', 'TIME', 'tiled', 'elevation', 'attributions', 'tile', 'cr', 'uppercase2']) {
+    assert.equal(is(k), false, k + ' is a request parameter');
+  }
+  // and a name every object has is not one of them (the list is a list, not an object to look names up in)
+  for (const k of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(is(k), false, k + ' is no option of the layer');
+  }
+  assert.equal(app.MB.mapSources.safeWmsParams({ Attribution: '<img onerror=alert(1)>', TILESIZE: '4096' }), null,
+    'so neither reaches a server, or the credits');
 });
 
 /* ---------------------------------------------------------------- the device, as the address work reads it
@@ -714,10 +921,48 @@ test('a delete is refused while a download is running, and the download keeps ev
   assert.deepEqual(sorted(app.cached()), sorted(new Set(addressesOf(p, EAST, 10, 12, false))));
 });
 
+// A WMS area, the whole way round: downloaded, found again and deleted by addresses this module works out - which
+// is how every other base map is treated, and was not how a WMS one was treated before the box of ground became the
+// app's own arithmetic. Written out because nothing else here downloads one: a WMS source that answered "no address
+// can be worked out for me" would still pass every test above.
+test('a WMS area is downloaded, found again and deleted like any other', async () => {
+  const app = offlineApp(), O = app.MB.offline, A = app.MB.tileAddress;
+  app.use('custom:wms111');
+  const spec = A.spec('custom:wms111');
+  assert.equal(A.can(spec), true, 'a WMS base map has addresses to work out');
+  const want = sorted(new Set(Array.from(A.urls(spec, WEST, 10, 11)).map(named)));
+  assert.ok(want.length > 3, 'the area covers several tiles');
+  await O.download({ name: 'WMS', bounds: WEST, zMin: 10, zMax: 11 });
+  assert.deepEqual(sorted(app.cached()), want, 'every tile of it was stored under the address it was fetched with');
+  assert.equal(O.areas.length, 1);
+  assert.equal(O.areas[0].tiles, want.length, 'and the record says how many');
+  // every address it holds is a WMS request for a box of ground, not a column and a row
+  assert.ok(app.cached().every(u => /[?&]bbox=[-\d.,]+$/.test(u)), 'each one carries the box of ground it covers');
+  assert.equal(await O.remove(O.areas[0].id), 'deleted', 'and the delete finds them');
+  assert.deepEqual(app.cached(), [], 'every one of them');
+});
+
+test('a WMS area is protected from another area\'s delete, whichever base map is on screen', async () => {
+  const app = offlineApp(), O = app.MB.offline, A = app.MB.tileAddress;
+  // The same ground under two base maps, one of them WMS: deleting the other must leave the WMS area's own tiles,
+  // which means its addresses have to be worked out while another base map is the one on screen.
+  app.use('custom:wms111');
+  await O.download({ name: 'WMS', bounds: WEST, zMin: 10, zMax: 10 });
+  const wms = sorted(app.cached());
+  app.use('custom:letters');
+  await O.download({ name: 'Plain', bounds: WEST, zMin: 10, zMax: 10 });
+  const plain = O.areas.find(a => a.name === 'Plain');
+  assert.equal(await O.remove(plain.id), 'deleted');
+  assert.deepEqual(sorted(app.cached()), wms, 'the WMS area kept every tile, with another base map on screen');
+  // and its addresses really were worked out off screen (the same ones it was downloaded with)
+  const kept = await O.addresses(O.areas);
+  assert.deepEqual(sorted(kept), wms);
+});
+
 test('a WMS area is only deleted while its own base map is on screen, and says so', async () => {
   const app = offlineApp(), O = app.MB.offline;
-  // A WMS address is the map library's own arithmetic, asked of the live layer: with another base map on screen
-  // there is no layer to ask, so nothing can be found and nothing is touched - record included.
+  // Its tiles are addressed by the provider as it stands now and by nothing kept with the area (addressing), so the
+  // base map being up is the user's own sign that the two still agree: the record and the tiles are left alone.
   app.use('custom:letters');
   await O.download({ name: 'Plain', bounds: WEST, zMin: 10, zMax: 11 });
   const stored = sorted(app.cached());

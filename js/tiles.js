@@ -37,29 +37,44 @@ window.MB = window.MB || {};
     const s = String(v || 'abc'), words = s.split(/\s+/);
     return words.length > 1 ? words : s.split('');
   };
-  // Whether this is a "mobile" device, as the map library decides it (Leaflet 1.9.4, Browser.mobile: a device that
-  // reports a screen orientation, or one whose user agent says so). One tile-layer option below is this and nothing
-  // else, so a template that names it is answered with the same word the library would give.
-  const mobile = () => typeof orientation !== 'undefined' ||
+  // What this device is, read once as this file loads - which is when the map library reads it too (Leaflet 1.9.4:
+  // Browser.retina, Browser.mobile, both worked out as the library is parsed). Read again on every address they
+  // would be able to disagree with the map: the browser's own zoom, or a window dragged onto a denser screen,
+  // changes devicePixelRatio with no reload, and the map would go on drawing the tiles it started with while a
+  // download stored the other ones and an area recorded the other density - so nothing stored would be found again
+  // until the page was reloaded.
+  const RETINA = (window.devicePixelRatio || 1) > 1;  // the library's Browser.retina
+  // Browser.mobile: a device that reports a screen orientation, or one whose user agent says so.
+  const MOBILE = typeof orientation !== 'undefined' ||
     /mobile/.test(String((typeof navigator !== 'undefined' && navigator.userAgent) || '').toLowerCase());
+  // A value the library holds as an object of its own - a box of ground, a projection - which has no text: a
+  // template that names one is filled with "[object Object]", and is filled with the same here. Nonsense in an
+  // address either way, but it is the nonsense the map really asks for, and an offline area is kept under the
+  // address it was fetched with.
+  const OPAQUE = {};
   // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
   // too, so an address template may name one of them ({tileSize}, {minZoom}...). All 25 of them, copied from the
   // vendored library (vendor/leaflet/leaflet.js: the layer's defaults, then the grid layer's, then the tile
-  // layer's), and pinned by tests/offline.test.js. One is the device's own, so it is read when a template names
-  // it; two have no value there either, and naming one of those is the same error in the library as it is here.
+  // layer's), and pinned by tests/offline.test.js. One is the device's own; two have no value there either, and
+  // naming one of those is the same error in the library as it is here.
   const LIB_OPTIONS = {
     pane: 'tilePane', attribution: null, bubblingMouseEvents: true,
-    tileSize: 256, opacity: 1, updateWhenIdle: mobile, updateWhenZooming: true,
+    tileSize: 256, opacity: 1, updateWhenIdle: MOBILE, updateWhenZooming: true,
     updateInterval: 200, zIndex: 1, bounds: null, maxNativeZoom: undefined, minNativeZoom: undefined, noWrap: false,
     className: '', keepBuffer: 2,
     minZoom: 0, maxZoom: 18, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false, zoomReverse: false,
     detectRetina: false, crossOrigin: false, referrerPolicy: false
   };
-  // The whole set a template is filled from, as the library holds it: its own defaults under the base map's, and a
-  // word of subdomains split into its letters, which the library's own initialize does ({subdomains} is "a,b,c").
-  const merged = s => {
+  // The whole set a template is filled from, as the library holds it on the layer it would draw this base map with:
+  // its own defaults under the base map's, the coverage area as the object the library makes of it, and a word of
+  // subdomains split into its letters ({subdomains} is "a,b,c") - which the tile layer's own initialize does, but a
+  // WMS layer, whose initialize is its own, never does, so there a word stays a word. A WMS layer carries two more
+  // options than the rest: whether to send the request in capitals, and the projection it is asked in.
+  const merged = (s, wms) => {
     const o = Object.assign({}, LIB_OPTIONS, s.options);
-    if (typeof o.subdomains === 'string') o.subdomains = o.subdomains.split('');
+    if (!wms && typeof o.subdomains === 'string') o.subdomains = o.subdomains.split('');
+    if (wms) { o.uppercase = false; o.crs = s.crs === 'EPSG:4326' ? OPAQUE : null; }
+    if (s.bounds) o.bounds = OPAQUE;
     return o;
   };
   const PLAIN = { options: {} }; // a base map with nothing of its own: its grid is the map's own zoom (oldRange)
@@ -74,14 +89,20 @@ window.MB = window.MB || {};
   // (EPSG:3857, which is the map's own projection), then put into the projection the server is asked in. Written
   // out here to give the very numbers the map library gives, digit for digit: an offline area is found again by the
   // whole address, box included.
+  // So every step below is the library's own step in the library's own order, down to which way round a conversion
+  // between degrees and radians is written: dividing by pi/180 and multiplying by 180/pi disagree in the last digit
+  // for about a quarter of all tiles. (The last digits are the browser's own either way - Math.exp is each engine's
+  // to round, and the atan, sin and log that follow spread the difference - which is why they are checked in a
+  // browser, against addresses recorded from the library itself: tests/e2e/wms-addresses.spec.js.)
   const EARTH = 6378137;          // the sphere the web mercator grid is drawn on
   const MAX_LAT = 85.0511287798;  // where that grid stops, north and south
-  const RAD = Math.PI / 180;
+  const RAD = Math.PI / 180;      // degrees to radians, as the projection does it
+  const DEG = 180 / Math.PI;      // and radians to degrees, as reading one back does it
   // A pixel of the map's own grid at map zoom z, as a point of ground.
   const asGround = (px, py, z) => {
     const scale = 256 * Math.pow(2, z), a = 0.5 / (Math.PI * EARTH);
     const x = (px / scale - 0.5) / a, y = (py / scale - 0.5) / -a;
-    return { lat: (2 * Math.atan(Math.exp(y / EARTH)) - Math.PI / 2) / RAD, lng: x / RAD / EARTH };
+    return { lat: (2 * Math.atan(Math.exp(y / EARTH)) - Math.PI / 2) * DEG, lng: x * DEG / EARTH };
   };
   // That point in the projection the box is given in: meters of web mercator, or - for EPSG:4326 - the longitude
   // and latitude themselves.
@@ -104,6 +125,9 @@ window.MB = window.MB || {};
   // carries that is no option of the tile layer (js/mapsources.js, isLibOption - which is how a <customWmsMapSource>
   // names its layers, format, version and styles); then the size of the picture asked for; then the extra
   // parameters the provider asks with; and last the projection, named "crs" from WMS 1.3.0 on and "srs" before it.
+  // (js/mapsources.js is asked, and not asked whether it is there: with no list of those names every option of the
+  // base map would be sent to the server as a request parameter, the credits among them. An address that cannot be
+  // built is this module's kind of error, never a half address.)
   const wmsParams = (s, retina) => {
     const p = Object.assign({}, WMS_DEFAULTS);
     for (const k in s.options) if (!MB.mapSources.isLibOption(k)) p[k] = s.options[k];
@@ -129,8 +153,9 @@ window.MB = window.MB || {};
     // address template: nothing can be worked out, so nothing is downloaded, deleted or preloaded. A blended source
     // is addressed by its sublayers alone, so an address of its own is not asked of it.
     can: s => !!s && (s.kind === 'blended' ? !!(s.sublayers && s.sublayers.length) : !!s.url),
-    // This screen's pixel density, as the map library reads it (Leaflet 1.9.4, Browser.retina).
-    retina: () => (window.devicePixelRatio || 1) > 1,
+    // This screen's pixel density as it was when the app started, which is when the map library read it too
+    // (RETINA above): the map and a download have to agree on it for as long as the page is up.
+    retina: () => RETINA,
     // Which density a spec's tiles are: this screen's, or the one a spec was stored with (an area keeps its own).
     density(s) { return s && s.retina !== undefined ? !!s.retina : this.retina(); },
     box: b => [[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]],
@@ -157,7 +182,7 @@ window.MB = window.MB || {};
         const south = Math.pow(2, g) - 1 - y;
         const data = { r: this.retina() ? '@2x' : '', s: pick(s.options.subdomains, x, y), x, y, z: g, '-y': south };
         if (s.options.tms) data.y = south;
-        const url = fill(s.url, Object.assign(data, merged(s)));
+        const url = fill(s.url, Object.assign(data, merged(s, true)));
         const p = wmsParams(s, this.retina());
         const geo = s.crs === 'EPSG:4326', v13 = parseFloat(p.version) >= 1.3;
         return [url + (url.includes('?') ? '&' : '?') + query(p) +

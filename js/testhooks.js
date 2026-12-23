@@ -205,6 +205,54 @@ window.MB = window.MB || {};
       return [base.getTileUrl(coords)];
     },
 
+    // TEMPORARY, for the move to the next map engine. The addresses the engine drawing today would ask a WMS server
+    // for, tile by tile, and whether the app's own address work (js/tiles.js) says the same thing - to the
+    // character, because the last digit of a bounding box is part of the address an offline area is kept under.
+    // It draws nothing: a layer of the engine's is built on a map of its own, off screen, so the base map on the
+    // real map is left where it is, and the layer is put at each tile's own level before it is asked (the engine
+    // reads the level off the layer, not off the tile). A spec can only ask this through a hook, because asking it
+    // means naming the engine. This hook and the fixture it writes (tests/fixtures/tiles/wms-engine.json) are
+    // deleted with the engine - after which that fixture is the only witness left to the addresses the app owes
+    // every area already downloaded.
+    wmsEngineUrls(key, tiles, withUrls) {
+      const A = MB.tileAddress, spec = A.spec(key), layer = MB.buildBaseLayer(key);
+      if (!spec || !layer) return null;
+      if (!this.wmsEngineMap) {
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;left:-9999px;top:0;width:256px;height:256px';
+        document.body.appendChild(box);
+        this.wmsEngineMap = L.map(box, { center: [0, 0], zoom: 1, zoomAnimation: false, fadeAnimation: false, attributionControl: false, zoomControl: false });
+      }
+      layer.addTo(this.wmsEngineMap);
+      const out = { n: 0, diff: 0, first: [], spec: JSON.parse(JSON.stringify(spec)), urls: withUrls ? [] : null };
+      for (const [x, y, z] of tiles) {
+        const mapZoom = z - (spec.options.zoomOffset || 0); // the map's own zoom, whose level is z
+        layer._tileZoom = mapZoom;
+        const world = this.wmsEngineMap.getPixelWorldBounds(mapZoom);
+        if (world) layer._globalTileRange = layer._pxBoundsToTileRange(world);
+        const coords = L.point(x, y);
+        coords.z = mapZoom;
+        let engine, mine;
+        try { engine = layer.getTileUrl(coords); } catch (e) { engine = 'THROWS ' + e.message; }
+        try { mine = A.urlsAt(spec, x, y, z)[0]; } catch (e) { mine = 'THROWS ' + e.message; }
+        out.n++;
+        if (out.urls) out.urls.push(engine);
+        if (engine !== mine) { out.diff++; if (out.first.length < 4) out.first.push({ x, y, z, engine, mine }); }
+      }
+      this.wmsEngineMap.removeLayer(layer);
+      return out;
+    },
+
+    // TEMPORARY, with the hook above: every name the engine takes as an option of its own tile layer rather than as
+    // a WMS request parameter, so that the list the app keeps (js/mapsources.js) can be read against the engine
+    // itself and not only against a second copy of it written by hand. Deleted with the engine - after that the list
+    // is the app's own, and tests/offline.test.js is what holds it to account.
+    wmsEngineOptionNames() {
+      const names = [];
+      for (const name in L.TileLayer.WMS.prototype.options) names.push(name);
+      return names;
+    },
+
     // The tile URLs an offline download of the view as it stands would store, for zooms zMin to zMax: the keys the
     // service worker then answers the map's own tile requests from (js/offline.js), so a download of what is on
     // screen must cover every address the map asks for.

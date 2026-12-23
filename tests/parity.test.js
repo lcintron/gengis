@@ -254,6 +254,8 @@ const ALLOWED_SKIPS = [
     line: /^test\.skip\(UPDATE, 'the fixtures are being written, not checked'\);$/ },
   { file: 'tests/e2e/tiles.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned tile addresses instead of checking them',
     line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
+  { file: 'tests/e2e/wms-addresses.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned WMS addresses instead of checking them',
+    line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
   { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
     line: /^(if \(AUDIT\) |else )test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
 ];
@@ -397,6 +399,7 @@ const GENERATED = {
   'projects/sparse.expected.gengis': '0fe61e04c5ca609e02413d60694960f0422f79e7d3f7e5e835e305c0daae1aad',
   'projects/schema1.expected.gengis': '2489dd2242e8e84ca5fac7a302633a0bf2816f38567739150d4e7003c26660ab',
   'tiles/urls.json': '3d39ef3b91073bed5d68134c82f057fa0a22c075b2e61aec58fb9277f4d4f43d',
+  'tiles/wms-engine.json': 'f599ce9cf4b48dcc7c82cf54efb121455b0c17e2b25bc0b74d688230764c4bc6',
   'tiles/atak-providers.json': '425064356f1959451249e6a05bd1aa1e08b88d857b9a949da00b547298870e52',
   'tiles/templates.json': 'c0778c28c87478c4f72cf2f01eee7bd0b56b5918f7c4c84eacd55b32166e7b00'
 };
