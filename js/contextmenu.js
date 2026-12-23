@@ -78,6 +78,23 @@ window.MB = window.MB || {};
   }
   MB.copyText = copyText;
 
+  // "Elevation" in the map menu: a lookup takes as long as the service takes, and meanwhile the user may press
+  // somewhere else. Only the latest press may say anything, so a height on screen always belongs to the last point
+  // asked about. The answer names what the number is; a reason says for itself what it is.
+  let elevPress = 0;
+  async function showElevation(ll) {
+    const E = MB.elevation, z = MB.map.getZoom(); // the app's own zoom number, which is what the module counts in
+    if (!(z >= E.minZoom())) { MB.toast(E.reasonText('zoom')); return; } // a press at world scale is not a place
+    const mine = ++elevPress;
+    MB.toast('Looking up elevation…');
+    // At the source's full detail, not the zoom on screen: the best height it has for the point pressed.
+    const r = await E.lookup(ll.lat, ll.lng, { mapZoom: z });
+    if (mine !== elevPress) return;        // another point has been pressed since: that one's answer is the news
+    if (r.reason === 'canceled') return;   // the setting was changed under it: that change is its own answer
+    const text = r.state === 'value' ? 'Elevation: ' + E.format(r.m, MB.state.units) : E.reasonText(r.reason);
+    if (text) MB.toast(text);
+  }
+
   MB.menus = {
     // Right-click on an object
     feature(info) {
@@ -219,14 +236,7 @@ window.MB = window.MB || {};
         { sep: true },
         // Only while the feature is on: nothing in this menu may be the first thing to contact the elevation service.
         // A touch screen has no pointer to read the status line with, so this is how a phone asks about a point.
-        ...((E => E && E.config().on ? [{ label: 'Elevation', action: async () => {
-          const z = MB.map.getZoom(); // the app's own zoom number, which is what the module counts in (256 px tiles)
-          if (!(z >= E.minZoom())) { MB.toast(E.reasonText('zoom')); return; } // a press at world scale is not a place
-          MB.toast('Looking up elevation…');
-          // At the source's full detail, not the zoom on screen: the best height it has for the point pressed.
-          const r = await E.lookup(ll.lat, ll.lng, { mapZoom: z });
-          MB.toast(r.state === 'value' ? E.format(r.m, MB.state.units) : E.reasonText(r.reason));
-        } }] : [])(MB.elevation)),
+        ...(MB.elevation && MB.elevation.config().on ? [{ label: 'Elevation', action: () => showElevation(ll) }] : []),
         { label: "What's here?", action: async () => {
           MB.toast('Looking up address…');
           try {

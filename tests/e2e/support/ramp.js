@@ -45,17 +45,17 @@ function terrarium(meters) {
 // What the ramp holds at a pixel of a tile (the spec works out where a point falls and expects this).
 const rampMeters = (x, y) => 1000 + x + y / 4;
 
-const built = new Map(); // size -> the bytes (the same tile is asked for many times in a run)
+const built = new Map(); // what has been built already (the same tile is asked for many times in a run)
 
-// The tile, `size` pixels square.
-function rampPng(size) {
-  if (built.has(size)) return built.get(size);
+// The tile, `size` pixels square, from a height at each pixel.
+function tilePng(size, metersAt, tag) {
+  if (built.has(tag)) return built.get(tag);
   const raw = Buffer.alloc(size * (1 + size * 3));
   for (let y = 0; y < size; y++) {
     const row = y * (1 + size * 3);
     raw[row] = 0; // filter: none
     for (let x = 0; x < size; x++) {
-      const [r, g, b] = terrarium(rampMeters(x, y));
+      const [r, g, b] = terrarium(metersAt(x, y));
       raw[row + 1 + x * 3] = r; raw[row + 2 + x * 3] = g; raw[row + 3 + x * 3] = b;
     }
   }
@@ -70,8 +70,12 @@ function rampPng(size) {
     chunk('IDAT', zlib.deflateSync(raw)),
     chunk('IEND', Buffer.alloc(0))
   ]);
-  built.set(size, png);
+  built.set(tag, png);
   return png;
 }
 
-module.exports = { rampPng, terrarium, rampMeters };
+const rampPng = size => tilePng(size, rampMeters, 'ramp/' + size);
+// One height everywhere: for the readings a spec wants to be a given number (the deepest trench, the highest summit).
+const flatPng = (size, meters) => tilePng(size, () => meters, 'flat/' + size + '/' + meters);
+
+module.exports = { rampPng, flatPng, terrarium, rampMeters };

@@ -1156,10 +1156,13 @@ test('the status line shows the height of the ground beside the coordinates it b
   // off, or presenting (where the whole line is hidden by CSS): nothing is shown and nothing is looked up for it
   assert.match(ui, /const hide = !p \|\| !E \|\| !E\.config\(\)\.on \|\| !!\(MB\.presenter && MB\.presenter\.active\);/);
   assert.match(ui, /if \(E && E\.pause\) E\.pause\(\);/, 'and what it was waiting for is let go of');
+  assert.match(ui, /MB\.on\('presenter', \(\) => renderElev\(last\)\)/, 'presenter mode is noticed when it starts, not at the next map event');
   // what it says, and what the tooltip explains about it
   assert.match(ui, /text = E\.format\(r\.m, MB\.state\.units, r\.approx\);/, 'meters or feet by the unit setting');
   assert.match(ui, /'Elevation above sea level, from ' \+ E\.source\(\)\.name \+ '\.' \+ TERRAIN/);
-  assert.match(ui, /TERRAIN = ' A terrain model: expect errors of several meters; forests and buildings can read high\.'/);
+  // (several meters is the flat-ground case: Denali reads 6,161 m against 6,190, Mont Blanc 4,781 with AWS)
+  assert.match(ui, /TERRAIN = ' A terrain model: expect errors of several meters, and more on steep ground and summits;'/);
+  assert.match(ui, /\+ ' forests and buildings can read high\.'/);
   assert.match(ui, /' Zoomed out, this is an average; zoom in for full detail\.'/);
   assert.match(ui, /if \(r\.state === 'loading'\) \{ text = '…'; title = ''; \}/);
   // and where there is no height, the module says why: one wording for the readout and the map menu
@@ -1173,14 +1176,18 @@ test('Settings → Terrain: the switch, the source, and a hint naming the host t
   assert.ok(ui.indexOf('id="overlaySection"') < ui.indexOf('id="elevationSection"'), 'after Map overlays');
   assert.match(ui, /if \(MB\.elevation && MB\.elevation\.renderSection\) MB\.elevation\.renderSection\(\);/, 'filled in beside the other sections');
 
-  assert.match(el, /<input type="checkbox" id="setElevation"\$\{cfg\.on \? ' checked' : ''\}> Elevation at the pointer/);
+  assert.match(el, /<input type="checkbox" id="setElevation" aria-describedby="setElevHint"\$\{cfg\.on \? ' checked' : ''\}> Elevation at the pointer/);
   assert.match(el, /mapterhorn: 'Mapterhorn \(30 m worldwide, finer in many countries\)'/);
   // (its sea depths are not to be relied on: zeros in deep trenches, and nonsense off the coast of Africa)
   assert.match(el, /aws: 'AWS Terrain Tiles \(older data; sea depths are unreliable\)'/);
   assert.match(el, /<label class="field-label" for="setElevSource">Source<\/label>/, 'the list is named for a screen reader');
-  assert.match(el, /<select id="setElevSource" aria-describedby="setElevHint"\$\{off\}>/, 'and is left alone while it is off');
+  assert.match(el, /<select id="setElevSource"\$\{off\}>/, 'and is left alone while it is off');
   assert.match(el, /const esc = MB\.escapeHtml, cfg = this\.config\(\), off = cfg\.on \? '' : ' disabled';/);
-  assert.match(el, /<p class="field-hint" id="setElevHint">Looks up elevation tiles from \$\{esc\(hostOf\(this\.source\(cfg\.source\)\)\)\} around the pointer\. A terrain model, not a survey\.<\/p>/);
+  // The hint belongs to the checkbox, not to the source list: it says who is contacted and for which points, which
+  // is what the tick agrees to, so it has to be readable (not dimmed inside the disabled field) while it is off.
+  assert.match(el, /<p class="field-hint" id="setElevHint">Looks up elevation tiles from \$\{esc\(hostOf\(this\.source\(cfg\.source\)\)\)\} for the point shown in the status line, and for a point you pick in the map menu\. A terrain model, not a survey\.<\/p>/);
+  const hintAt = el.indexOf('id="setElevHint"'), fieldAt = el.indexOf('<div class="field${off}">');
+  assert.ok(hintAt > 0 && fieldAt > 0 && hintAt < fieldAt, 'the hint is outside the field that is dimmed while it is off');
   // every source's own text reaches the page escaped, as a user-defined source's would
   for (const m of el.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)</g)) {
     for (const part of [m[1], m[2]]) assert.ok(!/\$\{/.test(part) || /esc\(/.test(part), 'escaped in the source list: ' + part);
@@ -1192,6 +1199,7 @@ test('Settings → Terrain: the switch, the source, and a hint naming the host t
   // the About panel names the sources, with the attribution the terrain tiles require word for word
   assert.match(html, /<li><b>Elevation<\/b> \(Settings → Terrain, off until you turn it on\)/);
   for (const required of [
+    'Mapzen',
     'ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;',
     'Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017;',
     'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich;',
@@ -1208,12 +1216,17 @@ test('Settings → Terrain: the switch, the source, and a hint naming the host t
 
 test('the map menu offers the height of the point it was opened at, and only while elevation is on', () => {
   const cm = js['contextmenu.js'];
-  assert.match(cm, /E && E\.config\(\)\.on \? \[\{ label: 'Elevation'/, 'the line is there only while it is on');
+  assert.match(cm, /MB\.elevation && MB\.elevation\.config\(\)\.on \? \[\{ label: 'Elevation'/, 'the line is there only while it is on');
   assert.ok(cm.indexOf("label: 'Elevation'") < cm.indexOf('label: "What\'s here?"'), 'beside the other lookups of a point');
   assert.doesNotMatch((cm.match(/label: 'Elevation'[\s\S]*?What's here/) || [''])[0], /MB\.ICON|icon:/, 'no item in this menu has an icon');
   assert.match(cm, /MB\.toast\('Looking up elevation…'\)/, 'it says it is working, as the address lookup beside it does');
   // the source's own full detail for the point pressed (so no "≈"), and the module's words where there is no height
   assert.match(cm, /const r = await E\.lookup\(ll\.lat, ll\.lng, \{ mapZoom: z \}\);/);
-  assert.match(cm, /MB\.toast\(r\.state === 'value' \? E\.format\(r\.m, MB\.state\.units\) : E\.reasonText\(r\.reason\)\);/);
+  assert.match(cm, /const text = r\.state === 'value' \? 'Elevation: ' \+ E\.format\(r\.m, MB\.state\.units\) : E\.reasonText\(r\.reason\);/,
+    'the answer says what the number is');
+  assert.match(cm, /if \(text\) MB\.toast\(text\);/, 'and an empty text is never shown as a message');
   assert.match(cm, /if \(!\(z >= E\.minZoom\(\)\)\) \{ MB\.toast\(E\.reasonText\('zoom'\)\); return; \}/);
+  // only the latest press may say anything: a slow answer must not put an older point's height on the screen
+  assert.match(cm, /const mine = \+\+elevPress;/);
+  assert.match(cm, /if \(mine !== elevPress\) return;/);
 });

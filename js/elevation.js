@@ -17,7 +17,8 @@ window.MB = window.MB || {};
   // A guard against a regression that asks once per pointer move, not a quota. It counts tiles, so it is scaled by
   // what a tile covers: a 256 px source needs four of them for the same ground a 512 px one covers with one.
   const FUSE = 300, FUSE_WINDOW = 600000;
-  const MAX_ABSENT = 2000;    // tiles remembered as "not there" (a 404 is cacheable for a week anyway)
+  const MAX_KEYS = 2000;      // tiles remembered as missing, as failed, and squares with a known depth
+  const REQUEST_TIMEOUT = 15000; // ms a tile request may stall before it counts as failed (it holds a place to fetch in)
   const LO = -12000, HI = 9000; // meters: a value outside the deepest trench and the highest peak is no data
   const MAX_LAT = 85.0511;    // the Web Mercator limit: there are no tiles past it
   const FEET = 3.28084;
@@ -47,9 +48,11 @@ window.MB = window.MB || {};
   ];
 
   // Why there is no value, and what to say about it. One table for both readers (the status line's tooltip and the
-  // map menu's message), so a point with no height is explained the same way wherever it is asked about.
+  // map menu's message), so a point with no height is explained the same way wherever it is asked about. Every
+  // reason has words of its own: a reader must never be handed an empty text to show.
+  // ('canceled' is not here: a lookup the user's own change called off is answered by that change, not by a message.)
   const REASONS = {
-    off: '',
+    off: 'Elevation is switched off',
     zoom: 'Zoom in for elevation',
     range: 'No elevation data here',
     absent: 'No elevation data here',
@@ -67,6 +70,7 @@ window.MB = window.MB || {};
   let bytes = 0;              // what the cache holds
   let wanted = null;          // the tile the pointer is waiting on: { key, src, z, x, y }
   let dwell = null, inflight = 0, lookups = 0, busy = 0, credit = '', waiters = [], started = false;
+  let gen = 0;                // bumped whenever the setting changes: what was asked under the old one is not wanted
 
   const num = v => typeof v === 'number' && Number.isFinite(v); // a number to work with (null and NaN are not)
   const tileKey = (src, z, x, y) => src.id + '/' + z + '/' + x + '/' + y;
@@ -79,16 +83,22 @@ window.MB = window.MB || {};
   const hostOf = src => String(src.url).replace(/^[a-z]+:\/\//i, '').split('/')[0]; // who the tiles come from, for the hint
   const none = reason => ({ state: 'none', reason });
 
+  // What these maps remember is small and useful, but a session that wanders the world must not fill the memory with
+  // it: each is held to MAX_KEYS, the oldest entry going first.
+  function remember(map, key, value) {
+    map.set(key, value);
+    if (map.size > MAX_KEYS) map.delete(map.keys().next().value);
+  }
   function failedRecently(key) { const t = failed.get(key); return t != null && E._now() - t < FAIL_FOR; }
-  function markFailed(key) { failed.set(key, E._now()); }
-  function markAbsent(key) { absent.set(key, true); if (absent.size > MAX_ABSENT) absent.delete(absent.keys().next().value); }
+  function markFailed(key) { remember(failed, key, E._now()); }
+  function markAbsent(key) { remember(absent, key, true); }
 
   // The service answered "not that deep here": remember how deep this square goes, never deeper than it was already
   // known to go. Written before the arrival is announced, so a readout asking again sees the level that is left.
   function noteCap(src, z, x, y) {
     if (!deepestOf(src) || !(z > alwaysOf(src))) return;
     const k = capKey(src, z, x, y), had = caps.get(k);
-    caps.set(k, had == null ? z - 1 : Math.min(had, z - 1));
+    remember(caps, k, had == null ? z - 1 : Math.min(had, z - 1));
   }
 
   // The fuse: how many tiles have been asked for in the last ten minutes (as many as cover the same ground, whatever
@@ -110,6 +120,7 @@ window.MB = window.MB || {};
   }
 
   /* ----- the cache: decoded grids, bounded by bytes ----- */
+  function clearCache() { cache.clear(); bytes = 0; }
   function cacheGet(key) {
     const g = cache.get(key);
     if (g) { cache.delete(key); cache.set(key, g); } // most recently used last
@@ -186,6 +197,9 @@ window.MB = window.MB || {};
     if (!E.config().on || absent.has(key) || failedRecently(key) || !fuseOk(src)) return Promise.resolve(null);
     const ctrl = new AbortController();
     const entry = { ctrl, pointer: !!pointer };
+    // A connection that stalls must not hold a place to fetch in for the rest of the session: after this long the
+    // request is dropped and counts as a failure, which is tried again in its own good time.
+    const timer = setTimeout(() => { entry.stalled = true; ctrl.abort(); }, REQUEST_TIMEOUT);
     stamps.push(E._now());
     entry.promise = (async () => {
       try {
@@ -197,9 +211,11 @@ window.MB = window.MB || {};
         cachePut(key, g);
         return g;
       } catch (e) {
-        if (!ctrl.signal.aborted) markFailed(key); // an abort is not a failure: the tile may be wanted again at once
+        // an abort is not a failure: the tile may be wanted again at once. A request that stalled is one.
+        if (entry.stalled || !ctrl.signal.aborted) markFailed(key);
         return null;
       } finally {
+        clearTimeout(timer);
         if (pending.get(key) === entry) pending.delete(key); // (a fresh request for the same tile keeps its place)
         MB.emit('elevation'); // the status line recomputes for the point it is showing now
       }
@@ -224,13 +240,18 @@ window.MB = window.MB || {};
   // A tile with Mapterhorn's fall-back: where the data does not go that deep the service answers 404, so remember
   // how deep this square goes and try the level above at once. Answers { g, z, x, y }, or { reason }.
   async function load(src, z, x, y, pointer) {
+    const mine = gen;
     busy++;
+    // A tile already in hand answers at once: it is no reason to wait behind the other lookups.
+    let slot = false;
     if (pointer) inflight++;
-    else { const turn = takeSlot(); if (turn) await turn; }
+    else if (!cache.has(tileKey(src, z, x, y))) { slot = true; const turn = takeSlot(); if (turn) await turn; }
     try {
       for (;;) {
         const g = await fetchTile(src, z, x, y, pointer);
         if (g) return { g, z, x, y };
+        // the user changed the setting while this was in the air: their change is the answer, not a failure
+        if (mine !== gen) return { reason: 'canceled' };
         if (!absent.has(tileKey(src, z, x, y))) return { reason: whyNot(src, z, x, y) };
         // not that deep here: one level out, as long as the source says it goes deeper than it always has
         if (!deepestOf(src) || !(z > alwaysOf(src))) return { reason: 'absent' };
@@ -239,7 +260,7 @@ window.MB = window.MB || {};
       }
     } finally {
       busy--;
-      if (pointer) { inflight--; pump(); } else freeSlot();
+      if (pointer) { inflight--; pump(); } else if (slot) freeSlot();
       checkIdle();
     }
   }
@@ -252,6 +273,7 @@ window.MB = window.MB || {};
   function cancelPointer() {
     clearTimeout(dwell); dwell = null; wanted = null;
     abortPointer(null);
+    checkIdle(); // a want dropped without a fetch still leaves nothing to wait for
   }
 
   // Everything in flight, whoever asked for it: the setting it was asked under is gone.
@@ -261,7 +283,7 @@ window.MB = window.MB || {};
 
   // The pointer has moved to another tile: drop a want it has left behind and let go of the requests for it.
   function forget(key) {
-    if (wanted && wanted.key !== key) { clearTimeout(dwell); dwell = null; wanted = null; }
+    if (wanted && wanted.key !== key) { clearTimeout(dwell); dwell = null; wanted = null; checkIdle(); }
     abortPointer(key);
   }
 
@@ -314,14 +336,19 @@ window.MB = window.MB || {};
     },
 
     set(patch) {
-      const cfg = Object.assign(this.config(), patch || {});
+      const was = this.config();
+      const cfg = Object.assign({}, was, patch || {});
+      const next = { on: cfg.on === true, source: this.source(cfg.source).id }; // stored as a boolean, never a word
+      if (next.on === was.on && next.source === was.source) return; // nothing changed: nothing is called off either
       MB.settings = MB.settings || {};
-      MB.settings.elevation = { on: !!cfg.on, source: this.source(cfg.source).id };
+      MB.settings.elevation = next;
       MB.saveSettings();
       applyCredit();
       failed.clear();
+      gen++;           // whatever was asked under the old setting is no longer anybody's answer
       cancelPointer(); // whatever the pointer had started belongs to the old setting
       abortAll();      // and so does everything else in flight
+      if (!next.on) clearCache(); // switched off: the tiles it holds are megabytes nobody is going to read
       MB.emit('elevation');
     },
 
@@ -477,16 +504,17 @@ window.MB = window.MB || {};
 
     /* ----- Settings, Terrain ----- */
     // The tick in this section is the whole consent: while it is clear, nothing here asks anyone for anything. The
-    // hint names the host the tiles come from, so the choice is made knowing who is contacted.
+    // hint belongs to the checkbox and stays readable while it is clear, because it says who is about to be
+    // contacted and for which points - that is what the tick agrees to.
     renderSection() {
       const box = document.getElementById('elevationSection');
       if (!box) return;
       const esc = MB.escapeHtml, cfg = this.config(), off = cfg.on ? '' : ' disabled';
       const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null;
-      box.innerHTML = `<label class="check"><input type="checkbox" id="setElevation"${cfg.on ? ' checked' : ''}> Elevation at the pointer</label>
+      box.innerHTML = `<label class="check"><input type="checkbox" id="setElevation" aria-describedby="setElevHint"${cfg.on ? ' checked' : ''}> Elevation at the pointer</label>
+        <p class="field-hint" id="setElevHint">Looks up elevation tiles from ${esc(hostOf(this.source(cfg.source)))} for the point shown in the status line, and for a point you pick in the map menu. A terrain model, not a survey.</p>
         <div class="field${off}"><label class="field-label" for="setElevSource">Source</label>
-          <select id="setElevSource" aria-describedby="setElevHint"${off}>${SOURCES.map(s => `<option value="${esc(s.id)}"${s.id === cfg.source ? ' selected' : ''}>${esc(CHOICE[s.id] || s.name)}</option>`).join('')}</select>
-          <p class="field-hint" id="setElevHint">Looks up elevation tiles from ${esc(hostOf(this.source(cfg.source)))} around the pointer. A terrain model, not a survey.</p></div>`;
+          <select id="setElevSource"${off}>${SOURCES.map(s => `<option value="${esc(s.id)}"${s.id === cfg.source ? ' selected' : ''}>${esc(CHOICE[s.id] || s.name)}</option>`).join('')}</select></div>`;
       box.querySelector('#setElevation').addEventListener('change', e => { E.set({ on: e.target.checked }); E.renderSection(); });
       box.querySelector('#setElevSource').addEventListener('change', e => { E.set({ source: e.target.value }); E.renderSection(); });
       if (focused) { const el = box.querySelector('#' + focused); if (el) el.focus(); } // the redraw keeps the keyboard where it was
@@ -498,7 +526,7 @@ window.MB = window.MB || {};
     // How long ago, never what time it is: a clock put back an hour must not leave a failed tile refused for an hour.
     _now: () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()),
     _budget: (navigator.deviceMemory && navigator.deviceMemory <= 4 ? 12 : 24) * 1024 * 1024,
-    _stats: () => ({ bytes, tiles: cache.size, pending: pending.size, absent: absent.size, lookups })
+    _stats: () => ({ bytes, tiles: cache.size, pending: pending.size, absent: absent.size, failed: failed.size, caps: caps.size, lookups })
   };
 
   // As deep as this square is known to go (Mapterhorn only: AWS states its depth and keeps to it).

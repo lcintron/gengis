@@ -4,7 +4,8 @@
 // where the service has no tile. (Run with: npm run e2e)
 //
 // Both elevation services are answered from this file with a tile built here (support/ramp.js), whose height is
-// 1,000 m plus the pixel's column, so a reading says which pixel of which tile the app read. The routes are
+// 1,000 m plus the pixel's column plus a quarter of a meter per row, so a reading says which pixel of which tile the
+// app read, in both directions (and a few cases answer with one height everywhere instead). The routes are
 // registered after start(), which blocks everything outside the server under test: Playwright tries handlers in
 // reverse order of registration, so these win - and the first case below is what proves it, because a blocked
 // request would leave no height to read at all.
@@ -16,7 +17,7 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, at, rightClick, tool, still, view } = require('./support/app');
-const { rampPng } = require('./support/ramp');
+const { rampPng, flatPng } = require('./support/ramp');
 
 guard(test);
 
@@ -68,19 +69,33 @@ const HOSTS = [
   ['mapterhorn', 'https://tiles.mapterhorn.com/**', 512],
   ['aws', 'https://elevation-tiles-prod.s3.amazonaws.com/**', 256]
 ];
+// opts: missing (404), broken (dropped), flat (one height everywhere, for a reading of a known length), hold (a
+// predicate on the address: those answers wait until release() is called, as a slow service does).
 async function routeTiles(page, opts) {
   const o = opts || {};
   const hits = { mapterhorn: 0, aws: 0 };
+  const held = [];
+  const body = px => (o.flat == null ? rampPng(px) : flatPng(px, o.flat));
   for (const [which, pattern, px] of HOSTS) {
-    await page.route(pattern, route => {
+    await page.route(pattern, async route => {
       hits[which]++;
       if (o.missing) return route.fulfill({ status: 404, contentType: 'text/plain', headers: CORS, body: 'no tile' });
       if (o.broken) return route.abort('failed');
-      return route.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: rampPng(px) });
+      if (o.hold && o.hold(route.request().url())) await new Promise(r => held.push(r));
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: body(px) });
     });
   }
-  return Object.assign(hits, { total: () => hits.mapterhorn + hits.aws });
+  return Object.assign(hits, {
+    total: () => hits.mapterhorn + hits.aws,
+    release: () => { held.splice(0).forEach(r => r()); }
+  });
 }
+
+// Which tile of a level a point falls in, for a spec that has to name one address (all of it arithmetic of its own).
+const tileAt = (ll, level, tileSize) => {
+  const w = toWorld(ll, level), scale = tileSize / 256;
+  return { x: Math.floor(w.x * scale / tileSize), y: Math.floor(w.y * scale / tileSize) };
+};
 
 // The pointer over a point of the map, and the status line settled for it.
 async function hover(page, p) {
@@ -91,9 +106,40 @@ async function hover(page, p) {
 const switchOn = async page => {
   await settings(page);
   await expect(page.locator('#setElevSource'), 'the source is not a choice while nothing is looked up').toBeDisabled();
+  // what ticking the box agrees to is readable before it is ticked, and not dimmed with the source list
+  await expect(page.locator('#setElevHint'), 'the hint is readable while it is off').toBeVisible();
+  await expect(page.locator('#setElevHint')).toContainText('Looks up elevation tiles from');
+  expect(await page.locator('#setElevHint').evaluate(el => !el.closest('.disabled')), 'and is not inside the dimmed field').toBe(true);
   await page.locator('#setElevation').check();
   await expect(page.locator('#setElevSource'), 'the source can be picked once it is on').toBeEnabled();
 };
+
+// Every part of the status line stays inside the line, the line inside the map, and clear of what shares the map's
+// bottom edge (the scale bar and the credits).
+async function lineFits(page, what) {
+  const map = await page.locator('#map').boundingBox();
+  const bar = await page.locator('#map .mb-status').boundingBox();
+  expect(bar, what + ': the status line is on screen').not.toBeNull();
+  expect(bar.x + bar.width, what + ': inside the map').toBeLessThanOrEqual(map.x + map.width + 1);
+  expect(bar.y + bar.height, what + ': above the bottom of the map').toBeLessThanOrEqual(map.y + map.height + 1);
+  for (const part of ['.coords', '.elev', '.zoom']) {
+    const where = page.locator('#map .mb-status ' + part);
+    const b = await where.boundingBox();
+    expect(b, what + ': ' + part + ' is on screen').not.toBeNull();
+    expect(b.width, what + ': ' + part + ' has something to show').toBeGreaterThan(0);
+    expect(b.x + b.width, what + ': ' + part + ' stays inside the status line').toBeLessThanOrEqual(bar.x + bar.width + 1);
+    expect(b.y + b.height, what + ': ' + part + ' stays inside the status line').toBeLessThanOrEqual(bar.y + bar.height + 1);
+    // and nothing of it is cut off: a part that cannot wrap would be, at this width
+    const cut = await where.evaluate(el => el.scrollWidth - el.clientWidth);
+    expect(cut, what + ': ' + part + ' is shown whole, not clipped by ' + cut + 'px').toBeLessThanOrEqual(1);
+  }
+  for (const other of ['#map .mb-scale', '#map [data-mb="credits"]']) {
+    const o = await page.locator(other).boundingBox();
+    if (!o) continue; // (not shown at this width)
+    const clear = bar.x + bar.width <= o.x + 1 || o.x + o.width <= bar.x + 1 || bar.y + bar.height <= o.y + 1 || o.y + o.height <= bar.y + 1;
+    expect(clear, `${what}: the status line (${Math.round(bar.x)},${Math.round(bar.y)} ${Math.round(bar.width)}x${Math.round(bar.height)}) is clear of ${other}`).toBe(true);
+  }
+}
 
 test('switched on, the height read at a point is the one in the tile the arithmetic names', async ({ page }) => {
   await start(page);
@@ -239,11 +285,12 @@ test('the source is credited while it is on, and a change of source changes the 
   await switchOn(page);
 
   await expect(credits(page), 'the service the height came from is named').toContainText('Mapterhorn');
-  // and the hint beside the choice says who is contacted for it
-  await expect(page.locator('#setElevHint')).toContainText('Looks up elevation tiles from tiles.mapterhorn.com around the pointer');
+  // and the hint says who is contacted and for which points
+  await expect(page.locator('#setElevHint')).toHaveText(
+    'Looks up elevation tiles from tiles.mapterhorn.com for the point shown in the status line, and for a point you pick in the map menu. A terrain model, not a survey.');
 
   await page.locator('#setElevSource').selectOption('aws');
-  await expect(page.locator('#setElevHint'), 'the other host, once the other source is picked').toContainText('from elevation-tiles-prod.s3.amazonaws.com around');
+  await expect(page.locator('#setElevHint'), 'the other host, once the other source is picked').toContainText('from elevation-tiles-prod.s3.amazonaws.com for the point');
   await expect(credits(page), 'the other source is credited to the people whose data it is').toContainText('Mapzen');
   expect(await credits(page).textContent(), 'and the credit that came down is gone').not.toContain('Mapterhorn');
 
@@ -293,29 +340,131 @@ test('a lookup that fails leaves no height and nothing broken', async ({ page })
   // (guard() fails this test if the page raised anything while the request was being dropped)
 });
 
-test('on a phone-sized window the height does not push the coordinates or the zoom off the map', async ({ page }) => {
+test('on a phone-sized window the longest height still leaves the coordinates and the zoom on the map', async ({ page }) => {
   await start(page);
-  await routeTiles(page);
+  // the deepest water on earth, which is the longest this readout can ever be: "\u2248 -10,994 m", and longer still in
+  // feet, with the MGRS reference beside it
+  await routeTiles(page, { flat: -10994 });
   await switchOn(page);
+  await page.locator('#gridSection [data-grid="mgrs"]').click();
   await page.setViewportSize({ width: 375, height: 700 });
   await page.locator('#sheetClose').click(); // at this width the panel is a sheet over the bottom of the map
   await still(page);
-  await hover(page, { x: 180, y: 300 });
+
+  await page.evaluate(() => MB.test.setView(40, -100, 9)); // zoomed out, so the value carries its "about" mark too
+  await still(page);
+  await idle(page);
+  await expect(coords(page), 'the coordinates and the MGRS reference').toHaveText(/\u00b7\s*14[A-Z] [A-Z]{2} \d+ \d+/);
+  await expect(elevText(page)).toHaveText('\u2248 -10,994 m');
+  await lineFits(page, 'the deepest water, in meters');
+
+  await page.locator('#sidebarToggle').click(); // the sheet back up, to change the units from the panel
+  await settings(page);
+  await page.locator('#unitsSeg2 button[data-units="imperial"]').click();
+  await page.locator('#sheetClose').click();
+  await still(page);
+  await idle(page);
+  await expect(elevText(page)).toHaveText('\u2248 -36,070 ft');
+  await lineFits(page, 'the deepest water, in feet');
+
+  // and the highest ground, which is the longest a height above the sea can be
+  await routeTiles(page, { flat: 8849 });
+  await page.evaluate(() => MB.test.setView(27.9881, 86.925, 9));
+  await still(page);
+  await idle(page);
+  await expect(elevText(page)).toHaveText('\u2248 29,032 ft');
+  await lineFits(page, 'the highest ground, in feet');
+});
+
+test('a height from an earlier press never takes the place of the one just asked for', async ({ page }) => {
+  await start(page);
+  const sz = await size(page), v = await view(page);
+  const first = { x: 300, y: 250 }, second = { x: 700, y: 250 }; // (apart across the ramp, which climbs fastest that way)
+  // the menu asks at the source's full detail (level 17): the first press's tile is the one kept waiting
+  const t = tileAt(groundAt(v, sz, first), 17, 512);
+  const hits = await routeTiles(page, { hold: u => u.includes(`/17/${t.x}/${t.y}.`) });
+  await switchOn(page);
+  await still(page);
+  await tool(page, 'select');
+  const toast = page.locator('#mb-toast');
+
+  await rightClick(page, first);
+  await menuItem(page, 'Elevation').click();
+  await expect(toast, 'the first press is still waiting on the service').toHaveText('Looking up elevation\u2026');
+  const firstLL = await atShown(page); // the point it was pressed at, as the line beside it says
+
+  await rightClick(page, second);
+  await menuItem(page, 'Elevation').click();
+  await expect(toast, 'the point just pressed answers').toHaveText(/^Elevation: [\d,]+ m$/);
+  const secondLL = await atShown(page);
+  const wantSecond = rampAt(secondLL, 17, 512), wantFirst = rampAt(firstLL, 17, 512);
+  expect(Math.abs(wantFirst - wantSecond), 'the two points read far enough apart for this to mean something').toBeGreaterThan(20);
+  const said = shown(await toast.textContent());
+  expect(Math.abs(said - wantSecond), `the toast says ${said} m, the ramp says ${wantSecond.toFixed(1)} m there`).toBeLessThanOrEqual(4);
+
+  hits.release(); // the first press's tile arrives at last
+  await idle(page);
+  await page.waitForTimeout(150); // (long enough for a late answer to have put itself on the screen)
+  expect(shown(await toast.textContent()), 'the older press has nothing to say any more').toBe(said);
+});
+
+test('presenting hides the height and looks nothing up, and leaving brings it back', async ({ page }) => {
+  await start(page);
+  const hits = await routeTiles(page);
+  await switchOn(page);
+  await hover(page, { x: 520, y: 360 });
   await expect(elevText(page)).toHaveText(/^[\d,]+ m$/);
 
-  // the line keeps to its corner, clear of the scale bar on the other side, and every part of it stays inside the
-  // line: a value that cannot wrap would push the coordinates or the zoom out over the map
-  const map = await page.locator('#map').boundingBox();
-  const bar = await page.locator('#map .mb-status').boundingBox();
-  expect(bar.x + bar.width, 'the status line stays inside the map').toBeLessThanOrEqual(map.x + map.width + 1);
-  expect(bar.y + bar.height, 'and above its bottom edge').toBeLessThanOrEqual(map.y + map.height + 1);
-  for (const part of ['.coords', '.elev', '.zoom']) {
-    const b = await page.locator('#map .mb-status ' + part).boundingBox();
-    expect(b, part + ' is on screen').not.toBeNull();
-    expect(b.width, part + ' has something to show').toBeGreaterThan(0);
-    expect(b.x + b.width, part + ' stays inside the status line').toBeLessThanOrEqual(bar.x + bar.width + 1);
-    expect(b.y + b.height, part + ' stays inside the status line').toBeLessThanOrEqual(bar.y + bar.height + 1);
-  }
+  // The panel is put away first, so that entering presenter mode changes nothing about the map's size and sends no
+  // map event with it: what the readout learns, it learns from presenter mode itself.
+  await page.locator('#sidebarToggle').click();
+  await still(page);
+  await page.evaluate(() => MB.test.setView(44, -104, 14)); // ground none of whose tiles are in hand
+  await still(page);
+  await idle(page);
+  const sz = await size(page), v = await view(page);
+  const p = { x: 180, y: 300 };
+  expect(tileAt(groundAt(v, sz, p), 13, 512), 'the point to hover is in another tile than the center, so a want for it means a request')
+    .not.toEqual(tileAt(v, 13, 512));
+
+  const before = hits.total();
+  const q = await at(page, p);
+  await page.mouse.move(q.x, q.y);                                            // a want, waiting out its 120 ms
+  await page.evaluate(() => document.getElementById('presentBtn').click());   // and presenting, before that is up
+  await expect(page.locator('body')).toHaveClass(/presenting/);
+  await expect(page.locator('#map .mb-status'), 'the whole line is out of the way').toBeHidden();
+  await expect(elevBox(page)).toBeHidden();
+  await idle(page);
+  await page.waitForTimeout(250); // (well past the dwell: a want still standing would have asked by now)
+  expect(hits.total(), 'the tile the pointer was waiting for is not asked for once the line is hidden').toBe(before);
+
+  // and a move of the map while presenting asks for nothing either
+  await page.evaluate(() => MB.test.setView(41, -101, 14));
+  await still(page);
+  await idle(page);
+  expect(hits.total(), 'no tile for a hidden readout').toBe(before);
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('body')).not.toHaveClass(/presenting/);
+  await expect(page.locator('#map .mb-status')).toBeVisible();
+  await expect(elevBox(page), 'and the height is back').toBeVisible();
+  await expect(elevText(page)).toHaveText(/^[\d,]+ m$/);
+  expect(hits.total(), 'asked for once it is being shown again').toBeGreaterThan(before);
+});
+
+test('an exported picture carries the base map\'s credit and not the readout\'s', async ({ page }) => {
+  await start(page);
+  await routeTiles(page);
+  // MB.test.exportCredits() is the export's own credit line (js/export.js), the text it draws into the picture
+  const plain = await page.evaluate(() => MB.test.exportCredits());
+  expect(plain, 'the base map is credited in every picture').toContain('Esri');
+  expect(plain).not.toContain('Mapterhorn');
+
+  await switchOn(page);
+  await expect(credits(page), 'the source is credited on the map while it is on').toContainText('Mapterhorn');
+  const line = await page.evaluate(() => MB.test.exportCredits());
+  expect(line, 'the base map is still credited').toContain('Esri');
+  expect(line, 'but a picture has no readout under a pointer to credit').not.toContain('Mapterhorn');
 });
 
 test('the map menu looks up the point under the finger, and only while elevation is on', async ({ page }) => {
@@ -336,7 +485,7 @@ test('the map menu looks up the point under the finger, and only while elevation
   await expect(menuItem(page, 'Elevation')).toHaveCount(1);
   await menuItem(page, 'Elevation').click();
   const toast = page.locator('#mb-toast.show');
-  await expect(toast, 'the height of the point it was opened at, with no "≈" to it').toHaveText(/^[\d,]+ m$/);
+  await expect(toast, 'the height of the point it was opened at, named, with no "≈" to it').toHaveText(/^Elevation: [\d,]+ m$/);
 
   // the point the pointer was over when the menu opened, as the status line shows it (the same event's point), and
   // what the ramp holds there at the source's full detail - level 17, not the level 13 the map is showing

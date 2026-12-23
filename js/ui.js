@@ -2219,7 +2219,8 @@ window.MB = window.MB || {};
       + '<span class="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="sr-only">Zoom </span><span></span></span>';
     const coords = ctl._div.querySelector('.coords'), zoom = ctl._div.querySelector('.zoom'), zoomText = zoom.lastChild;
     const elev = ctl._div.querySelector('.elev'), elevText = elev.lastChild;
-    const TERRAIN = ' A terrain model: expect errors of several meters; forests and buildings can read high.';
+    const TERRAIN = ' A terrain model: expect errors of several meters, and more on steep ground and summits;'
+      + ' forests and buildings can read high.';
     let last = null, elevShown = ''; // the point the line is showing, and what the elevation says about it now
 
     // The height of the ground at the point beside it. Read anew for that point on every pointer move and on every
@@ -2263,6 +2264,7 @@ window.MB = window.MB || {};
     MB.on('mgrs', () => upd());
     MB.on('units', () => upd()); // the coordinate format, and meters or feet
     MB.on('elevation', () => renderElev(last)); // a tile arrived, or the setting changed
+    MB.on('presenter', () => renderElev(last)); // presenting hides the line: stop looking tiles up for it at once
     upd();
   }
 

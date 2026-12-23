@@ -231,8 +231,12 @@ test('a point with no height says why, in words both readers use', async () => {
   assert.equal(a.E.reasonText('range'), 'No elevation data here');
   assert.equal(a.E.reasonText('failed'), 'Elevation is not available right now');
   assert.equal(a.E.reasonText('limit'), 'Too many elevation lookups; try again in a few minutes');
-  assert.equal(a.E.reasonText('off'), '', 'switched off there is nothing to explain: the readout is not there');
+  assert.equal(a.E.reasonText('off'), 'Elevation is switched off');
   assert.equal(a.E.reasonText('something new'), 'Elevation is not available right now', 'an unknown reason still reads');
+  // no reason is ever answered with nothing: a reader handed an empty text would show a blank message
+  for (const reason of ['off', 'zoom', 'range', 'absent', 'failed', 'limit', undefined, null, '']) {
+    assert.ok(a.E.reasonText(reason), 'words for ' + String(reason));
+  }
 
   // and the reasons are the ones the lookups give
   assert.deepEqual(plain(a.E.read(91, 10, 13)), nope('range'), 'past the pole');
@@ -274,10 +278,18 @@ test('a value is interpolated between pixel centers, clamped at the edge of the 
   assert.equal(E.sample(4, 0.5, across), (300 + 1000) / 2, 'the shared edge is the mean of the two tiles');
   assert.equal(E.sample(2.5, 0.5, across), 200, 'and well inside one tile nothing changes');
 
-  // any of the four pixels with no data makes the answer no data
-  const holey = grid(4, (x, y) => (x === 3 && y === 3 ? NaN : 5));
-  assert.ok(isNaN(E.sample(3, 3, E.homeGetter(holey, 0, 0))), 'a point whose corner pixel is empty');
-  assert.equal(E.sample(1.5, 1.5, E.homeGetter(holey, 0, 0)), 5, 'a point away from it still reads');
+  // Any of the four pixels with no data makes the answer no data - including one that weighs nothing, because a
+  // height from three pixels of four is not a height anybody measured.
+  const holey = grid(4, (x, y) => (x === 2 && y === 2 ? NaN : 5));
+  const hole = E.homeGetter(holey, 0, 0);
+  assert.ok(isNaN(E.sample(3, 3, hole)), 'a point whose corner pixel is empty');
+  assert.ok(isNaN(E.sample(2.5, 2.5, hole)), 'the empty pixel itself');
+  assert.ok(isNaN(E.sample(1.5, 2.5, hole)), 'the empty pixel at no weight across');
+  assert.ok(isNaN(E.sample(2.5, 1.5, hole)), 'at no weight down');
+  assert.ok(isNaN(E.sample(1.5, 1.5, hole)), 'and at no weight either way: three pixels of four is not a height');
+  assert.equal(E.sample(0.5, 0.5, hole), 5, 'a point whose four pixels all have data still reads');
+  assert.equal(E.sample(0.5, 2.5, hole), 5);
+  assert.equal(E.sample(3.5, 3.5, hole), 5);
 
   // a tile further along the level: the global pixel coordinates its own grid answers
   assert.equal(E.sample(4 * 7 + 2.5, 0.5, E.homeGetter(g, 7, 0)), 200);
@@ -634,6 +646,7 @@ test('a runaway asks no more than three hundred tiles in ten minutes', async () 
   assert.equal(await a.E.at(over.lat, over.lng, { zoom: 13 }), null, 'the next one is refused');
   assert.equal(a.net.requests.length, 300);
   assert.deepEqual(plain(a.E.read(over.lat, over.lng, 13)), nope('limit'), 'and the readout says nothing rather than asking');
+  assert.deepEqual(plain(await a.E.lookup(over.lat, over.lng, { zoom: 13 })), nope('limit'), 'a lookup is told the same thing');
   await a.tick(5000);
   assert.equal(a.net.requests.length, 300);
 
@@ -838,12 +851,14 @@ test('switched off, nothing more is asked for and what was in flight is called o
   a.E.set({ on: false });
   await a.settle();
   assert.deepEqual(a.net.aborted, [url17], 'what was in flight was called off');
-  assert.deepEqual(plain(await deep), nope('off'));
+  assert.deepEqual(plain(await deep), nope('canceled'), 'the user switched it off: their change is the answer');
   await a.tick(5000);
   assert.equal(a.net.requests.length, 1, 'and the walk did not carry on without the switch');
   assert.deepEqual(plain(a.E.read(P.lat, P.lng, 15)), nope('off'));
 });
 
+// This is the only test that holds the switch gate in fetchTile in place (nothing else can reach a request made
+// after the switch went off): do not take it for a repeat of the "while it is off" test above.
 test('lookups still waiting their turn when it is switched off are never asked for', async () => {
   const a = on();
   const y = tileOf(45, 0, 12).y;
@@ -1072,6 +1087,17 @@ test('a lookup asks at the source\'s own full detail when no zoom is given', asy
   const b = on({ source: 'aws' });
   await b.E.at(WHITNEY.lat, WHITNEY.lng);
   assert.deepEqual(b.net.requests, [aws(15, tileOf(WHITNEY.lat, WHITNEY.lng, 15).x, tileOf(WHITNEY.lat, WHITNEY.lng, 15).y)]);
+  // a lookup at full detail is never an average: it read the data at its own detail, so there is no "≈" to show
+  assert.equal((await b.E.lookup(WHITNEY.lat, WHITNEY.lng)).approx, false);
+});
+
+test('a lookup given a zoom says whether the height it found is an average over a larger patch', async () => {
+  const a = on();
+  assert.equal((await a.E.lookup(WHITNEY.lat, WHITNEY.lng, { zoom: 13 })).approx, false, 'zoom 13 is Mapterhorn at its own detail');
+  assert.equal((await a.E.lookup(WHITNEY.lat, WHITNEY.lng, { zoom: 9 })).approx, true, 'zoomed out, it is an average');
+  const b = on({ source: 'aws' });
+  assert.equal((await b.E.lookup(WHITNEY.lat, WHITNEY.lng, { zoom: 14 })).approx, false);
+  assert.equal((await b.E.lookup(WHITNEY.lat, WHITNEY.lng, { zoom: 12 })).approx, true, 'its worldwide detail starts at 13');
 });
 
 test('a height from a level above is read at that level\'s own position, not the one that was asked for', async () => {
@@ -1192,4 +1218,157 @@ test('the bitmap is let go of even where reading the canvas throws', async () =>
   const a = on({}, { createImageBitmap: async () => bitmap, readThrows: true });
   await assert.rejects(() => a.E._decodeImage({ bytes: 1 }), /tainted/, 'the bytes could not be read');
   assert.equal(bitmap.closed, true, 'and the bitmap was let go of all the same');
+});
+
+/* ---------------------------------------------------------------- nothing is left waiting */
+
+test('a want dropped without a fetch leaves nothing to wait for: idle answers at once', async () => {
+  // MB.test.elevationIdle is the only thing an end-to-end spec waits on, so a want that is given up quietly has to
+  // settle it; otherwise a spec waits for ever. The one promise taken out while it was waiting is the one watched
+  // here - asking again would answer for the state it is in by then, whatever became of the first.
+  const watch = a => { let done = false; a.E.idle().then(() => { done = true; }); return async () => { await a.settle(); return done; }; };
+  const A = centerOf({ x: 702, y: 1600, z: 12 }), B = centerOf({ x: 703, y: 1600, z: 12 });
+
+  // the pointer moves onto a tile already in hand
+  const a = on();
+  await a.E.at(B.lat, B.lng, { zoom: 13 });
+  a.E.read(A.lat, A.lng, 13);
+  const waitedA = watch(a);
+  assert.equal(await waitedA(), false, 'while it is waiting for a tile, it is not idle');
+  assert.equal(a.E.read(B.lat, B.lng, 13).state, 'value');
+  assert.equal(await waitedA(), true, 'the want for the other tile was dropped: the wait is over');
+
+  // the readout hides itself
+  const b = on();
+  b.E.read(A.lat, A.lng, 13);
+  const waitedB = watch(b);
+  assert.equal(await waitedB(), false);
+  b.E.pause();
+  assert.equal(await waitedB(), true);
+
+  // and the map zooms out past the floor
+  const c = on();
+  c.E.read(A.lat, A.lng, 13);
+  const waitedC = watch(c);
+  assert.equal(await waitedC(), false);
+  c.E.read(A.lat, A.lng, 5);
+  assert.equal(await waitedC(), true);
+});
+
+/* ---------------------------------------------------------------- a change of setting */
+
+test('a setting written again with the same values changes nothing and calls nothing off', async () => {
+  const a = on();
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  a.net.hold(mt(12, 702, 1600));
+  const pending = a.E.lookup(P.lat, P.lng, { zoom: 13 });
+  await a.settle();
+  assert.equal(a.net.requests.length, 1);
+
+  a.E.set({ on: true });                 // already on, and the same source
+  a.E.set({ source: 'mapterhorn' });
+  await a.settle();
+  assert.deepEqual(a.net.aborted, [], 'a setting that did not change leaves the lookup alone');
+  assert.equal(a.saves(), 0, 'and writes nothing to the device');
+  a.net.release(mt(12, 702, 1600));
+  assert.equal((await pending).state, 'value', 'so the lookup answers with its height');
+});
+
+test('a lookup the user called off by changing the setting says nothing, rather than claiming a failure', async () => {
+  for (const change of [{ on: false }, { source: 'aws' }]) {
+    const a = on();
+    const P = centerOf({ x: 702, y: 1600, z: 12 });
+    a.net.hold(mt(12, 702, 1600));
+    const pending = a.E.lookup(P.lat, P.lng, { zoom: 13 });
+    await a.settle();
+    a.E.set(change);
+    assert.deepEqual(plain(await pending), nope('canceled'), JSON.stringify(change) + ': called off, not failed');
+    assert.equal(a.E.reasonText('canceled'), 'Elevation is not available right now', 'and no reader shows an empty text');
+  }
+  // the map menu says nothing at all for it: the change the user made is the answer
+  assert.match(read('js/contextmenu.js'), /if \(r\.reason === 'canceled'\) return;/);
+});
+
+test('switched off, the tiles it was holding are let go of', async () => {
+  const a = on();
+  const pts = [702, 703, 704].map(x => centerOf({ x, y: 1600, z: 12 }));
+  for (const p of pts) await a.E.at(p.lat, p.lng, { zoom: 13 });
+  assert.equal(a.E._stats().tiles, 3);
+  assert.ok(a.E._stats().bytes > 0);
+
+  a.E.set({ on: false });
+  assert.equal(a.E._stats().tiles, 0, 'megabytes of ground nobody is going to read');
+  assert.equal(a.E._stats().bytes, 0);
+});
+
+test('only a boolean is stored for the switch, whatever it was set with', () => {
+  const a = on();
+  for (const value of ['false', 'no', 1, {}, 'true']) {
+    a.E.set({ on: value });
+    assert.equal(typeof a.MB.settings.elevation.on, 'boolean', String(value) + ' is stored as a boolean');
+    assert.equal(a.MB.settings.elevation.on, false, String(value) + ' is not the switch being on');
+    a.E.set({ on: true });
+    assert.equal(a.MB.settings.elevation.on, true);
+  }
+});
+
+/* ---------------------------------------------------------------- waiting, and not waiting */
+
+test('a tile already in hand answers at once, not behind the other lookups', async () => {
+  const a = on();
+  const y = tileOf(45, 0, 12).y;
+  const near = centerOf({ x: 900, y, z: 12 });
+  await a.E.at(near.lat, near.lng, { zoom: 13 }); // this one is in the cache now
+  for (let i = 0; i < 20; i++) a.net.hold(mt(12, i, y));
+  const waiting = [];
+  for (let i = 0; i < 20; i++) waiting.push(a.E.at(45, lngAt(i + 0.5, 12), { zoom: 13 }));
+  await a.settle();
+  assert.equal(a.net.requests.length, 7, 'six of them are fetching, fourteen are waiting their turn');
+
+  assert.equal(Math.round(await a.E.at(near.lat, near.lng, { zoom: 13 })), 1000, 'the tile in hand answers all the same');
+  for (let i = 0; i < 20; i++) a.net.release(mt(12, i, y));
+  await Promise.all(waiting);
+});
+
+test('a request that stalls is given up after fifteen seconds and counts as a failure', async () => {
+  const a = on();
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  a.net.hold(mt(12, 702, 1600));
+  const pending = a.E.lookup(P.lat, P.lng, { zoom: 13 });
+  await a.settle();
+  assert.equal(a.E._stats().lookups, 1, 'it is holding a place to fetch in');
+
+  await a.tick(14999);
+  assert.deepEqual(a.net.aborted, [], 'still waiting a millisecond short of the limit');
+  await a.tick(1);
+  assert.deepEqual(a.net.aborted, [mt(12, 702, 1600)], 'then dropped');
+  assert.deepEqual(plain(await pending), nope('failed'), 'a stall is a failure, not a quiet call-off');
+  assert.equal(a.E._stats().lookups, 0, 'and the place it held is free again');
+
+  // and it is left alone for its fifteen seconds, as any other failure is
+  a.net.requests.length = 0;
+  assert.equal(await a.E.at(P.lat, P.lng, { zoom: 13 }), null);
+  assert.deepEqual(a.net.requests, []);
+});
+
+/* ---------------------------------------------------------------- what is remembered stays small */
+
+test('what is remembered about tiles is all bounded: missing, failed, and how deep a square goes', async () => {
+  const a = on({ source: 'aws' });
+  a.net.answer = () => ({ status: 500 });
+  for (let i = 0; i < 2100; i++) {
+    if (i % 1000 === 0) await a.tick(10 * 60 * 1000 + 1); // the fuse's window, so the wander can carry on
+    await a.E.at(45, lngAt(i + 0.5, 13), { zoom: 13 });
+  }
+  assert.ok(a.net.requests.length > 2000, 'the wander really asked for that many');
+  assert.ok(a.E._stats().failed <= 2000, a.E._stats().failed + ' remembered as failed, at most 2,000');
+
+  // and the depth of each square a 404 taught it
+  const b = on();
+  b.net.answer = () => ({ status: 404 });
+  for (let i = 0; i < 2100; i++) {
+    if (i % 250 === 0) await b.tick(10 * 60 * 1000 + 1);
+    await b.E.at(45, lngAt(i + 0.5, 17), { zoom: 18 });
+  }
+  assert.ok(b.E._stats().caps <= 2000, b.E._stats().caps + ' squares with a known depth, at most 2,000');
 });
