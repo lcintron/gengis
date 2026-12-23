@@ -696,6 +696,112 @@ test('a download in another window of the app stops a delete here', async () => 
   assert.equal(await two.MB.offline.remove(id), 'deleted', 'once it is done the delete goes through');
 });
 
+test('a download canceled while another window fills the very first area touches nothing of it', async () => {
+  // Nothing is listed yet, so a look for a cache left standing empty would delete the one the other window is
+  // filling. That look waits for the lock, and a wait given up must not fall back to working without it: both are
+  // on the side where a mistake deletes a user's map.
+  const one = offlineApp(), two = offlineApp(one.device);
+  one.use('custom:letters'); two.use('custom:letters');
+  const p = providerOf('custom:letters');
+  const want = addressesOf(p, WEST, 10, 11, false);
+
+  const release = one.hold(); // the first area of all, still being fetched
+  const first = one.MB.offline.download({ name: 'First', bounds: WEST, zMin: 10, zMax: 11 });
+  await tick();
+  assert.equal(two.MB.offline.areas.length, 0, 'nothing is listed anywhere yet');
+
+  // and a window whose own clean-up is still to come, which would delete a cache holding nothing listed: it may
+  // only do that with the lock, which the window downloading holds
+  one.device.ls.delete('gengis.offline.addr');
+  const three = offlineApp(one.device);
+  three.use('custom:letters');
+
+  const waiting = two.MB.offline.download({ name: 'Second', bounds: EAST, zMin: 10, zMax: 11 });
+  await tick();
+  two.MB.offline.cancel();
+  await waiting; // the user is told at once (see the test below): the look is still to come
+  release();
+
+  const job = await first;
+  await two.MB.offline.looking;
+  await three.MB.offline.ready;
+  assert.equal(job.done, want.length, 'the other window stored every tile of its area');
+  assert.equal(one.cache.stores.has(CACHE), true, 'the cache it filled is still there');
+  assert.deepEqual(sorted(one.cache.keysOf(CACHE)), sorted(new Set(want)), 'with every tile in it');
+  one.MB.offline.read();
+  assert.deepEqual(one.MB.offline.areas.map(a => a.name), ['First'], 'and one area is listed: the one downloaded');
+});
+
+test('a download canceled while it waits says so at once, whatever the other window is doing', async () => {
+  const one = offlineApp(), two = offlineApp(one.device);
+  one.use('custom:letters'); two.use('custom:letters');
+  await one.MB.offline.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+
+  const release = one.hold();
+  const running = one.MB.offline.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+  const waiting = two.MB.offline.download({ name: 'C', bounds: EAST, zMin: 10, zMax: 11 });
+  await tick();
+  two.MB.offline.cancel();
+
+  // raced against a wait of its own: the word "canceled" is the user's answer to their own click, and the look for
+  // an empty cache - which waits for a lock the other window holds - is not theirs to wait for
+  const said = await Promise.race([waiting.then(j => (j.cancelled ? 'canceled' : 'done')),
+    new Promise(r => setTimeout(() => r('left waiting'), 300))]);
+  try {
+    assert.equal(said, 'canceled', 'the answer comes while the other window is still downloading');
+  } finally {
+    release();
+    await running;
+    await waiting;
+    await two.MB.offline.looking;
+  }
+});
+
+test('the look an empty cache gets after a cancel keeps its failure to itself', async () => {
+  // The look happens after the user has been told their download was canceled, so nothing is left to carry a
+  // failure of it: unnamed, it would be an unhandled rejection - the browser's own report, with the message and the
+  // stack and whatever address either of them holds. (The look itself swallows what the cache does, so the failure
+  // is put there by hand: what is pinned here is that one cannot escape.)
+  const one = offlineApp(), two = offlineApp(one.device);
+  one.use('custom:letters'); two.use('custom:letters');
+  await one.MB.offline.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const release = one.hold();
+  const running = one.MB.offline.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+  const waiting = two.MB.offline.download({ name: 'C', bounds: EAST, zMin: 10, zMax: 11 });
+  await tick();
+  two.MB.offline.dropEmptyCache = async () => {
+    const e = new Error('Cache has failed for tiles.example.com/letters/10/300/384.png?key=secret-key');
+    e.name = 'InvalidStateError';
+    throw e;
+  };
+  two.MB.offline.cancel();
+
+  const job = await waiting;
+  assert.equal(job.cancelled, true, 'the download still answers for itself');
+  release();
+  await running;
+  await two.MB.offline.looking; // whatever happened in there, it is over and nothing was thrown into the page
+  const said = two.logs.join(' | ');
+  assert.ok(said.includes('Offline areas: canceled download'), 'the failure is named: ' + said);
+  assert.ok(!said.includes('secret-key') && !said.includes('tiles.example.com'), 'with no address in it: ' + said);
+});
+
+test('the clean-up of a start runs once, not once per way of taking the lock', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  await O.ready;
+  app.storage.delete('gengis.offline.addr'); // a device with the clean-up still to do
+  let runs = 0;
+  const migrate = O.migrate.bind(O);
+  O.migrate = async (...a) => { runs += 1; return migrate(...a); };
+  O.init();
+  await O.ready;
+  assert.equal(runs, 1, 'the clean-up ran once');
+  assert.equal(app.storage.get('gengis.offline.addr'), '2', 'and counted as done');
+});
+
 test('a window opened while another downloads can still answer for itself', async () => {
   // The start-up clean-up waits for the same lock a download holds. Given a turn of this window's chain to wait in,
   // it would hold that turn for the whole of the other window's download - and a delete asked meanwhile would sit
@@ -768,6 +874,7 @@ test('a download canceled while it waits for another window leaves the turn as w
   const waiting = two.MB.offline.download({ name: 'C', bounds: EAST, zMin: 10, zMax: 11 });
   await tick();
   two.MB.offline.cancel();
+  await tick(); // the user's next click comes after the cancel has settled, not in the same turn of the page
 
   const asked = two.MB.offline.remove(id);
   const said = await Promise.race([asked, new Promise(r => setTimeout(() => r('left waiting'), 300))]);
@@ -1232,7 +1339,18 @@ test('a failure is logged with what went wrong, and never with the address it we
     ['Entry /letters/10/300/384.png?token=secret-key could not be read', 'secret-key'],
     ['Refused by tiles.example.com/letters?token=secret-key', 'secret-key'],
     ['Login failed for admin:secret-key@gateway', 'secret-key'],          // credentials with no dot and no scheme
-    ['Blocked by www.tiles-example.com', 'www.tiles-example.com']          // a host that names itself www
+    ['Blocked by www.tiles-example.com', 'www.tiles-example.com'],         // a host that names itself www
+    // and the shapes an address comes in that have no dotted host and no scheme to go by
+    ['Cache delete failed for [2001:db8::1]/letters/secret-key/10/300/384.png', 'secret-key'], // written by IPv6 number
+    ['Cache put failed for localhost/letters/secret-key/10/300/384.png', 'secret-key'],        // a host that needs no dot
+    ['Cache put failed for localhost:8080/letters/secret-key/1.png', 'secret-key'],
+    ['Cache put failed for tileserver:8080/letters/secret-key/1.png', 'secret-key'],           // a name and a port
+    ['Refused by :secret-key@gateway/t', 'secret-key'],                                        // a password with no name
+    ['Request failed: ?secret-key', 'secret-key'],                                             // a query with no name=value
+    ['Request failed: style=dark&key=secret-key', 'secret-key'],                               // parameters with no ? of their own
+    ['Request failed: t=secret-key&z=10', 'secret-key'],                                       // and one under a name no list can know
+    ['Redirected to #access_token=secret-key', 'secret-key'],                                  // a key in a fragment
+    ['Refused: data:text/plain;base64,secret-key', 'secret-key']                               // an address that carries its own body
   ];
   for (const [message, secret] of shapes) {
     const one = offlineApp(), O1 = one.MB.offline;
@@ -1266,7 +1384,14 @@ test('a failure is logged with what went wrong, and never with the address it we
     'offline.js could not be read',
     'MB.offline.remove gave up',
     'Is the cache open? It was not',
-    'Quota exceeded by 12.5 per cent'
+    'Quota exceeded by 12.5 per cent',
+    'vendor/leaflet/leaflet.js is missing',
+    'at 12:30 the ratio was 3:2',
+    'mail user@example.com for help',
+    'the host tiles.example.com answered nothing',
+    // a path with no host is left as it is: there is no key in a path of the app's own making, and the words of one
+    // are what tells a reader which tile the failure was about
+    'Entry /letters/10/300/384.png could not be read'
   ];
   for (const message of kept) {
     const one = offlineApp(), O1 = one.MB.offline;
@@ -1293,13 +1418,16 @@ test('a failure is logged with what went wrong, and never with the address it we
   const open2 = long.cache.api.open;
   long.cache.api.open = async name => {
     const c = await open2(name);
-    c.delete = async u => { throw new Error('Storage failed. '.repeat(20) + u + '?key=secret-key'); };
+    // the address falls across the end of the console line: cut before the scrub, what is left of it no longer
+    // reads as an address, and the name and password in it are simply there
+    c.delete = async () => { throw new Error('Storage failed. '.repeat(12) + 'user:secret-key@tiles.example.com/letters/10/300/384.png'); };
     return c;
   };
   assert.equal(await O2.remove(O2.areas.find(a => a.name === 'Going').id), 'kept');
   long.cache.api.open = open2;
   const cut = long.logs.join(' | ');
   assert.ok(!cut.includes('secret-key'), 'the key is not in the line: ' + cut);
+  assert.ok(!/secret|user:|sec$/.test(cut), 'not even a piece of it, nor of the name beside it: ' + cut);
   assert.ok(!cut.includes('tiles.example.com'), 'nor any part of the address: ' + cut);
   assert.ok(!/https?:\/|example\.|\.com|\.png/.test(cut), 'nor a piece of one left by the cut: ' + cut);
 });
@@ -1517,6 +1645,7 @@ test('a download that is canceled leaves no tiles behind, and takes none from an
   V.cancel();
   letGo();
   await never;
+  await V.looking; // (the look for an empty cache is not what the user waits for: it finishes in its own time)
   assert.equal(over.cache.stores.has(CACHE), false, 'the cache nothing listed is gone with it');
 });
 

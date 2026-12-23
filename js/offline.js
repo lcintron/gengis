@@ -21,7 +21,7 @@ window.MB = window.MB || {};
   const STALE_NOTE = '<span class="warn">Download again: some tiles are missing</span>';
 
   MB.offline = {
-    areas: [], job: null, listUnread: false, lock: Promise.resolve(),
+    areas: [], job: null, listUnread: false, lock: Promise.resolve(), looking: null,
 
     init() {
       this.read();
@@ -208,8 +208,13 @@ window.MB = window.MB || {};
           if (!(job.cancelled && e && e.name === 'AbortError')) throw e;
           // Nothing of it reached the cache, but a cache left standing empty by an earlier session is still nobody
           // else's to find: it is looked for with the lock alone, outside this window's chain, so that whatever the
-          // user asks for next is answered rather than queued behind that look.
-          return held(LOCK, () => this.dropEmptyCache()).then(() => job, () => job);
+          // user asks for next is answered rather than queued behind that look. The look is not waited for here -
+          // the lock it needs may be held by another window's download for minutes, and the user is owed the word
+          // that their download was canceled now. Its own failure is named rather than thrown into nothing, and the
+          // promise is kept (this.looking) for anything that does want to know when it is over.
+          this.looking = held(LOCK, () => this.dropEmptyCache())
+            .catch(err => console.warn('Offline areas: canceled download', why(err)));
+          return job;
         })
         .finally(() => { if (this.job === job) this.job = null; });
     },
@@ -618,13 +623,21 @@ window.MB = window.MB || {};
   // a dotted host with a port or a path after it, or one that says www; and a query of its own with a key=value in
   // it. A decimal, a file name, a dotted name and a question in prose are none of those and come through as
   // written. The message is cut short only after all of that, so the cut can never leave half an address behind.
+  // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
+  const SECRET = 'api[-_]?key|key|access[-_]?token|token|auth|authorization|signature|sig|secret|password|pass|client[-_]?secret';
+  const SECRET_VALUE = new RegExp('(?:' + SECRET + ')=\\S*', 'gi');
   const why = e => {
     const name = (e && e.name) || 'Error';
     const text = String((e && e.message) || '')
-      .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')
-      .replace(/[\w.%+-]+:[^\s:@/]*@[\w-]+(?:\.[\w-]+)*\S*/g, '<address>')
-      .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*|[\w-]+(?:\.[\w-]+)+(?=[:/]))\S*/gi, '<address>')
-      .replace(/\?[\w.%+-]+=\S*/g, '<address>')
+      .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')                    // a scheme and what follows it, or //host/...
+      .replace(/\bdata:[\w.+-]+\/[^\s,]*,\S*/gi, '<address>')            // a data: address, which carries its own body
+      .replace(/[\w.%+-]*:[^\s:@/]*@[\w.-]+\S*/g, '<address>')            // name:password@host (the name may be empty)
+      .replace(/\[[0-9a-f:]*:[0-9a-f:]*\](?::\d{1,5})?(?:[/?#]\S*)?/gi, '<address>') // an address written by IPv6 number
+      // a host with something after it: dotted, or one of the hosts that need no dot (a name with a port, localhost)
+      .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*\S*|[\w-]+(?:\.[\w-]+)+(?=[:/])\S*|localhost(?::\d{1,5})?(?=[/?#])\S*|[\w-]+:\d{1,5}(?=[/?#])\S*)/gi, '<address>')
+      .replace(SECRET_VALUE, '<address>')                               // key=..., token=..., with or without a ? or #
+      .replace(/[\w.%+-]+=[^\s&]*(?:&[\w.%+-]+=[^\s&]*)+/g, '<address>') // parameters joined by &, with no ? of their own
+      .replace(/\?\S+/g, '<address>')                                   // a query of its own, whatever its shape
       .slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };
