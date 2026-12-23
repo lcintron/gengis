@@ -1,0 +1,666 @@
+'use strict';
+// Elevation of a point from terrain tiles (js/elevation.js): the decode, the tile arithmetic, the interpolation, and
+// the asking - off until it is switched on, one request per tile of ground, none while the pointer sweeps, no value
+// where there is no data, and never a value that belongs to another point.
+//
+// The module runs in a sandbox with no network at all: its three seams (_fetch, _decodeImage, _now) are replaced,
+// and time is a clock this file winds on. Tile numbers and addresses are worked out here from the slippy-map
+// arithmetic every tile server states, so the module is measured against something and not against itself.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+
+/* ---------------------------------------------------------------- the arithmetic, by hand */
+
+const RAD = Math.PI / 180;
+const tileOf = (lat, lng, z) => ({
+  z,
+  x: Math.floor((((lng % 360) + 540) % 360) / 360 * 2 ** z),
+  y: Math.floor((1 - Math.log(Math.tan(lat * RAD) + 1 / Math.cos(lat * RAD)) / Math.PI) / 2 * 2 ** z)
+});
+const lngAt = (x, z) => x / 2 ** z * 360 - 180;
+const latAt = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / RAD;
+const centerOf = t => ({ lat: latAt(t.y + 0.5, t.z), lng: lngAt(t.x + 0.5, t.z) });
+const mt = (z, x, y) => `https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`;
+const aws = (z, x, y) => `https://elevation-tiles-prod.s3.amazonaws.com/terrarium/${z}/${x}/${y}.png`;
+
+const WHITNEY = { lat: 36.578581, lng: -118.291995 };
+
+/* ---------------------------------------------------------------- the module in a sandbox */
+
+// An RGBA tile whose pixels decode (Terrarium) to the meters the function gives. Whole meters are exact.
+function image(size, metersAt, opts) {
+  const o = opts || {};
+  const data = new Uint8ClampedArray(size * (o.height || size) * 4);
+  for (let y = 0; y < (o.height || size); y++) {
+    for (let x = 0; x < size; x++) {
+      const v = Math.round((metersAt(x, y) + 32768) * 256);
+      const i = (y * size + x) * 4;
+      data[i] = (v >> 16) & 255; data[i + 1] = (v >> 8) & 255; data[i + 2] = v & 255;
+      data[i + 3] = o.alpha == null ? 255 : o.alpha;
+    }
+  }
+  return { width: size, height: o.height || size, data };
+}
+const flat = (size, m) => image(size, () => m);
+const plain = v => JSON.parse(JSON.stringify(v)); // (the sandbox's objects, as this realm's)
+
+const abortError = () => { const e = new Error('Aborted'); e.name = 'AbortError'; return e; };
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(r => setImmediate(r)); };
+
+// A clock that drives both the module's timers and its _now.
+function fakeClock() {
+  let at = 1700000000000, seq = 0;
+  const timers = new Map();
+  return {
+    now: () => at,
+    setTimeout: (fn, ms) => { const id = ++seq; timers.set(id, { fn, at: at + (ms || 0) }); return id; },
+    clearTimeout: id => { timers.delete(id); },
+    pending: () => timers.size,
+    async tick(ms) {
+      const end = at + ms;
+      for (;;) {
+        let next = null;
+        timers.forEach((t, id) => { if (t.at <= end && (!next || t.at < next.at)) next = { id, t }; });
+        if (!next) break;
+        timers.delete(next.id);
+        at = Math.max(at, next.t.at);
+        next.t.fn();
+        await settle();
+      }
+      at = end;
+      await settle();
+    }
+  };
+}
+
+function app(elevation, opts) {
+  const o = opts || {};
+  const clock = fakeClock();
+  const listeners = {}, events = [];
+  const credits = { added: [], removed: [] };
+  const windowListeners = {};
+  const net = {
+    requests: [], inits: [], aborted: [],
+    answer: () => ({ status: 200, body: flat(2, 1000) }), // every tile is 2 x 2 pixels of 1,000 m unless a test says otherwise
+    holds: new Map(),
+    hold(url) { let release; const p = new Promise(r => { release = r; }); net.holds.set(url, { p, release }); },
+    release(url) { const h = net.holds.get(url); if (h) { net.holds.delete(url); h.release(); } }
+  };
+  let saves = 0;
+  const MB = {
+    settings: elevation === undefined ? {} : { elevation },
+    saveSettings() { saves++; MB.emit('providers'); },
+    map: { attributionControl: { addAttribution: t => credits.added.push(t), removeAttribution: t => credits.removed.push(t) } },
+    on: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+    emit: (ev, d) => { events.push(ev); (listeners[ev] || []).slice().forEach(fn => fn(d)); }
+  };
+  const canvasCalls = [];
+  const ctx2d = {
+    clearRect() {}, drawImage(b) { canvasCalls.push(b); },
+    getImageData: () => o.imageData || flat(2, 1000)
+  };
+  const sandbox = {
+    window: { MB, addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); } },
+    navigator: { deviceMemory: o.deviceMemory || 8, onLine: true },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: (kind, attrs) => { canvasCalls.push(attrs); return ctx2d; } }) },
+    AbortController, Uint8ClampedArray,
+    console: { warn() {}, log() {}, error() {} },
+    fetch: () => { throw new Error('the module must not reach the network'); },
+    createImageBitmap: o.createImageBitmap || (() => { throw new Error('no image decoder in this test'); }),
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(read('js/elevation.js'), sandbox, { filename: 'elevation.js' });
+  const E = MB.elevation;
+  E._now = clock.now;
+  // The bytes a test answers with are already an RGBA image, unless the test brought an image decoder of its own.
+  if (!o.createImageBitmap) E._decodeImage = async blob => blob;
+  E._fetch = async (url, init) => {
+    net.requests.push(String(url));
+    net.inits.push(init);
+    const held = net.holds.get(String(url));
+    if (held) {
+      await new Promise((resolve, reject) => {
+        held.p.then(resolve);
+        init.signal.addEventListener('abort', () => { net.aborted.push(String(url)); reject(abortError()); });
+      });
+    }
+    if (init.signal.aborted) { net.aborted.push(String(url)); throw abortError(); }
+    const a = net.answer(String(url));
+    if (a.error) throw a.error;
+    return { ok: a.status >= 200 && a.status < 300, status: a.status, blob: async () => a.body };
+  };
+  return {
+    E, MB, net, clock, credits, events, canvasCalls,
+    saves: () => saves,
+    fire: type => (windowListeners[type] || []).forEach(fn => fn()),
+    tick: ms => clock.tick(ms),
+    settle
+  };
+}
+const on = (elev, opts) => app(Object.assign({ on: true, source: 'mapterhorn' }, elev), opts);
+
+/* ---------------------------------------------------------------- the math */
+
+test('terrarium and mapbox pixels decode to the heights they stand for', () => {
+  const E = on().E;
+  // the Mount Whitney pixel, Badwater, and the Dead Sea's surface, decoded by hand from the published formula
+  assert.equal(E.decode('terrarium', 145, 60, 75), 4412.29296875);
+  assert.equal(E.decode('terrarium', 127, 176, 0), -80);
+  assert.equal(E.decode('terrarium', 126, 80, 0), -432);
+  assert.equal(E.decode('terrarium', 128, 0, 0), 0);
+  // the other encoding, for a source someone adds later
+  assert.equal(E.decode('mapbox', 1, 134, 160), 0);
+  assert.ok(Math.abs(E.decode('mapbox', 1, 134, 161) - 0.1) < 1e-9, 'a tenth of a meter a step');
+  assert.equal(E.decode('mapbox', 1, 177, 32), 1088);
+});
+
+test('a point lands in the tile the slippy-map arithmetic says, and a longitude is wrapped first', () => {
+  const E = on().E;
+  const mine = (lat, lng, z) => {
+    const n = 2 ** z, gx = (((lng % 360) + 540) % 360) / 360 * n;
+    const gy = (1 - Math.log(Math.tan(lat * RAD) + 1 / Math.cos(lat * RAD)) / Math.PI) / 2 * n;
+    return { x: Math.floor(gx), y: Math.floor(gy), fx: gx - Math.floor(gx), fy: gy - Math.floor(gy) };
+  };
+  for (const z of [0, 5, 12, 15]) {
+    for (const p of [WHITNEY, { lat: 0, lng: 0 }, { lat: -33.9, lng: 151.2 }, { lat: 60.1, lng: 24.9 }]) {
+      const got = E.locate(p.lat, p.lng, z), want = mine(p.lat, p.lng, z);
+      assert.equal(got.x, want.x, `${p.lat},${p.lng} at ${z}: the column`);
+      assert.equal(got.y, want.y, `${p.lat},${p.lng} at ${z}: the row`);
+      assert.ok(Math.abs(got.fx - want.fx) < 1e-9 && Math.abs(got.fy - want.fy) < 1e-9, 'where inside the tile');
+    }
+  }
+  // the tile and the fraction the Mount Whitney pixel was read from
+  const w15 = E.locate(WHITNEY.lat, WHITNEY.lng, 15);
+  assert.deepEqual([w15.x, w15.y], [5616, 12802]);
+  assert.ok(Math.abs(w15.fx - 0.800) < 0.002 && Math.abs(w15.fy - 0.189) < 0.002, `fractions ${w15.fx}, ${w15.fy}`);
+  const w12 = E.locate(WHITNEY.lat, WHITNEY.lng, 12);
+  assert.deepEqual([w12.x, w12.y], [702, 1600], 'the same point, three levels out');
+
+  // a longitude from another turn around the world is the same ground
+  assert.deepEqual(E.locate(10, 190, 12), E.locate(10, -170, 12));
+  assert.deepEqual(E.locate(10, -530, 12), E.locate(10, -170, 12));
+  // and past the Mercator limit there are no tiles
+  assert.equal(E.locate(86, 10, 12), null);
+  assert.equal(E.locate(-86, 10, 12), null);
+  assert.equal(E.locate(NaN, 10, 12), null);
+  assert.ok(E.locate(85, 10, 12), 'inside the limit');
+});
+
+test('the level sampled for a map zoom: a 512 px tile holds the detail of the level below', () => {
+  const E = on().E;
+  const mapterhorn = E.source('mapterhorn'), terrain = E.source('aws');
+  assert.equal(E.levelFor(mapterhorn, 13), 12);
+  assert.equal(E.levelFor(mapterhorn, 5), 4);
+  assert.equal(E.levelFor(mapterhorn, 20), 17, 'no deeper than the data can go');
+  assert.equal(E.levelFor(mapterhorn, 0), 0, 'and never below the whole world');
+  assert.equal(E.levelFor(terrain, 13), 13);
+  assert.equal(E.levelFor(terrain, 18), 15);
+  assert.equal(E.levelFor(terrain, 12.6), 13, 'the zoom the map is nearest to');
+});
+
+test('a value is interpolated between pixel centers, clamped at the edge of the tile it was read from', () => {
+  const E = on().E;
+  const grid = (size, at) => ({ size, data: Float32Array.from({ length: size * size }, (_, i) => at(i % size, Math.floor(i / size))) });
+  const g = grid(4, (x, y) => 100 * x + y);
+  const get = E.homeGetter(g, 0, 0);
+
+  assert.equal(E.sample(2.5, 0.5, get), 200, 'the center of a pixel is that pixel');
+  assert.equal(E.sample(3, 0.5, get), 250, 'halfway between two pixels is their mean');
+  assert.equal(E.sample(2.5, 1, get), 200.5, 'and the same down the rows');
+  assert.equal(E.sample(0.1, 0.1, get), 0, 'the first half pixel is clamped to the corner');
+  assert.equal(E.sample(4, 0.5, get), 300, 'so is the last: the edge of the tile, not its neighbor');
+
+  // the same point read across two tiles: the profile's getter, which is why the sampler works in global pixels
+  const right = grid(4, (x, y) => 1000 + 100 * x + y);
+  const across = (gx, gy) => (gx < 4 ? E.homeGetter(g, 0, 0) : E.homeGetter(right, 1, 0))(gx, gy);
+  assert.equal(E.sample(4, 0.5, across), (300 + 1000) / 2, 'the shared edge is the mean of the two tiles');
+  assert.equal(E.sample(2.5, 0.5, across), 200, 'and well inside one tile nothing changes');
+
+  // any of the four pixels with no data makes the answer no data
+  const holey = grid(4, (x, y) => (x === 3 && y === 3 ? NaN : 5));
+  assert.ok(isNaN(E.sample(3, 3, E.homeGetter(holey, 0, 0))), 'a point whose corner pixel is empty');
+  assert.equal(E.sample(1.5, 1.5, E.homeGetter(holey, 0, 0)), 5, 'a point away from it still reads');
+
+  // a tile further along the level: the global pixel coordinates its own grid answers
+  assert.equal(E.sample(4 * 7 + 2.5, 0.5, E.homeGetter(g, 7, 0)), 200);
+});
+
+test('whole meters, or whole feet for imperial and nautical, with a leading mark when it is an average', () => {
+  const E = on().E;
+  const n = v => v.toLocaleString(); // (so the test holds wherever it runs)
+  assert.equal(E.format(1234.6, 'metric'), n(1235) + ' m');
+  assert.equal(E.format(1234, 'imperial'), n(4049) + ' ft');
+  assert.equal(E.format(1234, 'nautical'), n(4049) + ' ft', 'nautical reads feet too');
+  assert.equal(E.format(1234, 'metric', true), '≈ ' + n(1234) + ' m');
+  assert.equal(E.format(1234, 'imperial', true), '≈ ' + n(4049) + ' ft');
+  assert.equal(E.format(-432, 'metric'), n(-432) + ' m');
+  assert.equal(E.format(-86, 'imperial'), n(-282) + ' ft');
+  assert.equal(E.format(0, 'metric'), n(0) + ' m', 'sea level is a value');
+  assert.equal(E.format(NaN, 'metric'), '');
+  assert.equal(E.format(null, 'metric'), '');
+  assert.equal(E.format(4412, 'metric'), n(4412) + ' m', 'grouped as the device groups numbers');
+});
+
+/* ---------------------------------------------------------------- reading a point */
+
+test('a tile answers, and the value is the height under the point', async () => {
+  const a = on();
+  a.net.answer = () => ({ status: 200, body: image(4, x => 1000 + 100 * x) });
+  assert.deepEqual(plain(a.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'loading' }, 'nothing yet, and it has been asked for');
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(12, 702, 1600)], 'the tile the point falls in');
+  const r = a.E.read(WHITNEY.lat, WHITNEY.lng, 13);
+  assert.equal(r.state, 'value');
+  assert.equal(r.approx, false, 'zoom 13 of Mapterhorn is the data at its own detail');
+  // the middle of that tile falls between the second and third column of the ramp, so it reads between them
+  const mid = centerOf({ x: 702, y: 1600, z: 12 });
+  const m = a.E.read(mid.lat, mid.lng, 13);
+  assert.equal(m.state, 'value', 'the same tile, no second request');
+  assert.ok(Math.abs(m.m - 1150) < 1, `${m.m} is read across the ramp, not off one pixel`);
+  assert.equal(a.net.requests.length, 1);
+  // Whitney itself sits in the first half pixel of the tile, which is read as that pixel
+  assert.ok(Math.abs(r.m - 1000) < 1, `${r.m} at the near edge of the tile`);
+
+  // zoomed out past the data's own detail the value is marked as an average
+  const out = a.E.read(WHITNEY.lat, WHITNEY.lng, 9);
+  assert.equal(out.state, 'loading');
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 2);
+  assert.deepEqual(a.net.requests[1], mt(8, 43, 100), 'the level for map zoom 9');
+  assert.equal(a.E.read(WHITNEY.lat, WHITNEY.lng, 9).approx, true);
+  // and below map zoom 8 nothing is shown or asked for
+  assert.deepEqual(plain(a.E.read(WHITNEY.lat, WHITNEY.lng, 7.9)), { state: 'none' });
+  await a.tick(500);
+  assert.equal(a.net.requests.length, 2, 'no request for a zoom that would answer for a county');
+});
+
+test('while it is off nothing is shown and nothing is asked for', async () => {
+  const a = app();            // no setting at all: the default
+  assert.deepEqual(plain(a.E.config()), { on: false, source: 'mapterhorn' });
+  assert.deepEqual(plain(a.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'none' });
+  assert.equal(await a.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 }), null);
+  await a.tick(5000);
+  assert.deepEqual(a.net.requests, [], 'not one request from an install nobody switched it on in');
+  assert.deepEqual(a.credits.added, [], 'and no credit on the map');
+
+  // an unknown source id reads as the default, and so does a half-written setting
+  assert.deepEqual(plain(app({ on: true, source: 'nope' }).E.config()), { on: true, source: 'mapterhorn' });
+  assert.deepEqual(plain(app({ on: 1 }).E.config()), { on: true, source: 'mapterhorn' });
+
+  // switched on, the same point is asked about
+  const b = on();
+  assert.deepEqual(plain(b.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'loading' });
+  await b.tick(120);
+  assert.deepEqual(b.net.requests, [mt(12, 702, 1600)]);
+});
+
+test('no data where the tile says there is none: a missing pixel, a height out of range, a tile of the wrong shape', async () => {
+  const a = on();
+  a.net.answer = () => ({ status: 200, body: image(4, () => 1000, { alpha: 0 }) });
+  await a.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 });
+  assert.deepEqual(plain(a.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'none' }, 'a pixel the tile marks as empty');
+
+  // a height no place on earth has: the bytes are not elevation
+  const b = on();
+  b.net.answer = () => ({ status: 200, body: image(4, () => 10000) });
+  assert.equal(await b.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 }), null, '10,000 m is not a height');
+  assert.deepEqual(plain(b.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'none' });
+  const c = on();
+  c.net.answer = () => ({ status: 200, body: image(4, () => -20000) });
+  assert.equal(await c.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 }), null, 'and neither is 20,000 m down');
+  const d = on();
+  d.net.answer = () => ({ status: 200, body: image(4, () => -1000) });
+  assert.equal(Math.round(await d.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 })), -1000, 'a sea floor is a value');
+
+  // a tile that is not square: there is no telling which pixel is where
+  const e = on();
+  e.net.answer = () => ({ status: 200, body: image(4, () => 1000, { height: 3 }) });
+  assert.equal(await e.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 }), null);
+  assert.deepEqual(plain(e.E.read(WHITNEY.lat, WHITNEY.lng, 13)), { state: 'none' });
+  assert.equal(e.net.requests.length, 1, 'asked for once');
+  // a tile of a size the record does not state still reads: its own size is what it is sampled by
+  const f = on();
+  f.net.answer = () => ({ status: 200, body: image(8, (x, y) => 500 + y) });
+  const mid = centerOf({ x: 702, y: 1600, z: 12 }); // the middle of the tile: between the fourth and fifth of eight rows
+  assert.ok(Math.abs(await f.E.at(mid.lat, mid.lng, { zoom: 13 }) - 503.5) < 0.01, 'eight rows, read at the middle');
+});
+
+/* ---------------------------------------------------------------- asking, once per tile */
+
+test('one request per tile however many times a point is asked about', async () => {
+  const a = on();
+  const results = await Promise.all([0, 1, 2, 3, 4].map(i => a.E.at(WHITNEY.lat + i * 1e-6, WHITNEY.lng, { zoom: 13 })));
+  assert.equal(a.net.requests.length, 1, 'five lookups in one tile, one request');
+  assert.deepEqual(a.net.requests, [mt(12, 702, 1600)]);
+  results.forEach(m => assert.equal(Math.round(m), 1000));
+  // and once it is cached, none at all
+  assert.equal(Math.round(await a.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 })), 1000);
+  assert.equal(a.net.requests.length, 1);
+  assert.deepEqual(a.net.inits[0].mode, 'cors');
+  assert.deepEqual(a.net.inits[0].credentials, 'omit');
+  assert.deepEqual(a.net.inits[0].referrerPolicy, 'no-referrer');
+  assert.ok(a.net.inits[0].signal, 'and it can be called off');
+});
+
+test('a pointer sweeping over tiles asks for none of them: only the tile it stops on', async () => {
+  const a = on();
+  const tiles = [];
+  for (let i = 0; i < 10; i++) tiles.push(centerOf({ x: 700 + i, y: 1600, z: 12 }));
+  for (let i = 0; i < 50; i++) {
+    const p = tiles[i % tiles.length];
+    assert.deepEqual(plain(a.E.read(p.lat, p.lng, 13)), { state: 'loading' });
+    await a.tick(2); // 50 reads over 100 ms: less than the dwell
+  }
+  assert.deepEqual(a.net.requests, [], 'nothing asked for during the sweep');
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 1, 'the tile it came to rest on');
+  assert.equal(a.net.requests[0], mt(12, 709, 1600));
+  await a.E.idle();
+});
+
+test('a request only the pointer wanted is called off when it moves on; one a lookup wanted is not', async () => {
+  const a = on();
+  const A = centerOf({ x: 702, y: 1600, z: 12 }), B = centerOf({ x: 703, y: 1600, z: 12 });
+  a.net.hold(mt(12, 702, 1600));
+  a.E.read(A.lat, A.lng, 13);
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(12, 702, 1600)]);
+  assert.deepEqual(a.net.aborted, []);
+  a.E.read(B.lat, B.lng, 13);           // the pointer has moved to another tile
+  await a.settle();
+  assert.deepEqual(a.net.aborted, [mt(12, 702, 1600)], 'the tile it left is no longer being waited for');
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(12, 702, 1600), mt(12, 703, 1600)]);
+
+  // a lookup's own request belongs to the caller, not to the pointer
+  const b = on();
+  const C = centerOf({ x: 100, y: 200, z: 12 }), D = centerOf({ x: 101, y: 200, z: 12 });
+  b.net.hold(mt(12, 100, 200));
+  const pending = b.E.at(C.lat, C.lng, { zoom: 13 });
+  await b.settle();
+  b.E.read(D.lat, D.lng, 13);
+  await b.tick(200);
+  assert.deepEqual(b.net.aborted, [], 'the lookup is still running');
+  b.net.release(mt(12, 100, 200));
+  assert.equal(Math.round(await pending), 1000);
+});
+
+test('at most two requests in flight for the readout', async () => {
+  const a = on();
+  const pts = [702, 703, 704].map(x => centerOf({ x, y: 1600, z: 12 }));
+  const urls = [702, 703, 704].map(x => mt(12, x, 1600));
+  urls.forEach(u => a.net.hold(u));
+  const lookups = [];
+  for (let i = 0; i < 2; i++) {
+    a.E.read(pts[i].lat, pts[i].lng, 13);
+    await a.tick(120);
+    lookups.push(a.E.at(pts[i].lat, pts[i].lng, { zoom: 13 })); // asked for by a lookup too: not the pointer's to call off
+    await a.settle();
+  }
+  assert.deepEqual(a.net.requests, urls.slice(0, 2));
+  assert.deepEqual(a.net.aborted, [], 'neither was called off: a lookup wants them as well');
+
+  a.E.read(pts[2].lat, pts[2].lng, 13);
+  await a.tick(300);
+  assert.deepEqual(a.net.requests, urls.slice(0, 2), 'the third waits: two is as many as the readout asks at once');
+  assert.deepEqual(plain(a.E.read(pts[2].lat, pts[2].lng, 13)), { state: 'loading' });
+
+  a.net.release(urls[0]);
+  await a.settle();
+  await a.tick(0);
+  assert.deepEqual(a.net.requests, urls, 'a slot came free and the third went out');
+  a.net.release(urls[1]); a.net.release(urls[2]);
+  await Promise.all(lookups);
+  await a.settle();
+});
+
+test('a value shown always belongs to the point it is shown for, whatever arrives meanwhile', async () => {
+  const a = on();
+  const A = centerOf({ x: 702, y: 1600, z: 12 }), B = centerOf({ x: 703, y: 1600, z: 12 }), C = centerOf({ x: 704, y: 1600, z: 12 });
+  a.net.answer = url => ({ status: 200, body: flat(2, url === mt(12, 702, 1600) ? 4000 : 2000) });
+  a.net.hold(mt(12, 702, 1600));
+
+  await a.E.at(B.lat, B.lng, { zoom: 13 });                 // B is in hand
+  const slow = a.E.at(A.lat, A.lng, { zoom: 13 });          // A is slow, and not the pointer's to call off
+  await a.settle();
+  assert.equal(a.E.read(B.lat, B.lng, 13).m, 2000, 'the pointer is at B');
+
+  const seen = [];
+  a.MB.on('elevation', () => { seen.push(a.E.read(B.lat, B.lng, 13)); seen.push(a.E.read(C.lat, C.lng, 13)); });
+  a.net.release(mt(12, 702, 1600));
+  assert.equal(Math.round(await slow), 4000, 'A did arrive');
+  await a.settle();
+
+  assert.ok(seen.length >= 2, 'the readout was told to recompute');
+  seen.filter((_, i) => i % 2 === 0).forEach(r => assert.deepEqual(plain(r), { state: 'value', m: 2000, approx: false }, 'B keeps its own height'));
+  seen.filter((_, i) => i % 2 === 1).forEach(r => assert.equal(r.state !== 'value', true, 'and a point with no tile shows nothing, not what just arrived'));
+  assert.equal(a.E.read(C.lat, C.lng, 13).state !== 'value', true);
+});
+
+/* ---------------------------------------------------------------- how deep the data goes */
+
+test('where Mapterhorn has no data that deep it says so, and the square is remembered', async () => {
+  const a = on();
+  const deep = tileOf(WHITNEY.lat, WHITNEY.lng, 14); // 2808 / 6401, inside the zoom-12 square 702 / 1600
+  assert.deepEqual([deep.x, deep.y], [2808, 6401]);
+  a.net.answer = url => (url === mt(14, 2808, 6401) ? { status: 404 } : { status: 200, body: flat(2, 1000) });
+
+  a.E.read(WHITNEY.lat, WHITNEY.lng, 15); // map zoom 15 wants level 14
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(14, 2808, 6401), mt(13, 1404, 3200)], 'one level up, asked for at once');
+  assert.equal(a.E.read(WHITNEY.lat, WHITNEY.lng, 15).state, 'value');
+
+  // another tile in the same square: level 13 straight away, because the square is known not to go deeper
+  const near = centerOf({ x: 2810, y: 6401, z: 14 });
+  assert.equal(tileOf(near.lat, near.lng, 12).x, 702, 'still the same zoom-12 square');
+  a.net.requests.length = 0;
+  a.E.read(near.lat, near.lng, 15);
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(13, 1405, 3200)], 'no second knock at a level that is not there');
+  await a.E.idle();
+});
+
+test('a tile that is simply not there (open ocean) is no value, and is not asked for again', async () => {
+  const a = on();
+  a.net.answer = () => ({ status: 404 });
+  const ocean = { lat: 30, lng: -40 };
+  a.E.read(ocean.lat, ocean.lng, 13); // level 12: as deep as the worldwide data goes
+  await a.tick(120);
+  assert.deepEqual(a.net.requests, [mt(12, tileOf(ocean.lat, ocean.lng, 12).x, tileOf(ocean.lat, ocean.lng, 12).y)]);
+  assert.deepEqual(plain(a.E.read(ocean.lat, ocean.lng, 13)), { state: 'none' }, 'a 404 at the worldwide level is no data');
+  await a.tick(60000);
+  assert.equal(a.net.requests.length, 1, 'and it is not asked for again');
+  assert.equal(await a.E.at(ocean.lat, ocean.lng, { zoom: 13 }), null);
+  assert.equal(a.net.requests.length, 1);
+});
+
+test('AWS Terrain Tiles is never asked past the level it states', async () => {
+  const a = on({ source: 'aws' });
+  a.E.read(WHITNEY.lat, WHITNEY.lng, 18);
+  await a.tick(120);
+  const t = tileOf(WHITNEY.lat, WHITNEY.lng, 15);
+  assert.deepEqual(a.net.requests, [aws(15, t.x, t.y)], 'zoom 15, not 16');
+  assert.equal(a.E.read(WHITNEY.lat, WHITNEY.lng, 18).approx, false);
+  a.E.read(WHITNEY.lat, WHITNEY.lng, 12);
+  await a.tick(120);
+  assert.equal(a.E.read(WHITNEY.lat, WHITNEY.lng, 12).approx, true, 'its worldwide detail starts at 13');
+  assert.equal(a.net.requests.length, 2, 'the level below, asked for in its turn');
+});
+
+/* ---------------------------------------------------------------- when it goes wrong */
+
+test('a failure is no value, is left alone for fifteen seconds, and is tried again when the connection returns', async () => {
+  const a = on();
+  a.E.init();
+  a.net.answer = () => ({ status: 500 });
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 1);
+  assert.deepEqual(plain(a.E.read(P.lat, P.lng, 13)), { state: 'none' }, 'a server error is no height, not a wrong one');
+
+  await a.tick(14000);
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 1, 'not hammered while it is broken');
+
+  await a.tick(2000); // past fifteen seconds
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 2, 'then tried once more');
+
+  // a connection that died and came back: no waiting
+  a.fire('online');
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 3, 'back online, tried again at once');
+
+  // a network error and a decoder that cannot make sense of the bytes are failures too
+  const b = on();
+  b.net.answer = () => ({ error: new TypeError('Failed to fetch') });
+  assert.equal(await b.E.at(P.lat, P.lng, { zoom: 13 }), null);
+  assert.deepEqual(plain(b.E.read(P.lat, P.lng, 13)), { state: 'none' });
+  const c = on();
+  c.net.answer = () => ({ status: 200, body: flat(2, 1000) });
+  c.E._decodeImage = async () => { const e = new Error('garbage'); e.name = 'InvalidStateError'; throw e; };
+  assert.equal(await c.E.at(P.lat, P.lng, { zoom: 13 }), null);
+  assert.deepEqual(plain(c.E.read(P.lat, P.lng, 13)), { state: 'none' });
+});
+
+test('the cache holds what it is allowed to and gives up the tile used longest ago', async () => {
+  const a = on();
+  a.E._budget = 2 * 2 * 2 * 4 + 8; // two 2 x 2 grids and no more
+  const pts = [702, 703, 704].map(x => centerOf({ x, y: 1600, z: 12 }));
+  for (const p of pts) await a.E.at(p.lat, p.lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, 3);
+  assert.ok(a.E._stats().bytes <= a.E._budget, `${a.E._stats().bytes} bytes within the bound`);
+  assert.equal(a.E._stats().tiles, 2);
+
+  await a.E.at(pts[2].lat, pts[2].lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, 3, 'the newest is still in hand');
+  await a.E.at(pts[0].lat, pts[0].lng, { zoom: 13 });
+  assert.equal(a.net.requests.length, 4, 'the one used longest ago was given up and is asked for again');
+  assert.ok(a.E._stats().bytes <= a.E._budget);
+
+  // a device that says it is short of memory is given a smaller bound
+  assert.ok(app({ on: true }, { deviceMemory: 4 }).E._budget < app({ on: true }, { deviceMemory: 8 }).E._budget);
+});
+
+test('a runaway asks no more than three hundred tiles in ten minutes', async () => {
+  const a = on();
+  const pt = i => ({ lat: 45, lng: lngAt(i + 0.5, 12) });
+  for (let i = 0; i < 300; i++) assert.equal(Math.round(await a.E.at(pt(i).lat, pt(i).lng, { zoom: 13 })), 1000);
+  assert.equal(a.net.requests.length, 300);
+
+  const over = pt(300);
+  assert.equal(await a.E.at(over.lat, over.lng, { zoom: 13 }), null, 'the next one is refused');
+  assert.equal(a.net.requests.length, 300);
+  assert.deepEqual(plain(a.E.read(over.lat, over.lng, 13)), { state: 'none' }, 'and the readout says nothing rather than asking');
+  await a.tick(5000);
+  assert.equal(a.net.requests.length, 300);
+
+  await a.tick(10 * 60 * 1000); // the window has gone by
+  assert.equal(Math.round(await a.E.at(over.lat, over.lng, { zoom: 13 })), 1000);
+  assert.equal(a.net.requests.length, 301);
+});
+
+/* ---------------------------------------------------------------- the switch and the credit */
+
+test('the source is credited while it is on, and the credit put up is the one taken down', async () => {
+  const a = on();
+  a.E.init();
+  assert.equal(a.credits.added.length, 1);
+  assert.match(a.credits.added[0], /Mapterhorn/);
+  assert.deepEqual(a.credits.removed, []);
+
+  a.E.set({ source: 'aws' });
+  assert.deepEqual(a.credits.removed, [a.credits.added[0]], 'the old one comes down first');
+  assert.equal(a.credits.added.length, 2);
+  assert.match(a.credits.added[1], /Mapzen/);
+  assert.doesNotMatch(a.credits.added[1], /Mapterhorn/);
+  assert.equal(a.saves(), 1, 'and the choice is kept on the device');
+  assert.deepEqual(plain(a.MB.settings.elevation), { on: true, source: 'aws' });
+
+  a.E.set({ on: false });
+  assert.deepEqual(a.credits.removed, [a.credits.added[0], a.credits.added[1]]);
+  assert.equal(a.credits.added.length, 2, 'nothing goes up while it is off');
+  a.E.set({ on: false });
+  assert.equal(a.credits.removed.length, 2, 'off again changes nothing');
+  a.E.set({ on: true });
+  assert.equal(a.credits.added.length, 3);
+  assert.equal(a.credits.added.filter(t => /Mapzen/.test(t)).length, 2, 'the source it was left on');
+
+  // every credit that went up came down again, so the map's own count stays right
+  const up = a.credits.added.slice();
+  a.E.set({ on: false });
+  assert.deepEqual(a.credits.removed.length, up.length);
+
+  // an install that never turns it on never credits anything
+  const off = app();
+  off.E.init();
+  assert.deepEqual(off.credits.added, []);
+});
+
+test('a change of setting stops what the pointer had started and forgets the failures', async () => {
+  const a = on();
+  a.net.answer = () => ({ status: 500 });
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 1);
+  a.net.answer = () => ({ status: 200, body: flat(2, 1000) });
+  a.E.set({ source: 'aws' });
+  a.E.set({ source: 'mapterhorn' });
+  a.E.read(P.lat, P.lng, 13);
+  await a.tick(120);
+  assert.equal(a.net.requests.length, 2, 'the failure was forgotten with the setting');
+  assert.equal(a.E.read(P.lat, P.lng, 13).state, 'value');
+});
+
+/* ---------------------------------------------------------------- the real decoder */
+
+test('the tile is decoded with the browser kept out of the color, and without the options where they are refused', async () => {
+  const seen = [];
+  const bitmap = { width: 2, height: 2, closed: false, close() { this.closed = true; } };
+  const a = on({}, { createImageBitmap: async (blob, opts) => { seen.push(opts); return bitmap; }, imageData: flat(2, 7) });
+  const img = await a.E._decodeImage({ bytes: 1 });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(plain(seen[0]), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, 'no color management, no premultiplied alpha');
+  assert.equal(img.width, 2);
+  assert.equal(bitmap.closed, true, 'the bitmap is let go of');
+  assert.ok(a.canvasCalls.some(c => c && c.willReadFrequently === true), 'the canvas is read from, over and over');
+
+  // older Safari refuses the options themselves: ask again without them
+  let first = true;
+  const b = on({}, {
+    createImageBitmap: async (blob, opts) => { seen.push(opts); if (first) { first = false; throw new TypeError('bad options'); } return { width: 2, height: 2, close() {} }; },
+    imageData: flat(2, 7)
+  });
+  seen.length = 0;
+  const img2 = await b.E._decodeImage({ bytes: 1 });
+  assert.equal(seen.length, 2, 'asked twice');
+  assert.deepEqual(plain(seen[0]), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  assert.equal(seen[1], undefined, 'the second try carries no options');
+  assert.equal(img2.width, 2);
+
+  // anything else is the bytes being wrong, and that is a failed tile, not something to try twice
+  const c = on({}, { createImageBitmap: async () => { const e = new Error('garbage'); e.name = 'InvalidStateError'; throw e; } });
+  await assert.rejects(() => c.E._decodeImage({ bytes: 1 }), /garbage/);
+});
+
+/* ---------------------------------------------------------------- the page */
+
+test('the page and the service worker load the module, and the app starts it', () => {
+  const html = read('index.html');
+  assert.match(html, /<script src="js\/tiles\.js"><\/script>\s*<script src="js\/elevation\.js"><\/script>/, 'after the tile helpers');
+  assert.match(html, /<script src="js\/elevation\.js"><\/script>[\s\S]*<script src="js\/ui\.js">/, 'and before the interface that reads it');
+  assert.match(read('sw.js'), /'\.\/js\/elevation\.js'/, 'the shell the service worker keeps');
+  assert.match(read('js/app.js'), /MB\.offline\.init\(\);\s*MB\.elevation\.init\(\);/, 'started with the rest');
+});

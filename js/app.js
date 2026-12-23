@@ -177,6 +177,7 @@
     MB.mavlink.init();
     MB.locate.init();
     MB.offline.init();
+    MB.elevation.init();
     MB.busy.init();
     MB.tilePrefetch.init();
     MB.on('offline', () => MB.offline.renderSection());
