@@ -96,6 +96,10 @@ window.MB = window.MB || {};
         MB.map.pm.setPathOptions(ls);
         try {
           MB.map.pm.Draw[this.shapes[this.current]].setOptions({
+            continueDrawing: MB.state.continueDrawing,
+            // "Keep drawing tool active": the plugin re-arms itself after a shape by its own copy of this, which it
+            // took when the tool was armed, while the app switches to Select by MB.state - so a change made with a
+            // tool already armed has to reach both, or the toolbar and what the next click draws disagree.
             pathOptions: ls,
             templineStyle: { color: st.color, weight: ls.weight, dashArray: ls.dashArray, lineCap: ls.lineCap },
             hintlineStyle: { color: st.color, weight: 1.5, dashArray: '5,5' },
@@ -128,6 +132,15 @@ window.MB = window.MB || {};
         });
       }
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
+      // Switched back on with the pointer resting where it was: nothing moves, so the plugin would not look for a
+      // catch - and the indicator would stay away - until the pointer moved again. The armed tool's own point
+      // follows the pointer, so the map is told the pointer is there: the same move a finger's drawing fires
+      // (MB.drawDrag), which is where the plugin's catch and this indicator both come from.
+      if (MB.state.snapping) {
+        const draw = this.shapes[this.current] && MB.map.pm.Draw[this.shapes[this.current]];
+        const at = draw && draw._hintMarker && draw._hintMarker.getLatLng && draw._hintMarker.getLatLng();
+        if (at) MB.map.fire('mousemove', { latlng: at, layerPoint: MB.map.latLngToLayerPoint(at), containerPoint: MB.map.latLngToContainerPoint(at), originalEvent: { type: 'mousemove' } });
+      }
     },
 
     init() {

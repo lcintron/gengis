@@ -480,6 +480,46 @@ test('undo and redo take the drawing back, never the editing settings: snapping 
   expect(near((await vertices(page, made.id))[1], { x: 404, y: 254 }, 2), 'exactly where it was clicked').toBe(true);
 });
 
+test('undo and redo leave the units and the coordinate format as the user last set them', async ({ page }) => {
+  await start(page);
+  // a measurement drawn in metric, so its label says what the units are
+  await tool(page, 'measure-distance');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 500, y: 250 });
+  await count(page, 1);
+  const label = page.locator('.mb-measure-result').first();
+  await expect(label, 'the label is in metric to begin with').toContainText(/km|\bm\b/);
+
+  // the user switches to imperial and to degrees, minutes, seconds
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await page.locator('#unitsSeg2 button[data-units="imperial"]').click();
+  await page.locator('#setCoordFormat').selectOption('dms');
+  await page.waitForFunction(() => MB.state.units === 'imperial' && MB.state.coordFormat === 'dms');
+  await expect(label, 'the label follows at once').toContainText(/mi|ft/);
+
+  // another object drawn, then a step back
+  await tool(page, 'marker');
+  await click(page, { x: 380, y: 400 });
+  await count(page, 2);
+  await page.locator('#undoBtn').click();
+  await count(page, 1);
+  expect(await page.evaluate(() => [MB.state.units, MB.state.coordFormat]), 'the units are the ones chosen since').toEqual(['imperial', 'dms']);
+  await expect(label, 'and the measurement still reads in them').toContainText(/mi|ft/);
+  await expect(page.locator('#unitsSeg2 button[data-units="imperial"]'), 'the panel shows them too').toHaveClass(/active/);
+  await expect(page.locator('#setCoordFormat')).toHaveValue('dms');
+
+  // and a step forward
+  await page.locator('#redoBtn').click();
+  await count(page, 2);
+  expect(await page.evaluate(() => [MB.state.units, MB.state.coordFormat])).toEqual(['imperial', 'dms']);
+
+  // what is saved after the undo holds the user's own units, not the step's
+  await page.locator('#undoBtn').click();
+  await count(page, 1);
+  const saved = await page.evaluate(() => MB.serializeProject().units);
+  expect(saved, 'the project saved after an undo').toMatchObject({ system: 'imperial', coordinates: 'dms' });
+});
+
 test('unticked from the keyboard with the pointer resting on a catch, the click that follows lands where the pointer is', async ({ page }) => {
   await start(page);
   await page.locator('.tabs button[data-tab="settings"]').click(); // the panel is opened first: nothing moves the pointer after the hover below
@@ -683,6 +723,50 @@ test('the tool hint above the map says how to use the tool in hand', async ({ pa
   await expect(page.locator('#toolHint')).toContainText('click to set the radius');
   await tool(page, 'select');
   await expect(page.locator('#toolHint')).toHaveClass(/hidden/);
+});
+
+// "Keep drawing tool active", changed with a tool already armed: the toolbar and what the next click draws have to
+// agree. (The drawing plugin keeps its own copy of the setting from when the tool was armed.)
+async function setContinue(page, on) {
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  const box = page.locator('#setContinue');
+  if (on) await box.check(); else await box.uncheck();
+  await page.waitForFunction(v => MB.state.continueDrawing === v, on);
+}
+
+test('"Keep drawing tool active" unticked while a tool is armed stops the drawing with that tool', async ({ page }) => {
+  await start(page); // the setting is on, as a new project has it
+  await tool(page, 'line');
+  await setContinue(page, false);
+
+  // one line, finished: the tool goes and Select comes, as the setting now says
+  await click(page, { x: 300, y: 250 });
+  await click(page, { x: 400, y: 300 });
+  await dblclick(page, { x: 500, y: 250 });
+  await count(page, 1);
+  await page.waitForFunction(() => MB.tools.current === 'select');
+
+  // and the clicks that follow draw nothing at all
+  await click(page, { x: 320, y: 420 });
+  await click(page, { x: 420, y: 440 });
+  await dblclick(page, { x: 520, y: 420 });
+  await count(page, 1);
+  expect(await page.evaluate(() => MB.tools.current), 'the toolbar and the map agree').toBe('select');
+});
+
+test('"Keep drawing tool active" ticked while a tool is armed keeps drawing with it', async ({ page }) => {
+  await start(page);
+  await setContinue(page, false);
+  await tool(page, 'marker');
+  await setContinue(page, true); // ticked with the tool already armed
+
+  await click(page, { x: 300, y: 250 });
+  await count(page, 1);
+  expect(await page.evaluate(() => MB.tools.current), 'the tool stays in hand').toBe('marker');
+  // and it really is armed: the next click places another marker
+  await click(page, { x: 380, y: 300 });
+  await count(page, 2);
+  expect((await features(page)).map(f => f.type)).toEqual(['marker', 'marker']);
 });
 
 test('a double-click finishes a measurement instead of zooming, and zooms again with Select', async ({ page }) => {

@@ -28,7 +28,8 @@ function fakePm(shapes) {
       this.layers.forEach(l => Object.assign(l.pm.options, merged));
     },
     // armed: the tool gets a hint marker, the point under the pointer, which the plugin marks when it catches something
-    enableDraw(shape, o) { this.armed = shape; Object.assign(this.Draw[shape].options, o); this.Draw[shape]._hintMarker = { _snapped: false }; },
+    // armed: the point under the pointer is the plugin's hint marker, which it moves with every pointer move
+    enableDraw(shape, o) { this.armed = shape; Object.assign(this.Draw[shape].options, o); this.Draw[shape]._hintMarker = { _snapped: false, at: { lat: 40.7, lng: -74 }, getLatLng() { return this.at; } }; },
     disableDraw() { this.armed = null; },
     setPathOptions(o) { this.paths = o; }
   };
@@ -54,7 +55,7 @@ function loadTools() {
     assert.ok(m || optional, 'js/tools.js has ' + name);
     return m ? m[0] : '';
   };
-  const out = { refreshed: [], hidden: 0 };
+  const out = { refreshed: [], hidden: 0, fired: [] };
   const MB = {
     state: { snapping: true, continueDrawing: true },
     groups: { L1: { id: 'group-L1' } },
@@ -67,7 +68,12 @@ function loadTools() {
     snap: { hide() { out.hidden++; } },
     refreshEdit: l => out.refreshed.push(l),
     selected: null,
-    map: { pm: fakePm(SHAPES) }
+    map: {
+      pm: fakePm(SHAPES),
+      // the map's own event bus, which is where a pointer move reaches the plugin (and this app's own listeners)
+      fire: (type, e) => out.fired.push({ type, latlng: e && e.latlng }),
+      latLngToLayerPoint: () => ({ x: 1, y: 2 }), latLngToContainerPoint: () => ({ x: 3, y: 4 })
+    }
   };
   const ctx = { MB, console, Object };
   vm.createContext(ctx);
@@ -147,6 +153,33 @@ test('switched off while the pointer rests on a catch, the mark the plugin left 
   assert.equal(hint._snapped, true);
 });
 
+test('switched on again with the pointer where it was, the indicator is looked for afresh', () => {
+  // The plugin only looks for a catch when the pointer moves, so after off and on again at the same point nothing
+  // would say "vertex" or "line end" until the pointer moved. The armed tool's own point is where the pointer is:
+  // the map is told the pointer is there, which is the same move a finger's drawing fires.
+  const g = loadTools();
+  g.tools.current = 'line';
+  g.tools.startDraw('line');
+  const hint = g.pm.Draw.Line._hintMarker;
+
+  g.MB.state.snapping = false;
+  g.fired.length = 0;
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [], 'switched off, nothing is looked for: the indicator is simply taken down');
+  assert.ok(g.hidden > 0, 'and it is');
+
+  g.MB.state.snapping = true;
+  g.fired.length = 0;
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [{ type: 'mousemove', latlng: hint.at }], 'switched on, the pointer\'s own point is looked at again');
+
+  // with no tool armed there is no point to look at, and nothing is fired
+  g.tools.current = 'select';
+  g.fired.length = 0;
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [], 'nothing armed, nothing to look for');
+});
+
 test('the setting reaches the tool in hand and the object being edited the moment it is changed', () => {
   const g = loadTools();
   assert.equal(typeof g.tools.applySnapping, 'function', 'js/tools.js has applySnapping');
@@ -200,6 +233,33 @@ test('the checkbox and the Move tool are wired to the setting', () => {
   assert.match(read('js/tools.js'), /snappable: MB\.state\.snapping, snapDistance: 15,/, 'and drawing');
 });
 
+/* ---------------------------------------------------------------- "Keep drawing tool active", changed while armed
+ * The plugin re-arms itself after a shape by its own copy of continueDrawing, taken when the tool was armed, while
+ * the app switches to Select by MB.state. A change made with a tool already armed has to reach both, or the toolbar
+ * and what the next click draws disagree: unticked, the toolbar showed Select while clicks kept drawing; ticked, the
+ * toolbar stayed on the tool with nothing armed. */
+
+test('"Keep drawing tool active" changed while a tool is armed reaches that tool, for every drawing tool', () => {
+  const { MB, tools, pm } = loadTools();
+  for (const [name, shape] of Object.entries(tools.shapes)) {
+    MB.state.continueDrawing = true;
+    tools.current = name;
+    tools.startDraw(name);
+    assert.equal(pm.Draw[shape].options.continueDrawing, true, name + ': armed with the setting as it is');
+    MB.state.continueDrawing = false;
+    tools.refreshDraw();
+    assert.equal(pm.Draw[shape].options.continueDrawing, false, name + ': unticked while armed, the tool follows at once');
+    MB.state.continueDrawing = true;
+    tools.refreshDraw();
+    assert.equal(pm.Draw[shape].options.continueDrawing, true, name + ': and ticked again');
+  }
+  // and the setting is read live where the app itself switches to Select after a shape
+  const src = read('js/tools.js');
+  assert.match(src, /continueDrawing: MB\.state\.continueDrawing,/g, 'the armed tool is told MB.state');
+  assert.ok((read('js/tools.js').match(/!MB\.state\.continueDrawing/g) || []).length >= 3, 'and the app reads the same state when a shape is finished');
+  assert.match(read('js/ui.js'), /#setContinue[\s\S]{0,160}MB\.tools\.refreshDraw\(\)/, 'the setting tells the tools when it changes');
+});
+
 /* ---------------------------------------------------------------- the vendored drawing plugin these fixes read */
 
 test('the drawing plugin still defaults snapping on, pushes the whole global set, and reads it per pointer move and per drag', () => {
@@ -222,4 +282,8 @@ test('the drawing plugin still defaults snapping on, pushes the whole global set
   assert.ok(geoman.includes('_createVertex(e){') && geoman.includes('this._hintMarker._snapped||this._hintMarker.setLatLng(e.latlng)'),
     'a click takes the hint marker\'s own point while the mark is there');
   assert.ok(geoman.includes('_finishShape(e){e?.latlng&&!this._hintMarker._snapped&&this._hintMarker.setLatLng(e.latlng)'), 'and so does the click that finishes');
+  // "Keep drawing tool active": the plugin re-arms itself by its own copy of the option, which setOptions updates
+  assert.ok(geoman.includes('this._fireCreate(r),this._cleanupSnapping(),this.options.continueDrawing||this.disable()'),
+    'a finished shape still re-arms the tool by the plugin\'s own copy of continueDrawing');
+  assert.ok(geoman.includes('continueDrawing:!1,snapSegment:!0'), 'whose default is off');
 });
