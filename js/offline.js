@@ -26,8 +26,19 @@ window.MB = window.MB || {};
     init() {
       this.read();
       // Areas downloaded before the addresses were fixed are put right here, once per device, in the background: a
-      // download or a delete waits for it (the lock below), start-up never does and nothing it hits is thrown into it.
-      this.ready = this.queue(() => this.migrate()).catch(e => console.warn('Offline areas: clean-up', why(e)));
+      // download or a delete waits for it (the lock), start-up never does and nothing it hits is thrown into it.
+      this.ready = this.cleanUp().catch(e => console.warn('Offline areas: clean-up', why(e)));
+    },
+
+    // The one-off clean-up, started at every start of the app and over with at once on all but the first after the
+    // fix. It is not put in this window's chain: a turn there would be held for as long as it waits for the lock -
+    // which, in a window opened while another downloads, is the whole of that download - and a delete asked
+    // meanwhile would sit behind it instead of being answered. The lock alone keeps it from running beside another
+    // window's work, which is all it needs. Where there are no locks to be had the chain is the whole of the
+    // mutual exclusion, so there it goes through the chain as everything else does.
+    cleanUp() {
+      if (!this.supported() || localStorage.getItem(ADDR_KEY) === String(ADDR)) return Promise.resolve(); // nothing to do on this device
+      return locks() ? held(LOCK, () => this.migrate()) : this.queue(() => this.migrate());
     },
 
     // The stored list, read afresh. Another window of the app keeps its own copy and may have written since, so
@@ -270,7 +281,17 @@ window.MB = window.MB || {};
       return job;
     },
 
-    cancel() { if (this.job) { this.job.cancelled = true; this.job.ctrl.abort(); } },
+    cancel() {
+      const job = this.job;
+      if (!job) return;
+      job.cancelled = true;
+      job.ctrl.abort();
+      // Canceled before it ever began filling the cache - while it waited for its turn, or for a download in another
+      // window - there is nothing of it to stop or to clear up, so the job goes now instead of when that turn comes:
+      // what the user asks for next is answered rather than refused by a download that is only waiting. The turn
+      // itself is still taken and still finds the job canceled (runDownload), so nothing of it is ever written.
+      if (!job.started && this.job === job) this.job = null;
+    },
 
     // Says what it did: "busy" (a download is running, so nothing was touched), "onscreen" (a WMS area whose own
     // base map is not the one on screen: its addresses cannot be worked out, so nothing was touched), "gone" (no
@@ -383,8 +404,13 @@ window.MB = window.MB || {};
       // only those this run flagged, so a run that was cut short and finished later still says it. The areas
       // themselves say it too (renderSection).
       const flagged = this.areas.filter(a => a.stale).length;
-      if (flagged) afterSplash().then(() => MB.toast(flagged === 1 ? 'An offline area needs downloading again (Settings, Offline areas)'
-        : flagged + ' offline areas need downloading again (Settings, Offline areas)'));
+      // Said after the clean-up itself is over, so nothing waits for the splash: a failure of its own is named here
+      // in the same words, rather than left to the browser to report whole (an unhandled rejection, stack and all).
+      if (flagged) {
+        afterSplash().then(() => MB.toast(flagged === 1 ? 'An offline area needs downloading again (Settings, Offline areas)'
+          : flagged + ' offline areas need downloading again (Settings, Offline areas)'))
+          .catch(e => console.warn('Offline areas: clean-up', why(e)));
+      }
     },
 
     // Whether the cache is missing an address this area should hold. It stops at the first one that is missing: an
@@ -562,10 +588,18 @@ window.MB = window.MB || {};
 
   // What an error may be told about: its name, and its message with anything that reads like an address taken out.
   // A message from the cache or the network carries the address it was handed, and an address can hold an API key or
-  // a password, which may never reach a log.
+  // a password, which may never reach a log. Every shape one comes in: a scheme and what follows it, a bare host
+  // with or without a path (an address the app resolves against the page has no scheme of its own), and a query
+  // string on its own, which is where a key rides. Over-scrubbing a word of prose costs a little detail; leaving one
+  // of these in costs the user their key. The message is cut short only after all of that, so the cut can never
+  // leave half an address behind.
   const why = e => {
     const name = (e && e.name) || 'Error';
-    const text = String((e && e.message) || '').replace(/(\S*:\/\/|\/\/)\S*/g, '<address>').slice(0, 200).trim();
+    const text = String((e && e.message) || '')
+      .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')
+      .replace(/[\w-]+(?:\.[\w-]+)+(?:[:/?#]\S*)?/g, '<address>')
+      .replace(/[?#]\S*/g, '<address>')
+      .slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };
 

@@ -684,6 +684,111 @@ test('a download in another window of the app stops a delete here', async () => 
   assert.equal(await two.MB.offline.remove(id), 'deleted', 'once it is done the delete goes through');
 });
 
+test('a window opened while another downloads can still answer for itself', async () => {
+  // The start-up clean-up waits for the same lock a download holds. Given a turn of this window's chain to wait in,
+  // it would hold that turn for the whole of the other window's download - and a delete asked meanwhile would sit
+  // behind it, neither refused nor done, until that download ended.
+  const one = offlineApp();
+  one.use('custom:letters');
+  await one.MB.offline.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const release = one.hold();
+  const running = one.MB.offline.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+
+  // the second window is opened now, with that download under way
+  const two = offlineApp(one.device);
+  two.use('custom:letters');
+  const id = two.MB.offline.areas[0].id;
+  const asked = two.MB.offline.remove(id);
+  const said = await Promise.race([asked, new Promise(r => setTimeout(() => r('left waiting'), 300))]);
+  try {
+    assert.equal(said, 'busy', 'the delete is answered, not left waiting for the other window');
+    assert.equal(two.MB.offline.areas.length, 1, 'and nothing was deleted');
+  } finally {
+    release();
+    await running;
+    await asked;
+  }
+  assert.equal(await two.MB.offline.remove(id), 'deleted', 'and once that download is over it goes through');
+});
+
+test('a window opened while another downloads answers for itself even with the clean-up still to run', async () => {
+  const one = offlineApp();
+  one.use('custom:letters');
+  await one.MB.offline.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const release = one.hold();
+  const running = one.MB.offline.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+
+  // the device's marker taken away, so the window opened next really has a clean-up to do: it waits for the lock
+  // the download holds, but it waits there on its own and not in the way of anything this window is asked for
+  one.device.ls.delete('gengis.offline.addr');
+  const two = offlineApp(one.device);
+  two.use('custom:letters');
+  const id = two.MB.offline.areas[0].id;
+  const asked = two.MB.offline.remove(id);
+  const said = await Promise.race([asked, new Promise(r => setTimeout(() => r('left waiting'), 300))]);
+  try {
+    assert.equal(said, 'busy', 'the delete is answered while the clean-up is still waiting its turn');
+  } finally {
+    release();
+    await running;
+    await asked;
+  }
+  await two.MB.offline.ready;
+  assert.equal(one.device.ls.get('gengis.offline.addr'), '2', 'and the clean-up still ran, once the lock was free');
+  assert.equal(await two.MB.offline.remove(id), 'deleted');
+});
+
+test('a delete and the download after it keep their order even with the clean-up still to run', async () => {
+  // Both are asked for in one turn of the page, before the clean-up has had its own: the delete took its place in
+  // the chain first and keeps it.
+  const app = offlineApp(), O = app.MB.offline, p = providerOf('custom:letters');
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const id = O.areas[0].id;
+  const want = addressesOf(p, WEST, 10, 11, false);
+  app.storage.delete('gengis.offline.addr');
+  O.init(); // the window as it is at start-up, with the clean-up still to come
+
+  const deleting = O.remove(id);
+  const again = O.download({ id, name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  assert.equal(await deleting, 'deleted', 'the delete was asked for first, so it is the first to happen');
+  const job = await again;
+  assert.equal(job.done, want.length, 'and the download that followed stored every tile itself');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(want)), 'the cache holds exactly what the area holds');
+  await O.ready;
+});
+
+test('a download canceled while it waits for another window lets go of the job at once', async () => {
+  // Until it is let go, the window refuses everything the user asks for next - a download with "A download is
+  // already running", a delete as busy - for as long as the other window's download lasts.
+  const one = offlineApp(), two = offlineApp(one.device);
+  one.use('custom:letters'); two.use('custom:letters');
+  await one.MB.offline.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  two.MB.offline.read();
+
+  const release = one.hold();
+  const running = one.MB.offline.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+  const waiting = two.MB.offline.download({ name: 'C', bounds: EAST, zMin: 10, zMax: 11 });
+  await tick();
+  assert.ok(two.MB.offline.job, 'the second window has a download waiting for the first');
+
+  two.MB.offline.cancel();
+  assert.equal(two.MB.offline.job, null, 'canceled before it began: the job is let go there and then');
+  const second = two.MB.offline.download({ name: 'D', bounds: WEST, zMin: 12, zMax: 12 }); // not refused by the one just canceled
+  release();
+  await running;
+  const stopped = await waiting;
+  assert.equal(stopped.done, 0, 'the canceled download stored nothing');
+  const job = await second;
+  assert.ok(job.done > 0, 'and the one asked for after it ran');
+  two.MB.offline.read();
+  assert.deepEqual(two.MB.offline.areas.map(a => a.name), ['A', 'B', 'D'],
+    'the areas that were really downloaded are listed - the first window\'s two and this window\'s - and the canceled one is not');
+});
+
 test('a delete and the re-download that follows it in one turn of the page happen in that order', async () => {
   const app = offlineApp(), O = app.MB.offline, p = providerOf('custom:letters');
   app.use('custom:letters');
@@ -1003,6 +1108,52 @@ test('a failure is logged with what went wrong, and never with the address it we
   assert.match(line, /Offline areas: delete InvalidStateError: Cache delete failed for <address>/, 'what went wrong, in words someone can act on');
   assert.ok(!line.includes('tiles.example.com'), 'with the address taken out of it: ' + line);
   assert.ok(!line.includes('secret-key'), 'and nothing an address can carry');
+
+  // the same for the shapes an address comes in that are not a scheme and two slashes: one with no scheme of its
+  // own (which the app resolves against the page), one named by host and port, and a query string on its own
+  const shapes = [
+    ['Cache delete failed for tiles.example.com/letters/10/300/384.png?key=secret-key', 'tiles.example.com'],
+    ['Cache put failed for tiles.example.com:8443/letters/10/300/384.png', 'tiles.example.com'],
+    ['Request failed: ?key=secret-key&style=dark', 'secret-key'],
+    ['Entry /letters/10/300/384.png?token=secret-key could not be read', 'secret-key']
+  ];
+  for (const [message, secret] of shapes) {
+    const one = offlineApp(), O1 = one.MB.offline;
+    one.use('custom:letters');
+    await O1.download({ name: 'Keep', bounds: [[41.5, -73.0], [41.7, -72.8]], zMin: 10, zMax: 10 });
+    await O1.download({ name: 'Going', bounds: WEST, zMin: 10, zMax: 11 });
+    const open1 = one.cache.api.open;
+    one.cache.api.open = async name => {
+      const c = await open1(name);
+      c.delete = async () => { const e = new Error(message); e.name = 'InvalidStateError'; throw e; };
+      return c;
+    };
+    assert.equal(await O1.remove(O1.areas.find(a => a.name === 'Going').id), 'kept');
+    one.cache.api.open = open1;
+    const said = one.logs.join(' | ');
+    assert.ok(said.includes('Offline areas: delete InvalidStateError'), message + ': the failure is still named: ' + said);
+    assert.ok(said.includes('<address>'), message + ': and what was taken out says so: ' + said);
+    assert.ok(!said.includes(secret), message + ': nothing of the address itself: ' + said);
+  }
+
+  // and a message far longer than the console line is cut only once the addresses are out of it, so a cut can never
+  // leave half of one behind
+  const long = offlineApp(), O2 = long.MB.offline;
+  long.use('custom:letters');
+  await O2.download({ name: 'Keep', bounds: [[41.5, -73.0], [41.7, -72.8]], zMin: 10, zMax: 10 });
+  await O2.download({ name: 'Going', bounds: WEST, zMin: 10, zMax: 11 });
+  const open2 = long.cache.api.open;
+  long.cache.api.open = async name => {
+    const c = await open2(name);
+    c.delete = async u => { throw new Error('Storage failed. '.repeat(20) + u + '?key=secret-key'); };
+    return c;
+  };
+  assert.equal(await O2.remove(O2.areas.find(a => a.name === 'Going').id), 'kept');
+  long.cache.api.open = open2;
+  const cut = long.logs.join(' | ');
+  assert.ok(!cut.includes('secret-key'), 'the key is not in the line: ' + cut);
+  assert.ok(!cut.includes('tiles.example.com'), 'nor any part of the address: ' + cut);
+  assert.ok(!/https?:\/|example\.|\.com|\.png/.test(cut), 'nor a piece of one left by the cut: ' + cut);
 });
 
 test('a delete whose storage gives up part-way still says what happened', async () => {
@@ -1632,6 +1783,23 @@ test('the notice waits for the start-up splash to go', async () => {
   app.dom.splash = null;
   await new Promise(r => setTimeout(r, 400));
   assert.deepEqual(app.toasts, ['An offline area needs downloading again (Settings, Offline areas)'], 'it is said once the splash has gone');
+});
+
+test('the notice failing is named like any other failure, not left to the browser to report', async () => {
+  // The notice waits for the splash, so it is said after the clean-up itself is over: nothing of the app is left to
+  // catch it, and an unhandled rejection is reported by the browser whole - the message, the stack and whatever
+  // address either of them carries.
+  const app = offlineApp();
+  await oldDevice(app, [oldArea('big', 'custom:big512', BOX, 10, 11)], oldAddressesOf(providerOf('custom:big512'), BOX, 10, 11, SCREEN));
+  app.MB.toast = () => { throw new Error('Toast failed for tiles.example.com/letters/10/300/384.png?key=secret-key'); };
+  await restart(app);
+  await new Promise(r => setTimeout(r));
+
+  const said = app.logs.join(' | ');
+  assert.ok(said.includes('Offline areas: clean-up'), 'the failure is named, in the clean-up\'s own words: ' + said);
+  assert.ok(!said.includes('tiles.example.com'), 'with the address out of it: ' + said);
+  assert.ok(!said.includes('secret-key'), 'and nothing an address can carry: ' + said);
+  assert.equal(app.storage.get('gengis.offline.addr'), '2', 'and the clean-up itself still counted as done');
 });
 
 test('a large area is gone through in slices, so the page is never held up', async () => {
