@@ -507,10 +507,16 @@ test('a coverage that is not two pairs of numbers is no coverage, and a name of 
   // and not in the fixtures: these are the shapes a file should never have.
   const xyz = (id, bounds) => ({ id, name: id, type: 'xyz', url: 'https://t.example.com/' + id + '/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '', attribution: 'test fixture', bounds });
   const local = [xyz('two-words', ['a', 'b']), xyz('one-corner', [[1, 2]]), xyz('a-word-in-a-corner', [[1, 2], [3, 'x']]),
-    xyz('no-number', [[1, 2], [3, Infinity]]), xyz('nested', [[[1, 2], [3, 4]], [5, 6]]), xyz('real', [[40.4, -74.3], [41, -73.6]])];
+    xyz('no-number', [[1, 2], [3, Infinity]]), xyz('nested', [[[1, 2], [3, 4]], [5, 6]]),
+    // numbers written as words, which is how a form or a CSV hands them over, and the shapes in between
+    xyz('digit-words', [['40.4', '-74.3'], ['41', '-73.6']]), xyz('one-digit-word', [[40.4, -74.3], ['41', -73.6]]),
+    xyz('three-in-a-corner', [[1, 2, 3], [4, 5]]), xyz('one-in-a-corner', [[1], [4, 5]]),
+    xyz('no-corners', [null, null]), xyz('no-numbers', [[null, null], [1, 2]]), xyz('not-a-number', [[NaN, 2], [3, 4]]),
+    xyz('no-box', 'the whole world'), xyz('an-object', { south: 1, west: 2, north: 3, east: 4 }), xyz('nothing', null),
+    xyz('real', [[40.4, -74.3], [41, -73.6]])];
   MB.settings.providers = local;
   MB.getProvider = id => local.find(p => p.id === id);
-  for (const p of local.slice(0, 5)) {
+  for (const p of local.slice(0, -1)) { // all but the one real box below
     const spec = MB.baseMapSpec('custom:' + p.id);
     assert.equal('bounds' in spec, false, p.id + ': no coverage at all, rather than one the library cannot read');
     const layer = MB.buildBaseLayer('custom:' + p.id);

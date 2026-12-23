@@ -73,9 +73,9 @@ window.MB = window.MB || {};
       if (s && s.kind === 'wms') s.live = (key === MB.state.basemap && MB.baseLayer) || null;
       return s;
     },
-    // No spec, no address template (a key that is a name of Object's own answers a spec with no url), or a WMS
-    // source that is not the one on screen: nothing can be worked out, so nothing is downloaded, deleted or
-    // preloaded. A blended source is addressed by its sublayers alone, so an address of its own is not asked of it.
+    // No spec (a key that is a name of Object's own - "constructor", "toString" - is no base map at all), no address
+    // template, or a WMS source that is not the one on screen: nothing can be worked out, so nothing is downloaded,
+    // deleted or preloaded. A blended source is addressed by its sublayers alone, so an address of its own is not asked of it.
     can: s => !!s && (s.kind === 'blended' ? !!(s.sublayers && s.sublayers.length) : !!s.url && (s.kind !== 'wms' || !!s.live)),
     retina: () => !!(window.L && L.Browser && L.Browser.retina), // the one question put to the map library
     // Which density a spec's tiles are: this screen's, or the one a spec was stored with (an area keeps its own).

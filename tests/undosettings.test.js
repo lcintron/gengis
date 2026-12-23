@@ -227,18 +227,26 @@ test('undo and redo leave the data layers switched on as the user left them', ()
   MB.autosave();
   draw(MB, 'b');
 
+  const chosen = plain(MB.state.dataLayers);
   MB.undo();
   assert.deepEqual(layersOn(MB), ['airports'], 'the undo took the object back, not the layer');
   assert.deepEqual(plain(MB.state.dataLayers.airports.off), ['x'], 'what is hidden inside it is kept as well');
+  assert.deepEqual(plain(MB.state.dataLayers), chosen, 'and the whole set is the one the user left: nothing added, nothing dropped');
+  assert.deepEqual(Object.keys(MB.featureLayers), ['a'], 'and it really did take the object back');
   MB.redo();
-  assert.deepEqual(layersOn(MB), ['airports']);
+  assert.deepEqual(plain(MB.state.dataLayers), chosen, 'redo leaves it alone too');
 
-  // and the other way: switched off again while the project was drawn with it on
-  MB.state.dataLayers = { airports: { on: false, off: [] } };
+  // and the other way: switched off again, and one the user never had an opinion about, while the project was drawn
+  // with the first one on - a step must not switch either of them back on
+  MB.state.dataLayers = { airports: { on: false, off: ['y'] } };
+  const off = plain(MB.state.dataLayers);
   MB.undo();
-  assert.deepEqual(layersOn(MB), []);
+  assert.deepEqual(layersOn(MB), [], 'nothing is switched on again');
+  assert.deepEqual(plain(MB.state.dataLayers), off, 'and what is hidden inside the one switched off is kept');
+  assert.equal('parks' in MB.state.dataLayers, false, 'the one never touched is still not in the set at all');
   MB.redo();
-  assert.deepEqual(layersOn(MB), []);
+  assert.deepEqual(plain(MB.state.dataLayers), off);
+  assert.equal('parks' in MB.state.dataLayers, false);
 });
 
 test('what is saved after an undo holds the units and the layers the user chose, never the step\'s', () => {
@@ -307,7 +315,9 @@ test('after an undo the units and the data panel are told, so both show what was
   assert.match(ui, /MB\.on\('units', u => \{/, 'the top bar, the scale and every tooltip follow the units event');
   assert.match(ui, /id="setCoordFormat"[\s\S]{0,400}\(s\.coordFormat \|\| 'dd'\) === v/, 'the coordinate format is drawn from the live state');
   const dl = read('js/datalayers.js');
-  assert.match(dl, /MB\.state\.dataLayers/, 'and the data layers are read from it too');
+  // the panel puts the datasets back the way the live state has them, entry by entry (js/datalayers.js, applyState)
+  assert.match(dl, /applyState\(\) \{\s*const want = \(MB\.state\.dataLayers\) \|\| \{\};/, 'the data layers are read from the live state too');
+  assert.match(dl, /if \(on && !this\.sets\[id\]\.enabled\) this\.enable\(id\);/, 'and one that reads as on there is switched on');
   assert.match(read('js/app.js'), /MB\.on\('project', \(\) => MB\.data\.applyState\(\)\)/, 'which applyState puts on the map after a load');
 });
 

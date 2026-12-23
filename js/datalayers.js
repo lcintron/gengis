@@ -251,6 +251,14 @@ window.MB = window.MB || {};
   // own required credit included. The plain left-to-right and right-to-left marks are not among them: they belong in
   // a right-to-left name, and the <bdi> below already keeps the text's direction to itself.
   const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b\u202a-\u202e\u2060\u2066-\u2069]/g;
+  // Whitespace as a word break, the next line (U+0085) with it: it is a C1 control, so the clean-up below would
+  // otherwise drop it and join the words it separates.
+  const SPACES = /[\s\u0085]+/g;
+  // Characters with no glyph of their own that the clean-up leaves in place: the direction marks, the joiners, the
+  // format and filler characters and the blanks that are not whitespace. Text with none but these shows a reader
+  // nothing, so it is no credit at all - inside text that does have something to show they stay where they are (a
+  // direction mark belongs in a right-to-left name, a joiner inside an emoji).
+  const UNSEEN = /[\s\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2060-\u2064\u206a-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\u{e0000}-\u{e01ef}]/gu;
   const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
   // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
   // and read no further than it has to be, however long the text is.
@@ -265,16 +273,20 @@ window.MB = window.MB || {};
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
   // (whitespace becomes a space before the rest is dropped: a tab or a newline inside a name is a word break, not
   // a character to delete)
+  const cleanCredit = s => String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' ').trim();
   const plainCredit = s => {
-    s = String(s == null ? '' : s).replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
-    return s ? '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>' : '';
+    s = cleanCredit(s);
+    if (!s || !s.replace(UNSEEN, '')) return ''; // nothing a reader would see is no credit: what comes next is still there to use
+    return '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>';
   };
   function creditOf(ds) {
     const d = ds.def;
     // A service of the user's own: what it declares about itself, else the name it was added under, else at least
     // the host it comes from (a project file can carry a service with no name at all). Each is cleaned before it is
     // taken: a declaration of nothing but invisible characters is no credit, and the name is still there to use.
-    if (d.custom) return plainCredit(ds.meta && ds.meta.copyright) || plainCredit(d.name) || plainCredit(urlHost(d.url));
+    // (a name of 0 or false, which a project file can hold, is no name: the host is used, as it was before any of
+    // this looked at the name at all)
+    if (d.custom) return plainCredit(ds.meta && ds.meta.copyright) || plainCredit(d.name || '') || plainCredit(urlHost(d.url));
     if (d.group === 'Boundaries') return CREDIT.esri;
     return d.source === 'faa' ? CREDIT.faa : '';
   }
@@ -459,7 +471,9 @@ window.MB = window.MB || {};
         }
         // copyrightText: what the service declares as its credit (the ArcGIS layer resource's own field; often empty)
         ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name,
-          copyright: typeof info.copyrightText === 'string' ? cut(info.copyrightText.replace(/\s+/g, ' ').trim(), 300) : '' };
+          // cleaned before it is cut, so what is kept is 300 characters of the credit itself and not of characters
+          // that are dropped on the way to the map (see plainCredit)
+          copyright: typeof info.copyrightText === 'string' ? cut(cleanCredit(info.copyrightText), 300) : '' };
         await DB.set('meta', ds.def.id, ds.meta);
         if (!changed) ds.status = '';
         ds.error = null;

@@ -246,6 +246,72 @@ test('data credits: a declaration of nothing but invisible characters falls back
   assert.deepEqual(empty.shown(), [bdi('gis.example.com')], 'where it comes from');
 });
 
+test('data credits: a declaration a reader would see nothing of falls through, whatever it is made of', async () => {
+  // Characters the clean-up leaves in place because they belong inside words - a direction mark, a joiner, a soft
+  // hyphen, a filler, a blank that is not whitespace - but which on their own show a reader an empty credit.
+  const nothings = ['\u200e', '\u200f', '\u200d', '\u00ad', '\u3164', '\u2800', '\u2061', '\ufeff', '\u180e', '\ufe0f',
+    '\u{e0061}', '\u200e \u00ad\u200d', '\u0085', '\u061c'];
+  for (const text of nothings) {
+    const app = makeData({ services: [custom()] });
+    app.services[CUSTOM] = { name: 'Pads', copyrightText: text, editingInfo: { dataLastEditDate: 1 } };
+    await app.A.enable('custom:pads');
+    assert.deepEqual(app.shown(), [bdi('Launch pads')], JSON.stringify(text) + ': the name it was added under');
+
+    // and such a name falls through to the host in its turn
+    const named = makeData({ services: [custom({ name: text })] });
+    named.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+    await named.A.enable('custom:pads');
+    assert.deepEqual(named.shown(), [bdi('gis.example.com')], JSON.stringify(text) + ': and a name of it is no name');
+  }
+
+  // but any of them beside something to read stays where it was written
+  const kept = makeData({ services: [custom()] });
+  kept.services[CUSTOM] = { name: 'Pads', copyrightText: '\u200eCity of X\u00ad', editingInfo: { dataLastEditDate: 1 } };
+  await kept.A.enable('custom:pads');
+  assert.deepEqual(kept.shown(), [bdi('\u200eCity of X\u00ad')], 'the text as it was written');
+});
+
+test('data credits: the next line is a word break, and a name of 0 is no name', async () => {
+  // U+0085 is a control, so the clean-up would drop it and join the words it separates
+  const app = makeData({ services: [custom()] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: 'North\u0085Ridge\u0085Site', editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.deepEqual(app.shown(), [bdi('North Ridge Site')], 'read as the words it is');
+
+  // a project file can hold anything as a name: 0 and false are no name, so the host is used
+  for (const name of [0, false]) {
+    const odd = makeData({ services: [custom({ name })] });
+    odd.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+    await odd.A.enable('custom:pads');
+    assert.deepEqual(odd.shown(), [bdi('gis.example.com')], JSON.stringify(name) + ': the host it comes from');
+  }
+});
+
+test('data credits: a declaration is cut before it is escaped, so no entity is cut in half', async () => {
+  // Escaping turns one character into as many as six: cutting after it would leave "&a" or "&amp" on the map, which
+  // the page would read as text of the service's own making.
+  const app = makeData({ services: [custom()] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: '&'.repeat(70), editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  const credit = app.shown()[0];
+  assert.equal(credit, bdi('&amp;'.repeat(59) + '…'), '59 whole entities and the mark that says it was cut');
+  assert.equal(credit.replace(/&amp;/g, '').replace(/<\/?bdi>/g, ''), '…', 'nothing of an entity is left over: ' + credit);
+
+  // and the whitespace left behind by a dropped character is collapsed as well: one space, not two - in the copy
+  // that is kept for the service as much as on the map
+  const gaps = makeData({ services: [custom()] });
+  gaps.services[CUSTOM] = { name: 'Pads', copyrightText: 'City \u202e of \u0007 X', editingInfo: { dataLastEditDate: 1 } };
+  await gaps.A.enable('custom:pads');
+  assert.deepEqual(gaps.shown(), [bdi('City of X')], 'one space between the words');
+  assert.equal(gaps.A.sets['custom:pads'].meta.copyright, 'City of X', 'and the copy kept for the service reads the same');
+
+  // the same for a name, which is read straight from the project file and not from any copy of the app's own
+  const named = makeData({ services: [custom({ name: 'North \u202e Ridge \u0007 Site' })] });
+  named.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await named.A.enable('custom:pads');
+  assert.deepEqual(named.shown(), [bdi('North Ridge Site')], 'one space there too');
+});
+
 test('data credits: the plain direction marks belong to a name and stay in it', async () => {
   // U+200E and U+200F are how a right-to-left name says which way its neutral characters run; the <bdi> already
   // keeps that to this credit, so there is nothing to protect the rest of the strip from.
@@ -349,6 +415,14 @@ test('data credits: the service metadata kept for a layer holds the copyright te
   const meta = app.A.sets['custom:pads'].meta;
   assert.equal(meta.copyright, 'Example County', 'collapsed, as the ArcGIS layer resource declared it');
   assert.equal(meta.lastEdit, 1700000000000, 'and the update stamp is kept as it always was');
+
+  // What is stored is cleaned before it is cut to 300 characters, so those are 300 characters of the credit itself
+  // and not of characters that are dropped on the way to the map.
+  const noise = makeData({ services: [custom()] });
+  noise.services[CUSTOM] = { name: 'Pads', copyrightText: '\u202e\u0007'.repeat(100) + 'B'.repeat(400), editingInfo: { dataLastEditDate: 1 } };
+  await noise.A.enable('custom:pads');
+  assert.equal(noise.A.sets['custom:pads'].meta.copyright, 'B'.repeat(299) + '…', 'the words alone, then cut');
+  assert.deepEqual(noise.shown(), [bdi('B'.repeat(59) + '…')], 'and the map shows the same text, cut shorter');
 
   // metadata stored by an earlier version has no copyright at all: the service is read once more for it
   const old = makeData({ services: [custom()] });
