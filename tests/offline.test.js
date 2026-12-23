@@ -121,25 +121,39 @@ function fakeLibrary() {
   };
 }
 
-// Cache Storage as plain Maps, so a test can read every key a download stored - and count how often the one-off
-// clean-up goes through them all.
+// Cache Storage as plain Maps, named and behaving as the browser's own:
+//  - an entry is named by the parsed address, so two spellings of one address are one entry (the host in lower case,
+//    the default port dropped, a space as %20) - what made a delete take another area's tiles;
+//  - keys() refuses above a limit, as Chromium's does somewhere between 15,000 and 20,000 entries ("Operation too
+//    large"), which is the size the devices with the most to clean up are at;
+//  - delete() says whether there was anything there, which is how a delete knows what it really did;
+//  - and every call can be made to yield in the middle, so a test can interleave a delete and a download.
 function fakeCaches() {
+  const name0 = u => new Request(String(u)).url;
   const stores = new Map();
   const counts = { keys: 0 };
+  const limit = { keys: Infinity };
+  let between = null; // called before each cache call, so a test can slip work in between two of them
   return {
-    stores, counts,
+    stores, counts, limit,
+    setBetween: fn => { between = fn; },
     keysOf: name => Array.from((stores.get(name) || new Map()).keys()),
-    seed: (name, urls) => { const m = stores.get(name) || new Map(); urls.forEach(u => m.set(u, { url: u })); stores.set(name, m); },
+    seed: (name, urls) => { const m = stores.get(name) || new Map(); urls.forEach(u => m.set(name0(u), { url: name0(u) })); stores.set(name, m); },
     api: {
       has: async name => stores.has(name),
       open: async name => {
         if (!stores.has(name)) stores.set(name, new Map());
         const m = stores.get(name);
+        const step = async (what, url) => { if (between) await between(what, name0(url)); };
         return {
-          match: async url => m.get(String(url)),
-          put: async (url, res) => { m.set(String(url), res); },
-          delete: async url => m.delete(String(url)),
-          keys: async () => { counts.keys++; return Array.from(m.keys()).map(u => ({ url: u })); }
+          match: async url => { await step('match', url); return m.get(name0(url)); },
+          put: async (url, res) => { await step('put', url); m.set(name0(url), res); },
+          delete: async url => { await step('delete', url); return m.delete(name0(url)); },
+          keys: async () => {
+            counts.keys++;
+            if (m.size > limit.keys) { const e = new Error('Operation too large'); e.name = 'AbortError'; throw e; }
+            return Array.from(m.keys()).map(u => ({ url: u }));
+          }
         };
       },
       delete: async name => stores.delete(name)
@@ -167,7 +181,7 @@ function offlineApp() {
     return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new ArrayBuffer(16), body: null };
   };
   const ctx = {
-    window: {}, L, Math, Date, JSON, Promise, URL, URLSearchParams, Response, AbortController, AbortSignal,
+    window: {}, L, Math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal,
     console: { warn() {}, log() {}, error() {} },
     document: { createElement: node, getElementById: () => null, body: { appendChild() {} }, addEventListener() {} },
     navigator: { onLine: true, storage: {} },
@@ -307,25 +321,37 @@ test('a template that names an option the map library has by default is filled i
   const big = A.spec('custom:big512');
   big.url = 'https://t.example.com/{tileSize}/{zoomOffset}/{z}/{x}/{y}.png';
   assert.deepEqual(plain(A.urlsAt(big, 150, 192, 9)), ['https://t.example.com/512/-1/9/150/192.png'], 'and the base map\'s own over them');
-  assert.ok(A.pattern(big).test('https://t.example.com/512/-1/9/150/192.png'), 'such an address is recognized as this base map\'s');
+  // the two the library has that a base map's own options never carry, and the one it hands over split into letters
+  const more = A.spec('custom:letters');
+  more.url = 'https://t.example.com/{bubblingMouseEvents}/{subdomains}/{z}/{x}/{y}.png';
+  assert.deepEqual(plain(A.urlsAt(more, 301, 384, 10)), ['https://t.example.com/true/a,b,c/10/301/384.png'],
+    'a word of subdomains is a list of letters there, as the library\'s own initialize leaves it');
+  const list = A.spec('custom:list');
+  list.url = 'https://t.example.com/{subdomains}/{z}/{x}/{y}.png';
+  assert.deepEqual(plain(A.urlsAt(list, 301, 384, 10)), ['https://t.example.com/mt0,mt1,mt2,mt3/10/301/384.png']);
   // a placeholder that is no option and no tile value is still an error, not a hole in an address
   big.url = 'https://t.example.com/{nope}/{z}/{x}/{y}.png';
   assert.throws(() => A.urlsAt(big, 150, 192, 9), /No value provided/);
-  assert.equal(A.pattern(big), null);
 });
 
 test('the map library still has the default tile-layer options an address is filled from', () => {
   const lib = read('vendor/leaflet/leaflet.js');
+  // The three blocks a tile layer's options are made of, innermost first. Every name in them is one the library
+  // hands its own template filling, so every one of them has to be in LIB_OPTIONS (js/tiles.js).
+  const layer = 'options:{pane:"overlayPane",attribution:null,bubblingMouseEvents:!0}';
   const grid = 'options:{tileSize:256,opacity:1,updateWhenIdle:b.mobile,updateWhenZooming:!0,updateInterval:200,zIndex:1,bounds:null,minZoom:0,maxZoom:void 0,maxNativeZoom:void 0,minNativeZoom:void 0,noWrap:!1,pane:"tilePane",className:"",keepBuffer:2}';
   const tile = 'options:{minZoom:0,maxZoom:18,subdomains:"abc",errorTileUrl:"",zoomOffset:0,tms:!1,zoomReverse:!1,detectRetina:!1,crossOrigin:!1,referrerPolicy:!1}';
-  assert.ok(lib.includes(grid), 'the grid layer\'s default options are the ones copied into js/tiles.js');
-  assert.ok(lib.includes(tile), 'and the tile layer\'s, which go over them');
+  assert.ok(lib.includes(layer), 'the layer\'s own default options are the ones copied into js/tiles.js');
+  assert.ok(lib.includes(grid), 'the grid layer\'s, which go over them');
+  assert.ok(lib.includes(tile), 'and the tile layer\'s over those');
   assert.ok(lib.includes('q(this._url,l(e,this.options))}'), 'and a template is still filled from the whole merged set');
-  // every option name of theirs is one the address module can fill a template from
+  assert.ok(lib.includes('"string"==typeof e.subdomains&&(e.subdomains=e.subdomains.split(""))'),
+    'a word of subdomains is still split into letters before a template ever sees it');
   const mine = read('js/tiles.js').match(/const LIB_OPTIONS = \{[\s\S]*?\n  \};/)[0];
-  const names = new Set((grid + tile).match(/[A-Za-z]+:/g).map(s => s.slice(0, -1)).filter(n => n !== 'options'));
-  assert.equal(names.size, 23, 'the two blocks name 23 options between them (minZoom and maxZoom are in both)');
+  const names = new Set((layer + grid + tile).match(/[A-Za-z]+:/g).map(s => s.slice(0, -1)).filter(n => n !== 'options'));
+  assert.equal(names.size, 25, 'the three blocks name 25 options between them (pane, minZoom and maxZoom are in two)');
   for (const n of names) assert.match(mine, new RegExp('[{ ]' + n + ':'), 'js/tiles.js fills in ' + n);
+  assert.equal((mine.match(/[A-Za-z]+:/g) || []).length, 25, 'and nothing else');
 });
 
 /* ---------------------------------------------------------------- downloading and deleting */
@@ -384,7 +410,8 @@ test('a base map whose addresses cannot be worked out refuses a download in plai
   app.use('constructor'); // a key that is a name of Object's own: a spec with no address template
   await assert.rejects(() => app.MB.offline.download({ name: 'x', bounds: WEST, zMin: 10, zMax: 10 }),
     /This base map cannot be saved for offline use/);
-  assert.deepEqual(app.MB.offline.areas, [], 'and nothing is listed');
+  assert.deepEqual(plain(app.MB.offline.areas), [], 'and nothing is listed');
+  assert.equal(app.MB.offline.job, null, 'and no download is left running');
 });
 
 test('two providers at one address: deleting one area leaves the other area every tile', async () => {
@@ -435,6 +462,22 @@ test('a provider edited between two downloads: each area is deleted by the addre
   assert.equal(await O.remove(O.areas.find(a => a.name === 'Old').id), 'deleted');
   assert.deepEqual(sorted(app.cached()), sorted(new Set(theirs)), 'only the level the older area had to itself is gone');
   assert.ok(asDownloaded.some(u => !app.cached().includes(u)), 'and that level really was deleted');
+});
+
+test('the areas that stay are protected by what they were stored under, not by the provider as it is now', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const p = provider({ id: 'moves', url: 'https://tiles.example.com/one/{z}/{x}/{y}.png' });
+  app.providers.push(p);
+  app.use('custom:moves');
+  await O.download({ name: 'Old', bounds: WEST, zMin: 10, zMax: 12 });
+  const old = O.areas[0];
+  await O.download({ name: 'New', bounds: WEST, zMin: 11, zMax: 12 });
+  const theirs = addressesOf(p, WEST, 11, 12, false);
+
+  p.url = 'https://tiles.example.com/two/{z}/{x}/{y}.png'; // the provider is edited after both downloads
+  assert.equal(await O.remove(old.id), 'deleted');
+  assert.ok(theirs.every(u => app.cached().includes(u)), 'the area that stays keeps every tile it was stored with');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(theirs)), 'and the deleted area\'s own are gone');
 });
 
 test('a provider\'s address edited, or the provider removed: the area\'s own tiles are still found', async () => {
@@ -501,22 +544,230 @@ test('a delete is refused while a download is running, and the download keeps ev
   assert.deepEqual(sorted(app.cached()), sorted(new Set(addressesOf(p, EAST, 10, 12, false))));
 });
 
-test('an area whose tiles have no address to be deleted by says so instead of claiming they are gone', async () => {
+test('a WMS area is only deleted while its own base map is on screen, and says so', async () => {
   const app = offlineApp(), O = app.MB.offline;
-  // A WMS area, with another base map on screen: a WMS address is the map library's own arithmetic, asked of the
-  // live layer, and that layer is not there. The record goes; its tiles stay, and the app says which happened.
+  // A WMS address is the map library's own arithmetic, asked of the live layer: with another base map on screen
+  // there is no layer to ask, so nothing can be found and nothing is touched - record included.
   app.use('custom:letters');
   await O.download({ name: 'Plain', bounds: WEST, zMin: 10, zMax: 11 });
   const stored = sorted(app.cached());
-  O.areas.push({ id: 'wms', name: 'WMS area', bounds: WEST, zMin: 10, zMax: 11, basemap: 'custom:wms111', basemapName: 'WMS', tiles: 4, failed: 0, bytes: 40, dataCells: 0, created: Date.now(), addr: 2 });
+  O.areas.push({ id: 'wms', name: 'WMS area', bounds: WEST, zMin: 10, zMax: 11, basemap: 'custom:wms111', basemapName: 'WMS 1.1.1 web mercator', tiles: 4, failed: 0, bytes: 40, dataCells: 0, created: Date.now(), addr: 2 });
   O.save();
-  assert.equal(await O.remove('wms'), 'kept', 'the delete says the tiles were kept');
+  assert.equal(await O.remove('wms'), 'onscreen', 'the delete asks for that base map first');
+  assert.equal(O.areas.length, 2, 'and the record is still listed');
+  assert.deepEqual(sorted(app.cached()), stored, 'the other area is untouched');
+});
+
+test('an area whose tiles have no address at all says they could not be found', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // An area from before the stamp whose provider is gone: nothing says where its tiles are, so the record goes and
+  // they stay. (A second area keeps the cache, which is deleted outright once nothing is listed.)
+  app.use('custom:letters');
+  await O.download({ name: 'Plain', bounds: WEST, zMin: 10, zMax: 11 });
+  const stored = sorted(app.cached());
+  O.areas.push(oldArea('lost', 'custom:no-such-provider', WEST, 10, 11));
+  O.save();
+  assert.equal(await O.remove('lost'), 'kept', 'the delete says the tiles were kept');
   assert.equal(O.areas.length, 1, 'and the record is gone all the same');
   assert.deepEqual(sorted(app.cached()), stored, 'the other area is untouched');
   assert.equal(await O.remove(O.areas[0].id), 'deleted', 'an area that can be addressed says the other thing');
 });
 
-test('a download that is cancelled leaves no tiles behind, and takes none from an area', async () => {
+/* One at a time: a download, a delete and the one-off clean-up all change the same cache, and none of them may act
+ * on what it found there with another of them in between. */
+
+test('a download asked for while a delete is at work waits for it, and is recorded as what it really holds', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const p = providerOf('custom:letters');
+  app.use('custom:letters');
+  await O.download({ name: 'Old', bounds: WEST, zMin: 10, zMax: 12 });
+  const id = O.areas[0].id;
+  const stored = addressesOf(p, WEST, 10, 12, false);
+  assert.ok(stored.length > 8, 'a few tiles to delete: ' + stored.length);
+
+  // the delete is not awaited, and the download is asked for while its prune is still going
+  const deleting = O.remove(id);
+  const job = await O.download({ name: 'New', bounds: WEST, zMin: 10, zMax: 12 });
+  assert.equal(await deleting, 'deleted');
+  assert.equal(job.done, stored.length, 'the download stored every tile of its own');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(stored)), 'and the cache holds exactly them');
+  assert.equal(O.areas.length, 1);
+  assert.equal(O.areas[0].tiles, job.done, 'the record says what the cache really holds');
+});
+
+test('a delete asked for while a download is running is refused and touches nothing', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const a = O.areas[0];
+  const release = app.hold();
+  const running = O.download({ name: 'B', bounds: EAST, zMin: 10, zMax: 12 });
+  await tick();
+  assert.equal(await O.remove(a.id), 'busy', 'a download can run for minutes: the delete is refused, not queued');
+  assert.equal(O.areas.length, 1, 'and the area is still listed');
+  release();
+  await running;
+  assert.equal(await O.remove(a.id), 'deleted', 'once it is done the delete goes through');
+});
+
+test('a download and a delete wait for the one-off clean-up before they touch the cache', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  await oldDevice(app, [oldArea('big', 'custom:big512', BOX, 10, 12)], oldAddressesOf(providerOf('custom:big512'), BOX, 10, 12, SCREEN));
+  const marker = [];
+  app.cache.setBetween(async what => { if (what === 'put' || what === 'delete') marker.push(what + ':' + (app.storage.get('gengis.offline.addr') || 'not yet')); });
+  O.init(); // the clean-up starts
+  app.use('custom:letters');
+  const asked = O.download({ name: 'New', bounds: WEST, zMin: 10, zMax: 11 }); // asked for at once
+  await assert.rejects(() => O.download({ name: 'Another', bounds: EAST, zMin: 10, zMax: 11 }),
+    /A download is already running/, 'and a second one is refused while the first waits its turn');
+  const job = await asked;
+  await O.ready;
+  app.cache.setBetween(null);
+  assert.ok(marker.some(m => m === 'delete:not yet'), 'the clean-up was at work');
+  assert.ok(marker.filter(m => m.startsWith('put:')).every(m => m === 'put:2'), 'and nothing was stored before it was done: ' + marker.join(' '));
+  assert.equal(job.failed, 0);
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(addressesOf(providerOf('custom:letters'), WEST, 10, 11, false))), 'the download kept everything it fetched');
+});
+
+test('one address spelled two ways is one tile: a delete never takes another area\'s by the spelling', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // The cache names an entry by the parsed address: the host in lower case, the default port dropped, a space
+  // written as %20. Two providers that spell one address differently are the same tiles.
+  app.providers.push(
+    provider({ id: 'loud', url: 'https://DUP.example.com/my tiles/{z}/{x}/{y}.png' }),
+    provider({ id: 'quiet', url: 'https://dup.example.com:443/my%20tiles/{z}/{x}/{y}.png' })
+  );
+  app.use('custom:loud');
+  await O.download({ name: 'Loud', bounds: WEST, zMin: 10, zMax: 11 });
+  const mine = app.cached();
+  assert.ok(mine.length > 3 && mine.every(u => /^https:\/\/dup\.example\.com\/my%20tiles\//.test(u)), 'stored under the address as the cache names it: ' + mine[0]);
+
+  app.use('custom:quiet');
+  await O.download({ name: 'Quiet', bounds: WEST, zMin: 10, zMax: 11 });
+  assert.deepEqual(sorted(app.cached()), sorted(mine), 'the other spelling is the very same tiles');
+  assert.equal(await O.remove(O.areas.find(a => a.name === 'Loud').id), 'deleted');
+  assert.deepEqual(sorted(app.cached()), sorted(mine), 'and deleting one area leaves the other every one of them');
+});
+
+test('one address spelled two ways is one tile: the clean-up never takes another area\'s either', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // A keyed provider whose key has a character the cache writes differently, beside a 512 px area to be cleaned up.
+  app.providers.push(provider({ id: 'apos', url: "https://NEAR.example.com:443/u/{z}/{x}/{y}.png?token={key}", key: "it's" }));
+  app.use('custom:apos');
+  await O.download({ name: 'Keyed', bounds: WEST, zMin: 10, zMax: 11 });
+  const theirs = app.cached();
+  assert.ok(theirs.length > 3 && theirs.every(u => /^https:\/\/near\.example\.com\/u\/.*token=it%27s$/.test(u)), 'as the cache names it: ' + theirs[0]);
+
+  // the old 512 px area goes in beside it, unstamped, and the app starts again
+  const strays = oldAddressesOf(providerOf('custom:big512'), WEST, 10, 11, SCREEN);
+  const areas = JSON.parse(app.storage.get('gengis.offline')).concat([oldArea('big', 'custom:big512', WEST, 10, 11)]);
+  app.storage.set('gengis.offline', JSON.stringify(areas));
+  app.storage.delete('gengis.offline.addr');
+  app.cache.seed(CACHE, strays);
+  await restart(app);
+  assert.deepEqual(sorted(app.cached()), sorted(theirs), 'the strays went and the keyed area kept every tile');
+  assert.equal(O.areas.find(a => a.id === 'big').stale, true);
+});
+
+test('a download that stops on an error leaves nothing behind and no job running', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  await O.download({ name: 'Keep', bounds: WEST, zMin: 10, zMax: 11 });
+  const kept = sorted(app.cached());
+
+  // the next download has its tiles but stops on the data layers it was asked to include
+  app.MB.data = { catalog() { throw new Error('the data layers failed'); } };
+  await assert.rejects(() => O.download({ name: 'Gone', bounds: EAST, zMin: 10, zMax: 12, includeData: true }), /the data layers failed/);
+  delete app.MB.data;
+  assert.equal(O.job, null, 'no download is left running');
+  assert.equal(O.areas.length, 1, 'no record was made of it');
+  assert.deepEqual(sorted(app.cached()), kept, 'what it had stored is gone, and the other area is untouched');
+  // and the next download works, instead of being told one is already running
+  const job = await O.download({ name: 'Again', bounds: EAST, zMin: 10, zMax: 11 });
+  assert.equal(job.failed, 0);
+});
+
+test('another window\'s areas are never lost or wiped by this one', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const p = providerOf('custom:letters');
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const a = O.areas[0];
+  // the other window downloads B: this window knows nothing of it until it reads the list again
+  const theirs = addressesOf(p, EAST, 10, 11, false);
+  const otherWindow = JSON.parse(app.storage.get('gengis.offline')).concat([{
+    id: 'B', name: 'B', bounds: EAST, zMin: 10, zMax: 11, basemap: 'custom:letters', basemapName: 'XYZ letter subdomains',
+    tiles: theirs.length, failed: 0, bytes: 1, dataCells: 0, created: Date.now(), addr: 2
+  }]);
+  app.storage.set('gengis.offline', JSON.stringify(otherWindow));
+  app.cache.seed(CACHE, theirs);
+
+  assert.equal(await O.remove(a.id), 'deleted');
+  assert.equal(app.cache.stores.has(CACHE), true, 'the other window\'s area is still listed, so the cache stays');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(theirs)), 'with every tile of its own');
+  assert.deepEqual(plain(O.areas.map(x => x.id)), ['B'], 'and its record is kept, not overwritten');
+});
+
+test('an area saved by another window while this one is deleting is not wiped with the cache', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const p = providerOf('custom:letters');
+  const FAR = [[41.5, -73.0], [41.7, -72.8]]; // ground of its own, so the delete has nothing of theirs to take
+  app.use('custom:letters');
+  await O.download({ name: 'A', bounds: WEST, zMin: 10, zMax: 11 });
+  const a = O.areas[0];
+  const theirs = addressesOf(p, FAR, 10, 11, false);
+  const otherWindow = JSON.parse(app.storage.get('gengis.offline')).concat([{
+    id: 'B', name: 'B', bounds: FAR, zMin: 10, zMax: 11, basemap: 'custom:letters', basemapName: 'XYZ letter subdomains',
+    tiles: theirs.length, failed: 0, bytes: 1, dataCells: 0, created: Date.now(), addr: 2
+  }]);
+
+  // the other window saves its own area while this one is already deleting
+  let once = false;
+  app.cache.setBetween(async what => {
+    if (what !== 'delete' || once) return;
+    once = true;
+    app.storage.set('gengis.offline', JSON.stringify(otherWindow));
+    app.cache.seed(CACHE, theirs);
+  });
+  assert.equal(await O.remove(a.id), 'deleted');
+  app.cache.setBetween(null);
+  assert.ok(once, 'the other window got in while the tiles were going');
+  assert.equal(app.cache.stores.has(CACHE), true, 'the cache is not wiped: an area is listed again');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(theirs)), 'with every tile of the other window\'s area');
+  assert.ok(O.areas.some(x => x.id === 'B'), 'and its record stays');
+  // (the other window wrote its own copy of the list, which still had this area in it: that is its own staleness,
+  // and all this one can do is not take the cache down with it)
+});
+
+test('a stored list that cannot be read deletes nothing', async () => {
+  for (const [what, raw] of [['not JSON', '[{'], ['not a list', '{"a":1}'], ['a record that is not one', '[null]']]) {
+    const app = offlineApp();
+    const tiles = oldAddressesOf(providerOf('custom:tms'), BOX, 10, 12, SCREEN);
+    await app.MB.offline.ready;
+    app.storage.set('gengis.offline', raw);
+    app.storage.delete('gengis.offline.addr');
+    app.cache.seed(CACHE, tiles);
+    await restart(app);
+    assert.equal(app.cache.stores.has(CACHE), true, what + ': the cache is left alone');
+    assert.deepEqual(sorted(app.cached()), sorted(tiles), what + ': with every tile in it');
+    assert.equal(app.storage.get('gengis.offline.addr'), '2', what + ': and the run is over');
+  }
+});
+
+test('an odd record in the stored list is dropped, and the good ones still work', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const odd = [oldArea('good', 'custom:big512', BOX, 10, 11), null, 'x', 5, {}, { id: 'nobounds', basemap: 'custom:tms', zMin: 10, zMax: 11 },
+    { id: 'strings', basemap: 'custom:big512', bounds: 'x', zMin: 'a', zMax: 'b' }, Object.assign(oldArea('num', 'custom:tms', BOX, 10, 11), { basemap: 5 })];
+  const strays = oldAddressesOf(providerOf('custom:big512'), BOX, 10, 11, SCREEN);
+  await oldDevice(app, odd, strays);
+  await restart(app);
+  assert.deepEqual(plain(O.areas.map(a => a.id)), ['good'], 'only what a record is stays');
+  assert.equal(O.areas[0].stale, true, 'and it was still put right');
+  assert.equal(app.cache.stores.has(CACHE), true, 'the cache is not wiped on the word of a list like that');
+  assert.deepEqual(app.cached(), [], 'though the strays of the record it could read are gone');
+});
+
+test('a download that is canceled leaves no tiles behind, and takes none from an area', async () => {
   const app = offlineApp(), O = app.MB.offline;
   app.use('custom:letters');
   await O.download({ name: 'Keep', bounds: WEST, zMin: 10, zMax: 11 });
@@ -527,11 +778,27 @@ test('a download that is cancelled leaves no tiles behind, and takes none from a
   await tick();
   O.cancel();
   release();
+  const whileClearing = [];
+  app.cache.setBetween(async what => { if (what === 'delete') whileClearing.push(!!(O.job && O.job.started)); });
   const job = await running;
-  assert.equal(job.cancelled, true, 'the download was cancelled');
+  app.cache.setBetween(null);
+  assert.ok(whileClearing.length > 0 && whileClearing.every(Boolean), 'it still counted as the running download while it cleared up');
+  assert.equal(job.cancelled, true, 'the download was canceled');
   assert.equal(O.areas.length, 1, 'no record was made of it');
+  assert.equal(app.cache.stores.has(CACHE), true, 'the area it overlaps keeps the cache');
   assert.deepEqual(sorted(app.cached()), kept, 'what it had fetched is gone, and the area it overlaps is untouched');
   assert.equal(O.job, null, 'and it counts as running until the last of it is cleared away');
+
+  // the very first download of all, canceled: nothing is listed, so no cache is left standing empty
+  const fresh = offlineApp();
+  fresh.use('custom:letters');
+  const stop = fresh.hold();
+  const first = fresh.MB.offline.download({ name: 'First', bounds: WEST, zMin: 10, zMax: 12 });
+  await tick();
+  fresh.MB.offline.cancel();
+  stop();
+  await first;
+  assert.equal(fresh.cache.stores.has(CACHE), false, 'and no empty cache is left for the service worker to look in');
 });
 
 test('a re-download over a narrower range leaves behind only what the new record covers', async () => {
@@ -563,10 +830,12 @@ test('a re-download over a narrower range leaves behind only what the new record
  * tiles), and a row counted from the south flipped against the level that was on screen at the time instead of the
  * level being addressed. */
 
-function oldAddressOf(p, t, screenZ, retina) {
+// flipAgainst: the level whose last row the old code flipped against - the level that was on screen, counted on
+// this provider's own grid (one less where its tiles are 512 px). The row itself is this tile's own.
+function oldAddressOf(p, t, flipAgainst, retina) {
   const subs = subsOf(p.subdomains);
   const label = +p.tileSize === 512 ? t.z - 1 : t.z;
-  const flipped = 2 ** screenZ - 1 - t.y;
+  const flipped = 2 ** flipAgainst - 1 - t.y;
   return String(p.url)
     .replace(/\{key\}/g, encodeURIComponent(p.key || ''))
     .replace(/\{s\}/g, subs[(t.x + t.y) % subs.length])
@@ -577,11 +846,21 @@ function oldAddressOf(p, t, screenZ, retina) {
     .replace(/\{-y\}/g, String(flipped))
     .replace(/\{r\}/g, retina ? '@2x' : '');
 }
-function oldAddressesOf(p, box, zMin, zMax, screenZ) {
+function oldAddressesOf(p, box, zMin, zMax, flipAgainst) {
   const out = [];
   for (let z = zMin; z <= zMax; z++) {
     const r = rangeOf(box, z);
-    for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) out.push(oldAddressOf(p, { x, y, z }, screenZ, false));
+    for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) out.push(oldAddressOf(p, { x, y, z }, flipAgainst, false));
+  }
+  return out;
+}
+// Which of those a tile server could answer: a flipped row outside the level's own grid was a 404, and nothing was
+// ever stored under it. The level an address names is one below the map's zoom where the tiles are 512 px.
+function couldBeStored(p, box, z, flipAgainst) {
+  const g = +p.tileSize === 512 ? z - 1 : z, r = rangeOf(box, z), out = [];
+  for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
+    const inv = 2 ** flipAgainst - 1 - y;
+    if (inv >= 0 && inv <= 2 ** g - 1) out.push(oldAddressOf(p, { x, y, z }, flipAgainst, false));
   }
   return out;
 }
@@ -604,85 +883,167 @@ const restart = async app => { app.MB.offline.init(); await app.MB.offline.ready
 const BOX = [[40.6, -74.1], [40.75, -73.95]];
 const SCREEN = 11; // the zoom the map happened to be at when those areas were downloaded
 
-test('an address pattern matches that base map\'s own addresses and no other base map\'s', () => {
+test('the addresses the old arithmetic gave are the ones written out here by hand', () => {
   const app = offlineApp(), A = app.MB.tileAddress;
-  // Every base map that has an address template of its own. A WMS source has none (its box of ground is the map
-  // library's own arithmetic) and a blended one asks per sublayer, so neither has a single pattern.
-  const keys = Object.keys(app.MB.basemaps).concat(PROVIDERS.filter(p => p.type !== 'wms' && p.type !== 'multi').map(p => 'custom:' + p.id));
-  assert.equal(A.pattern(A.spec('custom:blend')), null, 'a blended source has no one pattern');
-  assert.equal(A.pattern(A.spec('custom:wms111')), null, 'and neither has a WMS one');
-  const mine = {}, pattern = {};
-  for (const key of keys) {
-    const spec = A.spec(key);
-    pattern[key] = A.pattern(spec);
-    assert.ok(pattern[key], key + ': a pattern');
-    mine[key] = Array.from(A.urls(spec, BOX, 10, 12)).concat(Array.from(A.urls(spec, [[-33.9, 151.1], [-33.8, 151.3]], 3, 3)));
-    assert.ok(mine[key].length > 3, key + ': addresses to recognize');
-  }
-  for (const key of keys) {
-    for (const url of mine[key]) assert.ok(pattern[key].test(url), key + ': its own address ' + url);
-    for (const other of keys) {
-      if (other === key) continue;
-      const wrong = mine[other].find(u => pattern[key].test(u));
-      assert.equal(wrong, undefined, key + ': takes no address of ' + other + ' for its own (' + wrong + ')');
+  for (const key of ['custom:big512', 'custom:tms', 'custom:inverty', 'custom:letters', 'custom:quad', 'custom:keyed']) {
+    const spec = A.spec(key), p = providerOf(key);
+    for (let z = 10; z <= 12; z++) {
+      const r = A.oldRange(spec, BOX, z);
+      // the grid of the map's own zoom, whatever the tile size, labeled with the level the provider names
+      assert.deepEqual(plain({ x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1 }), rangeOf(BOX, z), key + ': the grid at ' + z);
+      assert.equal(r.z, +p.tileSize === 512 ? z - 1 : z, key + ': the level it was labeled with');
+      for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
+        // one address per row the flip could have given this level: the level that was on screen may have been any
+        // of them, and every flip that lands on a row this level has was answered with a tile and stored
+        const spells = /\{-y\}/.test(p.url) || (p.tms && /\{y\}/.test(p.url));
+        const want = [];
+        for (let m = 0; m <= r.z + 1 && spells; m++) {
+          const inv = 2 ** m - 1 - y;
+          if (inv >= 0 && inv <= 2 ** r.z - 1) want.push(oldAddressOf(p, { x, y, z }, m, false));
+        }
+        if (!want.length) want.push(oldAddressOf(p, { x, y, z }, r.z, false));
+        assert.deepEqual(plain(A.oldUrlsAt(spec, x, y, r.z)), want, key + ': the addresses of ' + x + '/' + y + ' at ' + z);
+      }
     }
   }
-  // the parts of an address that are not a tile's own numbers are matched as they stand: a key, a version, a
-  // subdomain with a digit in it, a query string
-  assert.ok(pattern['custom:keyed'].test('https://tiles.example.com/keyed/12/301/1540.png?token=a%20b%26c'));
-  assert.ok(!pattern['custom:keyed'].test('https://tiles.example.com/keyed/12/301/1540.png?token=other'), 'another key is another address');
-  assert.ok(pattern['custom:quad'].test('https://t2.quad.example.com/tiles/0320100.jpeg?g=1'));
-  assert.ok(!pattern['custom:quad'].test('https://t9.quad.example.com/tiles/0320100.jpeg?g=1'), 'a server it never asks');
-  // another screen density's tiles are another address, and are left where they are
-  assert.ok(pattern['custom:retina'].test('https://tiles.example.com/r/12/301/1540.png'));
-  assert.ok(!pattern['custom:retina'].test('https://tiles.example.com/r/12/301/1540@2x.png'));
-  A.retina = () => true;
-  assert.ok(A.pattern(A.spec('custom:retina')).test('https://tiles.example.com/r/12/301/1540@2x.png'), 'on a high-density screen it is the other way round');
-  assert.ok(!A.pattern(A.spec('custom:retina')).test('https://tiles.example.com/r/12/301/1540.png'));
+  // a blended source and a WMS one were addressed by the map library itself, and had no address of this kind
+  assert.deepEqual(plain(A.oldUrlsAt(A.spec('custom:blend'), 301, 384, 10)), []);
+  assert.deepEqual(plain(A.oldUrlsAt(A.spec('custom:wms111'), 301, 384, 10)), []);
+  // below the first level of the world there is no old grid either
+  assert.equal(A.oldRange(A.spec('custom:big512'), BOX, 0), null);
 });
 
-test('areas stored under the old addresses are flagged, their stray tiles go, and nothing else is touched', async () => {
-  const app = offlineApp();
-  // two providers on the same host that differ by one digit in a path segment: one the fix changed, one it did not
-  app.providers.push(
-    { id: 'v2a', name: 'Layer 1', type: 'xyz', url: 'https://tiles.example.com/v2/layer1/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 20, tileSize: 512, key: '', attribution: 'x' },
-    { id: 'v2b', name: 'Layer 2', type: 'xyz', url: 'https://tiles.example.com/v2/layer2/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 20, tileSize: 256, key: '', attribution: 'x' }
-  );
+test('areas that are missing tiles are flagged, what they stored elsewhere goes, and nothing else is touched', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // A blended source whose second sublayer names no zoom range: the old download left that sublayer out at every
+  // level, so such an area is short of half its addresses although every one it has is right.
+  app.providers.push(provider({ id: 'mix', type: 'multi', url: 'https://tiles.example.com/mix/{z}/{x}/{y}.png', alphas: [1, 0.5],
+    sublayers: [{ type: 'xyz', url: 'https://tiles.example.com/mix/{z}/{x}/{y}.png', subdomains: 'abc', minZoom: 0, maxZoom: 18 },
+      { type: 'xyz', url: 'https://tiles.example.com/mixtop/{z}/{x}/{y}.png', subdomains: 'abc' }] }));
+  const A = app.MB.tileAddress;
   const areas = [
-    oldArea('big', 'custom:big512', BOX, 10, 12),
-    oldArea('tms', 'custom:tms', BOX, 10, 12),
-    oldArea('inv', 'custom:inverty', BOX, 10, 12),
-    oldArea('plain', 'custom:letters', BOX, 10, 12)
+    oldArea('big', 'custom:big512', BOX, 10, 12),   // stored under addresses the map never asks for
+    oldArea('tms', 'custom:tms', BOX, 10, 12),      // right at the level that was on screen, nowhere else
+    oldArea('inv', 'custom:inverty', BOX, 10, 12),  // the same, with {-y} in its address
+    oldArea('whole', 'custom:tms', BOX, SCREEN, SCREEN), // a TMS area of that one level only: nothing wrong with it
+    oldArea('mix', 'custom:mix', BOX, 11, 11),      // the blended source, short of its second sublayer
+    oldArea('plain', 'custom:letters', BOX, 10, 12) // a base map the fix never changed
   ];
-  const old = {};
-  for (const a of areas) old[a.id] = oldAddressesOf(providerOf(a.basemap), a.bounds, a.zMin, a.zMax, SCREEN);
+  const old512 = oldAddressesOf(providerOf('custom:big512'), BOX, 10, 12, SCREEN);
+  const atScreen = key => addressesOf(providerOf(key), BOX, SCREEN, SCREEN, false);
+  const plainOnes = addressesOf(providerOf('custom:letters'), BOX, 10, 12, false);
+  // what a blended download stored: only the sublayer that names a zoom range
+  const mixOnes = Array.from(A.urls(A.spec('custom:mix'), BOX, 11, 11)).filter(u => !u.includes('/mixtop/'));
   // tiles of base maps the fix did not change, and something that is no tile of any base map here
-  const others = [
-    'https://tiles.example.com/v2/layer2/11/301/770.png', 'https://tiles.example.com/v2/layer2/12/602/1540.png',
-    'https://tiles.example.com/r/11/301/770.png', 'https://tiles.example.com/zone/11/301/770.png',
-    'https://example.org/elsewhere/11/301/770.png'
-  ];
-  await oldDevice(app, areas, [].concat(old.big, old.tms, old.inv, old.plain, others));
-
-  // a 512 px area stored nothing the map ever asks for; a flipped row was only right at the level on screen
-  const nowBig = addressesOf(providerOf('custom:big512'), BOX, 10, 12, false);
-  assert.ok(old.big.every(u => !nowBig.includes(u)), 'none of the 512 px area\'s addresses is one the map asks for');
-  const keptTms = addressesOf(providerOf('custom:tms'), BOX, SCREEN, SCREEN, false);
-  const keptInv = addressesOf(providerOf('custom:inverty'), BOX, SCREEN, SCREEN, false);
-  assert.ok(keptTms.every(u => old.tms.includes(u)) && keptTms.length < old.tms.length, 'the level that was on screen is the only right one');
+  const others = ['https://tiles.example.com/r/11/301/770.png', 'https://tiles.example.com/zone/11/301/770.png', 'https://example.org/elsewhere/11/301/770.png'];
+  const seeded = [].concat(old512, atScreen('custom:tms'), atScreen('custom:inverty'), mixOnes, plainOnes, others);
+  await oldDevice(app, areas, seeded);
+  assert.ok(old512.every(u => !addressesOf(providerOf('custom:big512'), BOX, 10, 12, false).includes(u)),
+    'none of the 512 px area\'s addresses is one the map asks for');
 
   await restart(app);
 
-  assert.deepEqual(sorted(app.cached()), sorted(new Set([].concat(keptTms, keptInv, old.plain, others))),
-    'the strays of the three affected areas are gone; every other tile stayed');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set([].concat(atScreen('custom:tms'), atScreen('custom:inverty'), mixOnes, plainOnes, others))),
+    'what the 512 px area stored is gone; every other tile stayed');
   const byId = id => app.MB.offline.areas.find(a => a.id === id);
   assert.equal(byId('big').stale, true, 'the 512 px area asks to be downloaded again');
-  assert.equal(byId('tms').stale, true);
+  assert.equal(byId('tms').stale, true, 'and so does the one that has only the level that was on screen');
   assert.equal(byId('inv').stale, true);
-  assert.equal(byId('plain').stale, undefined, 'the area on an unchanged base map says nothing');
-  assert.deepEqual(JSON.parse(app.storage.get('gengis.offline')).filter(a => a.stale).map(a => a.id), ['big', 'tms', 'inv'], 'and that is written down');
+  assert.equal(byId('mix').stale, true, 'and the blended one that was never asked for its second sublayer');
+  assert.equal(byId('whole').stale, undefined, 'an area that holds every tile it should is left alone');
+  assert.equal(byId('plain').stale, undefined, 'so is one on a base map the fix never changed');
+  assert.deepEqual(JSON.parse(app.storage.get('gengis.offline')).filter(a => a.stale).map(a => a.id), ['big', 'tms', 'inv', 'mix'], 'and that is written down');
   assert.equal(app.storage.get('gengis.offline.addr'), '2', 'the device is marked as done');
-  assert.deepEqual(app.toasts, ['3 offline areas need downloading again (Settings, Offline areas)'], 'said once, with how many');
+  assert.deepEqual(app.toasts, ['4 offline areas need downloading again (Settings, Offline areas)'], 'said once, with how many');
+  // and the panel's own figure leaves out what those areas say they hold, which is what is not there any more
+  assert.equal((await O.stats()).tiles, 24, 'the two areas that are whole, at 12 tiles each');
+});
+
+test('the clean-up leaves alone what another area holds, whatever base map that area is on', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  // One address configured twice, at two tile sizes: the tiles the 512 px area stored under the old arithmetic are
+  // real addresses of the 256 px one, over other ground. They belong to the area that holds them.
+  const url = 'https://tiles.example.com/sh/{z}/{x}/{y}.png';
+  app.providers.push(provider({ id: 'sh512', url, tileSize: 512 }), provider({ id: 'sh256', url }));
+  const strays = oldAddressesOf(app.providers.find(x => x.id === 'sh512'), BOX, 11, 11, 11);
+  // the ground those very addresses are, well inside the tiles so no rounding reaches a neighbor
+  const far = [[latAt(770.9, 10), lngAt(602.1, 10)], [latAt(769.1, 10), lngAt(603.9, 10)]];
+  app.use('custom:sh256');
+  await O.download({ name: 'Theirs', bounds: far, zMin: 10, zMax: 10 });
+  const theirs = sorted(app.cached());
+  assert.ok(strays.length > 1 && strays.every(u => theirs.includes(u)), 'what one stored is what the other holds');
+
+  const areas = JSON.parse(app.storage.get('gengis.offline')).concat([oldArea('big', 'custom:sh512', BOX, 11, 11)]);
+  app.storage.set('gengis.offline', JSON.stringify(areas));
+  app.storage.delete('gengis.offline.addr');
+  await restart(app);
+  assert.equal(O.areas.find(a => a.id === 'big').stale, true, 'the 512 px area is flagged');
+  assert.deepEqual(sorted(app.cached()), theirs, 'and not one tile of the other area was taken');
+});
+
+/* A download deeper than the view it was started from is the common case (the dialog offers three levels below the
+ * zoom on screen), and there the old flip against the screen's own last row landed on a row the deeper level really
+ * has - of another place. A tile server answered those with real tiles, so they were stored, and they are the bulk
+ * of what an old TMS or {-y} area left behind. */
+
+const NORTH = [[40.6, -74.1], [40.75, -73.95]];      // 40.7 N: row 0.376 of the way down the world
+const ARCTIC = [[69.9, 23.6], [70.05, 23.8]];        // 70 N: 0.224 down, so two levels deeper still land on a row
+const SOUTH = [[-33.95, 151.1], [-33.8, 151.25]];    // 33.9 S: 0.600 down, where no deeper level lands on one
+
+for (const [key, where, box] of [['custom:tms', 'one level deeper than the view', NORTH], ['custom:inverty', 'one level deeper than the view', NORTH],
+  ['custom:tms', 'two levels deeper than the view', ARCTIC]]) {
+  test(`a row counted from the south, ${where} (${key}): what the server answered is taken out`, async () => {
+    const app = offlineApp(), O = app.MB.offline, p = providerOf(key);
+    const deeper = box === ARCTIC ? 13 : 12;
+    // what that download stored: this level's own tiles, right; the deeper ones flipped against the screen's level,
+    // which a server answers wherever the flip lands on a row that level has
+    const right = addressesOf(p, box, SCREEN, SCREEN, false);
+    const strays = [];
+    for (let z = SCREEN + 1; z <= deeper; z++) strays.push(...couldBeStored(p, box, z, SCREEN));
+    assert.ok(strays.length >= right.length, `the deeper levels did store tiles (${strays.length} of them)`);
+    assert.ok(strays.every(u => !right.includes(u)), 'none of them is an address the map asks for');
+    const correctDeeper = addressesOf(p, box, SCREEN + 1, deeper, false);
+    assert.ok(strays.every(u => !correctDeeper.includes(u)), 'and none is a correct address of those levels either');
+
+    await oldDevice(app, [oldArea('old', key, box, SCREEN, deeper)], right.concat(strays));
+    await restart(app);
+    assert.equal(O.areas[0].stale, true, 'the area is missing the deeper levels, so it asks to be downloaded again');
+    assert.deepEqual(sorted(app.cached()), sorted(new Set(right)), 'what the server answered under the old rows is gone; its own tiles stay');
+  });
+}
+
+test('a row counted from the south, south of the equator: there was nothing to take out', async () => {
+  const app = offlineApp(), O = app.MB.offline, p = providerOf('custom:tms');
+  // every flip against the screen's level is a negative row down here: those were 404s and nothing was stored
+  for (let z = SCREEN + 1; z <= SCREEN + 2; z++) assert.deepEqual(couldBeStored(p, SOUTH, z, SCREEN), [], 'nothing at level ' + z);
+  const right = addressesOf(p, SOUTH, SCREEN, SCREEN, false);
+  await oldDevice(app, [oldArea('old', 'custom:tms', SOUTH, SCREEN, SCREEN + 2)], right);
+  await restart(app);
+  assert.equal(O.areas[0].stale, true, 'it is still missing the deeper levels');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set(right)), 'and its own tiles are every one that was there');
+});
+
+test('512 px tiles with rows counted from the south: the grid and the row were both wrong', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const p = provider({ id: 'bigtms', url: 'https://tiles.example.com/bt/{z}/{x}/{y}.png', tileSize: 512, tms: true });
+  app.providers.push(p);
+  // its grid at the zoom on screen is one level coarser, so the flip was against 2^(SCREEN-1) - 1
+  const strays = [];
+  for (let z = SCREEN; z <= SCREEN + 1; z++) strays.push(...couldBeStored(p, NORTH, z, SCREEN - 1));
+  assert.ok(strays.length > 1, 'it stored tiles under those rows (' + strays.length + ')');
+  const right = addressesOf(p, NORTH, SCREEN, SCREEN + 1, false);
+  assert.ok(strays.every(u => !right.includes(u)), 'and not one of them is an address the map asks for');
+
+  // and south of the equator, where such a provider's own grid makes a flip against a *deeper* level land on a row
+  // the addressed level has: a download that reached above the zoom on screen stored those
+  const under = couldBeStored(p, SOUTH, SCREEN, SCREEN); // the screen a level deeper: 2^SCREEN - 1 - y
+  assert.ok(under.length > 1, 'it stored tiles under those rows too (' + under.length + ')');
+
+  await oldDevice(app, [oldArea('old', 'custom:bigtms', NORTH, SCREEN, SCREEN + 1), oldArea('south', 'custom:bigtms', SOUTH, SCREEN, SCREEN)], strays.concat(under));
+  await restart(app);
+  assert.equal(O.areas[0].stale, true);
+  assert.equal(O.areas[1].stale, true);
+  assert.deepEqual(app.cached(), [], 'every one of them is gone, whichever level the flip was against');
 });
 
 test('a device with nothing to put right is told nothing', async () => {
@@ -695,23 +1056,29 @@ test('a device with nothing to put right is told nothing', async () => {
   assert.equal(app.cached().length, addressesOf(providerOf('custom:letters'), BOX, 10, 12, false).length, 'and its tiles are where the map looks');
 });
 
-test('the clean-up runs once: a second start never goes through the cache again', async () => {
+test('the clean-up never lists the cache, however many tiles are in it', async () => {
   const app = offlineApp();
   const area = oldArea('big', 'custom:big512', BOX, 10, 11);
-  await oldDevice(app, [area], oldAddressesOf(providerOf('custom:big512'), BOX, 10, 11, SCREEN));
+  const strays = oldAddressesOf(providerOf('custom:big512'), BOX, 10, 11, SCREEN);
+  await oldDevice(app, [area], strays);
+  // Cache Storage refuses to list a cache this size (Chromium gives up somewhere between 15,000 and 20,000
+  // entries), which is where a single download of 60,000 tiles leaves a device: the clean-up has to work without it.
+  app.cache.limit.keys = 1;
   await restart(app);
-  assert.ok(app.cache.counts.keys > 0, 'it went through the cache once');
-  assert.ok(app.cached().length === 0 || app.cached().every(u => !u.includes('/hd/')), 'and the strays are gone');
+  assert.equal(app.cache.counts.keys, 0, 'it asked for no list of the cache at all');
+  assert.equal(app.storage.get('gengis.offline.addr'), '2', 'it finished and said so');
+  assert.deepEqual(app.toasts, ['An offline area needs downloading again (Settings, Offline areas)']);
+  assert.deepEqual(app.cached(), [], 'and the tiles that area stored elsewhere are gone');
 
-  app.cache.counts.keys = 0;
-  app.cache.seed(CACHE, ['https://tiles.example.com/hd/9/150/192.png']); // a stray that appears after the run
+  app.cache.seed(CACHE, ['https://tiles.example.com/hd/9/150/192.png']); // a tile that appears after the run
   await restart(app);
-  assert.equal(app.cache.counts.keys, 0, 'a later start reads no cache key at all');
+  assert.equal(app.cache.counts.keys, 0, 'a later start reads no cache key either');
   assert.deepEqual(app.cached(), ['https://tiles.example.com/hd/9/150/192.png'], 'and deletes nothing');
   assert.equal(app.MB.offline.areas[0].stale, true, 'the flag stays until the area is downloaded again');
+  assert.deepEqual(app.toasts.length, 1, 'and the notice is not said twice');
 });
 
-test('a clean-up cut short happens again from the start', async () => {
+test('a clean-up cut short happens again from the start, and the run that finishes says so', async () => {
   const app = offlineApp();
   const strays = oldAddressesOf(providerOf('custom:big512'), BOX, 10, 12, SCREEN);
   await oldDevice(app, [oldArea('big', 'custom:big512', BOX, 10, 12)], strays);
@@ -729,11 +1096,14 @@ test('a clean-up cut short happens again from the start', async () => {
   assert.equal(app.storage.get('gengis.offline.addr'), undefined, 'the device is not marked as done');
   assert.equal(app.cached().filter(u => strays.includes(u)).length, strays.length - 1, 'one tile got through');
   assert.equal(app.MB.offline.areas[0].stale, true, 'the flag was saved all the same');
+  assert.deepEqual(app.toasts, [], 'and nothing was said, because it is not over');
 
   app.cache.api.open = open;
   await restart(app);
   assert.deepEqual(app.cached(), [], 'the run that follows finishes the job');
   assert.equal(app.storage.get('gengis.offline.addr'), '2');
+  assert.deepEqual(app.toasts, ['An offline area needs downloading again (Settings, Offline areas)'],
+    'and says what is flagged, though this run flagged none of it');
 });
 
 test('with no area listed at all, the offline cache itself goes', async () => {
@@ -759,16 +1129,17 @@ test('with no area listed at all, the offline cache itself goes', async () => {
   assert.equal(listed.MB.offline.areas[0].stale, true, 'and the area is flagged all the same');
 });
 
-test('a cache of many tiles is gone through in slices, so the page is never held up', async () => {
+test('a large area is gone through in slices, so the page is never held up', async () => {
   const app = offlineApp();
-  // more than one slice's worth, all of a base map the fix never changed: everything to look at, nothing to delete
-  const many = [];
-  for (let i = 0; i < 400; i++) many.push('https://tiles.example.com/zone/12/' + (1000 + i) + '/1540.png');
-  await oldDevice(app, [oldArea('big', 'custom:big512', BOX, 10, 10)], many);
+  // an area of more than a slice's worth of tiles, stored under the old addresses
+  const wide = [[40.4, -74.4], [40.9, -73.6]];
+  const strays = oldAddressesOf(providerOf('custom:big512'), wide, 12, 13, 12);
+  assert.ok(strays.length > 300, 'more than one slice: ' + strays.length + ' tiles');
+  await oldDevice(app, [oldArea('big', 'custom:big512', wide, 12, 13)], strays);
   app.timers.length = 0;
   await restart(app);
   assert.ok(app.timers.length >= 1, 'it handed the page back while it worked (' + app.timers.length + ' times)');
-  assert.deepEqual(sorted(app.cached()), sorted(many), 'and left every one of them alone');
+  assert.deepEqual(app.cached(), [], 'and finished the job');
 });
 
 test('an area downloaded since the fix loses nothing to the clean-up', async () => {
@@ -805,16 +1176,58 @@ test('downloading a flagged area again clears the flag and leaves no tile behind
 
 test('a provider\'s key is never written to a record or to the device\'s own marker', async () => {
   const app = offlineApp(), O = app.MB.offline;
+  // A key that is a digit, and a blended source with one: the record keeps the template as the user wrote it, so
+  // what it says does not depend on what the key happens to be.
+  app.providers.push(provider({ id: 'digit', url: 'https://tiles{key}.example.com/v{key}/{z}/{x}/{y}.png?k={key}', key: '1' }),
+    provider({ id: 'mixkey', type: 'multi', url: 'https://tiles.example.com/mk/{z}/{x}/{y}.png?k={key}', key: 'a b&c', alphas: [1],
+      sublayers: [{ type: 'xyz', url: 'https://tiles.example.com/mk/{z}/{x}/{y}.png?k={key}', subdomains: 'abc', minZoom: 0, maxZoom: 18 }] }));
   app.use('custom:keyed');
   await O.download({ name: 'Keyed', bounds: BOX, zMin: 10, zMax: 11 });
   assert.ok(app.cached().every(u => u.includes('token=a%20b%26c')), 'the key is in the addresses themselves');
   assert.equal(O.areas[0].spec.url, 'https://tiles.example.com/keyed/{z}/{x}/{y}.png?token={key}', 'the record keeps the placeholder');
+  app.use('custom:digit');
+  await O.download({ name: 'Digit', bounds: BOX, zMin: 10, zMax: 10 });
+  assert.equal(O.areas[1].spec.url, 'https://tiles{key}.example.com/v{key}/{z}/{x}/{y}.png?k={key}', 'every placeholder of it, whatever the key is');
+  app.use('custom:mixkey');
+  await O.download({ name: 'Blended', bounds: BOX, zMin: 10, zMax: 10 });
+  assert.equal(O.areas[2].spec.sublayers[0].url, 'https://tiles.example.com/mk/{z}/{x}/{y}.png?k={key}', 'a sublayer\'s too');
   for (const [k, v] of app.storage) {
     assert.ok(!/a%20b%26c/.test(v) && !/a b&c/.test(v), 'no key in ' + k);
   }
-  // and the key as the settings have it now is what finds those tiles again
+  // and the key as the settings have it now is what finds those tiles again (a second area stays, so the cache is
+  // not simply wiped as the last area goes)
+  const keyed = addressesOf(providerOf('custom:keyed'), BOX, 10, 11, false);
   assert.equal(await O.remove(O.areas[0].id), 'deleted');
-  assert.deepEqual(app.cached(), []);
+  assert.ok(keyed.every(u => !app.cached().includes(u)), 'the keyed area\'s own tiles are the ones deleted');
+  assert.ok(app.cached().length > 0, 'and the others are still there');
+});
+
+test('a built-in base map\'s own addressing is kept with the area too, and never its key', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.MB.settings.keys = { carto: 'k-123', cartoLabels: 'all' };
+  app.use('cartoLight');
+  await O.download({ name: 'Light', bounds: BOX, zMin: 10, zMax: 11 });
+  assert.ok(app.cached().length > 3 && app.cached().every(u => u.includes('/light_all/') && u.includes('key=k-123')),
+    'the key and the label choice are both in the addresses');
+  const rec = O.areas[0];
+  assert.match(rec.spec.url, /\/light_all\/.*key=\{key\}/, 'the record keeps the placeholder, not the key');
+  assert.equal(rec.spec.keyGroup, 'carto', 'and which group to ask for that key again');
+  for (const [k, v] of app.storage) assert.ok(!/k-123/.test(v), 'no key in ' + k);
+
+  // the label choice is changed afterwards: the area is still deleted by the addresses it was stored under
+  app.MB.settings.keys.cartoLabels = 'nolabels';
+  app.use('custom:letters');
+  await O.download({ name: 'Other', bounds: EAST, zMin: 10, zMax: 10 }); // a second area, so nothing is simply wiped
+  assert.equal(await O.remove(rec.id), 'deleted');
+  assert.ok(app.cached().every(u => !u.includes('/light_all/')), 'its own tiles are gone');
+
+  // but a key changed since cannot find them: the app says that instead of claiming they are gone
+  app.use('cartoLight');
+  await O.download({ name: 'Again', bounds: BOX, zMin: 10, zMax: 11 });
+  const left = sorted(app.cached());
+  app.MB.settings.keys.carto = 'k-999';
+  assert.equal(await O.remove(O.areas.find(a => a.name === 'Again').id), 'kept', 'the tiles are under the key it was downloaded with');
+  assert.deepEqual(sorted(app.cached()), left, 'and they are still there');
 });
 
 test('the area that needs downloading again says so where its tile count would be', () => {

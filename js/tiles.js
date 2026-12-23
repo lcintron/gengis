@@ -35,19 +35,26 @@ window.MB = window.MB || {};
     return words.length > 1 ? words : s.split('');
   };
   // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
-  // too, so an address template may name one of them ({tileSize}, {minZoom}...). Copied from the vendored library
-  // (vendor/leaflet/leaflet.js: the grid layer's defaults, then the tile layer's over them), and held to it by
-  // tests/offline.test.js. One is the device's own, so it is read when a template names it; two have no value there
-  // either, and naming one of those is the same error in the library as it is here.
+  // too, so an address template may name one of them ({tileSize}, {minZoom}...). All 25 of them, copied from the
+  // vendored library (vendor/leaflet/leaflet.js: the layer's defaults, then the grid layer's, then the tile
+  // layer's), and held to it by tests/offline.test.js. One is the device's own, so it is read when a template names
+  // it; two have no value there either, and naming one of those is the same error in the library as it is here.
   const LIB_OPTIONS = {
+    pane: 'tilePane', attribution: null, bubblingMouseEvents: true,
     tileSize: 256, opacity: 1, updateWhenIdle: () => !!(window.L && L.Browser && L.Browser.mobile), updateWhenZooming: true,
     updateInterval: 200, zIndex: 1, bounds: null, maxNativeZoom: undefined, minNativeZoom: undefined, noWrap: false,
-    pane: 'tilePane', className: '', keepBuffer: 2,
+    className: '', keepBuffer: 2,
     minZoom: 0, maxZoom: 18, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false, zoomReverse: false,
     detectRetina: false, crossOrigin: false, referrerPolicy: false
   };
-  // Literal text of an address, as a pattern that matches that text and nothing else.
-  const quote = t => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The whole set a template is filled from, as the library holds it: its own defaults under the base map's, and a
+  // word of subdomains split into its letters, which the library's own initialize does ({subdomains} is "a,b,c").
+  const merged = s => {
+    const o = Object.assign({}, LIB_OPTIONS, s.options);
+    if (typeof o.subdomains === 'string') o.subdomains = o.subdomains.split('');
+    return o;
+  };
+  const PLAIN = { options: {} }; // a base map with nothing of its own: its grid is the map's own zoom (oldRange)
   // Whether a blended source's sublayer is drawn at this level, written as js/mapsources.js createTile asks it: a
   // sublayer that names no zoom range (a definition from a project file) is drawn at every level, so it is fetched
   // at every level too.
@@ -115,28 +122,46 @@ window.MB = window.MB || {};
         if (s.options.tms) data.y = south;
         data['-y'] = south;
       }
-      return [fill(s.url, Object.assign(data, LIB_OPTIONS, s.options))]; // (the options win over the tile's own values, as the library)
+      return [fill(s.url, Object.assign(data, merged(s)))]; // (the options win over the tile's own values, as the library)
     },
 
-    // What this base map's addresses look like, as a pattern: its own template with a pattern where a tile's numbers
-    // go, and every literal part of it - the host, each path segment, a key, a version - matching exactly. Two
-    // providers that differ only by a path segment are never taken for one another. Used to recognize an address
-    // already in the offline cache as this base map's (js/offline.js, the one-off clean-up); null where the template
-    // cannot be filled in at all. Rows counted from the south reached negative numbers before the fix, so a row may
-    // carry a minus sign. Another screen density's "@2x" is another address and is not matched.
-    pattern(s) {
-      // Only a base map that addresses a tile by one template of its own: a blended source asks per sublayer, and a
-      // WMS address is the map library's own box of ground rather than a template.
-      if (!s || !s.url || (s.kind !== 'xyz' && s.kind !== 'quadkey')) return null;
-      const marks = { x: '\u0000x', y: '\u0000y', '-y': '\u0000y', z: '\u0000z', q: '\u0000q', s: '\u0000s', key: '', r: this.density(s) ? '@2x' : '' };
-      let filled;
-      try { filled = fill(s.url, Object.assign(marks, LIB_OPTIONS, s.options)); } catch (e) { return null; }
-      const subs = s.options.subdomains && s.options.subdomains.length ? s.options.subdomains : 'abc';
-      const server = Array.from(subs).map(quote).join('|'); // "abc" by letter, a list by entry, as pick() takes them
-      return new RegExp('^' + quote(filled)
-        .replace(/\u0000[xyz]/g, '-?\\d{1,10}')
-        .replace(/\u0000q/g, '[0-3]{0,24}')
-        .replace(/\u0000s/g, '(?:' + server + ')') + '$');
+    /* ----- the addressing as it was before it was fixed (df84bed), for the one-off clean-up and nothing else ----- */
+
+    // Which tiles the old arithmetic took a box of ground at map zoom z to be: the grid of that zoom itself, whatever
+    // the provider's tile size, labeled with the level the provider names - which is where a 512 px provider went
+    // wrong. Null below the first level of the world.
+    oldRange(s, box, z) {
+      const r = this.range(PLAIN, box, z); // PLAIN: no zoom offset, so the grid of the map's own zoom
+      const g = this.level(s, z);
+      return r && g >= 0 ? { z: g, x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1 } : null;
+    },
+
+    // And what it called that tile - one address per row the old flip could have given it. A row counted from the
+    // south was flipped against the last row of the level that was *on screen* (2^m - 1, m being that level on this
+    // provider's own grid), while the row itself came from the level being addressed: at the zoom the map was
+    // looking at that is this level's own last row, and from any other it is another level's. A flip that lands
+    // outside this level's rows was a 404 and was never stored; one that lands on a row this level has was answered
+    // with a real tile of another place and was stored - which is what a download reaching deeper than the view did
+    // to most of the inhabited north (and, for a 512 px provider whose own grid is a level coarser, to the south).
+    // So every 2^m - 1 - y this level has a row for is a candidate: the right one, and usually one more.
+    // Only a template that spells the row out was moved by the flip at all; a blended source and a WMS one were
+    // addressed by the map library itself and were right, so neither has an address of this kind.
+    oldUrlsAt(s, x, y, g) {
+      if (s.kind !== 'xyz' && s.kind !== 'quadkey') return [];
+      const data = { r: this.density(s) ? '@2x' : '', s: pick(s.options.subdomains, x, y), x, y, z: g,
+        q: MB.mapSources ? MB.mapSources.quadkey(x, y, g) : '' };
+      const last = Math.pow(2, g) - 1;
+      const rows = [];
+      if (/\{ *-y *\}/.test(s.url) || (s.options.tms && /\{ *y *\}/.test(s.url))) {
+        for (let m = 0; m <= g + 1; m++) { const inv = Math.pow(2, m) - 1 - y; if (inv >= 0 && inv <= last) rows.push(inv); }
+      }
+      if (!rows.length) rows.push(last - y); // the row is no part of this address (or no flip of it is a row here)
+      return rows.map(inv => {
+        const d = Object.assign({}, data);
+        if (s.options.tms) d.y = inv;
+        d['-y'] = inv; // (it was given for every kind, quadkey included)
+        return fill(s.url, Object.assign(d, merged(s)));
+      });
     },
 
     // Every address of a box of ground, over map zooms zMin to zMax.

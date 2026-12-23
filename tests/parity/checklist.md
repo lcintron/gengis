@@ -58,13 +58,13 @@ over.
 
 | ID | Behavior | Verified by | Leaflet | MapLibre |
 |---|---|---|---|---|
-| OFF-01 | Download area: estimate, cap, progress, cancel (which leaves no tiles behind) | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px; a cancelled download) | | |
-| OFF-02 | Area listed; Go to; Re-download (leaving exactly what the new area covers); Delete removes only tiles no other area holds under the same address, whatever base map that area is on, and is refused while a download is running | e2e:offline.spec.js + unit:offline.test.js (download then delete, overlapping areas, one address under two providers and two tile sizes, a provider edited since, a narrower re-download, a delete during a download) | | |
+| OFF-01 | Download area: estimate, cap, progress, cancel or a failure part-way (either leaves no tiles behind and no job running) | e2e:offline.spec.js + unit:offline.test.js (the tile count and the estimate, 256 px and 512 px; a canceled download; one that stops on an error) | | |
+| OFF-02 | Area listed, with the tiles the areas themselves say they hold; Go to; Re-download (leaving exactly what the new area covers); Delete removes only tiles no other area holds under the same address, whatever base map that area is on and however that address is spelled, and says what really happened; a download and a delete never run at once | e2e:offline.spec.js + unit:offline.test.js (download then delete, overlapping areas, one address under two providers, two tile sizes and two spellings, a provider or a key changed since, a narrower re-download, a delete during a download and a download during a delete, another window's areas) | | |
 | OFF-03 | Downloaded tiles are served with the network off | e2e:sw.spec.js + manual:A,B | | |
 | OFF-04 | Viewed tiles are kept and served from the rolling cache | e2e:sw.spec.js + manual:B | | |
 | OFF-05 | Enabled data layers included in an area | manual:B | | |
 | OFF-06 | App starts offline once installed; update notice | manual:B,A | | |
-| OFF-07 | An area stored under the old tile addresses is flagged for downloading again, with one notice, and its stray tiles are taken out of the cache once per device; a re-download clears the flag | e2e:offline.spec.js + unit:offline.test.js (what is deleted and what stays, the flags, the marker, a run cut short) | | |
+| OFF-07 | An area that is missing tiles it should hold is flagged for downloading again, with one notice, and what it stored under the old addresses is taken out of the cache once per device, without ever listing the cache (which a browser refuses above about 15,000 entries); a re-download clears the flag | e2e:offline.spec.js + unit:offline.test.js (what is deleted and what stays, the flags, the marker, a run cut short, a cache too large to list) | | |
 
 ## Layers
 

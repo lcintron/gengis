@@ -12,21 +12,49 @@ window.MB = window.MB || {};
   const COMMUNITY = { osm: 3000, hot: 3000, topo: 3000, cyclosm: 3000 }; // per-download caps for volunteer-run tile servers
   const MAX_TILES = 60000;
   const KB_PER_TILE = { esriSat: 40, default: 22 };
-  const SLICE = 300; // cache entries the clean-up looks at before it hands the page back
-  // An area stored under the old addresses: the Re-download button beside it puts it right (a new record has no flag).
-  const STALE_NOTE = '<span class="warn">Download again: the map cannot find these tiles</span>';
+  const SLICE = 300; // tiles looked at before the clean-up and a delete hand the page back
+  // An area that is missing tiles it should hold: the Re-download button beside it puts it right (a new record has
+  // no flag). True whether it lost all of them or some.
+  const STALE_NOTE = '<span class="warn">Download again: some tiles are missing</span>';
 
   MB.offline = {
-    areas: [], job: null,
+    areas: [], job: null, listUnread: false, lock: Promise.resolve(),
 
     init() {
-      try { this.areas = JSON.parse(MB.storedItem(KEY, OLD_KEY) || '[]'); } catch (e) { this.areas = []; }
-      if (!Array.isArray(this.areas)) this.areas = [];
+      this.read();
       // Areas downloaded before the addresses were fixed are put right here, once per device, in the background: a
-      // download or a delete waits for it (this.ready), start-up never does and nothing it hits is thrown into it.
-      this.ready = this.migrate().catch(e => console.warn('Offline areas: clean-up', e));
+      // download or a delete waits for it (the lock below), start-up never does and nothing it hits is thrown into it.
+      this.ready = this.queue(() => this.migrate()).catch(e => console.warn('Offline areas: clean-up', e));
     },
+
+    // The stored list, read afresh. Another window of the app keeps its own copy and may have written since, so
+    // everything that changes the list reads it again first. Anything in it that is not a record of an area is
+    // dropped; a list that cannot be read at all is not an empty one, and nothing is ever deleted on its word
+    // (listUnread) - those tiles are still being served to the map.
+    read() {
+      let raw = null;
+      try { raw = MB.storedItem(KEY, OLD_KEY); } catch (e) { raw = null; }
+      let list = [];
+      this.listUnread = false;
+      if (raw != null && String(raw) !== '') {
+        try { list = JSON.parse(raw); } catch (e) { this.listUnread = true; }
+        if (!Array.isArray(list)) { this.listUnread = true; list = []; }
+      }
+      this.areas = list.filter(isRecord);
+      if (this.areas.length !== list.length) this.listUnread = true; // something was there that this cannot read
+    },
+
     save() { localStorage.setItem(KEY, JSON.stringify(this.areas)); MB.emit('offline'); },
+
+    // One at a time. A download, a delete, the prune that follows either, and the one-off clean-up all change the
+    // same cache, and none of them may act on what it found there with another of them in between: a download that
+    // took a tile for stored while a delete was on its way to it recorded an area that holds almost nothing.
+    // The steps inside a queued turn (prune, dropOld) are never queued again - that would wait for itself.
+    queue(fn) {
+      const run = this.lock.then(fn, fn); // (what happened in the turn before is not this turn's business)
+      this.lock = run.then(() => {}, () => {});
+      return run;
+    },
 
     supported() { return !!(window.caches && location.protocol.startsWith('http')); },
 
@@ -39,43 +67,52 @@ window.MB = window.MB || {};
       return A.can(spec) ? A.urls(spec, a.bounds, a.zMin, a.zMax) : null;
     },
 
-    // Every address of every one of these areas, each worked out by its own addressing: what a delete or the one-off
-    // clean-up must leave alone, whichever base map it belongs to.
+    // Every address of every one of these areas, each worked out by its own addressing and written as Cache Storage
+    // itself names it: what a delete or the one-off clean-up must leave alone, whichever base map it belongs to.
     addresses(areas) {
       const out = new Set();
       for (const a of areas) {
-        try { const urls = this.areaUrls(a); if (urls) for (const u of urls) out.add(u); } catch (e) { /* a template this app cannot fill: its tiles stay */ }
+        try { const urls = this.areaUrls(a); if (urls) for (const u of urls) out.add(asCached(u)); } catch (e) { /* a template this app cannot fill: its tiles stay */ }
       }
       return out;
     },
 
-    // What an area's tiles are addressed by, kept with the area itself so that an edit to the provider afterwards
-    // cannot make a delete look for the wrong tiles - or leave another area's unprotected. Only for a provider of
-    // the user's own: a built-in base map is the app's own definition, which cannot be edited here, and a WMS
-    // source's addresses are the map library's own arithmetic, asked of the live layer. The address template keeps
-    // its {key} placeholder, so no API key is ever written to storage.
+    // What an area's tiles are addressed by, kept with the area itself so that an edit to the provider - or to a
+    // built-in base map's own options - afterwards cannot make a delete look for the wrong tiles, or leave another
+    // area's unprotected. The address is the template as it is written, with its {key} placeholder still in it, and
+    // for a built-in base map the key its group gives, by the group's name: no API key is ever stored. A WMS source
+    // has no such record - its addresses are the map library's own arithmetic, asked of the live layer.
     addressing(key) {
-      const A = MB.tileAddress, spec = key && key.startsWith('custom:') ? A.spec(key) : null;
+      const A = MB.tileAddress, spec = A.spec(key);
       if (!spec || spec.kind === 'wms' || !A.can(spec)) return null;
-      const p = MB.getProvider(key.slice(7));
-      const hide = u => (p && p.key ? String(u).split(encodeURIComponent(p.key)).join('{key}') : String(u));
       const options = Object.assign({}, spec.options);
-      delete options.attribution; // long, kept with the provider already, and no part of where a tile is
+      delete options.attribution; // long, kept with the base map already, and no part of where a tile is
       // The screen density too: a provider with {r} in its address is stored under @2x on a high-density screen, and
       // the same device can report another density later (another monitor), which would move every one of its tiles.
-      const out = { kind: spec.kind, url: hide(spec.url), options, retina: A.retina() };
-      if (spec.kind === 'blended') out.sublayers = spec.sublayers.map(l => Object.assign({}, l, { url: hide(l.url) }));
+      const out = { kind: spec.kind, options, retina: A.retina() };
+      if (String(key).startsWith('custom:')) {
+        const p = (MB.getProvider && MB.getProvider(key.slice(7))) || {};
+        out.url = String(p.url || spec.url); // as the user wrote it: {key} and all
+        if (spec.kind === 'blended') {
+          const subs = Array.isArray(p.sublayers) ? p.sublayers : [];
+          out.sublayers = spec.sublayers.map((l, i) => Object.assign({}, l, { url: String((subs[i] && subs[i].url) || l.url) }));
+        }
+      } else {
+        const def = MB.basemaps[key] || {}, grp = MB.builtinKeyGroups[def.keyGroup];
+        const k = def.keyGroup ? MB.builtinKey(def.keyGroup) : '';
+        out.url = k && grp ? spec.url.split(grp.param + '=' + encodeURIComponent(k)).join(grp.param + '={key}') : spec.url;
+        if (def.keyGroup) out.keyGroup = def.keyGroup; // where to ask for that key again, never the key itself
+      }
       return out;
     },
 
     // The spec an area's tiles are under: the addressing kept with it, with the API key as the settings have it now;
-    // or, where it has none (an area downloaded before the stamp, a built-in base map, a WMS source), the base map
-    // as it stands today.
+    // or, where it has none (an area downloaded before the stamp, a WMS source), the base map as it stands today.
     areaSpec(a) {
       const s = a.spec;
-      if (!s) return MB.tileAddress.spec(a.basemap);
+      if (!s || !s.url) return MB.tileAddress.spec(a.basemap);
       const p = String(a.basemap).startsWith('custom:') && MB.getProvider && MB.getProvider(a.basemap.slice(7));
-      const key = encodeURIComponent((p && p.key) || '');
+      const key = encodeURIComponent((p ? p.key : s.keyGroup ? MB.builtinKey(s.keyGroup) : '') || '');
       const fillKey = u => String(u).replace(/\{key\}/g, key);
       const out = { kind: s.kind, url: fillKey(s.url), options: Object.assign({}, s.options), retina: !!s.retina };
       if (s.sublayers) out.sublayers = s.sublayers.map(l => Object.assign({}, l, { url: fillKey(l.url) }));
@@ -91,16 +128,43 @@ window.MB = window.MB || {};
     capFor(basemapKey) { return COMMUNITY[basemapKey] || MAX_TILES; },
 
     /* ----- download ----- */
-    async download(opts, onProgress) {
-      if (this.job) throw new Error('A download is already running');
-      await this.ready; // the one-off clean-up must never meet tiles this download has stored but not yet listed
+    // The job is taken here and not inside: from this moment a delete is refused rather than left waiting for a
+    // download that may run for minutes, and a second download cannot slip in while this one waits its turn.
+    download(opts, onProgress) {
+      if (this.job) return Promise.reject(new Error('A download is already running'));
+      const job = { cancelled: false, done: 0, failed: 0, bytes: 0, total: 0, ctrl: new AbortController() };
+      this.job = job;
+      // It waits for a delete, for a prune and for the one-off clean-up: all of them are at work in the same cache.
+      return this.queue(() => this.runDownload(job, opts, onProgress)).finally(() => { if (this.job === job) this.job = null; });
+    },
+
+    async runDownload(job, opts, onProgress) {
+      if (job.cancelled) return job; // canceled while it waited its turn
+      job.started = true; // from here it is filling the cache, and a delete is refused rather than queued behind it
+      this.read(); // another window may have added or deleted an area while this waited
       const prev = opts.id ? this.areas.find(a => a.id === opts.id) : null; // what a re-download replaces, read before it does
       const bounds = L.latLngBounds(opts.bounds); // (the data layers below are loaded by cells of ground)
-      const want = this.areaUrls({ basemap: MB.state.basemap, bounds: MB.tileAddress.box(bounds), zMin: opts.zMin, zMax: opts.zMax });
+      const box = MB.tileAddress.box(bounds);
+      const want = this.areaUrls({ basemap: MB.state.basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax });
       if (!want) throw new Error('This base map cannot be saved for offline use');
       const urls = Array.from(want);
-      const job = { cancelled: false, done: 0, failed: 0, bytes: 0, total: urls.length, ctrl: new AbortController() };
-      this.job = job;
+      job.total = urls.length;
+      const addressing = this.addressing(MB.state.basemap);
+      // No record is made of a download that was canceled or that stopped on an error, so what it had already
+      // fetched belongs to no area: it goes, unless a listed area (this one, where it was a re-download) holds that
+      // very address. This is still the running job while that happens.
+      const dropped = { basemap: MB.state.basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax };
+      if (addressing) dropped.spec = addressing;
+      try {
+        return await this.fill(job, opts, onProgress, { urls, bounds, box, prev, addressing, dropped });
+      } catch (e) {
+        try { await this.prune(dropped, this.areas); } catch (e2) { console.warn('Offline areas: download that stopped', e2); }
+        throw e;
+      }
+    },
+
+    async fill(job, opts, onProgress, at) {
+      const { urls, bounds, box, prev, addressing, dropped } = at;
       const cache = await caches.open(CACHE);
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
       let i = 0;
@@ -143,25 +207,23 @@ window.MB = window.MB || {};
           }
         }
       }
-      const box = [[bounds.getSouth(), bounds.getWest()], [bounds.getNorth(), bounds.getEast()]];
-      const addressing = this.addressing(MB.state.basemap);
       if (job.cancelled) {
-        // No record is made of a cancelled download, so what it had already fetched belongs to no area: it goes,
-        // unless a listed area (this one, where it was a re-download) holds that very address. It counts as the
-        // running job until that is done, so nothing else reaches into the cache in the middle of it.
-        const dropped = { basemap: MB.state.basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax };
-        if (addressing) dropped.spec = addressing;
-        try { await this.prune(dropped, this.areas); } catch (e) { console.warn('Offline areas: cancelled download', e); }
-        this.job = null;
+        try {
+          await this.prune(dropped, this.areas);
+          // Nothing was listed and nothing is left: the cache itself goes, rather than stay as an empty one that the
+          // service worker then looks in on every tile the map draws (sw.js, hasOfflineAreas).
+          this.read();
+          if (!this.areas.length && !this.listUnread) await caches.delete(CACHE);
+        } catch (e) { console.warn('Offline areas: canceled download', e); }
         return job;
       }
-      this.job = null;
       const area = {
         id: opts.id || MB.uid(), name: opts.name || 'Area ' + (this.areas.length + 1), bounds: box,
         zMin: opts.zMin, zMax: opts.zMax, basemap: MB.state.basemap, basemapName: currentBasemapName(), tiles: job.done, failed: job.failed, bytes: job.bytes,
         dataCells: job.dataCells, created: Date.now(), addr: ADDR
       };
       if (addressing) area.spec = addressing; // how to find these very tiles again, whatever becomes of the provider
+      this.read(); // again: this download has taken minutes, and another window may have written the list meanwhile
       this.areas = this.areas.filter(a => a.id !== area.id).concat([area]);
       this.save();
       // A re-download leaves behind exactly what the new record covers: levels or ground the old one had and the new
@@ -172,94 +234,146 @@ window.MB = window.MB || {};
 
     cancel() { if (this.job) { this.job.cancelled = true; this.job.ctrl.abort(); } },
 
-    // Says what it did: "busy" (a download is filling the same cache, so nothing was touched), "gone" (no such
-    // area), "deleted", or "kept" (the record went, but its tiles have no address to be deleted by and stay).
-    async remove(id) {
-      await this.ready; // the one-off clean-up may be at work in the same cache
-      if (this.job) return 'busy'; // the download in flight would be recorded as holding tiles this had deleted
+    // Says what it did: "busy" (a download is running, so nothing was touched), "onscreen" (a WMS area whose own
+    // base map is not the one on screen: its addresses cannot be worked out, so nothing was touched), "gone" (no
+    // such area), "deleted", or "kept" (the record went; not one of its tiles could be found).
+    remove(id) {
+      if (this.job) return Promise.resolve('busy'); // a delete waits for nothing: a download can run for minutes
+      return this.queue(() => this.removeNow(id));
+    },
+
+    async removeNow(id) {
+      if (this.job && this.job.started) return 'busy'; // (a download that is only waiting its turn waits for this)
+      this.read(); // another window may have changed the list since this one last saw it
       const area = this.areas.find(a => a.id === id);
       if (!area) return 'gone';
+      const spec = this.areaSpec(area);
+      if (spec && spec.kind === 'wms' && !spec.live) return 'onscreen'; // the record stays: nothing of it can be found
       this.areas = this.areas.filter(a => a.id !== id);
       this.save();
-      const deleted = await this.prune(area, this.areas);
+      const went = await this.prune(area, this.areas);
       // The last area gone, nothing is left to keep: the cache itself goes, so tiles whose address the app can no
-      // longer work out cannot be left behind either. (Never while a download is filling it.)
+      // longer work out cannot be left behind either. The list is read once more first - another window may have
+      // saved an area while this ran, and its tiles would go with it.
       let emptied = false;
-      if (!this.areas.length && !this.job) { try { await caches.delete(CACHE); emptied = true; } catch (e) { /* ignore */ } }
+      this.read();
+      if (!this.areas.length && !this.listUnread && !this.job) { try { await caches.delete(CACHE); emptied = true; } catch (e) { /* ignore */ } }
       MB.emit('offline');
-      return deleted || emptied ? 'deleted' : 'kept';
+      return went.deleted || went.kept || emptied ? 'deleted' : 'kept';
     },
 
     // An area's tiles deleted, unless one of the areas that stay holds the very same address - whatever base map
     // that area is on: one address can belong to two providers, and two providers can be the same tiles at another
     // tile size. Its own addresses are worked out as they were downloaded (areaSpec), from plain data: no layer of
-    // the map library's is built for this. False when it has no addresses to go by, so nothing was deleted.
+    // the map library's is built for this. Answers how many addresses it had, how many entries it really deleted and
+    // how many it left to another area, so a delete can say what happened instead of what it meant to do.
+    // Only ever called from inside a queued turn (queue): the cache must not change under it.
     async prune(area, keepers) {
-      const A = MB.tileAddress, spec = this.areaSpec(area);
-      if (!A.can(spec)) return false; // its provider is gone, or it is a WMS source that is not on screen
+      const A = MB.tileAddress, spec = this.areaSpec(area), out = { addressed: 0, deleted: 0, kept: 0 };
+      if (!A.can(spec)) return out; // its provider is gone, or it is a WMS source that is not on screen
+      if (!(await caches.has(CACHE))) return out; // nothing was downloaded here (and none is made to look)
       const keep = this.addresses(keepers);
       const cache = await caches.open(CACHE);
+      let n = 0;
       for (let z = area.zMin; z <= area.zMax; z++) {
         const r = A.range(spec, area.bounds, z);
         if (!r) continue;
         for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
-          try {
-            for (const u of A.urlsAt(spec, x, y, r.z)) if (!keep.has(u)) await cache.delete(u);
-          } catch (e) { /* no address to be had for this tile: leave it */ }
+          let urls = [];
+          try { urls = A.urlsAt(spec, x, y, r.z); } catch (e) { continue; } // no address to be had for this tile: leave it
+          for (const u of urls) {
+            out.addressed++;
+            if (keep.has(asCached(u))) { out.kept++; continue; }
+            if (await cache.delete(u)) out.deleted++;
+            if (++n % SLICE === 0) await pause(); // a large area: the page gets its turn back
+          }
         }
       }
-      return true;
+      return out;
     },
 
     /* ----- areas stored before the addresses were fixed (one run per device) ----- */
 
-    // Flag those areas for downloading again, take the tiles they stored under addresses the map never asks for out
-    // of the cache, and say so once. The marker is set last, so a run cut short happens again from the start.
+    // Flag every area from before the stamp that is missing tiles it should hold, take out of the cache the tiles
+    // those areas stored under addresses the map never asks for, and say so once. The marker is set last, so a run
+    // cut short happens again from the start.
+    // Nothing here lists the cache: Cache Storage refuses to list one of tens of thousands of entries (a single
+    // download may hold 60,000, and the devices with most to clean are the ones that would fail), so every address
+    // this works on is one it can name itself - the area's own, as the map asks for them and as the old arithmetic
+    // asked for them.
     async migrate() {
       if (!this.supported() || localStorage.getItem(ADDR_KEY) === String(ADDR)) return;
-      const specs = new Map(); // a provider is parsed and its key filled in once, however many areas name it
-      const specOf = k => { if (!specs.has(k)) specs.set(k, MB.tileAddress.spec(k)); return specs.get(k); };
-      let flagged = 0;
+      this.read();
+      const done = () => localStorage.setItem(ADDR_KEY, String(ADDR));
+      const has = await caches.has(CACHE); // (no cache is made to look in: the service worker asks whether one exists)
+      // No area is listed, so no tile in there can be kept - but a list that could not be read is not an empty one.
+      if (!this.areas.length) { if (has && !this.listUnread) await caches.delete(CACHE); done(); return; }
+      const cache = has ? await caches.open(CACHE) : null;
+      let changed = false;
       for (const a of this.areas) {
-        if (a.addr || a.stale || !misaddressed(specOf(a.basemap))) continue;
-        a.stale = true; flagged++;
+        if (a.addr || a.stale || !couldBeAffected(this.areaSpec(a))) continue;
+        if (await this.missesTiles(cache, a)) { a.stale = true; changed = true; }
       }
-      if (flagged) this.save();
-      await this.cleanStrays(specOf);
-      localStorage.setItem(ADDR_KEY, String(ADDR));
-      // Said once, and not from behind the start-up splash, which covers a toast. The areas themselves say it too.
+      if (changed) this.save();
+      if (cache) {
+        const keep = this.addresses(this.areas); // what the listed areas hold now, whatever happens below
+        for (const a of this.areas) if (a.stale && !a.addr) await this.dropOld(cache, a, keep);
+      }
+      done();
+      // Said once, and not from behind the start-up splash, which covers a toast. Every flagged area is counted, not
+      // only those this run flagged, so a run that was cut short and finished later still says it. The areas
+      // themselves say it too (renderSection).
+      const flagged = this.areas.filter(a => a.stale).length;
       if (flagged) afterSplash().then(() => MB.toast(flagged === 1 ? 'An offline area needs downloading again (Settings, Offline areas)'
         : flagged + ' offline areas need downloading again (Settings, Offline areas)'));
     },
 
-    // The stray tiles: cache entries that look like the addresses of a base map whose addressing the fix changed,
-    // and that no listed area covers now. Everything else is left where it is - another provider's tiles, another
-    // screen density's, a provider this device no longer has, an address this app cannot work out: an orphan costs
-    // disk space, a wrong deletion costs a user their map.
-    async cleanStrays(specOf) {
-      if (!(await caches.has(CACHE))) return; // nothing was ever downloaded here (and the cache is not made to look)
-      if (!this.areas.length) { await caches.delete(CACHE); return; } // no area is listed, so no tile can be kept
-      const patterns = [];
-      for (const key of basemapKeys()) {
-        const p = misaddressed(specOf(key)) && MB.tileAddress.pattern(specOf(key));
-        if (p) patterns.push(p);
-      }
-      if (!patterns.length) return;
-      const wanted = this.addresses(this.areas); // every address every listed area holds, by its own addressing
-      const cache = await caches.open(CACHE);
-      const keys = await cache.keys();
-      for (let i = 0; i < keys.length; i++) {
-        const url = keys[i].url;
-        if (!wanted.has(url) && patterns.some(p => p.test(url))) await cache.delete(url);
-        if (i % SLICE === SLICE - 1) await new Promise(r => setTimeout(r)); // tens of thousands of tiles: the page gets its turn back
+    // Whether the cache is missing an address this area should hold. It stops at the first one that is missing: an
+    // area stored under the old addresses usually has none of them, and one that is whole has to be read through.
+    async missesTiles(cache, area) {
+      const urls = this.areaUrls(area);
+      if (!urls) return false; // nothing can be worked out for it, so nothing can be said about it
+      if (!cache) { for (const u of urls) return !!u; return false; } // no cache at all: it holds nothing it should
+      let n = 0;
+      try {
+        for (const u of urls) {
+          if (!(await cache.match(u))) return true;
+          if (++n % SLICE === 0) await pause();
+        }
+      } catch (e) { return false; } // an address this app cannot build: leave the area alone
+      return false;
+    },
+
+    // The tiles this area stored under the addresses the old arithmetic gave (MB.tileAddress.oldUrlsAt), deleted
+    // unless a listed area holds that very address. Everything else in the cache is left where it is: an orphan
+    // costs disk space, a wrong deletion costs a user their map.
+    async dropOld(cache, area, keep) {
+      const A = MB.tileAddress, spec = this.areaSpec(area);
+      if (!A.can(spec)) return;
+      let n = 0;
+      for (let z = area.zMin; z <= area.zMax; z++) {
+        const r = A.oldRange(spec, area.bounds, z);
+        if (!r) continue;
+        for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
+          let urls = [];
+          try { urls = A.oldUrlsAt(spec, x, y, r.z); } catch (e) { continue; }
+          for (const u of urls) {
+            if (keep.has(asCached(u))) continue;
+            await cache.delete(u);
+            if (++n % SLICE === 0) await pause(); // a large area: the page gets its turn back
+          }
+        }
       }
     },
 
+    // What the panel says under the list. The tiles are the areas' own counts and not the cache's: Cache Storage
+    // refuses to list a cache of tens of thousands of entries, and opening one to count it would make an empty cache
+    // where none exists - which the service worker then looks in on every tile the map draws (sw.js,
+    // hasOfflineAreas). The storage figure is the browser's own, for all of the app's data.
     async stats() {
-      const out = { tiles: 0, bytes: null };
-      // Only if there is one: the service worker asks whether that cache exists on every tile the map draws, so an
-      // empty one made just to count it would cost a lookup per tile for ever (sw.js, hasOfflineAreas).
-      try { if (await caches.has(CACHE)) { const c = await caches.open(CACHE); out.tiles = (await c.keys()).length; } } catch (e) { /* ignore */ }
+      // An area that is missing tiles is left out of the count: what it says it holds is what it was downloaded
+      // with, and that is exactly what is not there any more.
+      const out = { tiles: this.areas.reduce((n, a) => n + (a.stale ? 0 : Math.max(0, +a.tiles) || 0), 0), bytes: null };
       try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); out.bytes = e.usage; out.quota = e.quota; } } catch (e) { /* ignore */ }
       return out;
     },
@@ -286,13 +400,14 @@ window.MB = window.MB || {};
             if (await MB.ask('Delete offline area "' + a.name + '" and its cached tiles?', 'Delete', 'Cancel', { danger: true })) {
               const how = await this.remove(a.id); // what it says is what happened: a download in flight stops a delete
               MB.toast(how === 'busy' ? 'A download is running: delete this area once it is done'
-                : how === 'kept' ? 'Offline area deleted; its tiles could not be found' : 'Offline area deleted');
+                : how === 'onscreen' ? `Show the base map "${a.basemapName || a.basemap}" first: this area's tiles can only be found while it is on screen`
+                  : how === 'kept' ? 'Offline area deleted; its tiles could not be found' : 'Offline area deleted');
             }
           }
           else if (act === 'refresh') { if (MB.state.basemap !== a.basemap) MB.setBasemap(a.basemap); MB.map.fitBounds(a.bounds); setTimeout(() => this.openDialog(a), 400); }
         });
       });
-      this.stats().then(st => { const el = document.getElementById('offlineStats'); if (el) el.textContent = `Offline tile cache: ${st.tiles.toLocaleString()} tiles` + (st.bytes ? ` · app storage ${(st.bytes / 1048576).toFixed(0)} MB` + (st.quota ? ` of ~${(st.quota / 1073741824).toFixed(1)} GB available` : '') : ''); });
+      this.stats().then(st => { const el = document.getElementById('offlineStats'); if (el) el.textContent = `Offline areas: ${st.tiles.toLocaleString()} tiles` + (st.bytes ? ` · app storage ${(st.bytes / 1048576).toFixed(0)} MB` + (st.quota ? ` of ~${(st.quota / 1073741824).toFixed(1)} GB available` : '') : ''); });
     },
 
     openDialog(existing) {
@@ -344,7 +459,7 @@ window.MB = window.MB || {};
             $('#oaBar').style.width = pct + '%';
             $('#oaStatus').textContent = `${(j.done + j.failed).toLocaleString()} / ${j.total.toLocaleString()} tiles · ${(j.bytes / 1048576).toFixed(1)} MB` + (j.failed ? ` · ${j.failed} failed` : '') + (j.dataCells ? ` · data cells ${j.dataCells}` : '');
           });
-          if (job.cancelled) { MB.toast('Download cancelled'); }
+          if (job.cancelled) { MB.toast('Download canceled'); }
           else { MB.toast(`Offline area saved: ${job.done.toLocaleString()} tiles in ${Math.round((Date.now() - t0) / 1000)} s`); el.remove(); }
         } catch (e) { MB.toast('Download failed: ' + e.message); $('#oaStart').disabled = false; }
         this.renderSection();
@@ -352,20 +467,35 @@ window.MB = window.MB || {};
     }
   };
 
-  // Whether the addresses this base map's tiles were stored under before the fix (MB.tileAddress, js/tiles.js) are
-  // the ones the map asks for. A 512 px provider's tiles were counted on a grid a level too fine and labeled a level
-  // too low, so none of its addresses was right; a row counted from the south was flipped against the level on
-  // screen instead of the level being addressed, so every level but that one was wrong. A quadkey carries its row in
-  // its own digits and was never flipped, so only a template that spells the row out was affected there. A blended
-  // source and a WMS one were addressed by the map library itself, and were right.
+  // A record of an area, or something else that found its way into the stored list. Everything below reads the
+  // bounds and the zoom range without looking again, so what has none of its own is no record.
+  const corner = c => Array.isArray(c) && c.length === 2 && c.every(v => typeof v === 'number' && isFinite(v));
+  const isRecord = a => !!a && typeof a === 'object' && typeof a.id === 'string' && typeof a.basemap === 'string' &&
+    Array.isArray(a.bounds) && a.bounds.length === 2 && a.bounds.every(corner) &&
+    typeof a.zMin === 'number' && isFinite(a.zMin) && typeof a.zMax === 'number' && isFinite(a.zMax);
+
+  // An address as Cache Storage itself names it: the parsed form, with the host in lower case, the default port
+  // dropped and a space written as %20. Every comparison with what is in the cache goes through this on both sides,
+  // or one spelling of an address would not find the other's tiles - and would delete them as nobody's.
+  const asCached = u => { try { return new Request(String(u)).url; } catch (e) { return String(u); } };
+
+  // A turn handed back to the page, so long work never holds it up.
+  const pause = () => new Promise(r => setTimeout(r));
+
+  // Whether the addresses this base map's tiles were stored under before the fix (MB.tileAddress, js/tiles.js) could
+  // differ from the ones the map asks for. A 512 px provider's tiles were counted on a grid a level too fine and
+  // labeled a level too low, so none of its addresses was right; a row counted from the south was flipped against
+  // the level on screen instead of the level being addressed, so every level but that one was wrong. A quadkey
+  // carries its row in its own digits and was never flipped, so only a template that spells the row out was affected
+  // there. A blended source and a WMS one were addressed by the map library itself - but a blended sublayer that
+  // names no zoom range was left out of a download altogether, so such an area is short of tiles as well.
   function misaddressed(s) {
     if (!s || !s.url || (s.kind !== 'xyz' && s.kind !== 'quadkey')) return false;
     if (s.options.tileSize === 512) return true;
     return /\{ *-y *\}/.test(s.url) || (!!s.options.tms && /\{ *y *\}/.test(s.url));
   }
-
-  // Every base map this device has: the built-in ones and the user's own providers.
-  const basemapKeys = () => Object.keys(MB.basemaps).concat(((MB.settings && MB.settings.providers) || []).map(p => 'custom:' + p.id));
+  const couldBeAffected = s => misaddressed(s) ||
+    !!(s && s.kind === 'blended' && (s.sublayers || []).some(l => l.minZoom === undefined || l.maxZoom === undefined));
 
   // The start-up splash covers everything a toast could say, so a notice waits for it to go (a few seconds at most).
   async function afterSplash() {
