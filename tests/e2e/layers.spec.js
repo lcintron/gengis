@@ -196,6 +196,45 @@ test('an object is moved to another layer, and a new project keeps the view', as
   expect((await layerIds(page)).length).toBe(1);
 });
 
+// And the other half of that: a step is compared with the one before it to see whether anything changed, and the
+// layer the user is working in is no part of that comparison either. It used to be, so after an undo had left the
+// user in their own layer the next click that changed nothing - the shape a marker already has - recorded a step and
+// threw away what there was to redo.
+test('a click that changes nothing after an undo leaves the redo where it was', async ({ page }) => {
+  await start(page);
+  const first = await activeLayer(page);
+  const marker = await addFeature(page, { type: 'marker', at: { x: 360, y: 280 } });
+  await tool(page, 'select');
+  await pick(page, marker);
+  const shape = page.locator('#propsBody [data-set="markerShape"] button[data-v="dot"]');
+  await shape.click();
+  await page.waitForFunction(i => MB.serializeProject().features.find(f => f.id === i).style.markerShape === 'dot', marker);
+
+  await page.locator('#addLayerBtn').click();
+  await page.waitForFunction(() => MB.state.layers.length === 2);
+  await addFeature(page, { type: 'marker', at: { x: 440, y: 320 } });
+
+  // the user goes back to the first layer and undoes the second marker
+  await row(page, first).locator('.layer-name').click();
+  await page.waitForFunction(i => MB.activeLayer().id === i, first);
+  await page.locator('#undoBtn').click();
+  await expect.poll(() => page.evaluate(() => MB.serializeProject().features.length),
+    { message: 'the undo took the second marker back (and not a step that changed nothing)' }).toBe(1);
+  const steps = await page.evaluate(() => MB.history.undo.length);
+  await expect(page.locator('#redoBtn'), 'there is something to redo').toBeEnabled();
+
+  // the shape it already has, clicked again: nothing changed, so nothing is recorded and the redo stands
+  await pick(page, marker);
+  await expect(shape, 'the marker already has that shape').toHaveClass(/active/);
+  await shape.click();
+  await expect(page.locator('#redoBtn'), 'a click that changes nothing leaves the redo alone').toBeEnabled();
+  expect(await page.evaluate(() => MB.history.undo.length), 'and records no step').toBe(steps);
+  await page.locator('#redoBtn').click();
+  await expect.poll(() => page.evaluate(() => MB.serializeProject().features.length),
+    { message: 'and the redo puts it back' }).toBe(2);
+  expect(await activeLayer(page), 'the user is still in their own layer').toBe(first);
+});
+
 test('undo and redo leave the active layer where the user put it, and the panel marks it', async ({ page }) => {
   await start(page);
   const first = await activeLayer(page);

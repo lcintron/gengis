@@ -568,6 +568,43 @@ test('moving to another layer is no change: no step of history, nothing saved', 
   assert.equal(saves.length, 0, 'and nothing is saved for it');
 });
 
+// A step is compared with the one before it to see whether anything changed, and the active layer is no part of
+// that comparison either. It used to be: after an undo had left the user in their own layer, the live state differed
+// from the step on top by that field alone, so the next commit that changed nothing - a click on the style a shape
+// already has - recorded a step and emptied redo, and what the user had just undone could not be redone.
+test('a commit that changes nothing is no step, whatever layer the user is working in', () => {
+  const { MB } = app();
+  const first = MB.activeLayer().id;
+  draw(MB, 'a');
+  MB.createLayer('Layer 2');
+  MB.commit('add layer');
+  draw(MB, 'b');
+  MB.setActiveLayer(first); // the user goes back to the first layer (js/ui.js: a click on its row)
+  MB.undo();
+  const steps = MB.history.undo.length, redo = MB.history.redo.length;
+  assert.equal(redo, 1, 'there is something to redo');
+
+  MB.commit('nothing changed'); // the app commits after any edit, even one that set what was already set
+  assert.equal(MB.history.undo.length, steps, 'a commit that changes nothing records no step');
+  assert.equal(MB.history.redo.length, redo, 'and leaves what there was to redo');
+  MB.redo();
+  assert.deepEqual(Object.keys(MB.featureLayers).sort(), ['a', 'b'], 'which can still be redone');
+
+  // and with no undo in it at all: the user moves to another layer, then makes a change that changes nothing
+  const before = MB.history.undo.length;
+  MB.setActiveLayer(first);
+  MB.commit('nothing changed');
+  assert.equal(MB.history.undo.length, before, 'moving layer and committing nothing is still no step');
+});
+
+test('a step carries the active layer it was taken with, beside the drawing and not inside it', () => {
+  const { MB } = app();
+  draw(MB, 'a');
+  const step = MB.history.undo[MB.history.undo.length - 1];
+  assert.equal(step.activeLayer, MB.activeLayer().id, 'the step knows which layer it was taken in');
+  assert.equal('activeLayer' in plain(JSON.parse(step.json)), false, 'and its snapshot does not, so no comparison sees it');
+});
+
 test('after an undo the layers panel is told, so it marks the active layer that was kept', () => {
   const { MB, events } = app();
   const first = MB.activeLayer().id;

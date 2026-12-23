@@ -357,12 +357,20 @@ window.MB = window.MB || {};
   const history = { undo: [], redo: [], max: 80, maxChars: 64 * 1024 * 1024 };
   MB.history = history;
 
+  // Which layer the user is working in is no part of the drawing (js/project.js: undo and redo leave it where the
+  // user put it), so a step holds it beside its snapshot and not inside it. Two things follow, and both are wanted:
+  // a commit that changes nothing but the active layer is no step at all - it would otherwise record one and throw
+  // away everything there was to redo - and a step whose own active layer has been taken away still has one to fall
+  // back to (undo and redo below put it back before the snapshot is loaded).
   MB.commit = function (label) {
     MB.features.settleDraft(); // a text box that has been written in is part of the project from this step on
-    const json = JSON.stringify(MB.serializeProject({ noView: true }));
+    const p = MB.serializeProject({ noView: true });
+    const activeLayer = p.activeLayer;
+    delete p.activeLayer;
+    const json = JSON.stringify(p);
     const top = history.undo[history.undo.length - 1];
     if (top && top.json === json) return;
-    history.undo.push({ json, label: label || '' });
+    history.undo.push({ json, activeLayer, label: label || '' });
     history.redo.length = 0;
     let chars = history.undo.reduce((s, h) => s + h.json.length, 0);
     while (history.undo.length > 1 && (history.undo.length > history.max || chars > history.maxChars)) chars -= history.undo.shift().json.length;
@@ -375,6 +383,9 @@ window.MB = window.MB || {};
     MB.commit('initial');
   };
 
+  // A step as a project to load: its snapshot, with the active layer it was taken with put back into it.
+  const withActiveLayer = snap => Object.assign(JSON.parse(snap.json), { activeLayer: snap.activeLayer });
+
   MB.canUndo = () => history.undo.length > 1;
   MB.canRedo = () => history.redo.length > 0;
 
@@ -383,7 +394,7 @@ window.MB = window.MB || {};
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];
-    MB.loadProject(JSON.parse(snap.json), { keepView: true, keepHistory: true });
+    MB.loadProject(withActiveLayer(snap), { keepView: true, keepHistory: true });
     MB.emit('history');
     MB.autosave();
   };
@@ -393,7 +404,7 @@ window.MB = window.MB || {};
     if (!MB.canRedo()) return;
     const snap = history.redo.pop();
     history.undo.push(snap);
-    MB.loadProject(JSON.parse(snap.json), { keepView: true, keepHistory: true });
+    MB.loadProject(withActiveLayer(snap), { keepView: true, keepHistory: true });
     MB.emit('history');
     MB.autosave();
   };

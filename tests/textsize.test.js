@@ -180,8 +180,10 @@ test('undo and redo draw Properties anew, so no stale Size row is left pointing 
   const store = read('js/store.js'), project = read('js/project.js');
   for (const fn of ['MB.undo', 'MB.redo']) {
     const body = store.match(new RegExp(fn.replace('.', '\\.') + ' = function \\(\\) \\{[\\s\\S]*?\\n  \\};'))[0];
-    assert.match(body, /MB\.loadProject\(JSON\.parse\(snap\.json\), \{ keepView: true, keepHistory: true \}\);/, fn);
+    assert.match(body, /MB\.loadProject\(withActiveLayer\(snap\), \{ keepView: true, keepHistory: true \}\);/, fn);
   }
+  // (the step's own project: its snapshot, with the active layer it was taken with put back - js/store.js)
+  assert.match(store, /const withActiveLayer = snap => Object\.assign\(JSON\.parse\(snap\.json\), \{ activeLayer: snap\.activeLayer \}\);/);
   const load = project.match(/function loadProject\(p, opts\) \{[\s\S]*?\n  \}/)[0];
   assert.match(load, /MB\.clearAll\(\);/, 'every object is rebuilt: the old layers (and their style objects) are gone');
   assert.match(load, /MB\.emit\('units', MB\.state\.units\);/);
