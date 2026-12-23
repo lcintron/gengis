@@ -263,8 +263,20 @@ window.MB = window.MB || {};
   // (\p{...}) is read only by engines from 2018 on, and an unknown property escape is a syntax error - which would
   // take this whole file down on an older browser rather than show one credit differently.
   const UNSEEN = /[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufffc\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
-  // Both ends of a credit, cut back to the first and last thing a reader can see (built from the one list above).
-  const UNSEEN_ENDS = new RegExp('^(?:' + UNSEEN.source + ')+|(?:' + UNSEEN.source + ')+$', 'gu');
+  // The run of them a text begins with, matched from the start alone: a greedy run with nothing after it is read
+  // once and never retried. There is deliberately no pattern for the run a text *ends* with - one anchored at the
+  // end over a class like this is tried again from every position inside a long run of these characters, each try
+  // scanning to the end before it fails, so a remote service's 30 kB of joiners took seconds of the page's time.
+  // The end is walked back over its own run instead (trimEnds below).
+  const UNSEEN_FRONT = new RegExp('^(?:' + UNSEEN.source + ')+', 'u');
+  // The plain direction marks. They say which way the neutral characters beside them run, so one of them at the
+  // edge of a credit is doing a job that the <bdi> around it cannot do for it: the <bdi> keeps the credit's
+  // direction from reaching the rest of the strip, but inside the credit a mark at the edge is what decides whether
+  // the words either side of it change places. One at each end is kept where the text had one there; the rest of
+  // the run goes, so no run of them can crowd the words out of what is shown.
+  const MARKS = '\u200e\u200f';
+  // The last direction mark of a run, which is the one against the words that follow it (-1 for none).
+  const lastMark = run => Math.max(run.lastIndexOf(MARKS[0]), run.lastIndexOf(MARKS[1]));
   const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
   // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
   // and read no further than it has to be, however long the text is.
@@ -279,7 +291,34 @@ window.MB = window.MB || {};
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
   // (whitespace becomes a space before the rest is dropped: a tab or a newline inside a name is a word break, not
   // a character to delete)
-  const cleanCredit = s => String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' ').replace(UNSEEN_ENDS, '');
+  // Both ends of a text cut back to the first and last thing a reader can see, with one direction mark kept at an
+  // end that had one. Every step is read through once: the front by one anchored match, the end by walking back
+  // over the run itself, code point by code point (several of these characters are a surrogate pair).
+  const trimEnds = s => {
+    let lead = '';
+    const front = UNSEEN_FRONT.exec(s);
+    if (front) {
+      const at = lastMark(front[0]);
+      if (at >= 0) lead = front[0][at]; // the mark against the words
+      s = s.slice(front[0].length);
+    }
+    let end = s.length, tail = '';
+    while (end > 0) {
+      let from = end - 1;
+      const low = s.charCodeAt(from);
+      if (low >= 0xdc00 && low <= 0xdfff && from > 0) {
+        const high = s.charCodeAt(from - 1);
+        if (high >= 0xd800 && high <= 0xdbff) from -= 1; // one character written as two code units
+      }
+      const ch = s.slice(from, end);
+      if (!UNSEEN.test(ch)) break;
+      if (MARKS.includes(ch)) tail = ch; // walking backwards, the last one seen is the one against the words
+      end = from;
+    }
+    if (!end) return ''; // nothing a reader would see: not even the marks are a credit
+    return lead + (end === s.length ? s : s.slice(0, end)) + tail;
+  };
+  const cleanCredit = s => trimEnds(String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' '));
   const plainCredit = s => {
     s = cleanCredit(s);
     if (!s) return ''; // nothing a reader would see is no credit: what comes next is still there to use

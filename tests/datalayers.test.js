@@ -282,13 +282,16 @@ test('data credits: a declaration a reader would see nothing of falls through, w
 test('data credits: a run of unseen characters never crowds the words out of a credit', async () => {
   // They are kept where they stand inside a text, so a long run of them at either end would fill the 60 characters
   // shown on the map - and the 300 kept for the service - leaving a reader nothing but the mark that says it was cut.
+  // (one direction mark at an end is kept where the text had one there - it is what decides which way the words
+  // beside it run - and the rest of the run goes with the others)
   const marks = '\u200e'.repeat(400), joiners = '\u200d'.repeat(70);
   const cases = [
-    [marks + 'City of Example', 'City of Example', 'a run before the words'],
-    ['City of Example' + marks, 'City of Example', 'a run after them'],
-    [marks + 'City of Example' + marks, 'City of Example', 'one at either end'],
+    [marks + 'City of Example', '\u200eCity of Example', 'a run before the words'],
+    ['City of Example' + marks, 'City of Example\u200e', 'a run after them'],
+    [marks + 'City of Example' + marks, '\u200eCity of Example\u200e', 'one at either end'],
     [joiners + 'City of Example', 'City of Example', 'joiners before them'],
-    ['  ' + marks + ' \u00ad City of Example \u200f ', 'City of Example', 'a run of several kinds, whitespace and all']
+    [joiners + 'City of Example' + joiners, 'City of Example', 'joiners either side: nothing of them is kept'],
+    ['  ' + marks + ' \u00ad City of Example \u200f ', '\u200eCity of Example\u200f', 'a run of several kinds, whitespace and all']
   ];
   for (const [declared, words, what] of cases) {
     const app = makeData({ services: [custom()] });
@@ -366,12 +369,77 @@ test('data credits: the plain direction marks belong inside a name and stay ther
   await app.A.enable('custom:pads');
   assert.deepEqual(app.shown(), [bdi('محطة\u200e 7 \u200fالإطلاق')], 'the name as it is written');
 
-  // At either end they are cut away with any other run of unseen characters: the <bdi> around the credit already
-  // keeps its direction to itself, and a run allowed there is what crowds the words out of what is shown.
+  // At an end they stay as well, one of them: a mark there decides which way the words beside it are laid out, and
+  // nothing around the credit can do that for it - the <bdi> only keeps the credit's own direction from reaching the
+  // rest of the strip. What goes is the rest of a run at that end (see the run test below).
   const ends = makeData({ services: [custom({ name: '\u200fمحطة الإطلاق\u200e' })] });
   ends.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await ends.A.enable('custom:pads');
-  assert.deepEqual(ends.shown(), [bdi('محطة الإطلاق')], 'the words, with the ends cut back to them');
+  assert.deepEqual(ends.shown(), [bdi('\u200fمحطة الإطلاق\u200e')], 'the name as it is written, marks and all');
+
+  // the three layouts a mark at an end is written for, which read differently without it
+  const layouts = [
+    ['\u200e\u05d0\u05d1\u05d2 abc 2026', 'the mark says the Hebrew word comes first'],
+    ['abc \u05d0\u05d1\u05d2!\u200f', 'the mark keeps the "!" on the Hebrew word\'s own side'],
+    ['\u200fSurvey 2026 \u05d0\u05d1\u05d2', 'the mark keeps the words in the order they were written']
+  ];
+  for (const [text, what] of layouts) {
+    const one = makeData({ services: [custom()] });
+    one.services[CUSTOM] = { name: 'Pads', copyrightText: text, editingInfo: { dataLastEditDate: 1 } };
+    await one.A.enable('custom:pads');
+    assert.deepEqual(one.shown(), [bdi(text)], what);
+    assert.equal(one.A.sets['custom:pads'].meta.copyright, text, what + ': and the copy kept for the service has it too');
+  }
+});
+
+test('data credits: a long run of unseen characters inside a declaration is read through once', async () => {
+  // A pattern anchored at the end of the text over this class is tried again from every position inside such a run,
+  // and each try scans to the end before it fails: 32,000 joiners from a remote service stopped the page for
+  // seconds, 128,000 for a minute and a half. Nothing here may grow faster than the text itself.
+  const app = makeData({ services: [custom()] });
+  // counted inside the sandbox: how much of the text the clean-up walks, character by character and code unit by
+  // code unit (the first is what the cut reads, the second is the walk back over the run at the end)
+  app.ctx.__read = 0; app.ctx.__units = 0;
+  vm.runInContext(`(() => {
+    const real = String.prototype[Symbol.iterator], code = String.prototype.charCodeAt;
+    String.prototype[Symbol.iterator] = function () {
+      const it = real.call(this);
+      return { next: () => { globalThis.__read++; return it.next(); }, [Symbol.iterator]() { return this; } };
+    };
+    String.prototype.charCodeAt = function (i) { globalThis.__units++; return code.call(this, i); };
+  })();`, app.ctx);
+
+  const run = '\u200d'.repeat(200000); // the shape that froze the page: a run between two words
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: 'A' + run + 'B', editingInfo: { dataLastEditDate: 1 } };
+  const t0 = Date.now();
+  await app.A.enable('custom:pads');
+  const took = Date.now() - t0;
+
+  assert.equal(app.shown()[0], bdi('A' + '\u200d'.repeat(58) + '…'), 'the words are shown, cut as any other credit');
+  assert.ok(app.ctx.__read > 0 && app.ctx.__read < 1000, 'the text is read no further than the cut needs (' + app.ctx.__read + ')');
+  assert.ok(app.ctx.__units < 1000, 'and the end is walked back over its own run, not over the text (' + app.ctx.__units + ')');
+  // generous: the whole of this is a few milliseconds' work, and the pattern it replaces took minutes
+  assert.ok(took < 5000, 'switching the layer on is not held up by it (' + took + ' ms)');
+});
+
+test('data credits: the end of a long run at the end of a declaration is walked back, not searched', async () => {
+  // The run at the end is the one the clean-up itself walks: that walk must be of the run and no more.
+  const app = makeData({ services: [custom()] });
+  app.ctx.__units = 0;
+  vm.runInContext(`(() => {
+    const code = String.prototype.charCodeAt;
+    String.prototype.charCodeAt = function (i) { globalThis.__units++; return code.call(this, i); };
+  })();`, app.ctx);
+
+  const n = 200000;
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: 'City of Example' + '\u200e'.repeat(n), editingInfo: { dataLastEditDate: 1 } };
+  const t0 = Date.now();
+  await app.A.enable('custom:pads');
+  const took = Date.now() - t0;
+
+  assert.deepEqual(app.shown(), [bdi('City of Example\u200e')], 'the words, with one mark kept of the run');
+  assert.ok(app.ctx.__units <= 2 * n + 1000, 'the run is walked once, not once from every position in it (' + app.ctx.__units + ')');
+  assert.ok(took < 5000, 'and the page is not held up (' + took + ' ms)');
 });
 
 test('data credits: a long declaration is read no further than it has to be', async () => {
