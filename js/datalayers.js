@@ -274,9 +274,14 @@ window.MB = window.MB || {};
   // direction from reaching the rest of the strip, but inside the credit a mark at the edge is what decides whether
   // the words either side of it change places. One at each end is kept where the text had one there; the rest of
   // the run goes, so no run of them can crowd the words out of what is shown.
+  // Which one of a run is kept is the one the Unicode bidirectional algorithm reads: at the front the FIRST of the
+  // run, because a mark is a strong character and the first strong character of an isolate sets its direction (P2,
+  // P3) - a run of left-to-right marks before a right-to-left one still reads left to right; at the end the first
+  // of that run as well, because it is the strong character the neutrals before it are weighed against (N1, N2),
+  // and the marks beyond it govern nothing.
   const MARKS = '\u200e\u200f';
-  // The last direction mark of a run, which is the one against the words that follow it (-1 for none).
-  const lastMark = run => Math.max(run.lastIndexOf(MARKS[0]), run.lastIndexOf(MARKS[1]));
+  // The first direction mark of a run (-1 for none).
+  const firstMark = run => { const a = run.indexOf(MARKS[0]), b = run.indexOf(MARKS[1]); return a < 0 ? b : b < 0 ? a : Math.min(a, b); };
   const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
   // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
   // and read no further than it has to be, however long the text is.
@@ -286,6 +291,11 @@ window.MB = window.MB || {};
     return some.length > n ? some.slice(0, n - 1).join('') + '…' : s;
   };
   const urlHost = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  // The /query an ArcGIS layer's address may end with, cut off by index: `/\/query.*$/` is retried from every
+  // /query in an address that has a line break after one - a project file can carry such a thing - and each try
+  // reads to the end before it fails, which costs seconds on a text of a few tens of thousands of them.
+  // (js/project.js cuts it the same way for the addresses it compares.)
+  const cutQuery = s => { const at = s.toLowerCase().indexOf('/query'); return at < 0 ? s : s.slice(0, at); };
   // Remote or project-file words as a credit: cleaned, cut and escaped, inside one element of the app's own. The
   // <bdi> keeps the text's writing direction to itself, and it keeps the credits control - which counts its texts
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
@@ -298,8 +308,8 @@ window.MB = window.MB || {};
     let lead = '';
     const front = UNSEEN_FRONT.exec(s);
     if (front) {
-      const at = lastMark(front[0]);
-      if (at >= 0) lead = front[0][at]; // the mark against the words
+      const at = firstMark(front[0]);
+      if (at >= 0) lead = front[0][at]; // the first strong character of the credit, which sets its direction
       s = s.slice(front[0].length);
     }
     let end = s.length, tail = '';
@@ -312,7 +322,7 @@ window.MB = window.MB || {};
       }
       const ch = s.slice(from, end);
       if (!UNSEEN.test(ch)) break;
-      if (MARKS.includes(ch)) tail = ch; // walking backwards, the last one seen is the one against the words
+      if (MARKS.includes(ch)) tail = ch; // walking backwards, the last one seen is the first of the run: the one the neutrals before it are weighed against
       end = from;
     }
     if (!end) return ''; // nothing a reader would see: not even the marks are a credit
@@ -370,7 +380,7 @@ window.MB = window.MB || {};
 
     buildSets() {
       const custom = ((MB.settings && MB.settings.dataServices) || []).map(c => ({
-        id: 'custom:' + c.id, group: 'ArcGIS layers', source: 'custom', name: c.name, url: c.url.replace(/\/query.*$/, '').replace(/\/$/, ''), minZoom: +c.minZoom || 8,
+        id: 'custom:' + c.id, group: 'ArcGIS layers', source: 'custom', name: c.name, url: cutQuery(String(c.url)).replace(/\/$/, ''), minZoom: +c.minZoom || 8,
         point: !!c.point, custom: true, style: () => ({ color: c.color || '#4f8cff', weight: 2, opacity: .9, fillColor: c.color || '#4f8cff', fillOpacity: .15, radius: 6 }),
         label: p => firstText(p), fields: null, legend: [[c.name, c.color || '#4f8cff']]
       }));

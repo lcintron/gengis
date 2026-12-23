@@ -35,10 +35,24 @@ window.MB = window.MB || {};
     return s.slice(0, q) + '?' + params.join('&');
   }
   MB.sanitizeUrl = sanitizeUrl;
+  // An address with a control character in it - a line break, a tab, a NUL - is no address at all: no server can be
+  // asked for one, and it is the shape that makes a pattern reaching for the end of a text walk it again from every
+  // step on the way (see the two cuts below). A file carrying one is read as carrying no address, so the source it
+  // belongs to is left out exactly as one with no address at all is (importDefinitions).
+  const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+  const realUrl = u => typeof u === 'string' && !!u.trim() && !CONTROL.test(u);
+  // The /query an ArcGIS layer's address may end with, and the slashes it may trail, cut off by index and not by a
+  // pattern: `/\/query.*$/` is retried from every /query in an address with a line break after one, each try
+  // reading to the end before it fails - 20,000 of them cost a tenth of a second in a browser and seconds in Node,
+  // and they arrive with every project opened. The trailing slashes go the same way: `/\/+$/` has the same shape,
+  // which the browsers' engine happens to shortcut and Node's does not, and one rule for both reads better than a
+  // pattern saved. (js/datalayers.js cuts /query the same way, for the same reason.)
+  const cutQuery = s => { const at = s.toLowerCase().indexOf('/query'); return at < 0 ? s : s.slice(0, at); };
+  const cutSlashes = s => { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1; return end === s.length ? s : s.slice(0, end); };
   // URLs compare without credentials, a /query suffix or trailing slashes, so a definition on this device (with
   // its key) matches the same one from a file (with the placeholder). Only the scheme and host are case-insensitive:
   // paths and parameters are not, on most servers.
-  const normUrl = u => sanitizeUrl(u).replace(/\/query.*$/i, '').replace(/\/+$/, '').replace(/^([a-z]+:\/\/[^/?#]*)/i, m => m.toLowerCase());
+  const normUrl = u => cutSlashes(cutQuery(sanitizeUrl(u))).replace(/^([a-z]+:\/\/[^/?#]*)/i, m => m.toLowerCase());
   const sameUrl = (a, b) => normUrl(a) === normUrl(b);
 
   /* ---------- what the app knows, by URI ---------- */
@@ -202,14 +216,14 @@ window.MB = window.MB || {};
     const st = MB.settings;
     let changed = false, basemap = false;
     (p.tileProviders || []).forEach(x => {
-      if (!x || !x.url) return;
+      if (!x || !realUrl(x.url)) return; // (an address with a control character in it is no address: see realUrl)
       if (providerLike(x)) return;
       const d = exportable(x);
       if (!d.id || MB.getProvider(d.id)) d.id = MB.uid();
       st.providers.push(d); changed = basemap = true;
     });
     (p.customDataSources || []).forEach(c => {
-      if (!c || !c.url) return;
+      if (!c || !realUrl(c.url)) return;
       st.dataServices = st.dataServices || [];
       if (st.dataServices.some(x => sameUrl(x.url, c.url))) return;
       const d = exportable(c);

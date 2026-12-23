@@ -279,6 +279,54 @@ test('data credits: a declaration a reader would see nothing of falls through, w
   assert.deepEqual(kept.shown(), [bdi('City\u200e of\u00ad X')], 'the text as it was written');
 });
 
+test('data credits: the direction mark kept from a run is the one the layout follows', async () => {
+  // A mark is a strong character: the first strong character of the credit sets its direction (the Unicode
+  // bidirectional algorithm, P2 and P3), so at the front it is the first of a run that decides and not the last.
+  // At the end it is the first of that run as well: the neutrals before it are weighed against it (N1, N2), and
+  // the marks beyond it govern nothing.
+  const cases = [
+    ['\u200e'.repeat(400) + '\u200fSurvey 2026 \u05d0\u05d1\u05d2', '\u200eSurvey 2026 \u05d0\u05d1\u05d2', 'left-to-right marks first: the words read as written'],
+    ['\u200f'.repeat(400) + '\u200eSurvey 2026 \u05d0\u05d1\u05d2', '\u200fSurvey 2026 \u05d0\u05d1\u05d2', 'right-to-left marks first: that is what the text says'],
+    ['\u200e\u200f\u200e\u200fCity of Example', '\u200eCity of Example', 'the first of a mixed run, however short'],
+    ['abc \u05d0\u05d1\u05d2!\u200f' + '\u200e'.repeat(400), 'abc \u05d0\u05d1\u05d2!\u200f', 'at the end, the one the "!" is weighed against'],
+    ['abc \u05d0\u05d1\u05d2!\u200e\u200f\u200f', 'abc \u05d0\u05d1\u05d2!\u200e', 'the first of the run at the end, not the last']
+  ];
+  for (const [declared, want, what] of cases) {
+    const app = makeData({ services: [custom()] });
+    app.services[CUSTOM] = { name: 'Pads', copyrightText: declared, editingInfo: { dataLastEditDate: 1 } };
+    await app.A.enable('custom:pads');
+    assert.deepEqual(app.shown(), [bdi(want)], what);
+    assert.equal(app.A.sets['custom:pads'].meta.copyright, want, what + ': and the copy kept for the service');
+  }
+});
+
+test('data credits: a credit ending in an unseen character written as a surrogate pair is cut whole', async () => {
+  // Several of these characters are a pair of code units: read one at a time, the low half alone is no character
+  // of the set, so the walk back over the end of a text would stop on it and leave half a character standing.
+  const tag = '\u{e0061}', musical = '\u{1d173}'; // a tag character and a musical tie, both outside the basic plane
+  const cases = [
+    ['City of Example' + tag, 'City of Example'],
+    ['City of Example' + tag.repeat(50), 'City of Example'],
+    ['City of Example' + tag + '\u200f' + tag, 'City of Example\u200f'],
+    [tag + 'City of Example', 'City of Example'],
+    ['City of Example' + musical + tag, 'City of Example'],
+    ['City of Example' + tag + ' \u00ad', 'City of Example']
+  ];
+  for (const [declared, want] of cases) {
+    const app = makeData({ services: [custom()] });
+    app.services[CUSTOM] = { name: 'Pads', copyrightText: declared, editingInfo: { dataLastEditDate: 1 } };
+    await app.A.enable('custom:pads');
+    assert.deepEqual(app.shown(), [bdi(want)], JSON.stringify(declared));
+    assert.equal(app.A.sets['custom:pads'].meta.copyright, want, JSON.stringify(declared) + ': and the copy kept');
+  }
+
+  // and a text of nothing but such characters is no credit at all
+  const empty = makeData({ services: [custom()] });
+  empty.services[CUSTOM] = { name: 'Pads', copyrightText: tag.repeat(10), editingInfo: { dataLastEditDate: 1 } };
+  await empty.A.enable('custom:pads');
+  assert.deepEqual(empty.shown(), [bdi('Launch pads')], 'the name it was added under');
+});
+
 test('data credits: a run of unseen characters never crowds the words out of a credit', async () => {
   // They are kept where they stand inside a text, so a long run of them at either end would fill the 60 characters
   // shown on the map - and the 300 kept for the service - leaving a reader nothing but the mark that says it was cut.
@@ -392,6 +440,35 @@ test('data credits: the plain direction marks belong inside a name and stay ther
   }
 });
 
+test('a service address with many /query in it is read through once', async () => {
+  // `/\/query.*$/` is retried from every /query in an address that has a line break after one - which a project
+  // file or an older device's settings can carry - and each try reads to the end before it fails: 30,000 of them
+  // took three seconds of the page's time, every time the sets were built.
+  const url = 'https://gis.example.com/air/FeatureServer/0' + '/query'.repeat(30000) + '\n/query';
+  const app = makeData({ services: [custom({ url })] });
+  const t0 = Date.now();
+  app.A.buildSets();
+  const took = Date.now() - t0;
+  assert.ok(took < 1000, 'the sets are built without the page being held up (' + took + ' ms)');
+  const def = app.A.sets['custom:pads'].def;
+  assert.equal(def.url, 'https://gis.example.com/air/FeatureServer/0', 'and the address is cut at the first /query, as it always was');
+
+  // and the shapes a real address comes in are cut exactly as they were before
+  const shapes = [
+    ['https://gis.example.com/air/FeatureServer/0/query', 'https://gis.example.com/air/FeatureServer/0'],
+    ['https://gis.example.com/air/FeatureServer/0/query?where=1%3D1&outFields=*', 'https://gis.example.com/air/FeatureServer/0'],
+    ['https://gis.example.com/air/FeatureServer/0/', 'https://gis.example.com/air/FeatureServer/0'],
+    ['https://gis.example.com/air/FeatureServer/0', 'https://gis.example.com/air/FeatureServer/0'],
+    ['https://gis.example.com/air/FeatureServer/0/QUERY', 'https://gis.example.com/air/FeatureServer/0'], // (as the project file's own cut has always read it)
+    ['https://gis.example.com/query-results/FeatureServer/0', 'https://gis.example.com'] // (the first /query, wherever it is: unchanged)
+  ];
+  for (const [url2, want] of shapes) {
+    const one = makeData({ services: [custom({ url: url2 })] });
+    one.A.buildSets();
+    assert.equal(one.A.sets['custom:pads'].def.url, want, JSON.stringify(url2));
+  }
+});
+
 test('data credits: a long run of unseen characters inside a declaration is read through once', async () => {
   // A pattern anchored at the end of the text over this class is tried again from every position inside such a run,
   // and each try scans to the end before it fails: 32,000 joiners from a remote service stopped the page for
@@ -409,7 +486,9 @@ test('data credits: a long run of unseen characters inside a declaration is read
     String.prototype.charCodeAt = function (i) { globalThis.__units++; return code.call(this, i); };
   })();`, app.ctx);
 
-  const run = '\u200d'.repeat(200000); // the shape that froze the page: a run between two words
+  // 32,000 is enough for the pattern this replaced to take five seconds here, and a hundredth of a millisecond for
+  // the clean-up as it is now: a regression fails this in seconds rather than in minutes.
+  const run = '\u200d'.repeat(32000); // the shape that froze the page: a run between two words
   app.services[CUSTOM] = { name: 'Pads', copyrightText: 'A' + run + 'B', editingInfo: { dataLastEditDate: 1 } };
   const t0 = Date.now();
   await app.A.enable('custom:pads');
@@ -418,8 +497,8 @@ test('data credits: a long run of unseen characters inside a declaration is read
   assert.equal(app.shown()[0], bdi('A' + '\u200d'.repeat(58) + '…'), 'the words are shown, cut as any other credit');
   assert.ok(app.ctx.__read > 0 && app.ctx.__read < 1000, 'the text is read no further than the cut needs (' + app.ctx.__read + ')');
   assert.ok(app.ctx.__units < 1000, 'and the end is walked back over its own run, not over the text (' + app.ctx.__units + ')');
-  // generous: the whole of this is a few milliseconds' work, and the pattern it replaces took minutes
-  assert.ok(took < 5000, 'switching the layer on is not held up by it (' + took + ' ms)');
+  // generous: the whole of this is a fraction of a millisecond's work, and the pattern it replaces took seconds
+  assert.ok(took < 2000, 'switching the layer on is not held up by it (' + took + ' ms)');
 });
 
 test('data credits: the end of a long run at the end of a declaration is walked back, not searched', async () => {
@@ -431,7 +510,7 @@ test('data credits: the end of a long run at the end of a declaration is walked 
     String.prototype.charCodeAt = function (i) { globalThis.__units++; return code.call(this, i); };
   })();`, app.ctx);
 
-  const n = 200000;
+  const n = 50000;
   app.services[CUSTOM] = { name: 'Pads', copyrightText: 'City of Example' + '\u200e'.repeat(n), editingInfo: { dataLastEditDate: 1 } };
   const t0 = Date.now();
   await app.A.enable('custom:pads');
@@ -439,7 +518,7 @@ test('data credits: the end of a long run at the end of a declaration is walked 
 
   assert.deepEqual(app.shown(), [bdi('City of Example\u200e')], 'the words, with one mark kept of the run');
   assert.ok(app.ctx.__units <= 2 * n + 1000, 'the run is walked once, not once from every position in it (' + app.ctx.__units + ')');
-  assert.ok(took < 5000, 'and the page is not held up (' + took + ' ms)');
+  assert.ok(took < 2000, 'and the page is not held up (' + took + ' ms)');
 });
 
 test('data credits: a long declaration is read no further than it has to be', async () => {

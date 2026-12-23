@@ -266,6 +266,64 @@ test('what is saved after an undo holds the units and the layers the user chose,
   assert.deepEqual(saved.features.map(f => f.id), ['a'], 'with the drawing as the undo left it');
 });
 
+// (also here, where the real js/project.js runs over the real settings: what a project file's own addresses do)
+test('a project file\'s addresses are read once each, however many /query they hold', () => {
+  // `/\/query.*$/` is retried from every /query in an address that has a line break after one, and `/\/+$/` from
+  // every slash of a run: each try reads to the end of the text before it fails, so 30,000 of either took seconds
+  // of the page's time - on every project opened, for every address in it.
+  const { MB } = app();
+  // a dataset the app knows, so the addresses in the file are really compared with one (the comparison is where the
+  // cuts below are made: js/project.js, normUrl)
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  const file = url => ({
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p' + Math.random(), name: 'Theirs',
+    customDataSources: [{ id: 'c1', name: 'Nasty', url }],
+    dataSources: [{ uri: url, name: 'Nasty', enabled: true, hidden: [] }],
+    layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
+  });
+  // (30,000 /query took three seconds with the pattern this replaced, 60,000 slashes two: enough for a regression
+  // to fail here in seconds, little enough that the test itself is instant)
+  for (const url of ['https://gis.example.com/x' + '/query'.repeat(30000) + '\n/query',
+    'https://gis.example.com/x' + '/'.repeat(60000) + '\nq']) { // (something after the line break: the ends are trimmed)
+    const t0 = Date.now();
+    MB.loadProject(file(url));
+    const took = Date.now() - t0;
+    assert.ok(took < 1000, 'the project opens without the page being held up (' + took + ' ms)');
+    // and such an address is no address at all: nothing can be asked for it, so the service it belongs to is left
+    // out exactly as one with no address at all is
+    assert.deepEqual((MB.settings.dataServices || []).map(d => d.name), [], 'the service was not taken on');
+  }
+});
+
+test('the addresses a project file carries are still matched the way they always were', () => {
+  const { MB } = app();
+  const known = 'https://gis.example.com/air/FeatureServer/0';
+  const file = url => ({
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p' + Math.random(), name: 'Theirs',
+    customDataSources: [{ id: 'c' + Math.random(), name: 'From the file', url }],
+    layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
+  });
+  // the same service, written the ways a server, a person or an export writes it: taken as the one already here
+  const same = [known, known + '/query', known + '/query?where=1%3D1&outFields=*', known + '/', known + '///',
+    'https://GIS.EXAMPLE.COM/air/FeatureServer/0', 'HTTPS://gis.example.com/air/FeatureServer/0/QUERY',
+    'https://user:pw@gis.example.com/air/FeatureServer/0'];
+  for (const url of same) {
+    MB.settings.dataServices = [{ id: 'c1', name: 'Pads', url: known }];
+    MB.loadProject(file(url));
+    assert.deepEqual(MB.settings.dataServices.map(d => d.name), ['Pads'], JSON.stringify(url) + ': the same service, not a second copy');
+  }
+  // and these are not that service: the path and the parameters are the server's business, letter by letter
+  // and these are not that service: the path and the parameters are the server's business, letter by letter (a key
+  // among them becomes the {key} placeholder, which is a parameter the address here does not have)
+  const other = [known.replace('/0', '/1'), 'https://gis.example.com/AIR/FeatureServer/0',
+    'https://gis.example.org/air/FeatureServer/0', known + '?token=abc'];
+  for (const url of other) {
+    MB.settings.dataServices = [{ id: 'c1', name: 'Pads', url: known }];
+    MB.loadProject(file(url));
+    assert.deepEqual(MB.settings.dataServices.map(d => d.name), ['Pads', 'From the file'], JSON.stringify(url) + ': a service of its own');
+  }
+});
+
 test('a project opened or switched to brings its own units and data layers', () => {
   const { MB } = app();
   MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' },
