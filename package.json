@@ -15,6 +15,7 @@
     "dist:linux": "electron-builder --linux --publish never",
     "test": "node --expose-gc --test --test-timeout=300000 \"tests/*.test.js\"",
     "e2e": "playwright test",
+    "perf": "playwright test -c playwright.perf.config.js",
     "android:web": "node scripts/build-web.js",
     "android:sync": "node scripts/build-web.js && npx cap sync android && node scripts/android-prepare.js",
     "release": "node scripts/release.js",

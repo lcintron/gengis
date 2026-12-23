@@ -30,3 +30,6 @@ electron/cloud-secrets.json
 # Playwright (npm run e2e): traces and reports
 test-results/
 playwright-report/
+
+# the performance runs (npm run perf): every run; the one kept as a reference is in tests/perf/baseline/
+tests/perf/results/
