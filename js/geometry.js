@@ -343,7 +343,21 @@ window.MB = window.MB || {};
       if (!MB.map.hasLayer(this.marker)) this.marker.addTo(MB.map);
       this.marker.setTooltipContent(text);
     },
-    hide() { if (this.marker && MB.map.hasLayer(this.marker)) MB.map.removeLayer(this.marker); }
+    // The plugin announces a catch only when it is not the one it already holds (vendor/geoman: pm:snap is fired
+    // for a point that differs from the handler's _snapLatLng), and it keeps that memory through its own disable and
+    // enable - which is what finishing a shape with the tool kept active does. A catch remembered while this
+    // indicator is down would then be caught again in silence: nothing shown, and the click after it landing on the
+    // catch instead of under the pointer. So the memory goes wherever the indicator goes: a shape finished, an
+    // object let go, a pick dropped, the setting changed.
+    forget() {
+      const pm = MB.map && MB.map.pm;
+      if (!pm) return;
+      ((pm.Draw && pm.Draw.shapes) || []).forEach(s => { const d = pm.Draw[s]; if (d) delete d._snapLatLng; });
+      // an object in hand catches with its own handler: a vertex dragged, a whole object moved
+      const held = [MB.selected].concat(MB.multi ? [...MB.multi] : []);
+      held.forEach(l => { if (l && l.pm) delete l.pm._snapLatLng; });
+    },
+    hide() { this.forget(); if (this.marker && MB.map.hasLayer(this.marker)) MB.map.removeLayer(this.marker); }
   };
 
   MB.geometry = {

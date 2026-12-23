@@ -133,15 +133,14 @@ window.MB = window.MB || {};
       // Geoman marks its hint marker when it catches something and keeps that mark until the pointer moves again,
       // and a click takes the marker's point while the mark is there (js/shapes.js reads the same mark). Switched
       // off from the keyboard, with the pointer resting on a catch, the click that follows would still land on it.
-      // Its memory of that catch goes with the mark, either way the setting was changed: it announces a catch only
-      // when the point is not the one it remembers, so a catch left in there would be taken again in silence - the
-      // indicator staying away while the next click still landed on it.
-      (MB.map.pm.Draw.shapes || []).forEach(s => {
-        const draw = MB.map.pm.Draw[s];
-        if (!draw) return;
-        if (!MB.state.snapping && draw._hintMarker) draw._hintMarker._snapped = false;
-        draw._snapLatLng = undefined;
-      });
+      if (!MB.state.snapping) {
+        (MB.map.pm.Draw.shapes || []).forEach(s => {
+          const draw = MB.map.pm.Draw[s];
+          if (draw && draw._hintMarker) draw._hintMarker._snapped = false;
+        });
+      }
+      // The indicator comes down, and with it the plugin's memory of its last catch, so that the catch under the
+      // pointer is announced afresh below (MB.snap.forget, js/geometry.js).
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
       // Switched back on with the pointer resting where it was: nothing moves, so the plugin would not look for a
       // catch - and the indicator would stay away - until the pointer moved again. The map is told where the pointer
@@ -166,8 +165,12 @@ window.MB = window.MB || {};
       // Where the pointer last was over the map, in pixels of the map's own box: what applySnapping above tells the
       // map when the setting is changed from the keyboard and nothing has moved. Pixels and not ground, so that the
       // map panning under a still pointer leaves it where the pointer really is; forgotten when the pointer leaves
-      // the map, so nothing is fired from a place the pointer is not.
-      MB.map.on('mousemove', e => { this.pointerAt = e.containerPoint; });
+      // the map, so nothing is fired from a place the pointer is not. A finger's drawing fires the same move
+      // (MB.drawDrag), and it leaves nothing behind: once the finger is lifted there is no pointer resting anywhere.
+      MB.map.on('mousemove', e => {
+        const oe = e.originalEvent;
+        this.pointerAt = oe && oe.pointerType && oe.pointerType !== 'mouse' ? null : e.containerPoint;
+      });
       MB.map.on('mouseout', () => { this.pointerAt = null; });
       // Deleting an object can free a palette color: the previews show what the next object will really get.
       MB.on('features', () => { this.refreshDraw(); if (MB.measure.active) MB.measure.restyleTemp(); });
@@ -220,7 +223,13 @@ window.MB = window.MB || {};
           if (type !== 'text') MB.selectFeature(layer);
         }
       });
+      // A press on the map begins afresh: nothing is owed to a drag before it (a drag whose mouse-up never reached
+      // the map leaves the mark below set).
+      MB.map.on('mousedown', () => { this.afterDrag = false; });
       MB.map.on('click', e => {
+        // the mouse-up that ended a drag of a handle or an object, which the browser sends here because what the
+        // drag began on has moved away from under the pointer (js/features.js): not a click on the map
+        if (this.afterDrag) { this.afterDrag = false; return; }
         if (this.current === 'text' && this.textWaits) { MB.noteHiddenText(); return; }
         if (e.originalEvent && e.originalEvent.shiftKey) return; // keep a multi-selection while shift is held
         if (this.current === 'select') { MB.deselect(); MB.data.pick(null); }

@@ -141,15 +141,20 @@ function loadGeometry() {
       bindTooltip(t) { this.text = t; }, setTooltipContent(t) { this.text = t; }, addTo() { return this; } })
   };
   const on = {};
+  // The plugin's draw tools, each of which remembers the last catch it announced (vendor/geoman: _snapLatLng, which
+  // it keeps through its own disable and enable - what finishing a shape with the tool kept active does).
+  const Draw = { shapes: ['Marker', 'Line', 'Polygon', 'Rectangle', 'Circle', 'Text'] };
+  Draw.shapes.forEach(sh => { Draw[sh] = {}; });
+  const removed = [];
   M.map = {
-    createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer() {},
+    createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer(l) { removed.push(l); },
     on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); },
-    pm: { Draw: {} }
+    pm: { Draw }
   };
   const ctx = { MB: M, L, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
   vm.runInNewContext(snap + '\n' + geo, ctx, { filename: 'js/geometry.js (snap, geometry)' });
   M.geometry.init();
-  return { MB: M, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
+  return { MB: M, Draw, removed, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
 }
 
 // A shape being drawn, as Geoman's working layer: vertices pushed on, each one fired as pm:vertexadded.
@@ -912,6 +917,47 @@ test('the snap ring on the first vertex of the shape being drawn says "close"', 
   g.MB.snap.show(ev);
   assert.equal(g.MB.snap.marker.text, 'point', 'any other point is a point');
   assert.equal(g.MB.snap.marker.o.radius, 8);
+});
+
+test('the snap indicator going down takes the plugin\'s memory of its last catch with it', () => {
+  // The plugin announces a catch only when it is not the one its handler remembers, and it keeps that memory
+  // through its own disable and enable - which is what finishing a shape with the tool kept active does. Left in
+  // there, the same catch would be taken again in silence: no indicator, and the next click landing on it rather
+  // than under the pointer.
+  const g = loadGeometry();
+  const caught = { lat: 40.7, lng: -74 };
+  const held = { pm: { _snapLatLng: caught } }, second = { pm: { _snapLatLng: caught } };
+  const remember = () => {
+    g.Draw.shapes.forEach(sh => { g.Draw[sh]._snapLatLng = caught; });
+    held.pm._snapLatLng = caught; second.pm._snapLatLng = caught;
+  };
+  const forgotten = where => {
+    g.Draw.shapes.forEach(sh => assert.equal('_snapLatLng' in g.Draw[sh], false, where + ': ' + sh + ' remembers no catch'));
+    assert.equal('_snapLatLng' in held.pm, false, where + ': nor the object in hand');
+    assert.equal('_snapLatLng' in second.pm, false, where + ': nor another one picked with it');
+  };
+  g.MB.selected = held;
+  g.MB.multi = new Set([held, second]);
+
+  // a shape finished, the tool staying armed for the next one
+  remember();
+  g.fire('pm:drawend', {});
+  forgotten('the shape was finished');
+
+  // and every other way the indicator comes down (an object let go, a pick dropped, the setting changed) goes
+  // through the same method
+  remember();
+  g.MB.snap.hide();
+  forgotten('the indicator was taken down');
+
+  // a tool with no handler yet, and a map with no plugin at all, are left alone rather than thrown at
+  delete g.Draw.Circle;
+  g.MB.snap.hide();
+  g.MB.map.pm = null;
+  g.MB.snap.hide();
+  g.MB.selected = null;
+  g.MB.multi = null;
+  g.MB.snap.hide();
 });
 
 test('the "close" ring waits until there is a shape to close: three vertices', () => {

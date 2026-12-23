@@ -3,7 +3,7 @@
 // geometry operations (convert, join). (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, click, rightClick, drag, tool, features, selected, steps, addFeature, near } = require('./support/app');
+const { guard, start, click, rightClick, drag, tool, features, selected, steps, addFeature, near, still } = require('./support/app');
 
 guard(test);
 
@@ -92,6 +92,33 @@ test('a vertex is dragged to a new place, as one saved step', async ({ page }) =
   expect(near(after[0], before[0], 1), 'the others stayed').toBe(true);
   expect(await steps(page), 'one step, labeled as an edit').toBe(was + 1);
   expect(await lastStep(page)).toBe('edit');
+});
+
+test('a vertex let go on a catch leaves the object picked, wherever the pointer ended up', async ({ page }) => {
+  // The handle moves to the catch, away from under the pointer, so the browser sends the click that follows the
+  // drag to the map instead of to the handle. Read as a click on the map that would drop the selection the user is
+  // still working with - or pick up whatever lies where the pointer came to rest.
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 280, y: 250 }, { x: 400, y: 250 }] });
+  const other = await addFeature(page, { type: 'line', points: [{ x: 540, y: 210 }, { x: 540, y: 330 }] });
+  const target = (await vertices(page, other))[0]; // the end the vertex below is let go on
+
+  // let go 4, 10 and 14 px short of it: the handle catches and jumps those pixels out from under the pointer
+  for (const off of [4, 10, 14]) {
+    await tool(page, 'select');
+    await pick(page, line);
+    expect(await selected(page), off + ' px: the line is picked to begin with').toMatchObject({ id: line });
+    const was = await steps(page);
+    const v = (await vertices(page, line))[1];
+    await drag(page, v, { x: target.x - off, y: target.y });
+    await page.waitForFunction(n => MB.history.undo.length > n, was);
+    await still(page);
+    expect(await selected(page), off + ' px: the line is still the one being worked on').toMatchObject({ id: line });
+  }
+
+  // a click on the map of its own, right after all that, still drops the selection
+  await click(page, { x: 300, y: 450 });
+  expect(await selected(page), 'a click on empty map is still a click on empty map').toBe(null);
 });
 
 test('a midpoint dragged adds a vertex, and a right-click on one takes it away', async ({ page }) => {

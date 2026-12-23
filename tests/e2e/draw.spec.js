@@ -19,6 +19,14 @@ const box = vs => {
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   return { x0, x1, y0, y1, w: x1 - x0, h: y1 - y0 };
 };
+// Whether the snap indicator is really showing. Its element stays in the map once it has been up, see-through, so
+// its presence alone says nothing.
+async function snapShowing(page) {
+  const el = page.locator('.mb-snap-tip');
+  if (!(await el.count())) return false;
+  return (await el.evaluate(e => getComputedStyle(e).opacity)) !== '0';
+}
+
 // The pointer moved onto a point of the map, without clicking (what arms the snapping for the next click).
 async function hover(page, p) {
   const q = await at(page, p);
@@ -520,6 +528,91 @@ test('undo and redo leave the units and the coordinate format as the user last s
   expect(saved, 'the project saved after an undo').toMatchObject({ system: 'imperial', coordinates: 'dms' });
 });
 
+test('a finger that drew a shape leaves no pointer behind: the setting toggled after it catches nothing', async ({ page }) => {
+  // A finger's drawing fires the same pointer moves over the map as a mouse (MB.drawDrag), and the gesture swallows
+  // what would otherwise say the pointer has left. With the lift remembered as a pointer resting there, the setting
+  // changed afterwards would catch at the corner the finger let go on - with no finger anywhere near the map.
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 350 }, { x: 620, y: 470 }] });
+  const corner = (await vertices(page, line))[0];
+  await tool(page, 'rectangle');
+  await touchDrag(page, { x: 300, y: 250 }, { x: corner.x - 4, y: corner.y - 4 }); // let go on the line's end
+  await count(page, 2);
+  await still(page);
+
+  await setSnapping(page, false);
+  await setSnapping(page, true);
+  await still(page);
+  expect(await snapShowing(page), 'nothing is caught: no finger is on the map').toBe(false);
+
+  // and a finger put down on a catch and lifted again, which tells the map where it is in the same way
+  await tool(page, 'marker');
+  await touchDrag(page, { x: corner.x - 4, y: corner.y - 4 }, { x: corner.x - 4, y: corner.y - 4 });
+  await still(page);
+  await setSnapping(page, false);
+  await setSnapping(page, true);
+  await still(page);
+  expect(await snapShowing(page), 'a finger lifted again leaves nothing resting on the map either').toBe(false);
+  await count(page, 2); // and none of this drew anything
+});
+
+// Chaining shapes from a shared point: a shape finished on another object's catch, with "Keep drawing tool active"
+// on, leaves the plugin holding that catch as the one it last announced - and it keeps that memory through the
+// disable and enable it does to re-arm the tool. The indicator has to come back on the next move, or the click after
+// it lands on a catch nothing showed (js/geometry.js, MB.snap.forget).
+test('a shape finished on a catch and the tool kept active: the indicator is back on the next move', async ({ page }) => {
+  await start(page); // snapping and "Keep drawing tool active" are both on, as a new project has them
+  const tip = page.locator('.mb-snap-tip');
+  let n = 0;
+
+  // each tool gets its own band of the map, clear of the shapes drawn before it
+  for (const shape of ['line', 'polygon', 'rectangle', 'circle', 'marker']) {
+    const y = 180 + n * 70;
+    n += 1;
+    const target = await addFeature(page, { type: 'line', points: [{ x: 620, y }, { x: 680, y }] });
+    const end = (await vertices(page, target))[0]; // the end the shapes below are finished on
+    const was = (await features(page)).length;
+
+    await tool(page, shape);
+    if (shape === 'line') { await click(page, { x: 300, y }); await dblclick(page, { x: end.x, y: end.y }); }
+    else if (shape === 'polygon') { await click(page, { x: 300, y }); await click(page, { x: 340, y: y + 30 }); await dblclick(page, { x: end.x, y: end.y }); }
+    else if (shape === 'rectangle' || shape === 'circle') { await click(page, { x: 300, y }); await click(page, { x: end.x, y: end.y }); }
+    else { await click(page, { x: end.x, y: end.y }); }
+    await count(page, was + 1);
+    expect(await current(page), shape + ': the tool is still in hand').toBe(shape);
+
+    // the pointer moved by a pixel, still on the catch: the plugin looks again, and what it finds must be shown.
+    // The indicator's own element stays in the map, see-through, once it has been up, so what is asked here is
+    // whether it is really showing and not merely there.
+    await hover(page, { x: end.x + 1, y: end.y });
+    await expect(tip, shape + ': the indicator says what is under the pointer').toHaveText(/line end|vertex|point/);
+    await expect(tip, shape + ': and it is really showing it').not.toHaveCSS('opacity', '0');
+
+    await tool(page, 'select'); // whatever was begun in this round is dropped before the next
+    await page.keyboard.press('Escape');
+  }
+
+  // and the click that follows such a finish lands on the catch the indicator names
+  const y = 180 + n * 70;
+  const target = await addFeature(page, { type: 'line', points: [{ x: 620, y }, { x: 680, y }] });
+  const end = (await vertices(page, target))[0];
+  const endLL = (await features(page)).find(f => f.id === target).latlngs[0];
+  const was = (await features(page)).length;
+  await tool(page, 'line');
+  await click(page, { x: 300, y });
+  await dblclick(page, { x: end.x, y: end.y });
+  await count(page, was + 1);
+  await hover(page, { x: end.x + 1, y: end.y });
+  await expect(tip, 'the indicator is on the line end').toHaveText('line end');
+  await expect(tip, 'and showing').not.toHaveCSS('opacity', '0');
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: y + 40 });
+  await count(page, was + 2);
+  const made = (await features(page))[was + 1];
+  expect(made.latlngs[0], 'the next line starts on the line end the indicator named').toEqual(endLL);
+});
+
 // The setting changed from the keyboard with the pointer resting where it is: the plugin looks for a catch only
 // when the pointer moves, so the app tells the map where the pointer is. What has to hold after any such toggle: a
 // click lands where the indicator says, or under the pointer when there is no indicator, and the toggle itself
@@ -622,6 +715,42 @@ test('ticked again after the map moved under a still pointer: the click lands un
   await count(page, 2);
   const made = (await features(page))[1];
   expect(near((await vertices(page, made.id))[1], { x: 406, y: 252 }, 3), 'the point is under the pointer, not where the line end used to be').toBe(true);
+});
+
+test('ticked again after the map was dragged: the catch under the pointer is the one on the map now', async ({ page }) => {
+  // The map dragged by hand leaves the drawing surface shifted under the map's own box, so a point in the map's
+  // pixels and the same point in the drawing's own pixels are no longer the same two numbers - which the move fired
+  // for the pointer has to get right, or it is fired a whole drag away from where the pointer is.
+  await start(page);
+  const target = await addFeature(page, { type: 'line', points: [{ x: 560, y: 300 }, { x: 620, y: 300 }] });
+  await drag(page, { x: 300, y: 430 }, { x: 180, y: 380 }); // the map pulled 120 px west and 50 px north
+  await still(page);
+  const end = (await vertices(page, target))[0]; // where that line's end is now
+  const endLL = (await features(page)).find(f => f.id === target).latlngs[0];
+
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 430 }); // the next line's first point
+  await hover(page, { x: end.x + 6, y: end.y - 2 }); // and the pointer resting 6 px from the line's end
+  const tip = page.locator('.mb-snap-tip');
+  await expect(tip, 'the indicator says what it caught').toHaveText('line end');
+
+  // off and on again from the keyboard, the pointer never moving
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'the catch under the pointer is announced again').toHaveText('line end');
+  await expect(tip).not.toHaveCSS('opacity', '0');
+
+  // and the click lands on it, not a drag away
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: 470 });
+  await count(page, 2);
+  const made = (await features(page))[1];
+  expect(made.latlngs[1], 'the point is the line end the indicator named, not a drag away from it').toEqual(endLL);
 });
 
 test('toggling the setting with no tool armed draws nothing, arms nothing and moves nothing', async ({ page }) => {

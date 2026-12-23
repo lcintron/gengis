@@ -69,7 +69,7 @@ function loadTools() {
     pinIcon: () => ({ pin: true }),
     circleRadius: { color: '#abc', locked: 0, update() {}, forTool() {} },
     drawDrag: { start() {} }, // (a finger dragging out a rectangle or circle)
-    snap: { hide() { out.hidden++; } },
+    snap: null, // the real MB.snap.forget is put here below, so the tools and the indicator are tested together
     refreshEdit: l => out.refreshed.push(l),
     selected: null,
     map: {
@@ -83,8 +83,13 @@ function loadTools() {
       on() {}, off() {}
     }
   };
-  const ctx = { MB, console, Object };
+  const ctx = { MB, console, Object, hidden: () => out.hidden++ };
   vm.createContext(ctx);
+  // Taking the indicator down takes the plugin's memory of its last catch with it (js/geometry.js, MB.snap.forget).
+  // That method is run here as the app has it, so what the tools do and what the indicator does are tested together.
+  const forget = /\n    forget\(\) \{[\s\S]*?\n    \},/.exec(read('js/geometry.js'));
+  assert.ok(forget, 'js/geometry.js has MB.snap.forget');
+  vm.runInContext('MB.snap = {' + forget[0] + '\n    hide() { this.forget(); hidden(); }\n  };', ctx, { filename: 'js/geometry.js (MB.snap.forget)' });
   // the module's own helper for the global option set, taken from the file as well so that what is run here is
   // what the app runs (js/tools.js, globalDrawOptions)
   const helper = /\n  const globalDrawOptions = [\s\S]*?\n  \}\);/.exec(src);
@@ -214,14 +219,26 @@ test('switched on again with the pointer where it was, the indicator is looked f
   g.tools.applySnapping();
   assert.deepEqual(g.fired, [], 'the pointer is not over the map: nothing is fired from where it is not');
   g.tools.pointerAt = want;
-  g.MB.map.pm.disableDraw(); // armed by name, but no draw of the plugin's is enabled (a text waiting for its layer)
+  g.MB.map.pm.disableDraw(); // armed by name, but no draw of the plugin's is enabled
   g.tools.applySnapping();
   assert.deepEqual(g.fired, [], 'no draw is enabled: nothing is fired');
+
+  // the app's own case of that: the text tool in hand with its layer hidden, which waits instead of arming (a text
+  // box on a hidden layer can never be typed in). Nothing of the plugin's is listening, so nothing is told anything.
+  g.MB.activeLayer = () => ({ id: 'L1', visible: false });
+  g.tools.current = 'text';
+  g.tools.startDraw('text');
+  assert.equal(g.tools.textWaits, true, 'the text tool is waiting for its layer');
+  assert.equal(g.pm.armed, null, 'so nothing is armed');
+  g.fired.length = 0;
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [], 'and the setting changed tells the map nothing');
 });
 
 test('the plugin\'s memory of its last catch goes with the setting, so the next catch is announced again', () => {
   // It announces a catch only when the point is not the one it remembers. Left in there, the catch under a still
-  // pointer would be taken again in silence: no indicator, and a click landing on it all the same.
+  // pointer would be taken again in silence: no indicator, and a click landing on it all the same. The setting
+  // takes the indicator down, and the memory goes with it (js/geometry.js, MB.snap.forget).
   const g = loadTools();
   g.tools.current = 'line';
   g.tools.startDraw('line');

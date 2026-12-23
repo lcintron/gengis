@@ -490,6 +490,11 @@ window.MB = window.MB || {};
     });
     layer.on('pm:snap', ev => MB.snap.show(ev));
     layer.on('pm:unsnap pm:markerdragend pm:dragend', () => MB.snap.hide());
+    // The browser sends the click that follows a drag to the map rather than to what the drag began on: the handle
+    // or the object has moved away from under the pointer, the further the more the drag ended on a catch. Read as
+    // a click on the map, it would drop the selection the user is still working with, or pick up whatever happens to
+    // lie where the pointer came to rest (js/tools.js: the first click after a drag is not one).
+    layer.on('pm:markerdragstart pm:dragstart dragstart', () => { MB.tools.afterDrag = true; });
     layer.on('contextmenu', e => {
       if (MB.presenter && MB.presenter.active) return;
       if (!MB.tools.picks(MB.tools.current)) return;
@@ -818,6 +823,7 @@ window.MB = window.MB || {};
       MB.updateLabel(layer);
       MB.scaler.follow(layer);
     });
+    h.on('dragstart', () => { MB.tools.afterDrag = true; }); // (see above: the click after a drag is not the map's)
     h.on('dragend', () => { MB.emit('featurechange', layer); MB.commit('move'); });
     layer._mbHandle = h;
   }
