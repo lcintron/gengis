@@ -136,21 +136,31 @@ window.MB = window.MB || {};
       // Taking the indicator down takes that mark with it, and the plugin's memory of the catch (MB.snap.forget,
       // js/geometry.js), so that whatever is under the pointer is caught and announced afresh by the move below.
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
-      // Switched back on with the pointer resting where it was: nothing moves, so the plugin would not look for a
-      // catch - and the indicator would stay away - until the pointer moved again. The map is told where the pointer
-      // last really was over it, which is the same move a finger's drawing fires (MB.drawDrag) and where the
-      // plugin's catch and this indicator both come from. Never from anywhere else: the armed tool's own point is
-      // not always under the pointer (a circle re-armed puts it at the center of the map), and a move fired from the
-      // wrong place would catch there and send the next click there. With no tool really armed, or the pointer not
-      // over the map at all, nothing is fired: a toggle of a checkbox draws, arms and moves nothing.
+      this.lookForCatch();
+    },
+
+    // The map told where the pointer is, so that the plugin looks for a catch there and announces what it finds.
+    // Nothing moves the pointer when the setting is switched on from the keyboard, or when an undo or a redo draws
+    // the objects afresh under a still pointer, so without this the indicator would stay away - and the click after
+    // it would land on a catch nothing had shown. The move is the same one a finger's drawing fires (MB.drawDrag),
+    // and it is fired from the pointer's own place and nowhere else: the armed tool's own point is not always under
+    // the pointer (a circle re-armed puts it at the center of the map), and a move from the wrong place would catch
+    // there and send the next click there. With no tool really armed, or the pointer not over the map at all,
+    // nothing is fired: a toggle of a checkbox, an undo, draws, arms and moves nothing.
+    lookForCatch() {
       const armed = this.shapes[this.current] && MB.map.pm.Draw[this.shapes[this.current]];
       const at = MB.state.snapping && this.pointerAt && armed && armed.enabled && armed.enabled() ? this.pointerAt : null;
-      if (at) {
-        MB.map.fire('mousemove', {
-          latlng: MB.map.containerPointToLatLng(at), layerPoint: MB.map.containerPointToLayerPoint(at),
-          containerPoint: at, originalEvent: { type: 'mousemove' }
-        });
-      }
+      if (!at) return;
+      // What can be caught is a list the plugin keeps, and it only adds to that list a moment after an object
+      // appears (it throttles the map's own layeradd), while an object removed is taken out at once: an undo that
+      // drew every object afresh leaves the list holding none of them. The plugin's own clean-up drops that list
+      // and the listeners that keep it, and the move below has it built again from the map as it is now. (Dropping
+      // the list alone would leave those listeners reaching into a list that is no longer there.)
+      if (armed._cleanupSnapping) armed._cleanupSnapping();
+      MB.map.fire('mousemove', {
+        latlng: MB.map.containerPointToLatLng(at), layerPoint: MB.map.containerPointToLayerPoint(at),
+        containerPoint: at, originalEvent: { type: 'mousemove' }
+      });
     },
 
     init() {
@@ -163,21 +173,29 @@ window.MB = window.MB || {};
       // A finger leaves nothing resting on the map - once it is lifted there is no pointer anywhere - and it says
       // so in two ways: a finger's drawing fires this move with the gesture's own event (MB.drawDrag), and a tap
       // reaches the page as a mouse's events too, a move and a press carrying no pointer type at all, which the
-      // browser sends after the touch is over. So a touch is noted when it happens and for a moment after it, and a
-      // move inside that moment leaves nothing behind either.
+      // browser sends after the touch is over. So a finger is noted when it touches and for a moment after it, and
+      // a move inside that moment leaves nothing behind either - including a move a mouse made before it, because
+      // whoever is working with a finger is not working where that mouse was left.
+      // A pen is not a finger: hovering above the glass it has a place of its own, like a mouse, and it reports it
+      // without touching anything - over and over, which is why it may not start that moment. Pressed, it is drawing,
+      // and then it leaves nothing behind either. (A hovering pen's own moves reach the map as a mouse's do, with no
+      // pointer type on them at all, so the moves that arrive here carrying one are a gesture's: MB.drawDrag.)
       let touched = 0;
       const box = MB.map.getContainer();
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, e => {
-        if (e.pointerType && e.pointerType !== 'mouse') { touched = Date.now() + 500; this.pointerAt = null; } // (a finger or a pen)
+        if (e.pointerType === 'touch') { touched = Date.now() + 500; this.pointerAt = null; }
+        else if (e.pointerType === 'pen' && e.buttons) this.pointerAt = null; // a pen drawing, not hovering
       }, true));
       MB.map.on('mousemove', e => {
-        const oe = e.originalEvent;
-        const finger = (oe && oe.pointerType && oe.pointerType !== 'mouse') || Date.now() < touched;
-        this.pointerAt = finger ? null : e.containerPoint;
+        const oe = e.originalEvent, kind = oe && oe.pointerType;
+        const gone = (kind && kind !== 'mouse') || Date.now() < touched;
+        this.pointerAt = gone ? null : e.containerPoint;
       });
       MB.map.on('mouseout', () => { this.pointerAt = null; });
-      // Deleting an object can free a palette color: the previews show what the next object will really get.
-      MB.on('features', () => { this.refreshDraw(); if (MB.measure.active) MB.measure.restyleTemp(); });
+      // Deleting an object can free a palette color: the previews show what the next object will really get. The
+      // objects are also drawn afresh by an undo or a redo, which can take away what the pointer was resting on a
+      // catch of, or bring one back: whatever is under the pointer now is looked for again (lookForCatch above).
+      MB.on('features', () => { this.refreshDraw(); this.lookForCatch(); if (MB.measure.active) MB.measure.restyleTemp(); });
       MB.map.on('pm:create', e => {
         const type = Object.keys(this.shapes).find(k => this.shapes[k] === e.shape) || 'polygon';
         const layer = e.layer;

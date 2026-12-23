@@ -38,6 +38,28 @@ async function tap(page, p) {
   }, [{ x: box.x, y: box.y }, p]);
 }
 
+// A pen hovering above the glass, as the browser sends it: pointer events of type pen with no button down, and the
+// mouse events a page is given for a pointer that has a place of its own.
+async function penHover(page, p) {
+  const box = await page.locator('#map').boundingBox();
+  await page.evaluate(([b, a]) => {
+    const el = document.getElementById('map');
+    const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true, button: -1, buttons: 0 };
+    el.dispatchEvent(new PointerEvent('pointermove', Object.assign({ pointerId: 3, pointerType: 'pen', isPrimary: true }, where)));
+    el.dispatchEvent(new MouseEvent('mousemove', where));
+  }, [{ x: box.x, y: box.y }, p]);
+}
+
+// A finger put down somewhere, without the rest of a tap.
+async function fingerDown(page, p) {
+  const box = await page.locator('#map').boundingBox();
+  await page.evaluate(([b, a]) => {
+    const el = document.getElementById('map');
+    el.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1,
+      clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true }));
+  }, [{ x: box.x, y: box.y }, p]);
+}
+
 // Whether the snap indicator is really showing. Its element stays in the map once it has been up, see-through, so
 // its presence alone says nothing.
 async function snapShowing(page) {
@@ -467,6 +489,43 @@ test('with snapping off, a marker dragged with the Move tool past a line end is 
   expect((await ring(page, pin))[0], 'pulled onto the line end').toEqual(end);
 });
 
+test('an undo elsewhere leaves the catch under the pointer where it was', async ({ page }) => {
+  // An undo draws every object afresh, which takes the plugin's catch with it. The pointer has not moved and the
+  // object it was resting on a catch of is still there, so the indicator has to come back without a pointer move -
+  // and the click after it still land on that catch.
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 560, y: 250 });
+  await dblclick(page, { x: 620, y: 250 });
+  await count(page, 1);
+  const line = (await features(page))[0];
+  const end = (await vertices(page, line.id))[1];
+  const endLL = line.latlngs[1];
+  await tool(page, 'marker');
+  await click(page, { x: 300, y: 400 }); // something else to undo
+  await count(page, 2);
+
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 }); // the first point of the next line
+  await hover(page, { x: end.x + 6, y: end.y }); // the pointer resting 6 px from the first line's end
+  const tip = page.locator('.mb-snap-tip');
+  await expect(tip, 'the indicator says what it caught').toHaveText('line end');
+
+  await page.keyboard.press('Control+z'); // the marker goes; the line the pointer is on stays
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  await still(page);
+  await expect(tip, 'the catch is still there, so the indicator is back without the pointer moving').toHaveText('line end');
+  expect(await snapShowing(page), 'and really showing').toBe(true);
+
+  // and the click lands on it
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: 420 });
+  await count(page, 2);
+  const made = (await features(page)).find(f => f.id !== line.id);
+  expect(made.latlngs[1], 'the point is the line end the indicator named').toEqual(endLL);
+});
+
 test('an undo that takes away the object under the pointer leaves nothing caught', async ({ page }) => {
   // The plugin marks its hint marker when it catches something and keeps that mark until the pointer moves again,
   // and a click takes the marker's point while it is there: with the caught object gone, the next click would land
@@ -596,6 +655,24 @@ test('a finger that drew a shape leaves no pointer behind: the setting toggled a
 
 });
 
+test('a pen that drew a shape leaves no pointer behind either', async ({ page }) => {
+  // A pen pressed against the glass is drawing, like a finger: its gesture fires the moves and the lift leaves
+  // nothing resting anywhere. (Its own test: one gesture lets nothing near the map for a moment after it, so a
+  // second gesture in the same case would be ignored.)
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 350 }, { x: 620, y: 470 }] });
+  const corner = (await vertices(page, line))[0];
+  await tool(page, 'rectangle');
+  await touchDrag(page, { x: 300, y: 250 }, { x: corner.x - 6, y: corner.y - 6 }, 'pen'); // let go on the line's end
+  await count(page, 2);
+  await still(page);
+
+  await setSnapping(page, false);
+  await setSnapping(page, true);
+  await still(page);
+  expect(await snapShowing(page), 'a pen that drew leaves nothing resting on the map').toBe(false);
+});
+
 test('a tap leaves no pointer behind either: the setting toggled after it catches nothing', async ({ page }) => {
   // The browser hands the page a mouse's own move and press once a touch is over, and those carry no pointer type
   // at all: only the touch before them and the click after them say a finger made it. (Its own test: a gesture lets
@@ -614,6 +691,54 @@ test('a tap leaves no pointer behind either: the setting toggled after it catche
   await setSnapping(page, true);
   await still(page);
   expect(await snapShowing(page), 'and nothing is caught where the finger was: no pointer rests on the map').toBe(false);
+});
+
+test('a pen hovering over a catch is a pointer like a mouse', async ({ page }) => {
+  // A pen reports where it is while it touches nothing, over and over: taken for a finger, it would leave nothing
+  // remembered and the indicator would never come back after the setting was changed from the keyboard.
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 300 }, { x: 600, y: 300 }] });
+  const end = (await vertices(page, line))[0];
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+
+  // the pen moved onto the line's end, twice, as a hovering pen does while it rests there
+  await penHover(page, { x: end.x + 4, y: end.y });
+  await penHover(page, { x: end.x + 4, y: end.y });
+  const tip = page.locator('.mb-snap-tip');
+  await expect(tip, 'the indicator says what the pen is over').toHaveText('line end');
+
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'and it is back, with the pen still hovering where it was').toHaveText('line end');
+  expect(await snapShowing(page), 'really showing').toBe(true);
+});
+
+test('a finger put down takes away what a mouse left resting on the map', async ({ page }) => {
+  // Two ways of pointing at once: whoever has put a finger on the glass is not working where the mouse was left,
+  // so the setting changed after that must not catch at the mouse's old place.
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 300 }, { x: 600, y: 300 }] });
+  const end = (await vertices(page, line))[0];
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await hover(page, { x: end.x + 4, y: end.y }); // the mouse resting on the line's end
+  const tip = page.locator('.mb-snap-tip');
+  await expect(tip).toHaveText('line end');
+
+  await fingerDown(page, { x: 320, y: 430 }); // and a finger put down well away from it
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await still(page);
+  expect(await snapShowing(page), 'nothing is caught at the place the mouse was left').toBe(false);
 });
 
 // Chaining shapes from a shared point: a shape finished on another object's catch, with "Keep drawing tool active"

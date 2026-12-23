@@ -95,7 +95,7 @@ function loadTools() {
   const helper = /\n  const globalDrawOptions = [\s\S]*?\n  \}\);/.exec(src);
   assert.ok(helper, 'js/tools.js has globalDrawOptions');
   vm.runInContext(helper[0], ctx, { filename: 'js/tools.js (globalDrawOptions)' });
-  const bodies = grab('drawOptions') + grab('startDraw') + grab('refreshDraw') + grab('applySnapping', true);
+  const bodies = grab('drawOptions') + grab('startDraw') + grab('refreshDraw') + grab('applySnapping', true) + grab('lookForCatch', true);
   vm.runInContext('tools = {' + bodies + '\n  };', ctx, { filename: 'js/tools.js (snapping)' });
   const tools = ctx.tools;
   tools.current = 'select';
