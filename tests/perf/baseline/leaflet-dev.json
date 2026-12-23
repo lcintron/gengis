@@ -1,0 +1,290 @@
+{
+  "label": "dev",
+  "engine": "leaflet",
+  "version": "0.21.3",
+  "commit": "8cfccfb",
+  "browser": {
+    "name": "chromium",
+    "version": "159.0.4402.78",
+    "channel": "msedge",
+    "headless": true
+  },
+  "webgl": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 (0x00002684) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "ran": "2026-12-23T13:00:56.653Z",
+  "frameCheck": {
+    "visibility": "visible",
+    "idleMedianMs": 18,
+    "idleFps": 56,
+    "counted": 89,
+    "limitMs": 20,
+    "passed": true
+  },
+  "scenarios": {
+    "load-2000": {
+      "ms": 427.5,
+      "runs": [
+        450.3,
+        427.5,
+        337.8
+      ],
+      "spread": 112.5,
+      "note": "2,000 objects, until two frames have passed",
+      "measured": "ms"
+    },
+    "load-10000": {
+      "ms": 2487.7,
+      "runs": [
+        2487.7,
+        2440.4,
+        2500.7
+      ],
+      "spread": 60.3,
+      "note": "10,000 objects, until two frames have passed",
+      "measured": "ms"
+    },
+    "undo-2000": {
+      "ms": 312.7,
+      "runs": [
+        312.7,
+        287.2,
+        315.4
+      ],
+      "spread": 28.2,
+      "note": "one undo of a 2,000-object project",
+      "measured": "ms"
+    },
+    "redo-2000": {
+      "ms": 283.7,
+      "runs": [
+        283.7,
+        253,
+        313
+      ],
+      "spread": 60,
+      "note": "one redo of a 2,000-object project",
+      "measured": "ms"
+    },
+    "pan-2000": {
+      "ms": 3569,
+      "runs": [
+        3436,
+        4004,
+        3569
+      ],
+      "spread": 568,
+      "note": "a 600 px drag in 60 steps, 2,000 objects in the view",
+      "measured": "frames",
+      "frames": {
+        "medianMs": 18.15,
+        "p95Ms": 36.1,
+        "over33": 63,
+        "counted": 128
+      },
+      "frameRuns": [
+        {
+          "medianMs": 18.1,
+          "p95Ms": 36.1,
+          "over33": 63,
+          "counted": 127
+        },
+        {
+          "medianMs": 18.15,
+          "p95Ms": 54,
+          "over33": 63,
+          "counted": 132
+        },
+        {
+          "medianMs": 34.85,
+          "p95Ms": 36.1,
+          "over33": 65,
+          "counted": 128
+        }
+      ],
+      "workload": [
+        1945,
+        1945,
+        1945
+      ]
+    },
+    "zoom-2000": {
+      "ms": 1173,
+      "runs": [
+        1034,
+        1186,
+        1173
+      ],
+      "spread": 152,
+      "note": "eight wheel notches in, 2,000 objects in the view",
+      "measured": "frames",
+      "frames": {
+        "medianMs": 36,
+        "p95Ms": 54.5,
+        "over33": 22,
+        "counted": 27
+      },
+      "frameRuns": [
+        {
+          "medianMs": 36,
+          "p95Ms": 54.5,
+          "over33": 22,
+          "counted": 26
+        },
+        {
+          "medianMs": 53,
+          "p95Ms": 71.5,
+          "over33": 22,
+          "counted": 27
+        },
+        {
+          "medianMs": 36,
+          "p95Ms": 54,
+          "over33": 24,
+          "counted": 28
+        }
+      ],
+      "workload": [
+        1945,
+        1945,
+        1945
+      ]
+    },
+    "aircraft-idle": {
+      "ms": 5009,
+      "runs": [
+        5011,
+        5003,
+        5009
+      ],
+      "spread": 8,
+      "note": "500 aircraft on the map, five seconds of nothing else",
+      "measured": "frames",
+      "frames": {
+        "medianMs": 17.9,
+        "p95Ms": 18.1,
+        "over33": 0,
+        "counted": 281
+      },
+      "frameRuns": [
+        {
+          "medianMs": 17.9,
+          "p95Ms": 18.1,
+          "over33": 0,
+          "counted": 281
+        },
+        {
+          "medianMs": 17.9,
+          "p95Ms": 18.1,
+          "over33": 0,
+          "counted": 280
+        },
+        {
+          "medianMs": 17.9,
+          "p95Ms": 18.1,
+          "over33": 0,
+          "counted": 282
+        }
+      ],
+      "workload": [
+        500,
+        500,
+        500
+      ]
+    },
+    "aircraft-pan": {
+      "ms": 2148,
+      "runs": [
+        2221,
+        2148,
+        2134
+      ],
+      "spread": 87,
+      "note": "500 aircraft, a 600 px drag in 60 steps",
+      "measured": "frames",
+      "frames": {
+        "medianMs": 18,
+        "p95Ms": 18.1,
+        "over33": 0,
+        "counted": 120
+      },
+      "frameRuns": [
+        {
+          "medianMs": 18,
+          "p95Ms": 18.1,
+          "over33": 1,
+          "counted": 124
+        },
+        {
+          "medianMs": 18,
+          "p95Ms": 18.1,
+          "over33": 0,
+          "counted": 120
+        },
+        {
+          "medianMs": 18,
+          "p95Ms": 18.1,
+          "over33": 0,
+          "counted": 120
+        }
+      ],
+      "workload": [
+        500,
+        500,
+        500
+      ]
+    },
+    "aircraft-render": {
+      "ms": 0.65,
+      "runs": [
+        0.66,
+        0.65,
+        0.53
+      ],
+      "spread": 0.13,
+      "note": "one of ten redraws of the whole feed, 500 aircraft in the view",
+      "measured": "ms"
+    },
+    "vertex-500": {
+      "ms": 1535,
+      "runs": [
+        1535,
+        1728,
+        1531
+      ],
+      "spread": 197,
+      "note": "one handle of a 500-point outline dragged 80 px in 40 steps",
+      "measured": "frames",
+      "frames": {
+        "medianMs": 18,
+        "p95Ms": 18.1,
+        "over33": 3,
+        "counted": 84
+      },
+      "frameRuns": [
+        {
+          "medianMs": 18,
+          "p95Ms": 18.1,
+          "over33": 3,
+          "counted": 83
+        },
+        {
+          "medianMs": 18,
+          "p95Ms": 35.5,
+          "over33": 8,
+          "counted": 88
+        },
+        {
+          "medianMs": 17.95,
+          "p95Ms": 18.1,
+          "over33": 3,
+          "counted": 84
+        }
+      ],
+      "workload": [
+        500,
+        500,
+        500
+      ]
+    }
+  },
+  "complete": true
+}

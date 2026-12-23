@@ -1,5 +1,6 @@
 'use strict';
-// The parity suite's own rules (no browser needed). The end-to-end specs under tests/e2e/ are what proves the app
+// The parity suite's own rules (no browser needed). The browser suites - the end-to-end specs under tests/e2e/ and
+// the performance runs under tests/perf/ - are what proves the app
 // still behaves after the map library is replaced, so not one of them may name that library or reach into it: they
 // ask the app and its test hooks (js/testhooks.js) instead. A spec that reaches for a library class, selector,
 // object or accessor would have to be rewritten with the engine, and would then prove nothing about the move.
@@ -14,7 +15,10 @@ const path = require('path');
 const vm = require('vm');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
-const E2E = path.join(ROOT, 'tests', 'e2e');
+// The browser suites: the parity specs and the performance runs (tests/perf), which drive the same app through the
+// same hooks and must survive the move for the same reason - a measurement of the new engine is worth nothing unless
+// it is the same scenario the old one was measured on.
+const BROWSER_SUITES = [path.join(ROOT, 'tests', 'e2e'), path.join(ROOT, 'tests', 'perf')];
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function filesUnder(dir) {
@@ -88,8 +92,9 @@ function breaks(line) {
 }
 
 test('no end-to-end spec names the map library: only ids, data-* attributes, the app\'s own classes and MB.test', () => {
-  const files = filesUnder(E2E);
+  const files = BROWSER_SUITES.map(filesUnder).flat();
   assert.ok(files.length >= 5, 'the specs were found');
+  assert.ok(files.some(f => /[\\/]perf[\\/]/.test(f)), 'the performance runs are held to this too');
   for (const file of files) {
     const rel = path.relative(ROOT, file).replace(/\\/g, '/');
     fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {

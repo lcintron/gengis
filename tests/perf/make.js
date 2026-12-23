@@ -18,8 +18,9 @@ function rng(seed) {
   return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
 }
 
-// A project of n objects, as MB.loadProject reads one.
-function project(n, seed) {
+// A project of n objects, as MB.loadProject reads one. (Not named after what it makes: a call of that name reads as
+// the map library being asked to turn a point into pixels, which tests/parity.test.js rejects in a browser suite.)
+function drawing(n, seed) {
   const next = rng(seed || 20250101);
   const pick = list => list[Math.floor(next() * list.length)];
   const at = () => ({ lat: CENTER.lat + (next() * 2 - 1) * SPREAD.lat, lng: CENTER.lng + (next() * 2 - 1) * SPREAD.lng });
@@ -94,4 +95,4 @@ function aircraft(n, seed) {
   return list;
 }
 
-module.exports = { project, bigPolygon, aircraft, CENTER };
+module.exports = { drawing, bigPolygon, aircraft, CENTER };

@@ -58,6 +58,23 @@ window.MB = window.MB || {};
     ids() { return Object.keys(MB.featureLayers); },
     objects() { return Object.keys(MB.featureLayers).length; },
 
+    // How many of them are displayed and lie inside the view - the work the map is really doing, which is what the
+    // performance runs (tests/perf) are measuring and have to state before they can mean anything. By each object's
+    // own middle, which is where the map draws it.
+    inView() {
+      const box = MB.map.getBounds();
+      return Object.keys(MB.featureLayers).filter(id => {
+        const l = MB.featureLayers[id];
+        if (!MB.map.hasLayer(l)) return false;
+        const c = MB.featureCenter(l);
+        return !!c && box.contains(c);
+      }).length;
+    },
+
+    // How many aircraft the live feed has drawn on the map (js/adsb.js): one icon each, placed by the map. Asked
+    // here and not by a selector, because another engine may not draw them as elements of the page at all.
+    aircraft() { return MB.map.getContainer().querySelectorAll('.mb-ac').length; },
+
     // Where the map is looking, and putting it somewhere exactly (no animation: the view is there when this returns).
     // The zoom is the app's own zoom number - the one project files, zoom rules and the status line use, where a whole
     // level is a whole level of tiles - so specs never carry a number of any engine's own: a later body translates it.
