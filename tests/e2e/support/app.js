@@ -25,11 +25,12 @@ function guard(test) {
   });
 }
 
-// This machine, and only this machine: the app's own server (localhost), the loopback address the suite's own tile
-// server listens on, and the .test names the app is served under where a spec needs a host that is not localhost
-// (sw-installed.spec.js: the service worker treats localhost as a development host). ".test" is reserved for exactly
-// this and resolves nowhere on the internet; the browser is also told to resolve it here.
-const LOCAL = /^https?:\/\/([a-z0-9-]+\.)*(localhost|test|127\.0\.0\.1)(:\d+)?(\/|$)/i;
+// This machine, and only this machine, host by host and nothing like them: the app's own server (localhost), the
+// loopback address the suite's own tile server listens on, and the two names the sw-installed project serves the app
+// and its tiles under, where a spec needs a host that is not localhost (the service worker treats localhost as a
+// development host). Named exactly, because in the other projects the browser is not told to resolve a made-up name
+// here, and a pattern that let one through would send a real lookup out of this machine.
+const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|app\.test|tiles\.test)(:\d+)?(\/|$)/i;
 
 // Nothing outside the app is fetched: every request that does not go to the server under test is blocked.
 // opts.tiles answers tile requests with a 1x1 PNG instead of blocking them. start() does this before it opens the

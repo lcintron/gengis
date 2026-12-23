@@ -8,15 +8,58 @@
 // this machine inside the browser and treats the origin as secure so that a worker installs on it).
 //
 // Everything else is as sw.spec.js: tiles from a server of the suite's own which is then closed, the browser
-// switched offline, and nothing outside this machine ever asked for. (Run with: npm run e2e)
+// switched offline, and nothing outside this machine ever asked for - here also at the browser's own level, through
+// a proxy that goes nowhere (support/noproxy.js), because a browser sent to a name that is not localhost may ask a
+// service of its own about that address, and no route on a page or a context can see a request the browser itself
+// makes. (Run with: npm run e2e)
 'use strict';
+const net = require('net');
 const { test, expect } = require('@playwright/test');
 const { guard, start } = require('./support/app');
 const { tileServer } = require('./support/tileserver');
-const { blockOutside, controlled, cached, statusOf, useServer, download, areaUrls, shellCache } = require('./support/sw');
+const { blockOutsideEveryCase, watchWorkerRequests, controlled, cached, statusOf, useServer, download, areaUrls, shellCache } = require('./support/sw');
 
 guard(test);
-const blocked = blockOutside(test);
+const blocked = blockOutsideEveryCase(test);
+
+// What the proxy that goes nowhere was asked for, read after every case: a request the browser makes on its own
+// account has nothing to do with what the page was doing at the time, so it is read per case and not per step.
+// The proxy connects to nothing, so none of it ever left this machine; what is checked here is the two things that
+// would matter if one ever did - that nothing carried the address the app is served under, and that no service
+// which is asked *about* an address was contacted at all. (Edge hands every navigation to a host that is not
+// localhost to its SmartScreen service; the project switches that off, and this is what holds it to it.)
+const PROXY = 'http://127.0.0.1:8139/__asked';
+const ABOUT_AN_ADDRESS = /smartscreen|safebrowsing|reputation|urlcheck/i;
+const askedFor = async () => (await fetch(PROXY, { cache: 'no-store' })).json();
+
+test.afterEach(async ({}, info) => {
+  const asked = await askedFor();
+  const carried = asked.filter(a => a.mentions.length);
+  expect(carried.map(a => a.host), `${info.title}: nothing was told the address this app is served under`).toEqual([]);
+  expect(asked.filter(a => ABOUT_AN_ADDRESS.test(a.host)).map(a => a.host),
+    `${info.title}: no service that is asked about an address was contacted`).toEqual([]);
+  // What was asked of the proxy, refused every one: said out loud rather than passed over, so that a browser which
+  // starts asking for something new is noticed by whoever reads the run.
+  const hosts = Array.from(new Set(asked.map(a => a.host)));
+  if (hosts.length) console.log(`  (asked of the proxy and refused: ${hosts.join(', ')})`);
+});
+
+// And that reading means something only if the proxy is really in the way and really writing things down, so: one
+// request made through it by hand, from here, which is neither the browser's nor the page's.
+test('the proxy that goes nowhere is in the way, and says what it was asked for', { tag: '@sw' }, async () => {
+  const before = (await askedFor()).length;
+  const answer = await new Promise((done, fail) => {
+    const socket = net.connect(8139, '127.0.0.1', () => socket.write('CONNECT nowhere.example.com:443 HTTP/1.1\r\nHost: nowhere.example.com:443\r\n\r\n'));
+    let said = '';
+    socket.on('data', d => { said += d; });
+    socket.on('end', () => done(said));
+    socket.on('error', fail);
+  });
+  expect(answer, 'a tunnel out of this machine is refused').toContain('502');
+  const asked = await askedFor();
+  expect(asked.length, 'and the refusal is written down').toBe(before + 1);
+  expect(asked[asked.length - 1].host, 'with the host that was asked for').toBe('nowhere.example.com:443');
+});
 
 // The worker itself, which is the only place the branch it is on can be read. Asked of the worker and not guessed
 // from the address, because the address is only how the branch is chosen.
@@ -64,27 +107,52 @@ test('the installed app comes up with no network, from the files its worker cach
 });
 
 test('an address with parameters comes up offline as well, at the place it names', { tag: '@sw' }, async ({ page }) => {
-  const server = await tiles();
-  try {
-    await start(page);
-    await controlled(page);
-    const shell = await shellCache(page);
-    await expect.poll(() => cached(page, shell), { message: 'the app is installed', timeout: 15000 })
-      .toContain(new URL('index.html', page.url()).href);
+  // (no tile server here: this case never puts one on the map)
+  await start(page);
+  await controlled(page);
+  const shell = await shellCache(page);
+  await expect.poll(() => cached(page, shell), { message: 'the app is installed', timeout: 15000 })
+    .toContain(new URL('index.html', page.url()).href);
 
-    // A page address may carry parameters (a place to open at, a sign-in coming back): the installed branch answers
-    // those from the cached page, which is the one thing it has to do differently from a plain address.
-    await page.context().setOffline(true);
-    try {
-      await page.goto('/?lat=41&lon=-99&zoom=10');
-      await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
-      await expect(page.locator('#toolbar'), 'the app came up').toBeVisible();
-      const where = await page.evaluate(() => MB.test.view());
-      expect(Math.round(where.lat), 'at the latitude the address names').toBe(41);
-      expect(Math.round(where.lng), 'and its longitude').toBe(-99);
-      expect(where.zoom, 'and its zoom').toBe(10);
-    } finally { await page.context().setOffline(false); }
-  } finally { await server.close(); }
+  // A page address may carry parameters (a place to open at, a sign-in coming back): the installed branch answers
+  // those from the cached page, which is the one thing it has to do differently from a plain address.
+  await page.context().setOffline(true);
+  try {
+    await page.goto('/?lat=41&lon=-99&zoom=10');
+    await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+    await expect(page.locator('#toolbar'), 'the app came up').toBeVisible();
+    const where = await page.evaluate(() => MB.test.view());
+    expect(Math.round(where.lat), 'at the latitude the address names').toBe(41);
+    expect(Math.round(where.lng), 'and its longitude').toBe(-99);
+    expect(where.zoom, 'and its zoom').toBe(10);
+  } finally { await page.context().setOffline(false); }
+});
+
+// What "installed" means, and the one thing this branch is for: the app's own files come from the cache, and the
+// network is not asked. Online, with the network right there to be used - offline it could not tell a cache-first
+// worker from a network-first one with the cache behind it.
+test('the installed app is served from its cache even with the network there', { tag: '@sw' }, async ({ page }) => {
+  await start(page);
+  await controlled(page);
+  const shell = await shellCache(page);
+  await expect.poll(() => cached(page, shell), { message: 'the app is installed', timeout: 15000 })
+    .toContain(new URL('index.html', page.url()).href);
+  const held = await cached(page, shell);
+  const ownFiles = held.filter(u => /\/(index\.html|js\/app\.js|css\/app\.css)$/.test(u));
+  expect(ownFiles.length, 'the page, its code and its style are among the files it installed').toBe(3);
+
+  // From here on, every request the worker itself makes is written down.
+  const worker = watchWorkerRequests(page);
+  const at = worker.mark();
+  await page.reload();
+  await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+  await expect(page.locator('#toolbar'), 'the app came up').toBeVisible();
+  expect(await page.evaluate(() => navigator.onLine), 'with the network there to be used').toBe(true);
+
+  // Not one of the app's own files was fetched: they came out of the cache the worker installed. (A worker that
+  // went to the network first, cache behind it, would have asked for every one of them.)
+  const asked = worker.since(at).filter(u => ownFiles.includes(u));
+  expect(asked, 'the app was served from its cache, and nothing of it was asked of the server').toEqual([]);
 });
 
 test('a downloaded area is served again after the worker has been stopped', { tag: '@sw' }, async ({ page }) => {
@@ -101,13 +169,20 @@ test('a downloaded area is served again after the worker has been stopped', { ta
     await expect.poll(() => statusOf(page, urls[0]), { message: 'the area is served with the server gone', timeout: 20000 }).toBe(200);
 
     // A worker is stopped whenever the browser feels like it and started again by the next request it has to answer:
-    // what it holds in memory goes with it, and a user's offline map must not.
+    // what it holds in memory goes with it, and a user's offline map must not. A mark is left in the worker's own
+    // global first, so that what answers afterwards can be shown to be a worker that was started afresh and not the
+    // one that was there before.
+    await page.context().serviceWorkers()[0].evaluate(() => { self.swWasHere = true; });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('ServiceWorker.enable');
     await cdp.send('ServiceWorker.stopAllWorkers');
     await cdp.detach();
 
     await expect.poll(() => statusOf(page, urls[urls.length - 1]), { message: 'a worker started afresh serves the area', timeout: 20000 }).toBe(200);
+    const afresh = page.context().serviceWorkers();
+    expect(afresh.length, 'a worker is running again').toBeGreaterThan(0);
+    expect(await afresh[afresh.length - 1].evaluate(() => self.swWasHere === true),
+      'and it is a new one: nothing it held in memory survived').toBe(false);
     const served = await Promise.all(urls.map(u => statusOf(page, u)));
     expect(served.filter(s => s === 200).length, `every tile of the area is served (${served.join(',')})`).toBe(urls.length);
   } finally { await server.close(); }

@@ -8,10 +8,11 @@ const { provider } = require('./tileserver');
 
 // Nothing outside this machine is ever asked for, in every case of the spec that calls this: the block goes on
 // before the app is opened, like guard(test), so no case can forget it. It is the context's own block and not the
-// page's (support/app.js): what a service worker fetches is the worker's own request, not the page's, and only a
-// block on the context sees those - without it a case here would quietly go out to a real tile server.
-// What it blocked is kept, so a case can show that a worker's own fetch was caught by it.
-function blockOutside(test) {
+// page's (blockOutside in support/app.js, which is a page's and takes a page): what a service worker fetches is the
+// worker's own request, not the page's, and only a block on the context sees those - without it a case here would
+// quietly go out to a real tile server. What it blocked is kept, so a case can show that a worker's own fetch was
+// caught by it.
+function blockOutsideEveryCase(test) {
   let blocked = [];
   test.beforeEach(async ({ page }) => {
     blocked = [];
@@ -21,6 +22,15 @@ function blockOutside(test) {
     });
   });
   return () => blocked.slice();
+}
+
+// Every request the worker itself makes, from the mark onwards: what the app's own files cost it. A page asking for
+// a file it is given from a cache makes no request of the worker's at all, so this is how "from the cache, not the
+// network" is read - and it is a question only the context can answer (a page's own routes never see these).
+function watchWorkerRequests(page) {
+  const seen = [];
+  page.context().on('request', r => { if (r.serviceWorker()) seen.push(r.url()); });
+  return { mark: () => seen.length, since: at => seen.slice(at) };
 }
 
 // The page is the installed app: its worker has installed and taken the page over (sw.js claims its clients as soon
@@ -54,4 +64,4 @@ const areaUrls = page => page.evaluate(() => Array.from(new Set(MB.offline.areaU
 // The cache this version of the app keeps its own files in (sw.js: VERSION + '-shell').
 const shellCache = page => page.evaluate(() => 'gengis-' + MB.APP.version + '-shell');
 
-module.exports = { blockOutside, controlled, cached, cacheExists, statusOf, useServer, tileNow, AREA, download, areaUrls, shellCache };
+module.exports = { blockOutsideEveryCase, watchWorkerRequests, controlled, cached, cacheExists, statusOf, useServer, tileNow, AREA, download, areaUrls, shellCache };

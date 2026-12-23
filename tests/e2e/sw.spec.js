@@ -15,11 +15,11 @@
 const { test, expect } = require('@playwright/test');
 const { guard, start, still } = require('./support/app');
 const { tileServer } = require('./support/tileserver');
-const { blockOutside, controlled, cached, cacheExists, statusOf, useServer, tileNow, download, areaUrls, shellCache } = require('./support/sw');
+const { blockOutsideEveryCase, controlled, cached, cacheExists, statusOf, useServer, tileNow, download, areaUrls, shellCache } = require('./support/sw');
 
 guard(test);
 // Every case of this spec, without having to remember it: nothing outside this machine is ever asked for.
-const blocked = blockOutside(test);
+const blocked = blockOutsideEveryCase(test);
 
 const OFFLINE_CACHE = 'map-builder-offline'; // sw.js: the areas downloaded on purpose, looked in first and never trimmed
 const TILE_CACHE = 'map-builder-tiles';      // sw.js: the tiles the map has drawn, kept as they are drawn

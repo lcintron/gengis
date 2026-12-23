@@ -20,13 +20,32 @@ const phone = Object.assign({}, devices['Pixel 7'], channel ? { channel } : {});
 
 // WebGL in software, so a map that draws with it works on a build machine with no graphics card.
 const ARGS = ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+
 // The app under a name that is not localhost, which is the only way the installed branch of the service worker runs
-// (sw.js serves the shell from the network first on localhost, from its own cache anywhere else). The name is
-// resolved to this machine inside the browser and nothing leaves it (".test" is reserved for exactly this and
-// resolves nowhere on the internet), and the browser is told to treat that origin as secure, because a service
-// worker only installs on one. Both are the browser's own switches: the app is served as it always is.
-const INSTALLED = 'http://gengis.test:8080';
-const INSTALLED_ARGS = ARGS.concat(['--host-resolver-rules=MAP *.test 127.0.0.1', '--unsafely-treat-insecure-origin-as-secure=' + INSTALLED]);
+// (sw.js serves the shell from the network first on localhost, from its own cache anywhere else). The name says
+// nothing about this project or this app: a browser may ask a service of its own about an address it is sent to, and
+// the one thing such a service must never be handed is a name that means something.
+// Two switches, both the browser's own - the app is served as it always is:
+// - the name is resolved to this machine inside the browser (".test" is reserved for exactly this and resolves
+//   nowhere on the internet, but the resolver switch means it is never even looked up);
+// - the origin is treated as secure, because a service worker only installs on one.
+const INSTALLED = 'http://app.test:8080';
+const INSTALLED_ARGS = ARGS.concat([
+  '--host-resolver-rules=MAP *.test 127.0.0.1',
+  '--unsafely-treat-insecure-origin-as-secure=' + INSTALLED
+]);
+// And everything that is not this machine goes to a proxy that connects to nothing and writes down what it was asked
+// for (tests/e2e/support/noproxy.js), so that a request the browser itself makes - which no route on a page or a
+// context can ever see - cannot leave, and cannot pass unnoticed either. The app's own hosts go straight out.
+// A browser sent to an address that is not localhost may hand that address to a service of its own to be checked
+// (Edge's SmartScreen does, which is why the host here says nothing about this app or this project). Behind this
+// proxy, measured both ways, this Edge asks for no such service at all; what it does ask for at start-up, on any
+// address, is one service of its own, and the proxy refuses that like everything else. A switch to turn SmartScreen
+// off was tried and dropped: any --disable-features of ours replaces the list Playwright disables by default, and
+// that cost more traffic than it saved (Edge then asked for a search service as well). If the proxy is ever taken
+// out of this project, that switch has to come back in its place.
+const NO_PROXY_PORT = 8139;
+const NO_PROXY = { server: 'http://127.0.0.1:' + NO_PROXY_PORT, bypass: 'localhost,127.0.0.1,*.test' };
 
 module.exports = defineConfig({
   testDir: 'tests/e2e',
@@ -54,14 +73,24 @@ module.exports = defineConfig({
     { name: 'sw', use: Object.assign({}, desktop, { serviceWorkers: 'allow' }), testMatch: /[\\/]sw\.spec\.js$/ },
     // the same worker's installed branch, which only a host that is not localhost ever runs
     { name: 'sw-installed', testMatch: /[\\/]sw-installed\.spec\.js$/,
-      use: Object.assign({}, desktop, { serviceWorkers: 'allow', baseURL: INSTALLED, launchOptions: { args: INSTALLED_ARGS } }) },
+      use: Object.assign({}, desktop, { serviceWorkers: 'allow', baseURL: INSTALLED, proxy: NO_PROXY, launchOptions: { args: INSTALLED_ARGS } }) },
     // the tile addresses again on a high-density screen (@2x tiles)
     { name: 'dpr2', use: Object.assign({}, desktop, { deviceScaleFactor: 2 }), testMatch: /[\\/]tiles\.spec\.js$/ }
   ],
-  webServer: {
-    command: 'node serve.js 8080',
-    url: 'http://localhost:8080',
-    reuseExistingServer: !process.env.CI,
-    timeout: 30000
-  }
+  webServer: [
+    {
+      command: 'node serve.js 8080',
+      url: 'http://localhost:8080',
+      reuseExistingServer: !process.env.CI,
+      timeout: 30000
+    },
+    {
+      // The proxy that goes nowhere (above). It is started for every run: it costs nothing until a browser is told
+      // to use it, and the sw-installed project reads what it was asked for.
+      command: `node tests/e2e/support/noproxy.js ${NO_PROXY_PORT} ${new URL(INSTALLED).hostname}`,
+      url: 'http://127.0.0.1:' + NO_PROXY_PORT + '/__asked',
+      reuseExistingServer: !process.env.CI,
+      timeout: 30000
+    }
+  ]
 });
