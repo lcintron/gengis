@@ -33,7 +33,11 @@ function fakePm(shapes) {
     disableDraw() { this.armed = null; },
     setPathOptions(o) { this.paths = o; }
   };
-  shapes.forEach(s => { pm.Draw[s] = { options: Object.assign({}, DEFAULTS) }; pm.Draw[s].setOptions = o => Object.assign(pm.Draw[s].options, o); });
+  shapes.forEach(s => {
+    pm.Draw[s] = { options: Object.assign({}, DEFAULTS) };
+    pm.Draw[s].setOptions = o => Object.assign(pm.Draw[s].options, o);
+    pm.Draw[s].enabled = () => pm.armed === s; // as the plugin's own: _enabled, set by enableDraw and cleared by disableDraw
+  });
   pm.Draw.shapes = shapes; // the plugin's own list of its draw tools
   return pm;
 }
@@ -71,12 +75,21 @@ function loadTools() {
     map: {
       pm: fakePm(SHAPES),
       // the map's own event bus, which is where a pointer move reaches the plugin (and this app's own listeners)
-      fire: (type, e) => out.fired.push({ type, latlng: e && e.latlng }),
-      latLngToLayerPoint: () => ({ x: 1, y: 2 }), latLngToContainerPoint: () => ({ x: 3, y: 4 })
+      fire: (type, e) => out.fired.push({ type, e }),
+      // and its pixel-to-ground arithmetic: origin is the ground at the top left of the map's box, which a pan moves
+      origin: { lat: 40, lng: -74 },
+      containerPointToLatLng(p) { return { lat: this.origin.lat - p.y / 1000, lng: this.origin.lng + p.x / 1000 }; },
+      containerPointToLayerPoint: p => ({ x: p.x + 7, y: p.y + 9 }),
+      on() {}, off() {}
     }
   };
   const ctx = { MB, console, Object };
   vm.createContext(ctx);
+  // the module's own helper for the global option set, taken from the file as well so that what is run here is
+  // what the app runs (js/tools.js, globalDrawOptions)
+  const helper = /\n  const globalDrawOptions = [\s\S]*?\n  \}\);/.exec(src);
+  assert.ok(helper, 'js/tools.js has globalDrawOptions');
+  vm.runInContext(helper[0], ctx, { filename: 'js/tools.js (globalDrawOptions)' });
   const bodies = grab('drawOptions') + grab('startDraw') + grab('refreshDraw') + grab('applySnapping', true);
   vm.runInContext('tools = {' + bodies + '\n  };', ctx, { filename: 'js/tools.js (snapping)' });
   const tools = ctx.tools;
@@ -116,7 +129,9 @@ test('naming snapping in the global options changes nothing else the drawing plu
   assert.equal(pushed.length, 2, 'one push from startDraw, one from the refresh');
 
   const plain = fakePm(SHAPES);
-  plain.setGlobalOptions({ layerGroup: g.MB.groups.L1 }); // the call as it was before the fix
+  // the call as it was before the fix, with the two the plugin's own defaults already hold (resizeableCircle and
+  // resizeableCircleMarker are named only so the plugin finds no difference in them: js/tools.js, globalDrawOptions)
+  plain.setGlobalOptions({ layerGroup: g.MB.groups.L1, resizeableCircle: true, resizeableCircleMarker: false });
   pushed.forEach(p => assert.deepEqual(p, plain.pushes[0], 'the same option set, snapping and all'));
 });
 
@@ -153,14 +168,16 @@ test('switched off while the pointer rests on a catch, the mark the plugin left 
   assert.equal(hint._snapped, true);
 });
 
-test('switched on again with the pointer where it was, the indicator is looked for afresh', () => {
+test('switched on again with the pointer where it was, the indicator is looked for from where the pointer is', () => {
   // The plugin only looks for a catch when the pointer moves, so after off and on again at the same point nothing
-  // would say "vertex" or "line end" until the pointer moved. The armed tool's own point is where the pointer is:
-  // the map is told the pointer is there, which is the same move a finger's drawing fires.
+  // would say "vertex" or "line end" until the pointer moved. The map is told where the pointer last really was
+  // over it - the same move a finger's drawing fires - and never anywhere else: the armed tool's own point is not
+  // always under the pointer, and a move from the wrong place would catch there and send the next click there.
   const g = loadTools();
   g.tools.current = 'line';
   g.tools.startDraw('line');
-  const hint = g.pm.Draw.Line._hintMarker;
+  g.tools.pointerAt = { x: 300, y: 250 }; // where the pointer last was over the map (js/tools.js, init)
+  const want = { x: 300, y: 250 };
 
   g.MB.state.snapping = false;
   g.fired.length = 0;
@@ -171,13 +188,60 @@ test('switched on again with the pointer where it was, the indicator is looked f
   g.MB.state.snapping = true;
   g.fired.length = 0;
   g.tools.applySnapping();
-  assert.deepEqual(g.fired, [{ type: 'mousemove', latlng: hint.at }], 'switched on, the pointer\'s own point is looked at again');
+  assert.equal(g.fired.length, 1, 'switched on, the map is told where the pointer is');
+  const e = g.fired[0];
+  assert.equal(e.type, 'mousemove', 'as a pointer move');
+  assert.deepEqual(e.e.containerPoint, want, 'at the pointer\'s own place, in the map\'s own pixels');
+  assert.deepEqual(e.e.latlng, g.MB.map.containerPointToLatLng(want), 'with the ground under it');
+  assert.deepEqual(e.e.layerPoint, g.MB.map.containerPointToLayerPoint(want), 'and the same point in the layer\'s own pixels');
+  // (the event is built inside the module's own sandbox, so it is compared by its contents)
+  assert.deepEqual(JSON.parse(JSON.stringify(e.e.originalEvent)), { type: 'mousemove' }, 'and an event that says what it is');
 
-  // with no tool armed there is no point to look at, and nothing is fired
-  g.tools.current = 'select';
+  // the map panned under a still pointer: the pointer is at the same place of the map's box, over other ground
+  g.MB.map.origin = { lat: 41, lng: -73 };
   g.fired.length = 0;
   g.tools.applySnapping();
+  assert.deepEqual(g.fired[0].e.containerPoint, want, 'still the pointer\'s own place');
+  assert.deepEqual(g.fired[0].e.latlng, g.MB.map.containerPointToLatLng(want), 'and the ground under it now, not the ground it was over');
+
+  // nothing armed, no draw really enabled, or the pointer away from the map: nothing is fired at all
+  g.fired.length = 0;
+  g.tools.current = 'select';
+  g.tools.applySnapping();
   assert.deepEqual(g.fired, [], 'nothing armed, nothing to look for');
+  g.tools.current = 'line';
+  g.tools.pointerAt = null;
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [], 'the pointer is not over the map: nothing is fired from where it is not');
+  g.tools.pointerAt = want;
+  g.MB.map.pm.disableDraw(); // armed by name, but no draw of the plugin's is enabled (a text waiting for its layer)
+  g.tools.applySnapping();
+  assert.deepEqual(g.fired, [], 'no draw is enabled: nothing is fired');
+});
+
+test('the plugin\'s memory of its last catch goes with the setting, so the next catch is announced again', () => {
+  // It announces a catch only when the point is not the one it remembers. Left in there, the catch under a still
+  // pointer would be taken again in silence: no indicator, and a click landing on it all the same.
+  const g = loadTools();
+  g.tools.current = 'line';
+  g.tools.startDraw('line');
+  const draw = g.pm.Draw.Line;
+
+  draw._snapLatLng = { lat: 40.7, lng: -74 }; // what it caught and announced while the setting was on
+  g.MB.state.snapping = false;
+  g.tools.applySnapping();
+  assert.equal(draw._snapLatLng, undefined, 'switched off, it remembers no catch');
+  assert.equal(draw._hintMarker._snapped, false, 'and nothing is caught under the pointer');
+
+  draw._snapLatLng = { lat: 40.7, lng: -74 };
+  g.MB.state.snapping = true;
+  g.tools.applySnapping();
+  assert.equal(draw._snapLatLng, undefined, 'switched on again, it starts afresh as well');
+
+  // every draw tool of the plugin's, not only the one in hand
+  SHAPES.forEach(s => { g.pm.Draw[s]._snapLatLng = { lat: 1, lng: 2 }; });
+  g.tools.applySnapping();
+  SHAPES.forEach(s => assert.equal(g.pm.Draw[s]._snapLatLng, undefined, s + ': its memory is cleared too'));
 });
 
 test('the setting reaches the tool in hand and the object being edited the moment it is changed', () => {
@@ -286,4 +350,12 @@ test('the drawing plugin still defaults snapping on, pushes the whole global set
   assert.ok(geoman.includes('this._fireCreate(r),this._cleanupSnapping(),this.options.continueDrawing||this.disable()'),
     'a finished shape still re-arms the tool by the plugin\'s own copy of continueDrawing');
   assert.ok(geoman.includes('continueDrawing:!1,snapSegment:!0'), 'whose default is off');
+  // a catch is announced only when it is not the one the plugin already holds, which is why that memory is cleared
+  assert.ok(geoman.includes('let l=()=>{this._snapLatLng=o,this._fireSnap(r,c),this._fireSnap(this._layer,c)},f=this._snapLatLng||{},d=o||{};(f.lat!==d.lat||f.lng!==d.lng)&&l()'),
+    'a catch is still announced only when it differs from the one the plugin remembers');
+  assert.ok(geoman.includes('enabled(){return this._enabled}'), 'and a draw tool still says whether it is really armed');
+  // the armed circle is disabled and enabled again when it finds these two changed, which is why the app names them
+  assert.ok(geoman.includes('this.map.pm.Draw.Circle.enabled()&&!!this.map.pm.Draw.Circle.options.resizeableCircle!=!!t.resizeableCircle&&(this.map.pm.Draw.Circle.disable(),n=!0)'),
+    'the armed circle is still re-armed when resizeableCircle reads as changed');
+  assert.ok(geoman.includes('resizeableCircleMarker:!1,resizeableCircle:!0'), 'and the plugin\'s own defaults for the two are unchanged');
 });

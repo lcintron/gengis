@@ -5,6 +5,14 @@ window.MB = window.MB || {};
 
   /* ---------- tool switching ---------- */
 
+  // The global options the app pushes at Geoman whenever a draw tool is armed or refreshed. The two circle options
+  // are the plugin's own defaults, named here only so that they are never *missing* from the set: the plugin
+  // compares them with what it holds, and a difference makes it disable and enable the armed circle - which throws
+  // away a center already placed (any refresh while a circle is being drawn: a setting changed, an object added).
+  const globalDrawOptions = group => ({
+    layerGroup: group, snappable: MB.state.snapping, resizeableCircle: true, resizeableCircleMarker: false
+  });
+
   MB.tools = {
     current: 'select',
     shapes: { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' },
@@ -72,7 +80,7 @@ window.MB = window.MB || {};
       // call, so whatever is left out is pushed at the plugin's own default, snapping on. The armed tool takes its
       // own options from enableDraw below; naming snapping here is for everything else that call reaches - an object
       // on the map must not be told snapping is on while the setting is off.
-      MB.map.pm.setGlobalOptions({ layerGroup: group, snappable: MB.state.snapping });
+      MB.map.pm.setGlobalOptions(globalDrawOptions(group));
       const opts = this.drawOptions();
       if (name === 'line') opts.pathOptions = Object.assign({}, opts.pathOptions, { fill: false });
       if (name === 'circle') { // a typed radius pins the one being drawn (0: any radius)
@@ -91,7 +99,7 @@ window.MB = window.MB || {};
       if (this.current === 'text' && this.textWaits !== !MB.activeLayer().visible) { this.startDraw('text'); return; }
       if (this.shapes[this.current]) {
         const group = MB.groups[MB.activeLayer().id];
-        MB.map.pm.setGlobalOptions({ layerGroup: group, snappable: MB.state.snapping }); // (see startDraw: the whole set is pushed)
+        MB.map.pm.setGlobalOptions(globalDrawOptions(group)); // (see startDraw: the whole set is pushed)
         const st = MB.newShapeStyle(), ls = MB.toLeafletStyle(st);
         MB.map.pm.setPathOptions(ls);
         try {
@@ -122,30 +130,45 @@ window.MB = window.MB || {};
         // box would lose the keyboard with them.
         if (sel.mb && sel.mb.type !== 'text') MB.refreshEdit(sel);
       }
-      if (!MB.state.snapping) {
-        // Geoman marks its hint marker when it catches something and keeps that mark until the pointer moves again,
-        // and a click takes the marker's point while the mark is there (js/shapes.js reads the same mark). Switched
-        // off from the keyboard, with the pointer resting on a catch, the click that follows would still land on it.
-        (MB.map.pm.Draw.shapes || []).forEach(s => {
-          const draw = MB.map.pm.Draw[s];
-          if (draw && draw._hintMarker) draw._hintMarker._snapped = false;
-        });
-      }
+      // Geoman marks its hint marker when it catches something and keeps that mark until the pointer moves again,
+      // and a click takes the marker's point while the mark is there (js/shapes.js reads the same mark). Switched
+      // off from the keyboard, with the pointer resting on a catch, the click that follows would still land on it.
+      // Its memory of that catch goes with the mark, either way the setting was changed: it announces a catch only
+      // when the point is not the one it remembers, so a catch left in there would be taken again in silence - the
+      // indicator staying away while the next click still landed on it.
+      (MB.map.pm.Draw.shapes || []).forEach(s => {
+        const draw = MB.map.pm.Draw[s];
+        if (!draw) return;
+        if (!MB.state.snapping && draw._hintMarker) draw._hintMarker._snapped = false;
+        draw._snapLatLng = undefined;
+      });
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
       // Switched back on with the pointer resting where it was: nothing moves, so the plugin would not look for a
-      // catch - and the indicator would stay away - until the pointer moved again. The armed tool's own point
-      // follows the pointer, so the map is told the pointer is there: the same move a finger's drawing fires
-      // (MB.drawDrag), which is where the plugin's catch and this indicator both come from.
-      if (MB.state.snapping) {
-        const draw = this.shapes[this.current] && MB.map.pm.Draw[this.shapes[this.current]];
-        const at = draw && draw._hintMarker && draw._hintMarker.getLatLng && draw._hintMarker.getLatLng();
-        if (at) MB.map.fire('mousemove', { latlng: at, layerPoint: MB.map.latLngToLayerPoint(at), containerPoint: MB.map.latLngToContainerPoint(at), originalEvent: { type: 'mousemove' } });
+      // catch - and the indicator would stay away - until the pointer moved again. The map is told where the pointer
+      // last really was over it, which is the same move a finger's drawing fires (MB.drawDrag) and where the
+      // plugin's catch and this indicator both come from. Never from anywhere else: the armed tool's own point is
+      // not always under the pointer (a circle re-armed puts it at the center of the map), and a move fired from the
+      // wrong place would catch there and send the next click there. With no tool really armed, or the pointer not
+      // over the map at all, nothing is fired: a toggle of a checkbox draws, arms and moves nothing.
+      const armed = this.shapes[this.current] && MB.map.pm.Draw[this.shapes[this.current]];
+      const at = MB.state.snapping && this.pointerAt && armed && armed.enabled && armed.enabled() ? this.pointerAt : null;
+      if (at) {
+        MB.map.fire('mousemove', {
+          latlng: MB.map.containerPointToLatLng(at), layerPoint: MB.map.containerPointToLayerPoint(at),
+          containerPoint: at, originalEvent: { type: 'mousemove' }
+        });
       }
     },
 
     init() {
       MB.drawDrag.init(); // first: its pm:create listener must see a shape made mid-gesture before this one acts on it
       MB.circleRadius.init();
+      // Where the pointer last was over the map, in pixels of the map's own box: what applySnapping above tells the
+      // map when the setting is changed from the keyboard and nothing has moved. Pixels and not ground, so that the
+      // map panning under a still pointer leaves it where the pointer really is; forgotten when the pointer leaves
+      // the map, so nothing is fired from a place the pointer is not.
+      MB.map.on('mousemove', e => { this.pointerAt = e.containerPoint; });
+      MB.map.on('mouseout', () => { this.pointerAt = null; });
       // Deleting an object can free a palette color: the previews show what the next object will really get.
       MB.on('features', () => { this.refreshDraw(); if (MB.measure.active) MB.measure.restyleTemp(); });
       MB.map.on('pm:create', e => {

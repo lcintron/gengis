@@ -520,6 +520,173 @@ test('undo and redo leave the units and the coordinate format as the user last s
   expect(saved, 'the project saved after an undo').toMatchObject({ system: 'imperial', coordinates: 'dms' });
 });
 
+// The setting changed from the keyboard with the pointer resting where it is: the plugin looks for a catch only
+// when the pointer moves, so the app tells the map where the pointer is. What has to hold after any such toggle: a
+// click lands where the indicator says, or under the pointer when there is no indicator, and the toggle itself
+// draws, arms and moves nothing.
+test('ticked again from the keyboard with the pointer still on the catch, the indicator comes back and the click lands on it', async ({ page }) => {
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click(); // opened first: nothing moves the pointer after the hover below
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 400, y: 250 });
+  await count(page, 1);
+  const end = (await features(page))[0].latlngs[1];
+  const tip = page.locator('.mb-snap-tip');
+
+  await click(page, { x: 300, y: 360 }); // the next line's first point
+  await hover(page, { x: 406, y: 252 }); // and the pointer left resting on the first line's end
+  await expect(tip, 'the indicator says what it caught').toHaveText('line end');
+
+  // off and on again with Space, the pointer never moving
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await expect(tip, 'off: the indicator goes').toBeHidden();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'on again: it is back, with the pointer where it was').toHaveText('line end');
+
+  // and the click that follows lands on the catch it is showing
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: 420 });
+  await count(page, 2);
+  const made = (await features(page))[1];
+  expect(made.latlngs[1], 'the point is the line end the indicator named').toEqual(end);
+});
+
+test('ticked again with the Circle tool armed: nothing is caught at the center of the map and the center lands under the pointer', async ({ page }) => {
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click(); // opened first: nothing moves the pointer after the hover below
+  // a line end at the middle of the map, which is where a circle being re-armed puts its own point
+  const size = await page.locator('#map').boundingBox();
+  const mid = { x: Math.round(size.width / 2), y: Math.round(size.height / 2) };
+  await tool(page, 'line');
+  await click(page, { x: mid.x - 120, y: mid.y - 60 });
+  await dblclick(page, mid);
+  await count(page, 1);
+  const tip = page.locator('.mb-snap-tip');
+  const coords = page.locator('.mb-status .coords');
+
+  await tool(page, 'circle');
+  await hover(page, { x: 300, y: 250 }); // the pointer well away from the middle, with nothing to catch there
+  await expect(tip).toBeHidden();
+  const reading = await coords.textContent();
+
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'nothing is caught where the pointer is not').toBeHidden();
+  expect(await coords.textContent(), 'and the readout still says where the pointer is').toBe(reading);
+
+  // the click that follows places the circle's center under the pointer
+  await page.mouse.down();
+  await page.mouse.up();
+  await click(page, { x: 360, y: 250 }); // the radius
+  await count(page, 2);
+  const made = (await features(page))[1];
+  expect(made.type).toBe('circle');
+  expect(near(await center(page, made.id), { x: 300, y: 250 }, 3), 'the center is where the pointer was').toBe(true);
+});
+
+test('ticked again after the map moved under a still pointer: the click lands under the pointer', async ({ page }) => {
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 400, y: 250 });
+  await count(page, 1);
+  const tip = page.locator('.mb-snap-tip');
+
+  await click(page, { x: 300, y: 360 }); // the next line's first point
+  await hover(page, { x: 406, y: 252 }); // resting on the first line's end
+  await expect(tip).toHaveText('line end');
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+
+  // the map moves while the pointer stays where it is: the line end is no longer under it
+  const v = await view(page);
+  await page.evaluate(([lat, lng, z]) => MB.test.setView(lat, lng, z), [v.lat, v.lng + 0.01, v.zoom]);
+  await still(page);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'there is nothing under the pointer to catch any more').toBeHidden();
+
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: 420 });
+  await count(page, 2);
+  const made = (await features(page))[1];
+  expect(near((await vertices(page, made.id))[1], { x: 406, y: 252 }, 3), 'the point is under the pointer, not where the line end used to be').toBe(true);
+});
+
+test('toggling the setting with no tool armed draws nothing, arms nothing and moves nothing', async ({ page }) => {
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 400, y: 250 });
+  await count(page, 1);
+  await tool(page, 'select'); // nothing of the drawing plugin's is armed now
+  await hover(page, { x: 406, y: 252 }); // the pointer resting on the line's end all the same
+  const coords = page.locator('.mb-status .coords');
+  const reading = await coords.textContent();
+
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+
+  await expect(page.locator('.mb-snap-tip'), 'no indicator: there is no tool to catch anything').toBeHidden();
+  expect(await coords.textContent(), 'the readout is left as it was').toBe(reading);
+  expect(await current(page), 'and no tool was armed by the toggle').toBe('select');
+  await count(page, 1);
+});
+
+test('the setting toggled with the pointer away from the map catches nothing where it last was', async ({ page }) => {
+  await start(page);
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 400, y: 250 });
+  await count(page, 1);
+  const tip = page.locator('.mb-snap-tip');
+
+  await click(page, { x: 300, y: 360 }); // the next line's first point
+  await hover(page, { x: 406, y: 252 }); // the pointer on the first line's end
+  await expect(tip).toHaveText('line end');
+  await page.mouse.move(5, 5); // and then off the map altogether, onto the bar above it
+
+  await page.locator('#setSnap').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === false);
+  await expect(tip, 'off: the indicator goes').toBeHidden();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => MB.state.snapping === true);
+  await expect(tip, 'on again: nothing is caught, the pointer being nowhere on the map').toBeHidden();
+});
+
+test('a circle being drawn keeps the center it was given when a setting is changed', async ({ page }) => {
+  // Every setting change refreshes the draw tools, and the plugin re-arms an armed circle when it reads its own
+  // circle options as changed - which throws away a center already placed.
+  await start(page);
+  await tool(page, 'circle');
+  await click(page, { x: 300, y: 250 }); // the center
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await page.locator('#setContinue').click(); // "Keep drawing tool active", which refreshes the tools
+  await page.waitForFunction(() => MB.state.continueDrawing === false);
+  await click(page, { x: 360, y: 250 }); // the radius, 60 px out
+  await count(page, 1);
+  const made = (await features(page))[0];
+  expect(made.type, 'the circle was drawn').toBe('circle');
+  expect(near(await center(page, made.id), { x: 300, y: 250 }, 3), 'around the center it was given first').toBe(true);
+});
+
 test('unticked from the keyboard with the pointer resting on a catch, the click that follows lands where the pointer is', async ({ page }) => {
   await start(page);
   await page.locator('.tabs button[data-tab="settings"]').click(); // the panel is opened first: nothing moves the pointer after the hover below
