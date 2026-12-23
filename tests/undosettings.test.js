@@ -44,7 +44,7 @@ function app() {
   MB.featureLayers = objects;
   MB.features = { draft: () => null, settleDraft() {}, rebuild: fn => fn() };
   MB.flushEdits = () => false;
-  MB.clearAll = () => { Object.keys(objects).forEach(id => delete objects[id]); MB.state.layers = []; MB.groups = {}; };
+  MB.clearAll = () => { Object.keys(objects).forEach(id => delete objects[id]); MB.state.layers = []; MB.groups = {}; MB.state.activeLayerId = null; };
   MB.restoreFeature = d => { const l = { mb: Object.assign({ id: d.id || MB.uid() }, d) }; objects[l.mb.id] = l; return l; };
   MB.serializeFeature = l => Object.assign({}, l.mb);
   MB.applyZOrder = () => {};
@@ -52,6 +52,7 @@ function app() {
   MB.on('project', () => events.push('project'));
   MB.on('units', () => events.push('units'));
   MB.on('features', () => events.push('features'));
+  MB.on('layers', () => events.push('layers'));
   MB.newProject();
   saves.length = 0;
   return { MB, events, saves, ctx };
@@ -445,4 +446,145 @@ test('after an undo the tools and the Settings panel are told, so both show the 
   assert.match(ui, /id="setSnap"\$\{s\.snapping \? ' checked' : ''\}/, 'and the checkbox is drawn from the live setting');
   assert.match(ui, /id="setContinue"\$\{s\.continueDrawing \? ' checked' : ''\}/);
   assert.match(ui, /id="setMeasure"\$\{s\.showMeasurements \? ' checked' : ''\}/);
+});
+
+/* ------------------------------------------------------------------------------------- the active layer
+ * The same rule once more: a step of history is the drawing, and which layer the user is working in is not. Undo
+ * used to put the user back into the layer the step was taken in. A step still carries an active layer, because a
+ * step can take away the one the user is in (its creation undone, its deletion redone) and then the step's own is
+ * the layer to go back to. */
+
+test('undo and redo leave the active layer where the user put it', () => {
+  const { MB } = app();
+  const first = MB.activeLayer().id;
+  draw(MB, 'a');
+  const second = MB.createLayer('Layer 2').id; // added and drawn in: the active layer from here on
+  MB.commit('add layer');
+  draw(MB, 'b');
+  MB.setActiveLayer(first); // the user goes back to the first layer (js/ui.js: a click on its row)
+
+  MB.undo();
+  assert.equal(MB.state.activeLayerId, first, 'the undo took the object back, not the user out of the layer');
+  assert.deepEqual(Object.keys(MB.featureLayers), ['a'], 'and it really did take the object back');
+  MB.redo();
+  assert.equal(MB.state.activeLayerId, first, 'redo leaves the user there too');
+  assert.deepEqual(Object.keys(MB.featureLayers).sort(), ['a', 'b']);
+
+  // and the other way round, with the user in the layer the steps were taken in
+  MB.setActiveLayer(second);
+  MB.undo();
+  assert.equal(MB.state.activeLayerId, second);
+  MB.redo();
+  assert.equal(MB.state.activeLayerId, second);
+});
+
+// The layer the step recorded and the last layer are two different layers in both tests below: falling back to the
+// step's own is what is asked for, and falling back straight to the last layer would not do.
+const last = MB => MB.state.layers[MB.state.layers.length - 1].id;
+
+test('an undo that takes the active layer away falls back to the one the step recorded', () => {
+  const { MB } = app();
+  const first = MB.activeLayer().id;
+  const second = MB.createLayer('Layer 2').id;
+  MB.setActiveLayer(first); // the user works in the first layer
+  draw(MB, 'a'); // (so the step holds two layers, the first one active)
+  const third = MB.createLayer('Layer 3').id; // added, and the layer the user is in from here on
+  MB.commit('add layer');
+
+  MB.undo(); // the layer the user is in goes with the step that added it
+  assert.equal(MB.getLayer(third), undefined, 'the layer really was taken away');
+  assert.equal(MB.state.activeLayerId, first, 'so the step\'s own active layer stands');
+  assert.equal(last(MB), second, '(and it is not simply the last layer that was taken)');
+
+  MB.redo(); // the layer is there again, but the user is in the first one now and stays there
+  assert.equal(MB.state.activeLayerId, first, 'a redo does not move the user either');
+});
+
+test('a redo that takes the active layer away falls back to the one the step recorded', () => {
+  const { MB } = app();
+  const first = MB.activeLayer().id;
+  const second = MB.createLayer('Layer 2').id;
+  const third = MB.createLayer('Layer 3').id;
+  MB.setActiveLayer(first);
+  draw(MB, 'a'); // (a step with all three layers, the first one active)
+  MB.map = { removeLayer() {} }; // (MB.removeLayer takes the layer's group off the map: js/store.js)
+  MB.removeLayer(third);
+  MB.map = null;
+  MB.commit('delete layer');
+
+  MB.undo(); // the layer is back, and the user is left in the first one, where they were
+  assert.ok(MB.getLayer(third), 'the deleted layer is back');
+  assert.equal(MB.state.activeLayerId, first);
+
+  MB.setActiveLayer(third); // the user moves into it again, and then redoes the deletion
+  MB.redo();
+  assert.equal(MB.getLayer(third), undefined, 'the layer is gone again');
+  assert.equal(MB.state.activeLayerId, first, 'and the step\'s own active layer stands');
+  assert.equal(last(MB), second, '(and it is not simply the last layer that was taken)');
+});
+
+test('a step whose own active layer is gone too falls back to the last layer', () => {
+  const { MB } = app();
+  const held = {
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: MB.state.projectId, name: 'Held',
+    layers: [{ id: 'L1', name: 'Layer 1', visible: true }, { id: 'L2', name: 'Layer 2', visible: true }],
+    activeLayer: 'gone', features: []
+  };
+  MB.loadProject(held, { keepView: true, keepHistory: true }); // exactly how MB.undo and MB.redo load one
+  assert.equal(MB.state.activeLayerId, 'L2', 'the last layer, as it always was when nothing else is there');
+});
+
+test('a project opened or switched to brings its own active layer, and a saved project records one', () => {
+  const { MB } = app();
+  const first = MB.activeLayer().id;
+  const second = MB.createLayer('Layer 2').id; // where the user is when the other project is opened
+  assert.equal(MB.state.activeLayerId, second);
+  const file = {
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p2', name: 'Theirs',
+    // the file holds both layers, the first one active: opening it is not an undo, so what it says goes
+    layers: [{ id: first, name: 'Layer 1', visible: true }, { id: second, name: 'Layer 2', visible: true }],
+    activeLayer: first, features: []
+  };
+  MB.loadProject(file);
+  assert.equal(MB.state.activeLayerId, first, 'the project that was opened decides, though the layer in hand is in it too');
+  assert.equal(MB.serializeProject().activeLayer, first, 'and a saved project still records its active layer');
+
+  // an older file that names none: the last layer, as it always was
+  MB.loadProject({ format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p3', name: 'Bare',
+    layers: [{ id: 'L7', name: 'Layer 1' }, { id: 'L6', name: 'Layer 2' }], features: [] });
+  assert.equal(MB.state.activeLayerId, 'L6');
+});
+
+test('moving to another layer is no change: no step of history, nothing saved', () => {
+  const { MB, saves } = app();
+  draw(MB, 'a');
+  MB.createLayer('Layer 2');
+  MB.commit('add layer');
+  const steps = MB.history.undo.length;
+  saves.length = 0;
+
+  MB.setActiveLayer(MB.state.layers[0].id);
+  assert.equal(MB.history.undo.length, steps, 'moving to another layer is nothing to undo');
+  assert.equal(saves.length, 0, 'and nothing is saved for it');
+});
+
+test('after an undo the layers panel is told, so it marks the active layer that was kept', () => {
+  const { MB, events } = app();
+  const first = MB.activeLayer().id;
+  draw(MB, 'a');
+  MB.createLayer('Layer 2');
+  MB.commit('add layer');
+  draw(MB, 'b');
+  MB.setActiveLayer(first);
+  events.length = 0;
+  MB.undo();
+  assert.equal(MB.state.activeLayerId, first);
+  assert.ok(events.includes('layers'), 'the layers panel is drawn anew (js/store.js, MB.emit)');
+
+  // what it draws is the live state, so the kept layer is the one it marks
+  const ui = read('js/ui.js');
+  assert.match(ui, /const active = MB\.activeLayer\(\);/, 'the panel reads the active layer from the live state');
+  assert.match(ui, /const isActive = active && active\.id === l\.id;/, 'and marks that row');
+  assert.match(ui, /MB\.on\('layers', \(\) => \{ MB\.ui\.renderLayersSoon\(\);/, 'which the layers event puts on the screen');
+  assert.match(read('js/tools.js'), /MB\.on\('layers', \(\) => this\.refreshDraw\(\)\);/, 'and the draw tool is armed for the kept layer');
 });

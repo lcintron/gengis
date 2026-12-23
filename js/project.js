@@ -175,6 +175,8 @@ window.MB = window.MB || {};
       // loadProject, which keeps the ones in hand).
       ...(opts.noView ? {} : { units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' } }),
       ...(opts.noView ? {} : { editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false } }),
+      // The active layer is carried by a saved project and by a step of history alike, but an undo or a redo uses the
+      // step's only when the layer the user has active is not there after it (see loadProject).
       layers: clone(s.layers), activeLayer: s.activeLayerId,
       features: Object.keys(MB.featureLayers).filter(id => MB.featureLayers[id] !== draft).map(id => MB.serializeFeature(MB.featureLayers[id])),
       svgLibrary: opts.noView ? libraryRefs(s.svgLibrary) : clone(s.svgLibrary), // undo steps: the images by reference
@@ -334,6 +336,7 @@ window.MB = window.MB || {};
   function loadProject(p, opts) {
     opts = opts || {};
     p = migrate(p || {});
+    const wasActive = MB.state.activeLayerId; // which layer the user had active (MB.clearAll forgets it)
     MB.clearAll();
     const units = p.units || {}, ed = p.editing || {};
     Object.assign(MB.state, {
@@ -381,7 +384,12 @@ window.MB = window.MB || {};
     }
     (p.layers || []).forEach(l => MB.createLayer(l.name, { id: l.id, visible: l.visible, locked: l.locked, grouped: l.grouped, fields: l.fields, activate: false }));
     if (!MB.state.layers.length) MB.createLayer('Layer 1');
-    MB.state.activeLayerId = MB.getLayer(p.activeLayer) ? p.activeLayer : MB.state.layers[MB.state.layers.length - 1].id;
+    // Which layer is active is where the user is working, not part of the drawing: undo and redo (opts.keepHistory)
+    // leave it where the user put it, as they do the units and the editing settings above. A step still carries one,
+    // because a step can take the active layer away (its creation undone, its deletion redone) and then the step's
+    // own is the layer to go back to. A project opened or switched to brings its own, as it always did.
+    const want = opts.keepHistory && MB.getLayer(wasActive) ? wasActive : p.activeLayer;
+    MB.state.activeLayerId = MB.getLayer(want) ? want : MB.state.layers[MB.state.layers.length - 1].id;
     (p.features || []).forEach(f => { try { MB.restoreFeature(f); } catch (e) { console.warn('Could not restore feature', f, e); } });
     MB.applyZOrder();
     // What comes with the project besides its objects (base map, data opacity, live sources, the view). Each on its

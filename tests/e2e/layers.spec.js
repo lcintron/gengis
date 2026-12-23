@@ -1,6 +1,7 @@
 // Layers in a real browser: adding, renaming, duplicating and deleting them from the panel, the eye and the lock,
 // what a click picks where objects overlap (within a layer and across layers), an object's own eye and zoom rule, and
-// moving an object to another layer. (Run with: npm run e2e)
+// moving an object to another layer, and undo and redo leaving the user in the layer they put themselves in.
+// (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, click, drag, tool, features, selected, addFeature, view } = require('./support/app');
@@ -193,4 +194,38 @@ test('an object is moved to another layer, and a new project keeps the view', as
   await page.waitForFunction(() => MB.serializeProject().features.length === 0);
   expect(await view(page), 'a new project opens where the map was').toEqual(before);
   expect((await layerIds(page)).length).toBe(1);
+});
+
+test('undo and redo leave the active layer where the user put it, and the panel marks it', async ({ page }) => {
+  await start(page);
+  const first = await activeLayer(page);
+  await addFeature(page, { type: 'marker', at: { x: 360, y: 280 } });
+
+  await page.locator('#addLayerBtn').click();
+  await page.waitForFunction(() => MB.state.layers.length === 2);
+  const second = await activeLayer(page);
+  expect(second, 'the new layer is the one drawn in').not.toBe(first);
+  await addFeature(page, { type: 'marker', at: { x: 440, y: 320 } });
+
+  // the user goes back to the first layer: a click on its row
+  await row(page, first).locator('.layer-name').click();
+  await page.waitForFunction(i => MB.activeLayer().id === i, first);
+
+  await page.locator('#undoBtn').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect(await activeLayer(page), 'the undo took the object back, not the user out of the layer').toBe(first);
+  await expect(page.locator('#layerScroll .layer-node.active'), 'and the panel marks the layer the user is in')
+    .toHaveAttribute('data-id', first);
+
+  await page.locator('#redoBtn').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  expect(await activeLayer(page), 'redo leaves the user there too').toBe(first);
+  await expect(page.locator('#layerScroll .layer-node.active')).toHaveAttribute('data-id', first);
+
+  // back past the step that added the layer: the second layer is gone, and the first is where the user stays
+  await page.locator('#undoBtn').click();
+  await page.locator('#undoBtn').click();
+  await page.waitForFunction(() => MB.state.layers.length === 1);
+  expect(await activeLayer(page)).toBe(first);
+  await expect(page.locator('#layerScroll .layer-node.active')).toHaveAttribute('data-id', first);
 });
