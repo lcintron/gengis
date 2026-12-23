@@ -822,7 +822,12 @@ window.MB = window.MB || {};
     LINES.push([], [[0, 0]], [[0, 0], [0, 0]], [[0, 0], [0, 0], [0, 0], [3, 0]],
       [[0, 0], [5, 1], [10, 0]], [[0, 0], [5, 1.01], [10, 0]], [[0, 0], [10, 0], [0, 0]],
       [[0, 0], [0.5, 0], [1, 0], [1.5, 0], [2, 0]], [[-1e6, -1e6], [0, 0], [1e6, 1e6]],
-      [[0, 0], [0.0001, 0.0001], [0.0002, 0]], [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]]);
+      [[0, 0], [0.0001, 0.0001], [0.0002, 0]], [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]],
+      // the two ties, which decide saved ink on a pixel grid: two middle points the same distance from the chord,
+      // and a point exactly the tolerance from the last one kept (at the tolerance 2.5 below)
+      [[0, 0], [5, 3], [10, 3], [15, 0]],
+      [[-6, -0.5], [3, 6], [3, -1], [-6, -5.5], [3, 2.5], [3, 5], [-6, -4]],
+      [[-6, -0.5], [3, 6], [3, -1], [-6, -5.5], [3, 2.49], [3, 5], [-6, -4]]);
     for (let i = 0; i <= 40; i++) LINES.push([[0, 0], [i / 4, 1], [10, 0]]); // the middle point sweeping past the tolerance
     // and a few thousand random ones, from a seed so that every run asks the same questions
     let seed = 20261223;
@@ -832,12 +837,193 @@ window.MB = window.MB || {};
       for (let i = 0; i < len; i++) pts.push([(rnd() - 0.5) * spread, (rnd() - 0.5) * spread]);
       LINES.push(pts);
     }
-    const TOLERANCES = [0, 0.6, 1, 1.5, 3, 25];
+    const TOLERANCES = [0, 0.6, 1, 1.5, 2.5, 3, 25];
     LINES.forEach((pts, i) => TOLERANCES.forEach(t => {
       ask('a line thinned to ' + t + ' px (line ' + i + ', ' + pts.length + ' points)',
         () => K.LineUtil.simplify(pts.map(p => K.point(p[0], p[1])), t),
         () => L.LineUtil.simplify(pts.map(p => L.point(p[0], p[1])), t));
     }));
+
+    /* ---- a tip and a bubble following their object, on a map
+     * The library needs a real map for these, and the kit has none - so the kit is given one written from the
+     * contract at the top of js/mapkit/model.js and nothing else, and the library gets the app's own map. That is
+     * the point: the two must behave the same, and the map the facade brings has the same contract to keep. */
+    function contractMap() {
+      const map = new (K.Evented.extend({}))();
+      map._layers = {};
+      map.addLayer = function (layer) {
+        if (!layer._layerAdd) throw new Error('The provided object is not a Layer.');
+        const id = K.stamp(layer);
+        if (map._layers[id]) return map;
+        map._layers[id] = layer;
+        layer._mapToAdd = map;
+        if (layer.beforeAdd) layer.beforeAdd(map);
+        layer._layerAdd({ target: map });
+        return map;
+      };
+      map.removeLayer = function (layer) {
+        const id = K.stamp(layer);
+        if (!map._layers[id]) return map;
+        layer.onRemove(map);
+        delete map._layers[id];
+        map.fire('layerremove', { layer });
+        layer.fire('remove');
+        layer._map = layer._mapToAdd = null;
+        return map;
+      };
+      map.hasLayer = layer => K.stamp(layer) in map._layers;
+      map.getPane = name => name;
+      return map;
+    }
+    // The app's own map for the library's objects, cleaned of them again afterwards; a contract map for the kit's.
+    const mapFor = M => {
+      if (M === K) return contractMap();
+      MB.map._popup = null;
+      return MB.map;
+    };
+    const onBoth = (what, fn) => ask(what, () => fn(K, mapFor(K)), () => {
+      const before = made.length;
+      const answer = fn(L, mapFor(L));
+      for (let i = before; i < made.length; i++) { try { MB.map.removeLayer(made[i]); } catch (e) { /* ignore */ } }
+      return answer;
+    });
+    // (the library's objects are put on the app's own map, so they are written down to be taken off again)
+    const put = (M, map, l) => { if (M !== K) made.push(l); l.addTo(map); return l; };
+
+    onBoth('a permanent tip bound off the map opens when its object goes on', (M, map) => {
+      const l = M.polyline([[0, 0], [0, 10]], PLAIN);
+      l.bindTooltip('1 km', { permanent: true });
+      const before = l.isTooltipOpen();
+      put(M, map, l);
+      return [before, l.isTooltipOpen(), map.hasLayer(l.getTooltip()), l.getTooltip().getLatLng()];
+    });
+    onBoth('a tip that is not permanent waits to be hovered', (M, map) => {
+      const m = M.marker([1, 2], PLAIN).bindTooltip('name');
+      put(M, map, m);
+      return m.isTooltipOpen();
+    });
+    onBoth('a permanent tip opens when the group holding its object is shown, and closes when it is hidden', (M, map) => {
+      const l = M.polyline([[0, 0], [0, 10]], PLAIN), g = M.featureGroup([l], PLAIN);
+      l.bindTooltip('1 km', { permanent: true });
+      const before = l.isTooltipOpen();
+      put(M, map, g);
+      const shown = l.isTooltipOpen();
+      map.removeLayer(g);
+      const hidden = [l.isTooltipOpen(), map.hasLayer(l.getTooltip())];
+      g.addTo(map);
+      return [before, shown, hidden, l.isTooltipOpen()];
+    });
+    onBoth('an open tip closes when its object is taken off the map', (M, map) => {
+      const l = M.polyline([[0, 0], [0, 10]], PLAIN);
+      put(M, map, l);
+      l.bindTooltip('1 km', { permanent: true });
+      const tt = l.getTooltip(), said = [];
+      map.on('tooltipclose', e => said.push('map ' + (e.tooltip === tt)));
+      l.on('tooltipclose', e => said.push('object ' + (e.tooltip === tt)));
+      const open = l.isTooltipOpen();
+      map.removeLayer(l);
+      const after = [l.isTooltipOpen(), map.hasLayer(tt), l.getTooltip() === tt];
+      const heard = said.slice();          // (before anything else can add to it: the clean-up below removes it again)
+      map.off('tooltipclose');
+      l.off('tooltipclose');
+      l.addTo(map);
+      return [open, after, heard, l.isTooltipOpen()];
+    });
+    onBoth('a tip and a bubble follow the marker they belong to', (M, map) => {
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      m.bindTooltip('x', { permanent: true });
+      m.bindPopup('p', { autoPan: false });
+      m.openPopup();
+      m.setLatLng([5, 6]);
+      return [m.isTooltipOpen(), m.getTooltip().getLatLng(), m.isPopupOpen(), m.getPopup().getLatLng()];
+    });
+    onBoth('an open bubble closes when its object is taken off the map', (M, map) => {
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      m.bindPopup('p', { autoPan: false }).openPopup();
+      const p = m.getPopup(), said = [];
+      map.on('popupopen popupclose', e => said.push('map ' + e.type));
+      m.on('popupopen popupclose', e => said.push('object ' + e.type));
+      const open = m.isPopupOpen();
+      map.removeLayer(m);
+      const after = [m.isPopupOpen(), map.hasLayer(p)];
+      const closed = said.slice();         // (before anything else can add to it: the clean-up below removes it again)
+      m.addTo(map);
+      m.openPopup();
+      const opened = said.slice(closed.length);
+      map.off('popupopen popupclose');
+      m.off('popupopen popupclose');
+      return [open, after, closed, opened];
+    });
+    onBoth('the handlers a tip puts on its object are taken off again when it is unbound', (M, map) => {
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      m.bindTooltip('x', { permanent: true });
+      m.unbindTooltip();
+      const after = m.getTooltip();
+      m.setLatLng([3, 4]);
+      m.bindTooltip('y', { permanent: true });
+      m.setLatLng([9, 9]);
+      return [after, m.isTooltipOpen(), m.getTooltip().getLatLng()];
+    });
+    onBoth('unbinding a bubble leaves an open one where it is', (M, map) => {
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      m.bindPopup('p', { autoPan: false }).openPopup();
+      const p = m.getPopup();
+      m.unbindPopup();
+      const a = [m.getPopup(), p.isOpen(), map.hasLayer(p), m.isPopupOpen()];
+      m.bindTooltip('t', { permanent: true });
+      const t = m.getTooltip();
+      m.unbindTooltip();
+      return [a, t.isOpen(), map.hasLayer(t)];
+    });
+    ['layerGroup', 'featureGroup'].forEach(G => onBoth('a tip of a ' + G, (M, map) => {
+      const a = M.marker([1, 2], PLAIN), b = M.marker([3, 4], PLAIN);
+      const g = M[G]([a, b], PLAIN);
+      g.bindTooltip('g');
+      const before = (() => { try { g.openTooltip(); return g.isTooltipOpen(); } catch (e) { return 'throws'; } })();
+      put(M, map, g);
+      const after = (() => {
+        try { g.openTooltip(); return [g.isTooltipOpen(), g.getTooltip().getLatLng(), g.getTooltip()._source === a]; }
+        catch (e) { return 'throws'; }
+      })();
+      return [before, after];
+    }));
+    onBoth('where a bubble and a tip open, by the kind of object', (M, map) => {
+      const kinds = [M.polyline([[0, 0], [0, 10]], PLAIN), M.circleMarker([3, 4], PLAIN),
+        M.imageOverlay('x.png', [[0, 0], [2, 2]], PLAIN), M.rectangle([[0, 0], [2, 2]], PLAIN)];
+      return kinds.map(l => {
+        put(M, map, l);
+        l.bindPopup('p', { autoPan: false }).openPopup();
+        const where = l.getPopup().getLatLng();
+        l.openPopup([9, 9]);
+        return [where, l.getPopup().getLatLng(), l.isPopupOpen()];
+      });
+    });
+    onBoth('what opening and closing answer with, and what opening sets', (M, map) => {
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      m.bindTooltip('x');
+      const t = m.getTooltip();
+      m.openTooltip();
+      const closed = m.closeTooltip();
+      return [closed === t, m.openTooltip() === m, t._source === m, t.isOpen(),
+        (map.removeLayer(t), [t.isOpen(), m.isTooltipOpen()])];
+    });
+    onBoth('a layer the map has not drawn yet, and one taken off before it was', (M, map) => {
+      // (the app's map is always ready, so both sides here are the ready case; what this pins is that nothing of the
+      // kit's reaches for a map it has not been given)
+      const m = M.marker([1, 2], PLAIN);
+      put(M, map, m);
+      const a = [m._map === map, m._mapToAdd === map];
+      m.remove();
+      return [a, map.hasLayer(m), m._map, m._mapToAdd];
+    });
+    onBoth('anything that is not a layer is not taken', (M, map) => {
+      try { map.addLayer({ hello: 1 }); return 'taken'; } catch (e) { return 'throws'; }
+    });
 
     made.forEach(l => { try { MB.map.removeLayer(l); } catch (e) { /* nothing of the project is in here */ } });
 

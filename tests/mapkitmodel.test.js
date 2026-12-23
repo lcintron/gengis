@@ -328,24 +328,33 @@ test('a group holds objects, hands them back, and lets them go', () => {
  * one has something to be held to. Being on a map and being in a group are two different things, and the app
  * depends on that (js/features.js:235-237 takes an object off the map and puts it in a group). */
 
-function stubMap() {
+// The contract, to the letter and no kinder: anything that is not a layer is thrown over, `beforeAdd` is called
+// where there is one, `onRemove` is called without asking whether there is one, and 'remove' is fired while the
+// layer still knows its map (a tip closes itself there). `ready` false holds a layer back, as a map that cannot
+// draw yet does, until `letReady()`.
+function stubMap(opts) {
   const map = new (K.Evented.extend({}))();
   map._layers = {};
   map.log = [];
+  map.ready = !(opts && opts.notReady);
+  const waiting = [];
+  map.letReady = () => { map.ready = true; while (waiting.length) { const l = waiting.shift(); l._layerAdd({ target: map }); } };
   map.hasLayer = l => K.stamp(l) in map._layers;
   map.addLayer = function (layer) {
+    if (!layer._layerAdd) throw new Error('The provided object is not a Layer.');
     const id = K.stamp(layer);
     if (map._layers[id]) return map;
     map._layers[id] = layer;
     layer._mapToAdd = map;
+    if (layer.beforeAdd) { layer.beforeAdd(map); map.log.push('beforeAdd'); }
     map.log.push('add');
-    layer._layerAdd({ target: map });   // (the real map waits until it can draw; this one is always ready)
+    if (map.ready) layer._layerAdd({ target: map }); else waiting.push(layer);
     return map;
   };
   map.removeLayer = function (layer) {
     const id = K.stamp(layer);
     if (!map._layers[id]) return map;
-    if (layer.onRemove) layer.onRemove(map);
+    layer.onRemove(map);
     delete map._layers[id];
     map.fire('layerremove', { layer });
     layer.fire('remove');
@@ -987,4 +996,243 @@ test('a shape of several parts, one of them a plain ring, is written out part by
   // the same for a line of several parts where one part is a plain list
   const lines = K.polyline([[[0, 0], [1, 1]], [[2, 2], [3, 3]]]);
   assert.deepEqual(plain(lines.toGeoJSON(false)).geometry.coordinates, [[[0, 0], [1, 1]], [[2, 2], [3, 3]]]);
+});
+
+/* ---------------------------------------------------------------- a tip and a bubble follow their object
+ * Not by anything drawn and not by any pointer: the object listens to itself. These six are what the app leans on -
+ * the zoom rule taking an object out of its group and putting it back (js/features.js:276-281), a layer hidden and
+ * shown with its measurement labels (js/store.js:227-230), a measured object deleted (js/features.js:381-383), and
+ * a search pin whose bubble has to go with it (js/search.js:106-112). */
+
+test('a permanent tip bound off the map opens when its object goes on', () => {
+  const map = stubMap(), l = K.polyline([[0, 0], [0, 10]]);
+  l.bindTooltip('1 km', { permanent: true });
+  assert.equal(l.isTooltipOpen(), false, 'nothing is open while it is on no map');
+  l.addTo(map);
+  assert.equal(l.isTooltipOpen(), true);
+  assert.equal(map.hasLayer(l.getTooltip()), true, 'the tip is a layer of the map now');
+  assert.deepEqual(ll(l.getTooltip().getLatLng()), ll(l.getCenter()), 'over the middle of the line');
+  // a tip that is not permanent waits to be hovered, which is the facade's business, so it does not open here
+  const m = K.marker([1, 2]).bindTooltip('name');
+  m.addTo(map);
+  assert.equal(m.isTooltipOpen(), false);
+});
+
+test('a permanent tip opens when the group holding its object is shown, and closes when it is hidden', () => {
+  const map = stubMap(), l = K.polyline([[0, 0], [0, 10]]), g = K.featureGroup([l]);
+  l.bindTooltip('1 km', { permanent: true });
+  assert.equal(l.isTooltipOpen(), false);
+  g.addTo(map);
+  assert.equal(l.isTooltipOpen(), true, 'the group carried it on, and the tip opened');
+  map.removeLayer(g);
+  assert.equal(l.isTooltipOpen(), false, 'and the tip went with it');
+  assert.equal(map.hasLayer(l.getTooltip()), false);
+  g.addTo(map);
+  assert.equal(l.isTooltipOpen(), true, 'shown again, it is back');
+});
+
+test('an open tip closes when its object is taken off the map', () => {
+  const map = stubMap(), l = K.polyline([[0, 0], [0, 10]]).addTo(map);
+  l.bindTooltip('1 km', { permanent: true });
+  const tt = l.getTooltip();
+  assert.equal(l.isTooltipOpen(), true, 'bound while on the map, it opens at once');
+  const said = [];
+  map.on('tooltipclose', e => said.push(e.tooltip === tt));
+  l.on('tooltipclose', e => said.push('the object heard it too: ' + (e.tooltip === tt)));
+  map.removeLayer(l);
+  assert.equal(l.isTooltipOpen(), false);
+  assert.equal(map.hasLayer(tt), false);
+  assert.deepEqual(said, [true, 'the object heard it too: true']);
+  // and the tip is still the object's, to open again next time
+  assert.equal(l.getTooltip(), tt);
+  l.addTo(map);
+  assert.equal(l.isTooltipOpen(), true);
+});
+
+test('a tip and a bubble follow the marker they belong to', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindTooltip('x', { permanent: true });
+  m.bindPopup('p');
+  m.openPopup();
+  assert.equal(m.isTooltipOpen(), true);
+  assert.equal(m.isPopupOpen(), true);
+  m.setLatLng([5, 6]);
+  assert.deepEqual(ll(m.getTooltip().getLatLng()), { lat: 5, lng: 6 }, 'the tip followed');
+  assert.deepEqual(ll(m.getPopup().getLatLng()), { lat: 5, lng: 6 }, 'and so did the bubble');
+  assert.equal(m.isTooltipOpen(), true);
+  assert.equal(m.isPopupOpen(), true);
+  // a tip bound but never opened follows too, so that it opens in the right place
+  const other = K.marker([1, 2]).addTo(map).bindTooltip('y');
+  other.setLatLng([7, 8]);
+  other.openTooltip();
+  assert.deepEqual(ll(other.getTooltip().getLatLng()), { lat: 7, lng: 8 });
+});
+
+test('an open bubble closes when its object is taken off the map', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindPopup('p').openPopup();
+  const p = m.getPopup();
+  const said = [];
+  map.on('popupopen popupclose', e => said.push('map:' + e.type));
+  m.on('popupopen popupclose', e => said.push('object:' + e.type));
+  assert.equal(m.isPopupOpen(), true);
+  map.removeLayer(m);
+  assert.equal(m.isPopupOpen(), false);
+  assert.equal(map.hasLayer(p), false);
+  assert.deepEqual(said, ['map:popupclose', 'object:popupclose']);
+  // and said both ways when it opens (js/tools.js:271 listens for popupopen)
+  said.length = 0;
+  m.addTo(map);
+  m.openPopup();
+  assert.deepEqual(said, ['map:popupopen', 'object:popupopen']);
+});
+
+test('the handlers a tip puts on its object are taken off again when it is unbound', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindTooltip('x', { permanent: true });
+  m.unbindTooltip();
+  assert.equal(m.getTooltip(), null);
+  // nothing of the old tip is still listening: moving and taking the object off do not throw
+  assert.doesNotThrow(() => { m.setLatLng([3, 4]); map.removeLayer(m); });
+  // bound again, it follows again
+  m.addTo(map);
+  m.bindTooltip('y', { permanent: true });
+  m.setLatLng([9, 9]);
+  assert.deepEqual(ll(m.getTooltip().getLatLng()), { lat: 9, lng: 9 });
+  assert.equal(m.isTooltipOpen(), true);
+});
+
+/* ---------------------------------------------------------------- the contract, read to the letter */
+
+test('the map the model is written against', () => {
+  const map = stubMap();
+  // anything that is not a layer is not taken
+  assert.throws(() => map.addLayer({ hello: 1 }), /not a Layer/);
+  // every kind of object the kit makes goes on and comes off again, and the map never asks whether it has an onRemove
+  const kinds = {
+    marker: K.marker([1, 2]), polyline: K.polyline([[0, 0], [1, 1]]), polygon: K.polygon([[0, 0], [1, 1], [0, 1]]),
+    rectangle: K.rectangle([[0, 0], [1, 1]]), circle: K.circle([1, 2], { radius: 50 }), dot: K.circleMarker([1, 2]),
+    image: K.imageOverlay('x.png', [[0, 0], [1, 1]]), group: K.layerGroup([K.marker([3, 4])]),
+    featureGroup: K.featureGroup([K.marker([5, 6])]), file: K.geoJSON({ type: 'Point', coordinates: [1, 2] }),
+    tip: K.tooltip([1, 2]), bubble: K.popup([1, 2])
+  };
+  for (const [name, l] of Object.entries(kinds)) {
+    assert.equal(typeof l.onAdd, 'function', name + ' has an onAdd');
+    assert.equal(typeof l.onRemove, 'function', name + ' has an onRemove');
+    l.addTo(map);
+    assert.equal(map.hasLayer(l), true, name + ' went on');
+    assert.doesNotThrow(() => map.removeLayer(l), name + ' came off');
+    assert.equal(map.hasLayer(l), false);
+    assert.equal(l._map, null);
+  }
+  // beforeAdd is called before the layer is told anything, when the layer has one
+  const order = [];
+  const Kind = K.Layer.extend({ beforeAdd() { order.push('beforeAdd ' + !!this._mapToAdd + ' ' + !this._map); }, onAdd() { order.push('onAdd'); } });
+  const one = new Kind();
+  one.on('add', () => order.push('add'));
+  one.addTo(map);
+  assert.deepEqual(order, ['beforeAdd true true', 'onAdd', 'add'], 'beforeAdd, then onAdd, then the object says so');
+});
+
+test('a layer held back by a map that cannot draw yet is told when it can', () => {
+  const map = stubMap({ notReady: true });
+  const m = K.marker([1, 2]).bindTooltip('x', { permanent: true });
+  m.addTo(map);
+  assert.equal(map.hasLayer(m), true, 'the map has taken it');
+  assert.equal(m._mapToAdd, map);
+  assert.equal(m._map, undefined, 'but has not drawn it, so the object does not know the map yet');
+  assert.equal(m.isTooltipOpen(), false);
+  // remove() reaches the map through _mapToAdd, which is the only thing it has
+  const held = K.marker([3, 4]);
+  held.addTo(map);
+  held.remove();
+  assert.equal(map.hasLayer(held), false, 'taken off again before it was ever drawn');
+  map.letReady();
+  assert.equal(m._map, map);
+  assert.equal(m.isTooltipOpen(), true, 'and the permanent tip opens as it is drawn');
+});
+
+/* ---------------------------------------------------------------- the rest the review asked for */
+
+test('unbinding a bubble leaves an open one where it is', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindPopup('p').openPopup();
+  const p = m.getPopup();
+  m.unbindPopup();
+  assert.equal(m.getPopup(), null, 'the object has no bubble any more');
+  assert.equal(p.isOpen(), true, 'but the one that was open is the map\'s now, and stays');
+  assert.equal(map.hasLayer(p), true);
+  assert.equal(m.isPopupOpen(), false);
+  // unbinding a tip does close it
+  m.bindTooltip('t', { permanent: true });
+  const t = m.getTooltip();
+  m.unbindTooltip();
+  assert.equal(t.isOpen(), false);
+  assert.equal(map.hasLayer(t), false);
+});
+
+test('a plain group has no place of its own to open a tip over', () => {
+  const map = stubMap();
+  const a = K.marker([1, 2]), b = K.marker([3, 4]);
+  const plainGroup = K.layerGroup([a, b]).addTo(map);
+  plainGroup.bindTooltip('g');
+  assert.throws(() => plainGroup.openTooltip(), /Unable to get source layer LatLng/,
+    'a layerGroup is a list of objects, not one thing: it has no middle');
+  // a featureGroup is one thing, and opens over the first of its objects that is on the map
+  const c = K.marker([5, 6]), d = K.marker([7, 8]);
+  const one = K.featureGroup([c, d]).addTo(map);
+  one.bindTooltip('g');
+  one.openTooltip();
+  assert.equal(one.isTooltipOpen(), true);
+  assert.deepEqual(ll(one.getTooltip().getLatLng()), { lat: 5, lng: 6 });
+  assert.equal(one.getTooltip()._source, c, 'and the tip belongs to that object, not to the group');
+});
+
+test('what the overlay calls answer with, and what opening one sets', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindTooltip('x');
+  const t = m.getTooltip();
+  // closeTooltip answers with the tip, not with the object (openTooltip answers with the object)
+  m.openTooltip();
+  assert.equal(m.closeTooltip(), t);
+  assert.equal(m.openTooltip(), m);
+  assert.equal(t._source, m, 'opening it says whose it is');
+  // isOpen asks the map, so a tip dropped by the map is closed even though it still knows it
+  assert.equal(t.isOpen(), true);
+  map.removeLayer(t);
+  assert.equal(t.isOpen(), false);
+  assert.equal(m.isTooltipOpen(), false);
+  // a bubble opens at its object's own place, not at the middle of its box
+  const line = K.polyline([[0, 0], [0, 10]]).addTo(map);
+  line.bindPopup('p').openPopup();
+  assert.deepEqual(ll(line.getPopup().getLatLng()), ll(line.getCenter()), 'a line has no one place, so its middle');
+  const dot = K.circleMarker([3, 4]).addTo(map);
+  dot.bindPopup('p').openPopup();
+  assert.deepEqual(ll(dot.getPopup().getLatLng()), { lat: 3, lng: 4 }, 'a dot has one place');
+  const img = K.imageOverlay('x.png', [[0, 0], [2, 2]]).addTo(map);
+  img.bindTooltip('i').openTooltip();
+  assert.deepEqual(ll(img.getTooltip().getLatLng()), { lat: 1, lng: 1 }, 'an image: the middle of its box');
+  // and a place asked for by name wins over all of them
+  dot.openPopup([9, 9]);
+  assert.deepEqual(ll(dot.getPopup().getLatLng()), { lat: 9, lng: 9 });
+});
+
+test('an icon of markup is an icon', () => {
+  assert.equal(K.divIcon({ html: 'x' }) instanceof K.Icon, true);
+  assert.equal(K.icon({ iconUrl: 'a.png' }) instanceof K.Icon, true);
+  assert.equal(K.marker([1, 2]).getIcon() instanceof K.Icon.Default, true);
+  assert.equal(K.marker([1, 2]).getIcon() instanceof K.Icon, true);
+  assert.equal(K.divIcon({}) instanceof K.Icon.Default, false, 'but not the one a marker falls back to');
+  // every marker falls back to the same one, as the library does (it is in the class's options)
+  assert.equal(K.marker([1, 2]).getIcon(), K.marker([3, 4]).getIcon());
+});
+
+test('a group asked about nothing, and about the number zero', () => {
+  const g = K.layerGroup([K.marker([1, 2])]);
+  assert.equal(g.hasLayer(0), false, 'zero is a number, and no object is ever numbered zero');
+  assert.equal(g.hasLayer(null), false);
+  assert.equal(g.hasLayer(undefined), false);
+  assert.equal(g.getLayer(0), undefined);
+  // the numbers an object is given start at one, so zero can never be one of them
+  assert.ok(g.getLayerId(K.marker([0, 0])) > 0);
 });

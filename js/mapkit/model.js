@@ -18,13 +18,20 @@
  * There is no map in the kit yet; the facade brings one. Everything here is written against the contract the
  * library's own map keeps, and tests/mapkitmodel.test.js drives all of it through a stub, so the map that arrives
  * has something to be held to:
- *   - addLayer(layer): keyed by MB.kit.stamp(layer); a layer already on the map is not added twice. It sets
- *     layer._mapToAdd = the map, then (once the map is ready to draw) calls layer._layerAdd({ target: map }).
+ *   - addLayer(layer): anything without a _layerAdd is not a layer and is thrown over. Keyed by MB.kit.stamp(layer);
+ *     a layer already on the map is not added twice. It sets layer._mapToAdd = the map, calls layer.beforeAdd(map)
+ *     if the layer has one, and then - once the map is ready to draw - calls layer._layerAdd({ target: map }).
  *   - _layerAdd (here, not the map's): sets layer._map, subscribes the layer's own getEvents() if it has one, calls
  *     layer.onAdd(map), fires 'add' on the layer and 'layeradd' { layer } on the map.
- *   - removeLayer(layer): calls layer.onRemove(map), drops it, fires 'layerremove' { layer } on the map and
- *     'remove' on the layer, and leaves layer._map and layer._mapToAdd null.
+ *   - removeLayer(layer): calls layer.onRemove(map) - every layer here has one, so the map never has to ask - then
+ *     drops it, fires 'layerremove' { layer } on the map and 'remove' on the layer, and only then leaves
+ *     layer._map and layer._mapToAdd null. That order matters: a tip closes itself on its object's 'remove', and
+ *     it can only do that while the object still knows its map.
  *   - hasLayer(layer): whether that layer is on the map now.
+ *   - getPane(name): whatever the renderer draws into; a layer asks for the one its options name.
+ * A tip and a bubble are layers of the map like any other, so opening one is the map taking it and closing one is
+ * the map dropping it; a bubble's own onAdd/onRemove fire 'popupopen'/'popupclose' on the map and on the object it
+ * belongs to (js/tools.js:271 listens for 'popupopen'), and a tip's fire 'tooltipopen'/'tooltipclose'.
  * Being on a map and being in a group are two different things, and the app relies on that (js/features.js:235-237
  * and :319-320 take an object out of its group and off the map one after the other): a group only passes what it
  * holds on to the map while the group itself is on one.
@@ -75,7 +82,7 @@ window.MB = window.MB || {};
         map.on(events, this);
         this.once('remove', function () { map.off(events, this); }, this);
       }
-      if (this.onAdd) this.onAdd(map);
+      this.onAdd(map);
       this.fire('add');
       map.fire('layeradd', { layer: this });
     },
@@ -95,18 +102,54 @@ window.MB = window.MB || {};
       return overlay;
     },
 
+    /* A tip and a bubble follow the object they belong to, because the object listens to itself for them. Only the
+     * three the library's own handlers need nothing drawn and no pointer for are here:
+     *   - 'remove' (the object taken off the map): the tip or bubble closes with it;
+     *   - 'move' (setLatLng): it follows;
+     *   - 'add', for a permanent tip only (the object put on the map, or its group shown): it opens.
+     * The rest of the library's set - mouseover, mouseout, click, keypress, mousemove for a sticky tip, and the
+     * focus and blur of the object's own element - is hover, clicking and the keyboard, and comes with the facade.
+     * js/tooltipdelay.js patches that half.
+     */
+    _initTooltipInteractions(remove) {
+      if (!remove && this._tooltipHandlersAdded) return;
+      const onOff = remove ? 'off' : 'on';
+      const events = { remove: this.closeTooltip, move: this._moveTooltip };
+      if (this._tooltip.options.permanent) events.add = this._openTooltip;
+      this[onOff](events);
+      this._tooltipHandlersAdded = !remove;
+    },
+    _openTooltip(e) {
+      if (!this._tooltip || !this._map) return;
+      this._tooltip._source = e.layer || e.target || this;
+      this.openTooltip(this._tooltip.options.sticky ? e.latlng : undefined);
+    },
+    _moveTooltip(e) {
+      let latlng = e.latlng, containerPoint, layerPoint;
+      if (this._tooltip.options.sticky && e.originalEvent && this._map.mouseEventToContainerPoint) {
+        containerPoint = this._map.mouseEventToContainerPoint(e.originalEvent);
+        layerPoint = this._map.containerPointToLayerPoint(containerPoint);
+        latlng = this._map.layerPointToLatLng(layerPoint);
+      }
+      this._tooltip.setLatLng(latlng);
+    },
+
     bindTooltip(content, options) {
       if (this._tooltip && this.isTooltipOpen()) this.unbindTooltip();
       this._tooltip = this._initOverlay(Tooltip, this._tooltip, content, options);
+      this._initTooltipInteractions();
       if (this._tooltip.options.permanent && this._map && this._map.hasLayer(this)) this.openTooltip();
       return this;
     },
-    unbindTooltip() { if (this._tooltip) { this.closeTooltip(); this._tooltip = null; } return this; },
+    unbindTooltip() {
+      if (this._tooltip) { this._initTooltipInteractions(true); this.closeTooltip(); this._tooltip = null; }
+      return this;
+    },
     getTooltip() { return this._tooltip; },
     setTooltipContent(content) { if (this._tooltip) this._tooltip.setContent(content); return this; },
     openTooltip(latlng) {
       if (this._tooltip) {
-        if (!(this instanceof LayerGroup)) this._tooltip._source = this;
+        if (!(this instanceof FeatureGroup)) this._tooltip._source = this;
         if (this._tooltip._prepareOpen(latlng)) this._tooltip.openOn(this._map);
       }
       return this;
@@ -116,23 +159,42 @@ window.MB = window.MB || {};
     // As the library: an object with no tip at all is not asked whether its tip is open.
     isTooltipOpen() { return this._tooltip.isOpen(); },
 
+    _movePopup(e) { this._popup.setLatLng(e.latlng); },
+
     bindPopup(content, options) {
       this._popup = this._initOverlay(Popup, this._popup, content, options);
+      if (!this._popupHandlersAdded) {
+        this.on({ remove: this.closePopup, move: this._movePopup });
+        this._popupHandlersAdded = true;
+      }
       return this;
     },
-    unbindPopup() { if (this._popup) { this.closePopup(); this._popup = null; } return this; },
+    // As the library: unbinding leaves an open bubble where it is - it is the map's layer now, not the object's.
+    unbindPopup() {
+      if (this._popup) {
+        this.off({ remove: this.closePopup, move: this._movePopup });
+        this._popupHandlersAdded = false;
+        this._popup = null;
+      }
+      return this;
+    },
     getPopup() { return this._popup; },
     setPopupContent(content) { if (this._popup) this._popup.setContent(content); return this; },
     openPopup(latlng) {
       if (this._popup) {
-        if (!(this instanceof LayerGroup)) this._popup._source = this;
+        if (!(this instanceof FeatureGroup)) this._popup._source = this;
         if (this._popup._prepareOpen(latlng || this._latlng)) this._popup.openOn(this._map);
       }
       return this;
     },
     closePopup() { if (this._popup) this._popup.close(); return this; },
     togglePopup() { if (this._popup) this._popup.toggle(this); return this; },
-    isPopupOpen() { return !!this._popup && this._popup.isOpen(); }
+    isPopupOpen() { return !!this._popup && this._popup.isOpen(); },
+
+    // Nothing of the object's own is drawn, so these do nothing; the map calls them all the same, and a tip, a
+    // bubble and a group of layers have their own.
+    onAdd() {},
+    onRemove() {}
   });
 
   /* ---------------------------------------------------------------- a tip and a bubble
@@ -177,7 +239,9 @@ window.MB = window.MB || {};
     _prepareOpen(latlng) {
       let source = this._source;
       if (!source._map) return false;
-      if (source instanceof LayerGroup) {
+      // A group that is one thing opens over the first of its objects that is on the map. A plain layerGroup is not
+      // one thing and has no place of its own, so, as the library does, it is asked for one and has none.
+      if (source instanceof FeatureGroup) {
         source = null;
         const layers = this._source._layers;
         for (const id in layers) if (layers[id]._map) { source = layers[id]; break; }
@@ -197,7 +261,17 @@ window.MB = window.MB || {};
   });
 
   const Tooltip = DivOverlay.extend({
-    options: { pane: 'tooltipPane', offset: [0, 0], direction: 'auto', permanent: false, sticky: false, opacity: 0.9 }
+    options: { pane: 'tooltipPane', offset: [0, 0], direction: 'auto', permanent: false, sticky: false, opacity: 0.9 },
+    // Opening and closing a tip is said twice over: once by the map, once by the object it belongs to, which also
+    // hears from here on what the tip itself fires.
+    onAdd(map) {
+      map.fire('tooltipopen', { tooltip: this });
+      if (this._source) { this.addEventParent(this._source); this._source.fire('tooltipopen', { tooltip: this }, true); }
+    },
+    onRemove(map) {
+      map.fire('tooltipclose', { tooltip: this });
+      if (this._source) { this.removeEventParent(this._source); this._source.fire('tooltipclose', { tooltip: this }, true); }
+    }
   });
 
   const Popup = DivOverlay.extend({
@@ -212,6 +286,16 @@ window.MB = window.MB || {};
       if (!map.hasLayer(this) && map._popup && map._popup.options.autoClose) map.removeLayer(map._popup);
       map._popup = this;
       return DivOverlay.prototype.openOn.call(this, map);
+    },
+    // 'popupopen' and 'popupclose' on the map, and on the object the bubble belongs to (js/tools.js:271 listens for
+    // the first). Stopping the click that would close it again is the facade's: that is a pointer.
+    onAdd(map) {
+      map.fire('popupopen', { popup: this });
+      if (this._source) this._source.fire('popupopen', { popup: this }, true);
+    },
+    onRemove(map) {
+      map.fire('popupclose', { popup: this });
+      if (this._source) this._source.fire('popupclose', { popup: this }, true);
     }
   });
 

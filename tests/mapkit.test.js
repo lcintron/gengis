@@ -676,3 +676,23 @@ test('a line is thinned to the points that carry its shape', () => {
   assert.ok(thinned.length < jitter.length && thinned.length >= 2);
   assert.deepEqual([thinned[0].x, thinned[thinned.length - 1].x], [0, 20], 'the ends are always kept');
 });
+
+// Two ties, because ink is drawn on a pixel grid and lands on them: which point the thinning keeps when two are
+// exactly as far from the line, and what it does with a point exactly the tolerance from the last one it kept.
+// Both decide the geometry a stroke is saved with, so both are the library's choice and not ours.
+test('the thinning breaks a tie the way the library breaks it', () => {
+  const P = (x, y) => K.point(x, y);
+  const xy = ps => Array.from(ps, p => [p.x, p.y]);
+  // two middle points the same distance from the chord: the earlier one is kept
+  const tie = [P(0, 0), P(5, 3), P(10, 3), P(15, 0)];
+  assert.deepEqual(xy(K.LineUtil.simplify(tie, 2.5)), [[0, 0], [5, 3], [15, 0]]);
+  // a point exactly the tolerance from the last one kept is not kept (further than, not as far as), and which
+  // point that leaves as "the last one kept" changes what comes after it
+  const exact = [P(-6, -0.5), P(3, 6), P(3, -1), P(-6, -5.5), P(3, 2.5), P(3, 5), P(-6, -4)];
+  assert.deepEqual(xy(K.LineUtil.simplify(exact, 2.5)),
+    [[-6, -0.5], [3, 6], [3, -1], [-6, -5.5], [3, 2.5], [-6, -4]]);
+  // the same two points a hair further apart, and the later one is kept instead
+  const over = [P(-6, -0.5), P(3, 6), P(3, -1), P(-6, -5.5), P(3, 2.49), P(3, 5), P(-6, -4)];
+  assert.deepEqual(xy(K.LineUtil.simplify(over, 2.5)),
+    [[-6, -0.5], [3, 6], [3, -1], [-6, -5.5], [3, 5], [-6, -4]]);
+});
