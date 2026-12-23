@@ -620,24 +620,38 @@ window.MB = window.MB || {};
   // A message from the cache or the network carries the address it was handed, and an address can hold an API key or
   // a password, which may never reach a log. What counts as one, and nothing else, so that the rest of the message
   // is still worth reading: a scheme and what follows it (or a bare //host/...); a name and password against a host;
-  // a dotted host with a port or a path after it, or one that says www; and a query of its own with a key=value in
-  // it. A decimal, a file name, a dotted name and a question in prose are none of those and come through as
-  // written. The message is cut short only after all of that, so the cut can never leave half an address behind.
+  // a host with a path after it, or with a port and then a path - dotted, bracketed by IPv6 number, or one of the
+  // names that need no dot; a value under a name a key rides under; and a query of its own with a name=value in it.
+  // A decimal, a file name, a position in a stack trace ("offline.js:412:15"), a word that ends in one of those
+  // names ("monkey=3"), a question in prose and a ratio are none of those and come through as written.
+  // Known limits, all of them shapes no browser writes: a key in plain words ("the key is abc123"), a bearer token
+  // after a header name, a session id after a semicolon, an IPv6 zone, a lone "k=KEY" under a name nothing can
+  // know, and a query of nothing but a key ("?KEY") - which cannot be told from "see ?help".
   // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
   const SECRET = 'api[-_]?key|key|access[-_]?token|token|auth|authorization|signature|sig|secret|password|pass|client[-_]?secret';
-  const SECRET_VALUE = new RegExp('(?:' + SECRET + ')=\\S*', 'gi');
+  const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*', 'gi');
+  const SAY = 1000; // how much of a message is read at all: a console line is 200 characters, so this is room enough
   const why = e => {
     const name = (e && e.name) || 'Error';
-    const text = String((e && e.message) || '')
+    let said = String((e && e.message) || '');
+    if (said.length > SAY) {
+      // Cut back to the last space before that, so no rule below reads more than a bounded amount of text whatever
+      // the message is, and nothing is cut through the middle: half an address can read as a word, and the password
+      // in it with it. One word longer than the whole of that is no message anyone wrote: none of it is shown.
+      let end = SAY;
+      while (end > 0 && !/\s/.test(said[end - 1])) end -= 1;
+      said = end > 0 ? said.slice(0, end) : '<address>';
+    }
+    const text = said
       .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')                    // a scheme and what follows it, or //host/...
       .replace(/\bdata:[\w.+-]+\/[^\s,]*,\S*/gi, '<address>')            // a data: address, which carries its own body
       .replace(/[\w.%+-]*:[^\s:@/]*@[\w.-]+\S*/g, '<address>')            // name:password@host (the name may be empty)
-      .replace(/\[[0-9a-f:]*:[0-9a-f:]*\](?::\d{1,5})?(?:[/?#]\S*)?/gi, '<address>') // an address written by IPv6 number
-      // a host with something after it: dotted, or one of the hosts that need no dot (a name with a port, localhost)
-      .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*\S*|[\w-]+(?:\.[\w-]+)+(?=[:/])\S*|localhost(?::\d{1,5})?(?=[/?#])\S*|[\w-]+:\d{1,5}(?=[/?#])\S*)/gi, '<address>')
+      .replace(/\[[0-9a-f:]*:[0-9a-f:]*\](?::\d{1,5})?[/?#]\S*/gi, '<address>') // an address written by IPv6 number
+      // a host with something after it: dotted, or one of the hosts that need no dot (a name with a port, localhost).
+      // A port is followed by a path or a query; a line and a column after a file name are followed by neither.
+      .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*\S*|[\w-]+(?:\.[\w-]+)+(?=\/)\S*|[\w-]+(?:\.[\w-]+)+:\d{1,5}(?=[/?#])\S*|localhost(?::\d{1,5})?(?=[/?#])\S*|[\w-]{2,}:\d{1,5}(?=[/?#])\S*)/gi, '<address>')
       .replace(SECRET_VALUE, '<address>')                               // key=..., token=..., with or without a ? or #
-      .replace(/[\w.%+-]+=[^\s&]*(?:&[\w.%+-]+=[^\s&]*)+/g, '<address>') // parameters joined by &, with no ? of their own
-      .replace(/\?\S+/g, '<address>')                                   // a query of its own, whatever its shape
+      .replace(/\?[\w.%+-]+=\S*/g, '<address>')                         // a query of its own, with a name=value in it
       .slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };

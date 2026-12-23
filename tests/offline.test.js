@@ -1346,9 +1346,7 @@ test('a failure is logged with what went wrong, and never with the address it we
     ['Cache put failed for localhost:8080/letters/secret-key/1.png', 'secret-key'],
     ['Cache put failed for tileserver:8080/letters/secret-key/1.png', 'secret-key'],           // a name and a port
     ['Refused by :secret-key@gateway/t', 'secret-key'],                                        // a password with no name
-    ['Request failed: ?secret-key', 'secret-key'],                                             // a query with no name=value
     ['Request failed: style=dark&key=secret-key', 'secret-key'],                               // parameters with no ? of their own
-    ['Request failed: t=secret-key&z=10', 'secret-key'],                                       // and one under a name no list can know
     ['Redirected to #access_token=secret-key', 'secret-key'],                                  // a key in a fragment
     ['Refused: data:text/plain;base64,secret-key', 'secret-key']                               // an address that carries its own body
   ];
@@ -1391,7 +1389,18 @@ test('a failure is logged with what went wrong, and never with the address it we
     'the host tiles.example.com answered nothing',
     // a path with no host is left as it is: there is no key in a path of the app's own making, and the words of one
     // are what tells a reader which tile the failure was about
-    'Entry /letters/10/300/384.png could not be read'
+    'Entry /letters/10/300/384.png could not be read',
+    // where a failure was thrown: a file name with a line and a column is not a host with a port
+    'thrown at offline.js:412:15',
+    'thrown at app.js:1:2345',
+    // words that end in one of the names a key rides under
+    'monkey=3 and bypass=true and compass=north',
+    // and the rest of what prose is made of
+    'the ratio 3:2/5 held',
+    'the clock said [12:30]',
+    'What?!',
+    'see ?help for more',
+    'a=1&b=2 was the query'
   ];
   for (const message of kept) {
     const one = offlineApp(), O1 = one.MB.offline;
@@ -1409,6 +1418,26 @@ test('a failure is logged with what went wrong, and never with the address it we
     assert.ok(said.includes(message), JSON.stringify(message) + ': comes through as it was written, not as <address>: ' + said);
   }
 
+  // However long the message, the scrubbing reads a bounded amount of it: a run of dotted words is the shape that
+  // made one of these patterns walk the text again from every word in it (half a second at 20,000 characters in
+  // Node, and a third of that in a browser; a message is only ever shown 200 characters of).
+  const dots = offlineApp(), OD = dots.MB.offline;
+  dots.use('custom:letters');
+  await OD.download({ name: 'Going', bounds: WEST, zMin: 10, zMax: 10 });
+  const openD = dots.cache.api.open;
+  dots.cache.api.open = async nameOf => {
+    const c = await openD(nameOf);
+    c.delete = async () => { throw new Error('Cache delete failed for ' + 'a.'.repeat(40000) + 'a'); };
+    return c;
+  };
+  const t0 = Date.now();
+  await OD.remove(OD.areas[0].id);
+  const took = Date.now() - t0;
+  // (one area only: whatever the delete made of the cache, the line it wrote is what this is about)
+  dots.cache.api.open = openD;
+  assert.ok(took < 500, 'the line is made without the page being held up (' + took + ' ms)');
+  assert.ok(dots.logs.join(' ').includes('Offline areas: delete'), 'and the failure is still named: ' + dots.logs.join(' | '));
+
   // and a message far longer than the console line is cut only once the addresses are out of it, so a cut can never
   // leave half of one behind
   const long = offlineApp(), O2 = long.MB.offline;
@@ -1425,7 +1454,29 @@ test('a failure is logged with what went wrong, and never with the address it we
   };
   assert.equal(await O2.remove(O2.areas.find(a => a.name === 'Going').id), 'kept');
   long.cache.api.open = open2;
-  const cut = long.logs.join(' | ');
+  {
+    const said2 = long.logs.join(' | ');
+    assert.ok(!/secret|user:/.test(said2), 'nothing of the name or the password: ' + said2);
+  }
+
+  // and the same where the message is longer than the app reads of one at all: what it is cut back to is a whole
+  // word, so an address cannot be left half there either
+  const far = offlineApp(), OF = far.MB.offline;
+  far.use('custom:letters');
+  await OF.download({ name: 'Keep', bounds: [[41.5, -73.0], [41.7, -72.8]], zMin: 10, zMax: 10 });
+  await OF.download({ name: 'Going', bounds: WEST, zMin: 10, zMax: 10 });
+  const openF = far.cache.api.open;
+  far.cache.api.open = async nameOf => {
+    const c = await openF(nameOf);
+    // addresses as far as the app reads, and then a name and password across that mark: cut anywhere but at the end
+    // of a word, what is left of them reads as words of its own and lands in the line (the addresses before it take
+    // ten characters each once they are scrubbed, so there is room for it)
+    c.delete = async () => { throw new Error('https://a.example.com/very/long/path/that/is/long/enough '.repeat(17) + 'user:secret-key-secret-key-secret@gateway/letters/1.png'); };
+    return c;
+  };
+  assert.equal(await OF.remove(OF.areas.find(a => a.name === 'Going').id), 'kept');
+  far.cache.api.open = openF;
+  const cut = far.logs.join(' | ');
   assert.ok(!cut.includes('secret-key'), 'the key is not in the line: ' + cut);
   assert.ok(!/secret|user:|sec$/.test(cut), 'not even a piece of it, nor of the name beside it: ' + cut);
   assert.ok(!cut.includes('tiles.example.com'), 'nor any part of the address: ' + cut);
