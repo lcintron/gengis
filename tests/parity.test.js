@@ -512,7 +512,9 @@ test('a coverage that is not two pairs of numbers is no coverage, and a name of 
     xyz('digit-words', [['40.4', '-74.3'], ['41', '-73.6']]), xyz('one-digit-word', [[40.4, -74.3], ['41', -73.6]]),
     xyz('three-in-a-corner', [[1, 2, 3], [4, 5]]), xyz('one-in-a-corner', [[1], [4, 5]]),
     xyz('no-corners', [null, null]), xyz('no-numbers', [[null, null], [1, 2]]), xyz('not-a-number', [[NaN, 2], [3, 4]]),
-    xyz('no-box', 'the whole world'), xyz('two-letter-word', 'ab'), // ('ab' has a length of 2, as two corners do) xyz('an-object', { south: 1, west: 2, north: 3, east: 4 }), xyz('nothing', null),
+    // ('ab' has a length of 2, as two corners do)
+    xyz('no-box', 'the whole world'), xyz('two-letter-word', 'ab'),
+    xyz('an-object', { south: 1, west: 2, north: 3, east: 4 }), xyz('nothing', null),
     xyz('real', [[40.4, -74.3], [41, -73.6]])];
   MB.settings.providers = local;
   MB.getProvider = id => local.find(p => p.id === id);

@@ -928,11 +928,16 @@ test('the snap indicator going down takes the plugin\'s memory of its last catch
   const caught = { lat: 40.7, lng: -74 };
   const held = { pm: { _snapLatLng: caught } }, second = { pm: { _snapLatLng: caught } };
   const remember = () => {
-    g.Draw.shapes.forEach(sh => { g.Draw[sh]._snapLatLng = caught; });
+    g.Draw.shapes.forEach(sh => { g.Draw[sh]._snapLatLng = caught; g.Draw[sh]._hintMarker = { _snapped: true }; });
     held.pm._snapLatLng = caught; second.pm._snapLatLng = caught;
   };
   const forgotten = where => {
-    g.Draw.shapes.forEach(sh => assert.equal('_snapLatLng' in g.Draw[sh], false, where + ': ' + sh + ' remembers no catch'));
+    g.Draw.shapes.forEach(sh => {
+      assert.equal('_snapLatLng' in g.Draw[sh], false, where + ': ' + sh + ' remembers no catch');
+      // the mark a click reads as well: left standing, the next click would take a point of an object that may be
+      // gone (an undo while the pointer rests on a catch)
+      assert.equal(g.Draw[sh]._hintMarker._snapped, false, where + ': ' + sh + ' holds nothing as caught');
+    });
     assert.equal('_snapLatLng' in held.pm, false, where + ': nor the object in hand');
     assert.equal('_snapLatLng' in second.pm, false, where + ': nor another one picked with it');
   };

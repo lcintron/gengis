@@ -347,12 +347,20 @@ window.MB = window.MB || {};
     // for a point that differs from the handler's _snapLatLng), and it keeps that memory through its own disable and
     // enable - which is what finishing a shape with the tool kept active does. A catch remembered while this
     // indicator is down would then be caught again in silence: nothing shown, and the click after it landing on the
-    // catch instead of under the pointer. So the memory goes wherever the indicator goes: a shape finished, an
-    // object let go, a pick dropped, the setting changed.
+    // catch instead of under the pointer. The mark on its hint marker says the same thing to a click (js/shapes.js
+    // reads it too), and it is left standing when the object that was caught goes - an undo while the pointer rests
+    // on a catch. So both go wherever the indicator goes: a shape finished, an object let go, a pick dropped, the
+    // objects redrawn, the setting changed. Whatever is under the pointer is caught afresh on the next move, and
+    // announced, because nothing is remembered to compare it with.
     forget() {
       const pm = MB.map && MB.map.pm;
       if (!pm) return;
-      ((pm.Draw && pm.Draw.shapes) || []).forEach(s => { const d = pm.Draw[s]; if (d) delete d._snapLatLng; });
+      ((pm.Draw && pm.Draw.shapes) || []).forEach(s => {
+        const d = pm.Draw[s];
+        if (!d) return;
+        delete d._snapLatLng;
+        if (d._hintMarker) d._hintMarker._snapped = false;
+      });
       // an object in hand catches with its own handler: a vertex dragged, a whole object moved
       const held = [MB.selected].concat(MB.multi ? [...MB.multi] : []);
       held.forEach(l => { if (l && l.pm) delete l.pm._snapLatLng; });

@@ -19,6 +19,25 @@ const box = vs => {
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   return { x0, x1, y0, y1, w: x1 - x0, h: y1 - y0 };
 };
+// A finger's tap as the browser really sends it: the pointer events of the touch, then the compatibility mouse
+// events a page is given once the touch is over (which carry no pointer type at all), then the click - itself a
+// pointer event that says it came from a finger.
+async function tap(page, p) {
+  const box = await page.locator('#map').boundingBox();
+  await page.evaluate(([b, a]) => {
+    const el = document.getElementById('map');
+    const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true };
+    const finger = (t, buttons) => el.dispatchEvent(new PointerEvent(t, Object.assign({}, where, { pointerId: 11, pointerType: 'touch', isPrimary: true, button: 0, buttons })));
+    const asMouse = (t, buttons) => el.dispatchEvent(new MouseEvent(t, Object.assign({}, where, { button: 0, buttons })));
+    finger('pointerdown', 1);
+    finger('pointerup', 0);
+    asMouse('mousemove', 0);
+    asMouse('mousedown', 1);
+    asMouse('mouseup', 0);
+    finger('click', 0);
+  }, [{ x: box.x, y: box.y }, p]);
+}
+
 // Whether the snap indicator is really showing. Its element stays in the map once it has been up, see-through, so
 // its presence alone says nothing.
 async function snapShowing(page) {
@@ -448,6 +467,36 @@ test('with snapping off, a marker dragged with the Move tool past a line end is 
   expect((await ring(page, pin))[0], 'pulled onto the line end').toEqual(end);
 });
 
+test('an undo that takes away the object under the pointer leaves nothing caught', async ({ page }) => {
+  // The plugin marks its hint marker when it catches something and keeps that mark until the pointer moves again,
+  // and a click takes the marker's point while it is there: with the caught object gone, the next click would land
+  // on a point of an object that is no longer on the map, and nothing would have shown it.
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 560, y: 250 });
+  await dblclick(page, { x: 620, y: 250 });
+  await count(page, 1);
+  const end = (await vertices(page, (await features(page))[0].id))[1];
+  const tip = page.locator('.mb-snap-tip');
+
+  await click(page, { x: 300, y: 250 }); // the first point of the next line
+  await hover(page, { x: end.x + 10, y: end.y }); // the pointer resting 10 px from the first line's end, well inside the magnet
+  await expect(tip, 'the indicator says what it caught').toHaveText('line end');
+
+  await page.keyboard.press('Control+z'); // the line it caught goes
+  await page.waitForFunction(() => MB.serializeProject().features.length === 0);
+  await still(page);
+  expect(await snapShowing(page), 'nothing is caught any more: the object it was on has gone').toBe(false);
+
+  // the click that follows lands under the pointer, not on the point of an object that is gone
+  await page.mouse.down();
+  await page.mouse.up();
+  await dblclick(page, { x: 320, y: 420 });
+  await count(page, 1);
+  const made = (await features(page))[0];
+  expect(near((await vertices(page, made.id))[1], { x: end.x + 10, y: end.y }, 3), 'the point is where the pointer was, not on the line end that has gone').toBe(true);
+});
+
 test('undo and redo take the drawing back, never the editing settings: snapping stays off, its box stays unticked', async ({ page }) => {
   await start(page);
   await tool(page, 'line');
@@ -545,15 +594,26 @@ test('a finger that drew a shape leaves no pointer behind: the setting toggled a
   await still(page);
   expect(await snapShowing(page), 'nothing is caught: no finger is on the map').toBe(false);
 
-  // and a finger put down on a catch and lifted again, which tells the map where it is in the same way
+});
+
+test('a tap leaves no pointer behind either: the setting toggled after it catches nothing', async ({ page }) => {
+  // The browser hands the page a mouse's own move and press once a touch is over, and those carry no pointer type
+  // at all: only the touch before them and the click after them say a finger made it. (Its own test: a gesture lets
+  // nothing near the map for a moment after it, so a tap right behind one would never reach it.)
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 500, y: 350 }, { x: 620, y: 470 }] });
+  const corner = (await vertices(page, line))[0];
   await tool(page, 'marker');
-  await touchDrag(page, { x: corner.x - 4, y: corner.y - 4 }, { x: corner.x - 4, y: corner.y - 4 });
+  await tap(page, { x: corner.x - 4, y: corner.y - 4 }); // a marker tapped onto the line's end
+  await count(page, 2);
+  const pin = (await features(page)).find(f => f.type === 'marker');
+  expect(near(await center(page, pin.id), corner, 2), 'the marker caught the line end the finger tapped on').toBe(true);
+
   await still(page);
   await setSnapping(page, false);
   await setSnapping(page, true);
   await still(page);
-  expect(await snapShowing(page), 'a finger lifted again leaves nothing resting on the map either').toBe(false);
-  await count(page, 2); // and none of this drew anything
+  expect(await snapShowing(page), 'and nothing is caught where the finger was: no pointer rests on the map').toBe(false);
 });
 
 // Chaining shapes from a shared point: a shape finished on another object's catch, with "Keep drawing tool active"

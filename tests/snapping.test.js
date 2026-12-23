@@ -166,11 +166,16 @@ test('switched off while the pointer rests on a catch, the mark the plugin left 
   g.tools.applySnapping();
   assert.equal(hint._snapped, false, 'nothing is caught any more');
 
-  // switched on again, the mark is the plugin's own business: a pointer move sets it, nothing here clears it
+  // switched on again it goes as well, and what is under the pointer is caught afresh: the move fired for the
+  // pointer is what marks it (the plugin's own work, which the other test follows), so nothing is held as caught
+  // from before the setting changed
   hint._snapped = true;
   g.MB.state.snapping = true;
+  g.tools.pointerAt = { x: 300, y: 250 };
+  g.fired.length = 0;
   g.tools.applySnapping();
-  assert.equal(hint._snapped, true);
+  assert.equal(hint._snapped, false, 'nothing is held as caught from before');
+  assert.equal(g.fired.length, 1, 'and the map is told where the pointer is, for it to be caught again');
 });
 
 test('switched on again with the pointer where it was, the indicator is looked for from where the pointer is', () => {

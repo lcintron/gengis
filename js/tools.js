@@ -133,14 +133,8 @@ window.MB = window.MB || {};
       // Geoman marks its hint marker when it catches something and keeps that mark until the pointer moves again,
       // and a click takes the marker's point while the mark is there (js/shapes.js reads the same mark). Switched
       // off from the keyboard, with the pointer resting on a catch, the click that follows would still land on it.
-      if (!MB.state.snapping) {
-        (MB.map.pm.Draw.shapes || []).forEach(s => {
-          const draw = MB.map.pm.Draw[s];
-          if (draw && draw._hintMarker) draw._hintMarker._snapped = false;
-        });
-      }
-      // The indicator comes down, and with it the plugin's memory of its last catch, so that the catch under the
-      // pointer is announced afresh below (MB.snap.forget, js/geometry.js).
+      // Taking the indicator down takes that mark with it, and the plugin's memory of the catch (MB.snap.forget,
+      // js/geometry.js), so that whatever is under the pointer is caught and announced afresh by the move below.
       if (MB.snap) MB.snap.hide(); // an indicator still on the map belongs to the setting as it was
       // Switched back on with the pointer resting where it was: nothing moves, so the plugin would not look for a
       // catch - and the indicator would stay away - until the pointer moved again. The map is told where the pointer
@@ -165,11 +159,21 @@ window.MB = window.MB || {};
       // Where the pointer last was over the map, in pixels of the map's own box: what applySnapping above tells the
       // map when the setting is changed from the keyboard and nothing has moved. Pixels and not ground, so that the
       // map panning under a still pointer leaves it where the pointer really is; forgotten when the pointer leaves
-      // the map, so nothing is fired from a place the pointer is not. A finger's drawing fires the same move
-      // (MB.drawDrag), and it leaves nothing behind: once the finger is lifted there is no pointer resting anywhere.
+      // the map, so nothing is fired from a place the pointer is not.
+      // A finger leaves nothing resting on the map - once it is lifted there is no pointer anywhere - and it says
+      // so in two ways: a finger's drawing fires this move with the gesture's own event (MB.drawDrag), and a tap
+      // reaches the page as a mouse's events too, a move and a press carrying no pointer type at all, which the
+      // browser sends after the touch is over. So a touch is noted when it happens and for a moment after it, and a
+      // move inside that moment leaves nothing behind either.
+      let touched = 0;
+      const box = MB.map.getContainer();
+      ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, e => {
+        if (e.pointerType && e.pointerType !== 'mouse') { touched = Date.now() + 500; this.pointerAt = null; } // (a finger or a pen)
+      }, true));
       MB.map.on('mousemove', e => {
         const oe = e.originalEvent;
-        this.pointerAt = oe && oe.pointerType && oe.pointerType !== 'mouse' ? null : e.containerPoint;
+        const finger = (oe && oe.pointerType && oe.pointerType !== 'mouse') || Date.now() < touched;
+        this.pointerAt = finger ? null : e.containerPoint;
       });
       MB.map.on('mouseout', () => { this.pointerAt = null; });
       // Deleting an object can free a palette color: the previews show what the next object will really get.

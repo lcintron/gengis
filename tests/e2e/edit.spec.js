@@ -121,6 +121,41 @@ test('a vertex let go on a catch leaves the object picked, wherever the pointer 
   expect(await selected(page), 'a click on empty map is still a click on empty map').toBe(null);
 });
 
+test('an ordinary drag does not swallow the click that comes after it', async ({ page }) => {
+  // The click a drag leaves behind is let go by (the handle it began on has moved away, so the browser sends it to
+  // the map). A drag whose click lands on the handle all the same - an ordinary one, where the handle follows the
+  // pointer - leaves nothing for that to let go by, so the next click the user makes has to count as their own.
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 280, y: 250 }, { x: 400, y: 250 }] });
+  await tool(page, 'select');
+  await pick(page, line);
+  const was = await steps(page);
+  await drag(page, (await vertices(page, line))[1], { x: 430, y: 330 }); // with nothing to catch anywhere near it
+  await page.waitForFunction(n => MB.history.undo.length > n, was);
+  await still(page);
+  expect(await selected(page), 'the object is still the one in hand').toMatchObject({ id: line });
+
+  await click(page, { x: 300, y: 450 });
+  expect(await selected(page), 'and the click after it, on empty map, drops the selection').toBe(null);
+});
+
+test('the first click after a drag still draws where a tool is armed', async ({ page }) => {
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: [{ x: 280, y: 250 }, { x: 400, y: 250 }] });
+  await tool(page, 'select');
+  await pick(page, line);
+  const was = await steps(page);
+  await drag(page, (await vertices(page, line))[1], { x: 430, y: 330 });
+  await page.waitForFunction(n => MB.history.undo.length > n, was);
+  await still(page);
+
+  await tool(page, 'marker');
+  await click(page, { x: 320, y: 430 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  const made = (await features(page)).find(f => f.type === 'marker');
+  expect(near(await center(page, made.id), { x: 320, y: 430 }, 3), 'the marker is where that click was').toBe(true);
+});
+
 test('a midpoint dragged adds a vertex, and a right-click on one takes it away', async ({ page }) => {
   await start(page);
   const line = await addFeature(page, { type: 'line', points: LINE });
