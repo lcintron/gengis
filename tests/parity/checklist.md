@@ -136,7 +136,7 @@ over.
 | EDIT-07 | Rotate knob, Shift in 15 degree steps, angle readout, Properties angle | e2e:edit.spec.js + unit:rotate.test.js | | |
 | EDIT-08 | Delete; duplicate; copy and paste style | e2e:edit.spec.js | | |
 | EDIT-09 | Convert line and polygon; join lines; join shapes | e2e:edit.spec.js + unit:shapes.test.js | | |
-| EDIT-10 | Undo and redo by button and key; they walk the drawing and leave the editing settings (snapping, continue drawing, measurement labels) as the user has them | e2e:edit.spec.js + e2e:draw.spec.js (the settings) + unit:undosettings.test.js | | |
+| EDIT-10 | Undo and redo by button and key; they walk the drawing and leave as the user has them: the editing settings (snapping, continue drawing, measurement labels), the units and the coordinate format, and which data layers are switched on - and what is saved afterwards holds the user's values, never the step's | e2e:edit.spec.js + e2e:draw.spec.js (the settings, the units) + e2e:live.spec.js (a data layer) + unit:undosettings.test.js | | |
 | EDIT-11 | Color, weight, opacity, dash, fill, pattern change the object | e2e:edit.spec.js + manual:W (look) | | |
 | EDIT-12 | Ground image: move handle, resize, rotate | e2e:edit.spec.js | | |
 

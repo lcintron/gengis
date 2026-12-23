@@ -50,6 +50,7 @@ function app() {
   MB.applyZOrder = () => {};
   MB.dropFromSelection = () => {};
   MB.on('project', () => events.push('project'));
+  MB.on('units', () => events.push('units'));
   MB.on('features', () => events.push('features'));
   MB.newProject();
   saves.length = 0;
@@ -167,6 +168,147 @@ test('a step that did carry settings is still not allowed to change them', () =>
   MB.loadProject(held, { keepView: true, keepHistory: true }); // exactly how MB.undo and MB.redo load one
   assert.deepEqual(settings(MB), { showMeasurements: false, continueDrawing: true, snapping: false },
     'the settings in hand stand');
+});
+
+/* ---------------------------------------------------------------- the units, the coordinate format, the data layers
+ * The same rule: a step of history is the drawing. Undo used to put back the units and the coordinate format the
+ * step was taken with - and the save that followed held the reverted ones - and to switch the data layers back to
+ * how they were then. */
+
+// What the status line, the labels and the measurements read (js/store.js), and which data layers are on.
+const units = MB => ({ units: MB.state.units, shortUnit: MB.state.shortUnit, coordFormat: MB.state.coordFormat });
+const layersOn = MB => Object.keys(MB.state.dataLayers || {}).filter(id => { const e = MB.state.dataLayers[id]; return e === true || (e && e.on); }).sort();
+
+test('an undo step holds the drawing, not the units, the coordinate format or which data layers are on', () => {
+  const { MB } = app();
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  MB.state.dataLayers = { airports: { on: true, off: [] } };
+  Object.assign(MB.state, { units: 'imperial', shortUnit: 'm', coordFormat: 'dms' });
+
+  const step = MB.serializeProject({ noView: true }); // (what MB.commit writes into a step)
+  assert.equal('units' in step, false, 'a step of history names no units');
+  assert.equal('dataSources' in step, false, 'and no data layer');
+  assert.equal(JSON.stringify(step).includes('airports'), false);
+
+  const file = MB.serializeProject(); // what is written to the project file and to autosave
+  assert.deepEqual(plain(file.units), { system: 'imperial', shortDistances: 'm', coordinates: 'dms' }, 'a saved project carries them as they stand');
+  assert.deepEqual(plain(file.dataSources), [{ uri: 'https://gis.example.com/air/FeatureServer/0', name: 'Airports', enabled: true, hidden: [] }]);
+});
+
+test('undo and redo leave the units and the coordinate format as the user last set them', () => {
+  const { MB } = app();
+  draw(MB, 'a'); // drawn in metric, decimal degrees
+  Object.assign(MB.state, { units: 'imperial', shortUnit: 'm', coordFormat: 'dms' }); // changed since (js/ui.js)
+  MB.autosave();
+  draw(MB, 'b');
+  const chosen = units(MB);
+
+  MB.undo();
+  assert.deepEqual(units(MB), chosen, 'the undo took the object back, not the units');
+  assert.deepEqual(Object.keys(MB.featureLayers), ['a'], 'and it really did take the object back');
+  MB.redo();
+  assert.deepEqual(units(MB), chosen, 'redo leaves them alone too');
+
+  // and the other way round, back to metric with the project drawn in imperial
+  Object.assign(MB.state, { units: 'metric', shortUnit: 'ft', coordFormat: 'dd' });
+  const again = units(MB);
+  MB.undo();
+  assert.deepEqual(units(MB), again);
+  MB.redo();
+  assert.deepEqual(units(MB), again);
+});
+
+test('undo and redo leave the data layers switched on as the user left them', () => {
+  const { MB } = app();
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' },
+    { id: 'parks', name: 'Parks', url: 'https://gis.example.com/parks/FeatureServer/0' }];
+  draw(MB, 'a'); // drawn with none of them on
+  MB.state.dataLayers = { airports: { on: true, off: ['x'] } }; // switched on since
+  MB.autosave();
+  draw(MB, 'b');
+
+  MB.undo();
+  assert.deepEqual(layersOn(MB), ['airports'], 'the undo took the object back, not the layer');
+  assert.deepEqual(plain(MB.state.dataLayers.airports.off), ['x'], 'what is hidden inside it is kept as well');
+  MB.redo();
+  assert.deepEqual(layersOn(MB), ['airports']);
+
+  // and the other way: switched off again while the project was drawn with it on
+  MB.state.dataLayers = { airports: { on: false, off: [] } };
+  MB.undo();
+  assert.deepEqual(layersOn(MB), []);
+  MB.redo();
+  assert.deepEqual(layersOn(MB), []);
+});
+
+test('what is saved after an undo holds the units and the layers the user chose, never the step\'s', () => {
+  const { MB, saves } = app();
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  draw(MB, 'a'); // metric, decimal degrees, nothing switched on
+  Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
+  MB.state.dataLayers = { airports: { on: true, off: [] } };
+  draw(MB, 'b');
+
+  saves.length = 0;
+  MB.undo();
+  MB.autosave(); // (js/storage.js saves after every change)
+  const saved = saves[saves.length - 1];
+  assert.deepEqual(plain(saved.units), { system: 'imperial', shortDistances: 'ft', coordinates: 'dms' }, 'the user\'s own units');
+  assert.deepEqual(plain(saved.dataSources).map(d => [d.name, d.enabled]), [['Airports', true]], 'and the layer still on');
+  assert.deepEqual(saved.features.map(f => f.id), ['a'], 'with the drawing as the undo left it');
+});
+
+test('a project opened or switched to brings its own units and data layers', () => {
+  const { MB } = app();
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
+  MB.state.dataLayers = { airports: { on: true, off: [] } };
+  MB.loadProject({
+    format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p2', name: 'Theirs',
+    units: { system: 'metric', shortDistances: 'm', coordinates: 'dm' },
+    dataSources: [{ uri: 'https://gis.example.com/air/FeatureServer/0', name: 'Airports', enabled: false, hidden: [] }],
+    layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
+  });
+  assert.deepEqual(units(MB), { units: 'metric', shortUnit: 'm', coordFormat: 'dm' }, 'the project that was opened decides');
+  assert.deepEqual(layersOn(MB), [], 'and its own data layers');
+
+  // an older file that names neither: the defaults, not whatever was in hand
+  Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
+  MB.loadProject({ format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p3', name: 'Bare', layers: [{ id: 'L8', name: 'Layer 1' }], features: [] });
+  assert.deepEqual(units(MB), { units: 'metric', shortUnit: 'ft', coordFormat: 'dd' }, 'the units a project starts with');
+  assert.deepEqual(layersOn(MB), [], 'and nothing switched on');
+});
+
+test('a step that did carry units or data layers is still not allowed to change them', () => {
+  const { MB } = app();
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
+  MB.state.dataLayers = { airports: { on: true, off: [] } };
+  const held = MB.serializeProject({ noView: true });
+  held.units = { system: 'metric', shortDistances: 'm', coordinates: 'dd' };   // a snapshot from an older build
+  held.dataSources = [{ uri: 'https://gis.example.com/air/FeatureServer/0', name: 'Airports', enabled: false, hidden: [] }];
+  MB.loadProject(held, { keepView: true, keepHistory: true }); // exactly how MB.undo and MB.redo load one
+  assert.deepEqual(units(MB), { units: 'imperial', shortUnit: 'ft', coordFormat: 'dms' }, 'the units in hand stand');
+  assert.deepEqual(layersOn(MB), ['airports'], 'and so does the layer that is on');
+});
+
+test('after an undo the units and the data panel are told, so both show what was kept', () => {
+  const { MB, events } = app();
+  draw(MB, 'a');
+  Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
+  draw(MB, 'b');
+  events.length = 0;
+  MB.undo();
+  assert.ok(events.includes('units'), 'the status line, the labels and every measurement are told (js/store.js, MB.emit)');
+  assert.ok(events.includes('project'), 'and the data panel is drawn anew');
+
+  // what the panels read is the live state, so the kept values are what they show
+  const ui = read('js/ui.js');
+  assert.match(ui, /MB\.on\('units', u => \{/, 'the top bar, the scale and every tooltip follow the units event');
+  assert.match(ui, /id="setCoordFormat"[\s\S]{0,400}\(s\.coordFormat \|\| 'dd'\) === v/, 'the coordinate format is drawn from the live state');
+  const dl = read('js/datalayers.js');
+  assert.match(dl, /MB\.state\.dataLayers/, 'and the data layers are read from it too');
+  assert.match(read('js/app.js'), /MB\.on\('project', \(\) => MB\.data\.applyState\(\)\)/, 'which applyState puts on the map after a load');
 });
 
 test('after an undo the tools and the Settings panel are told, so both show the settings that were kept', () => {

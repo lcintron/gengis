@@ -146,20 +146,25 @@ window.MB = window.MB || {};
       format: FORMAT, schema: SCHEMA, generator: { name: MB.APP.name, version: MB.APP.version },
       id: s.projectId, // which project this is: its saved copy on a device follows it (optional; older files have none)
       name: s.projectName,
-      units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' },
-      // The editing settings belong to a saved project, not to an undo step: undo and redo change the drawing, never
-      // a setting the user chose since (see loadProject, which keeps the ones in hand).
+      // The units and the coordinate format, like the editing settings and the data layers below, belong to a saved
+      // project and not to an undo step: undo and redo change the drawing, never a setting the user chose since (see
+      // loadProject, which keeps the ones in hand).
+      ...(opts.noView ? {} : { units: { system: s.units, shortDistances: s.shortUnit, coordinates: s.coordFormat || 'dd' } }),
       ...(opts.noView ? {} : { editing: { showMeasurements: !!s.showMeasurements, continueDrawing: s.continueDrawing !== false, snapping: s.snapping !== false } }),
       layers: clone(s.layers), activeLayer: s.activeLayerId,
       features: Object.keys(MB.featureLayers).filter(id => MB.featureLayers[id] !== draft).map(id => MB.serializeFeature(MB.featureLayers[id])),
       svgLibrary: opts.noView ? libraryRefs(s.svgLibrary) : clone(s.svgLibrary), // undo steps: the images by reference
-      dataSources: Object.keys(s.dataLayers || {}).map(id => {
-        const d = datasetById(id), e = s.dataLayers[id];
-        if (!d) return null;
-        const entry = { uri: sanitizeUrl(d.url), name: d.name, enabled: !!(e === true || (e && e.on)), hidden: (e && Array.isArray(e.off)) ? e.off.slice() : [] };
-        if (d.custom) entry.custom = true;
-        return entry;
-      }).filter(Boolean)
+      // Which data layers are switched on is the user's doing, not the drawing's: a step of history carries none
+      // (see loadProject again), so an undo never switches one back off.
+      ...(opts.noView ? {} : {
+        dataSources: Object.keys(s.dataLayers || {}).map(id => {
+          const d = datasetById(id), e = s.dataLayers[id];
+          if (!d) return null;
+          const entry = { uri: sanitizeUrl(d.url), name: d.name, enabled: !!(e === true || (e && e.on)), hidden: (e && Array.isArray(e.off)) ? e.off.slice() : [] };
+          if (d.custom) entry.custom = true;
+          return entry;
+        }).filter(Boolean)
+      })
     };
     // The view and the display state belong to a saved project, not to undo snapshots (objects and layers only).
     if (!opts.noView && MB.map) {
@@ -311,9 +316,12 @@ window.MB = window.MB || {};
       // a file without an id (an older version's) becomes a project of its own; undo keeps the open one's
       projectId: typeof p.id === 'string' && p.id ? p.id : (opts.keepHistory ? MB.state.projectId : MB.uid()),
       projectName: p.name || 'Untitled map',
-      units: MB.unitSystems[units.system] ? units.system : 'metric',
-      shortUnit: units.shortDistances === 'm' ? 'm' : 'ft',
-      coordFormat: units.coordinates === 'dm' || units.coordinates === 'dms' ? units.coordinates : 'dd',
+      // The units and the coordinate format a project carries. Undo and redo (opts.keepHistory) keep the ones in
+      // hand, as they do the editing settings below: a step of history is the drawing, and taking a step back must
+      // not put back the units the user has changed since - nor save them that way afterwards.
+      units: opts.keepHistory ? MB.state.units : (MB.unitSystems[units.system] ? units.system : 'metric'),
+      shortUnit: opts.keepHistory ? MB.state.shortUnit : (units.shortDistances === 'm' ? 'm' : 'ft'),
+      coordFormat: opts.keepHistory ? (MB.state.coordFormat || 'dd') : (units.coordinates === 'dm' || units.coordinates === 'dms' ? units.coordinates : 'dd'),
       // The editing settings a project carries. Undo and redo (opts.keepHistory) keep the ones in hand: a step of
       // history is the drawing, and taking a step back must not re-tick a box the user unticked since. A project
       // opened or switched to still brings its own.
@@ -322,7 +330,8 @@ window.MB = window.MB || {};
       snapping: opts.keepHistory ? MB.state.snapping !== false : ed.snapping !== false,
       autoColor: p.autoColor === undefined ? (opts.keepHistory ? MB.state.autoColor : true) : p.autoColor !== false, // undo leaves the preference alone
       svgLibrary: libraryData(p.svgLibrary || {}),
-      dataLayers: {},
+      // Which data layers are switched on is the user's own doing: undo and redo keep it, a project brings its own.
+      dataLayers: opts.keepHistory ? (MB.state.dataLayers || {}) : {},
       // place names: on unless the project turned them off; undo snapshots carry none and leave them alone
       placeLabels: placeLabels(p.placeLabels, opts.keepHistory),
       // magnetic declination: as the project left it; undo snapshots carry none and leave it alone
@@ -340,10 +349,12 @@ window.MB = window.MB || {};
       if (p.defaults.measure && typeof p.defaults.measure === 'object') MB.measureStyle = Object.assign(clone(MB.defaultMeasureStyle), p.defaults.measure);
     }
     const rebuild = importDefinitions(p); // before datasets and the base map: the project may carry what they refer to
-    (p.dataSources || []).forEach(e => {
-      const d = e && datasetByUrl(e.uri, e.custom);
-      if (d) MB.state.dataLayers[d.id] = { on: !!e.enabled, off: Array.isArray(e.hidden) ? e.hidden.slice() : [] };
-    });
+    if (!opts.keepHistory) { // (a step of history carries none of these, and must not switch a layer off)
+      (p.dataSources || []).forEach(e => {
+        const d = e && datasetByUrl(e.uri, e.custom);
+        if (d) MB.state.dataLayers[d.id] = { on: !!e.enabled, off: Array.isArray(e.hidden) ? e.hidden.slice() : [] };
+      });
+    }
     (p.layers || []).forEach(l => MB.createLayer(l.name, { id: l.id, visible: l.visible, locked: l.locked, grouped: l.grouped, fields: l.fields, activate: false }));
     if (!MB.state.layers.length) MB.createLayer('Layer 1');
     MB.state.activeLayerId = MB.getLayer(p.activeLayer) ? p.activeLayer : MB.state.layers[MB.state.layers.length - 1].id;

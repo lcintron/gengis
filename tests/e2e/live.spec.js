@@ -396,3 +396,41 @@ test('a credit that reads like a name every object has is still shown, and still
   await expect(credits, 'switched off, both go').not.toContainText('constructor');
   await expect(credits).not.toContainText('__proto__');
 });
+
+// Which data layers are switched on is the user's own doing, not part of the drawing: a step of history must leave
+// it alone, on the map and in the list.
+test('undo and redo leave a data layer switched on, on the map and in the list', async ({ page }) => {
+  await start(page);
+  const credits = page.locator('[data-mb="credits"]');
+  const row = page.locator('.data-item[data-id="custom:pads"]');
+  await routeService(page);
+
+  // an object drawn with the layer off, then the layer switched on, then another object drawn
+  await page.evaluate(() => { MB.tools.set('marker'); });
+  await page.locator('#map').click({ position: { x: 300, y: 250 } });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  await switchOnService(page);
+  await expect(credits, 'the layer is on and credited').toContainText('Launch pads');
+  await page.locator('#map').click({ position: { x: 380, y: 300 } });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+
+  // a step back takes the object, never the layer
+  await page.locator('#undoBtn').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect(await page.evaluate(() => MB.data.catalog().filter(d => d.enabled).map(d => d.def.id)), 'the layer is still on').toContain('custom:pads');
+  await expect(row.locator('input[data-act="toggle"]'), 'the list still shows it on').toBeChecked();
+  await expect(row.locator('.dstatus'), 'and its features are still on the map').toContainText('2 features in view');
+  await expect(credits, 'with its credit').toContainText('Launch pads');
+
+  // and a step forward
+  await page.locator('#redoBtn').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  await expect(row.locator('input[data-act="toggle"]')).toBeChecked();
+  await expect(credits).toContainText('Launch pads');
+
+  // what is saved after an undo says the layer is on, not off as the step had it
+  await page.locator('#undoBtn').click();
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  expect(await page.evaluate(() => MB.serializeProject().dataSources.map(d => [d.name, d.enabled])), 'the project saved after an undo')
+    .toEqual([['Launch pads', true]]);
+});
