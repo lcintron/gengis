@@ -115,9 +115,31 @@ test('a class with no options of its own, and one with no constructor at all', (
   const Plain = K.Class.extend({ hello() { return 'hello'; } });
   const p = new Plain();
   assert.equal(p.hello(), 'hello');
-  assert.equal(p.options, undefined, 'no options were declared, so there are none');
+  assert.deepEqual(Object.keys(p.options), [], 'no options were declared, so it has an empty set of its own');
   const WithOptions = Plain.extend({ options: { a: 1 } });
   assert.equal(new WithOptions().options.a, 1);
+});
+
+// Every object has its own set from the moment it exists, with its class's behind it: an `initialize` that writes
+// into options before calling setOptions itself must not be writing into the class's, and two objects of a class
+// that declares options must never share one set.
+test('every object has options of its own, even before its constructor asks for them', () => {
+  const seen = [];
+  const Kind = K.Class.extend({
+    options: { a: 1 },
+    initialize(mine) { this.options.b = mine; seen.push(this.options.a); }
+  });
+  const one = new Kind('one'), two = new Kind('two');
+  assert.equal(one.options.b, 'one');
+  assert.equal(two.options.b, 'two', 'not one set shared between them');
+  assert.equal(Kind.prototype.options.b, undefined, 'and the class itself was not written into');
+  assert.deepEqual(seen, [1, 1], 'the class\'s own options are there while the constructor runs');
+  assert.equal(Object.prototype.hasOwnProperty.call(one, 'options'), true);
+  // a class with no options at all still gives each object an empty set to write into
+  const Bare = K.Class.extend({ initialize(mine) { this.options.only = mine; } });
+  assert.equal(new Bare('a').options.only, 'a');
+  assert.equal(new Bare('b').options.only, 'b', 'and these two have a set each as well');
+  assert.equal(Bare.prototype.options, undefined, 'the class declared none');
 });
 
 test('something declared to run at the end of every constructor runs there, parents first', () => {
@@ -559,4 +581,98 @@ test('the projection in meters, which the shape arithmetic reads', () => {
   assert.equal(K.R_MERC, R);
   assert.equal(K.R_EARTH, 6371000);
   near(K.mercator(K.latLng(90, 0)).y, K.mercator(K.latLng(K.MAX_LATITUDE, 0)).y, 'the pole is held at the clamp here too');
+});
+
+/* ---------------------------------------------------------------- the names the switch hands over
+ * When window.L becomes the kit, these are the ones the app reaches for under the library's own names. */
+
+test('a handler already listening is left exactly as it is', () => {
+  const o = evented(), seen = [];
+  const fn = () => seen.push(1);
+  // asked for once and then asked for again: still once, because the second ask changed nothing
+  o.once('load', fn);
+  o.on('load', fn);
+  o.fire('load');
+  o.fire('load');
+  assert.deepEqual(seen, [1], 'it ran once');
+  assert.equal(o.listens('load'), false, 'and is gone');
+  // and the other way round: a plain listener asked for again as a once stays a plain listener
+  seen.length = 0;
+  o.on('move', fn);
+  o.once('move', fn);
+  o.fire('move');
+  o.fire('move');
+  assert.deepEqual(seen, [1, 1], 'it keeps running');
+});
+
+test('an address is filled in from the values it names', () => {
+  assert.equal(K.Util.template('{z}/{x}/{y}.png', { z: 3, x: 1, y: 2 }), '3/1/2.png');
+  assert.equal(K.Util.template('https://{s}.tile.example.com/{z}/{x}/{y}{r}.png', { s: 'b', z: 3, x: 1, y: 2, r: '@2x' }),
+    'https://b.tile.example.com/3/1/2@2x.png');
+  assert.equal(K.Util.template('{a-b}/{c_d}', { 'a-b': 1, c_d: 2 }), '1/2', 'a dash or an underscore in a name');
+  assert.equal(K.Util.template('{two words}', { 'two words': 'yes' }), 'yes', 'and a space inside one');
+  // a space before the name is not part of it, a space after it is - which is how the library reads one, and the
+  // app's own address templates are written without either
+  assert.equal(K.Util.template('{ z}', { z: 9 }), '9');
+  assert.throws(() => K.Util.template('{z }', { z: 9 }), /No value provided for variable \{z \}/);
+  assert.equal(K.Util.template('no names here', {}), 'no names here');
+  // a value that is a function is asked for the whole set, which is how a subdomain is chosen
+  assert.equal(K.Util.template('{s}/{z}', { s: d => 'sub' + d.z, z: 4 }), 'sub4/4');
+  // a name with no value is an error, never an empty string
+  assert.throws(() => K.Util.template('{z}/{x}', { z: 1 }), /No value provided for variable \{x\}/);
+  // an empty string and a zero are values
+  assert.equal(K.Util.template('a{r}b{z}', { r: '', z: 0 }), 'ab0');
+  assert.equal(K.template, K.Util.template, 'and it is there under both names');
+});
+
+test('the projection under its own name is the same projection', () => {
+  const merc = K.Projection.SphericalMercator;
+  assert.equal(merc.R, 6378137);
+  assert.equal(merc.MAX_LATITUDE, 85.0511287798);
+  for (const p of [[0, 0], [40.7128, -74.006], [-33.8688, 151.2093], [85.0511287798, 180], [90, 0]]) {
+    const m = merc.project(K.latLng(p));
+    assert.equal(m.x, K.mercator(K.latLng(p)).x, 'x of ' + p);
+    assert.equal(m.y, K.mercator(K.latLng(p)).y, 'y of ' + p);
+    const back = merc.unproject(m);
+    near(back.lng, p[1] > 180 ? p[1] - 360 : p[1], 'lng back');
+  }
+  // what is not here, and why: a box in pixels is a value type the renderer brings with it
+  assert.equal(merc.bounds, undefined);
+});
+
+/* ---------------------------------------------------------------- thinning a line
+ * This decides the geometry a piece of ink is saved with (js/ink.js), so the arithmetic is the library's own, and
+ * the shapes below are the ones that find a wrong comparison: a line of nothing, of one point, of points on top of
+ * each other, one that doubles back, and one whose middle is exactly the tolerance away. */
+
+test('a line is thinned to the points that carry its shape', () => {
+  const P = (x, y) => K.point(x, y);
+  const xy = ps => Array.from(ps, p => [p.x, p.y]);
+  // no tolerance at all: the same points, in a list of their own
+  const three = [P(0, 0), P(1, 1), P(2, 2)];
+  assert.deepEqual(xy(K.LineUtil.simplify(three, 0)), [[0, 0], [1, 1], [2, 2]]);
+  assert.notEqual(K.LineUtil.simplify(three, 0), three, 'a list of its own, not the one handed over');
+  assert.deepEqual(xy(K.LineUtil.simplify([], 1)), []);
+  assert.deepEqual(xy(K.LineUtil.simplify([P(5, 5)], 1)), [[5, 5]], 'one point is one point');
+  // a straight line keeps only its ends
+  const straight = [];
+  for (let i = 0; i <= 20; i++) straight.push(P(i, 0));
+  assert.deepEqual(xy(K.LineUtil.simplify(straight, 1)), [[0, 0], [20, 0]]);
+  // a corner is kept
+  assert.deepEqual(xy(K.LineUtil.simplify([P(0, 0), P(5, 0), P(10, 0), P(10, 10)], 1)), [[0, 0], [10, 0], [10, 10]]);
+  // points on top of one another collapse, and the last point of the line is always kept
+  assert.deepEqual(xy(K.LineUtil.simplify([P(0, 0), P(0, 0), P(0, 0), P(3, 0)], 1)), [[0, 0], [3, 0]]);
+  // a middle point exactly the tolerance away is dropped (further than, not as far as)
+  assert.deepEqual(xy(K.LineUtil.simplify([P(0, 0), P(5, 1), P(10, 0)], 1)), [[0, 0], [10, 0]]);
+  assert.deepEqual(xy(K.LineUtil.simplify([P(0, 0), P(5, 1.01), P(10, 0)], 1)), [[0, 0], [5, 1.01], [10, 0]]);
+  // a line that doubles back keeps the point it turns at
+  assert.deepEqual(xy(K.LineUtil.simplify([P(0, 0), P(10, 0), P(0, 0)], 1)), [[0, 0], [10, 0], [0, 0]]);
+  // the points that come back are the ones handed over, not copies
+  const kept = K.LineUtil.simplify([P(0, 0), P(5, 5), P(10, 0)], 1);
+  assert.equal(kept[0] instanceof K.Point, true);
+  // and the app's own tolerance on its own kind of shape (js/ink.js uses 0.6)
+  const jitter = [P(0, 0), P(1, 0.2), P(2, -0.1), P(3, 0.3), P(20, 0)];
+  const thinned = K.LineUtil.simplify(jitter, 0.6);
+  assert.ok(thinned.length < jitter.length && thinned.length >= 2);
+  assert.deepEqual([thinned[0].x, thinned[thinned.length - 1].x], [0, 20], 'the ends are always kept');
 });

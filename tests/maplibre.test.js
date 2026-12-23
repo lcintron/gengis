@@ -20,6 +20,9 @@ const VERSION = '5.24.2';
 
 // Every file, with the digest of the copy that was fetched, read and committed. Binary-exact (no line-ending
 // forgiveness): these are vendored files, never edited, and a checkout that rewrote them has changed a library.
+// What makes that true on every machine is .gitattributes (the test below it): without it, a checkout with
+// core.autocrlf=true - the Git for Windows default - turns every LF in vendor/ into CRLF, and these digests, these
+// sizes and the libraries themselves are no longer what was committed.
 const FILES = {
   'maplibre-gl-csp.js': { bytes: 975496, sha256: '14a009703ef66cf393b25ceebec2a2ecaf29d3bca09141b811a94c68bc008ad1' },
   'maplibre-gl-csp-worker.js': { bytes: 457974, sha256: '46c0bbcf88ecb561572360061be97f9dead0e97f2f3acb0f5b4d84e90ffb586c' },
@@ -37,6 +40,15 @@ test('the next map library is vendored, file for file, as the package published 
       `vendor/maplibre/${name} is not the file this test was written against. If the library was updated on purpose, ` +
       'read what changed and put the new version and digests here, in the same commit.');
   }
+});
+
+// A vendored library is bytes, and Git has to be told so. This is the whole of what keeps the digests above (and
+// every other vendored library) the bytes that were committed, on a checkout made with any line-ending setting.
+test('Git is told that the vendored libraries are bytes, not text', () => {
+  const attrs = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
+  assert.match(attrs, /^\s*vendor\/\*\*\s+-text\s*$/m,
+    '.gitattributes must keep "vendor/** -text", or a checkout with core.autocrlf=true (the Git for Windows ' +
+    'default) rewrites every line ending under vendor/ and repackages libraries we did not write');
 });
 
 test('the vendored files say which version they are, and which library', () => {

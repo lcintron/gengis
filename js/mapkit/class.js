@@ -11,6 +11,8 @@
  *   - Evented, the subset of the library's event object the app leans on: on/off/once/fire with space-separated type
  *     names, an object of handlers, and a context the handler is called with (so `off(type, fn, ctx)` can find it
  *     again), and the way an event reaches what the object belongs to (a group hears what is inside it).
+ * and the few plain helpers the app asks for by the library's own name: extend, stamp, setOptions and the address
+ * template (MB.kit.Util).
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -47,11 +49,28 @@ window.MB = window.MB || {};
     return obj.options;
   }
 
+  // One address filled in from a set of values: "{z}/{x}/{y}.png" with { z, x, y }. A name the values do not have is
+  // an error, not an empty string, and a value that is a function is asked for the whole set (what the app's tile
+  // address templates are built on).
+  const TEMPLATE_RE = /\{ *([\w_ -]+) *\}/g;
+  function template(str, data) {
+    return str.replace(TEMPLATE_RE, function (whole, key) {
+      let value = data[key];
+      if (value === undefined) throw new Error('No value provided for variable ' + whole);
+      else if (typeof value === 'function') value = value(data);
+      return value;
+    });
+  }
+
   function Class() {}
 
   Class.extend = function (props) {
     props = props || {};
+    // Every object gets its own options the moment it exists, with its class's as the fallback, so that an
+    // `initialize` of its own may write into them before it has called setOptions itself - and so that two objects
+    // of a class that declares options never share one.
     const NewClass = function () {
+      setOptions(this);
       if (this.initialize) this.initialize.apply(this, arguments);
       this.callInitHooks();
     };
@@ -128,9 +147,19 @@ window.MB = window.MB || {};
     _on(type, fn, context, once) {
       if (typeof fn !== 'function') return;
       if (context === this) context = undefined; // (the object itself is the default: never kept as a different one)
+      if (this._listens(type, fn, context)) return; // already listening: nothing changes, not even whether it is once
       const listeners = this._events = this._events || {}, list = listeners[type] = listeners[type] || [];
-      for (const l of list) if (l.fn === fn && l.ctx === context) { l.once = l.once && once; return; } // already listening
-      list.push({ fn, ctx: context, once: !!once });
+      const l = { fn, ctx: context };
+      if (once) l.once = true;
+      list.push(l);
+    },
+
+    // Whether this handler, with this context, is already listening for this type.
+    _listens(type, fn, context) {
+      const list = this._events && this._events[type];
+      if (!list) return false;
+      for (const l of list) if (l.fn === fn && l.ctx === context) return true;
+      return false;
     },
 
     _off(type, fn, context) {
@@ -196,4 +225,8 @@ window.MB = window.MB || {};
   kit.extend = extend;
   kit.setOptions = setOptions;
   kit.stamp = stamp;
+  kit.template = template;
+  // The helpers the app reaches for by the library's own name for them (js/mapsources.js: Util.template). Only
+  // these: the rest of the library's Util is timers, the DOM and the animation frame, which belong to the facade.
+  kit.Util = { extend, setOptions, stamp, template, splitWords, falseFn };
 })(window.MB);

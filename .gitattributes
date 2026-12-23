@@ -1,0 +1,6 @@
+# A vendored library is bytes, not text: Git must not rewrite its line endings on the way in or out.
+#
+# Without this, a checkout with core.autocrlf=true - the Git for Windows default - turns every LF in
+# vendor/ into CRLF, which changes the files' size and their digest (tests/maplibre.test.js pins both),
+# and the Windows release build would package rewritten copies of libraries we did not write.
+vendor/** -text

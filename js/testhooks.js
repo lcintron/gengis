@@ -281,14 +281,14 @@ window.MB = window.MB || {};
    * TEMPORARY, and deleted with MB.test.kitAgrees above.
    *
    * Every case below is one question put to both: to MB.kit (js/mapkit), and to Leaflet as the page has loaded it.
-   * Constructors and yes-or-no answers must match exactly; a number is allowed to differ by a billionth of itself
-   * (1e-9, relative), which is float rounding and nothing else - every formula in the kit is the library's own, so
-   * anything larger is a formula that is not.
+   * Every answer must be the same answer, bit for bit: the kit's formulas are the library's own, operation for
+   * operation, so there is nothing for a margin to forgive. The few questions that cannot be exact say so where
+   * they are asked, with the margin and the reason (there is one, the circles below).
    *
    * The places include the antimeridian, both poles, latitudes past the clamp the square world ends at, longitudes
    * past a whole turn, and a place a ten-millionth of a degree from Null Island; the zooms include fractional ones,
    * which is where a map sits mid-animation. */
-  const KIT_TOL = 1e-9;
+  const KIT_TOL = 0;
   const KIT_PLACES = [
     [0, 0], [40.7128, -74.006], [-33.8688, 151.2093], [51.5074, -0.1278], [-54.8019, -68.303],
     [85.0511287798, 180], [-85.0511287798, -180], [85.0511287798, -180], [89.9, 179.9999],
@@ -303,7 +303,7 @@ window.MB = window.MB || {};
     const near = (a, b, tol) => a === b ||
       (typeof a === 'number' && typeof b === 'number' &&
         ((Number.isNaN(a) && Number.isNaN(b)) ||
-          Math.abs(a - b) <= (tol === undefined ? KIT_TOL * Math.max(1, Math.abs(a), Math.abs(b)) : tol)));
+          Math.abs(a - b) <= (tol === undefined ? KIT_TOL : tol)));
 
     // Any value as something comparable, whichever of the two made it: a place, a box of ground, a pixel, a list, or
     // a plain value. (Both libraries' own kinds are read by the names they answer to, never by identity.)
@@ -376,7 +376,11 @@ window.MB = window.MB || {};
     /* ---- the projection, at the map's own zoom numbers */
     KIT_ZOOMS.forEach(z => {
       ask('world pixels at ' + z, () => K.scale(z), () => MB.map.getPixelWorldBounds(z).getSize().x);
-      ask('the zoom that many pixels is', () => K.zoomForScale(K.scale(z)), () => z);
+      // (the library's own round trip, not the zoom itself: going out to pixels and back loses a bit at a
+      // fractional zoom, and what matters is that it loses the same bit)
+      ask('the zoom that many pixels is at ' + z,
+        () => K.zoomForScale(K.scale(z)),
+        () => MB.map.options.crs.zoom(MB.map.options.crs.scale(z)));
       KIT_PLACES.forEach(p => {
         ask('project ' + p + ' at ' + z, () => K.project(p, z), () => MB.map.project(L.latLng(p[0], p[1]), z));
         const px = MB.map.project(L.latLng(p[0], p[1]), z);
@@ -546,26 +550,39 @@ window.MB = window.MB || {};
         () => K.imageOverlay('x.png', b, PLAIN).getCenter(), () => L.imageOverlay('x.png', b, PLAIN).getCenter());
     });
 
-    /* A circle's box of ground: the one answer of the model with a formula of its own behind it, and the one place
-     * a margin is needed. How far east and west the box reaches comes from an arc cosine of a quotient that is 1 for
-     * a circle of no size, and there the last bits of a float are amplified without bound - the library works it out
-     * in pixels of the view, the kit in projected meters, and for a circle of no size the two then part by up to
-     * 2e-6 of a degree (about 20 cm). Every circle with a size of its own agrees exactly. The margin below is
-     * 1e-5 degrees, about 1.1 m: five times the largest difference seen, and far under anything on a map. */
-    const CIRCLE_TOL = 1e-5;
-    const RADII = [0, 1, 100, 1000, 50000, 1000000];
-    KIT_PLACES.forEach(p => RADII.forEach(r => {
-      const where = 'a circle at ' + p + ' of ' + r + ' m';
-      ask(where + ': its box',
-        () => K.circle(p, kit0(r)).getBounds(),
-        () => onMap(L.circle(p, kit0(r))).getBounds(), CIRCLE_TOL);
-      ask(where + ': its radius and place', () => {
-        const o = K.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()];
-      }, () => { const o = L.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()]; });
-      ask(where + ': a radius set afterwards',
-        () => { const o = K.circle(p, kit0(1)); o.setRadius(r); return [o.getRadius(), o.getBounds()]; },
-        () => { const o = onMap(L.circle(p, kit0(1))); o.setRadius(r); return [o.getRadius(), o.getBounds()]; }, CIRCLE_TOL);
-    }));
+    /* A circle's box of ground: the one answer of the model with a formula of its own behind it.
+     *
+     * The library works it out in pixels of the view, so the answer it gives depends on the zoom the map is at; the
+     * kit has no view and works in pixels of the world at zoom 0. The two are the same place, and at the zooms a
+     * person uses the map at they are the same float as well - which is what the table below asks, at a shallow
+     * zoom, a middle one and a deep one, for every place and every radius down to a centimeter.
+     *
+     * CIRCLE_TOL is the margin those comparisons are allowed, and it is 1e-12 of a degree - a tenth of a
+     * micrometer. It is not zero for one reason: a box at the world's western edge, longitude -180, where the kit's
+     * pixel of zoom 0 is exactly 0 and the library's pixel of a deeper zoom is not, so the subtraction that gives
+     * how far east and west the box reaches loses its last bits differently. Of the 2592 numbers this table
+     * compares, 2552 are bit-equal; the 40 that are not are all that one longitude, and differ by at most 7e-14 of
+     * a degree - a few nanometers on the ground. Everything else, at every zoom, is bit for bit. */
+    const CIRCLE_TOL = 1e-12;
+    const RADII = [0.01, 1, 100, 1000, 50000, 1000000];
+    const CIRCLE_VIEWS = [3, 14, 19];
+    const wasView = MB.map.getCenter(), wasZoom = MB.map.getZoom();
+    CIRCLE_VIEWS.forEach(z => {
+      MB.map.setView([20, 10], z, { animate: false });
+      KIT_PLACES.forEach(p => RADII.forEach(r => {
+        const where = 'a circle at ' + p + ' of ' + r + ' m, the map at zoom ' + z;
+        ask(where + ': its box',
+          () => K.circle(p, kit0(r)).getBounds(),
+          () => onMap(L.circle(p, kit0(r))).getBounds(), CIRCLE_TOL);
+        ask(where + ': its radius and place', () => {
+          const o = K.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()];
+        }, () => { const o = L.circle(p, kit0(r)); return [o.getRadius(), o.getLatLng()]; });
+        ask(where + ': a radius set afterwards',
+          () => { const o = K.circle(p, kit0(1)); o.setRadius(r); return [o.getRadius(), o.getBounds()]; },
+          () => { const o = onMap(L.circle(p, kit0(1))); o.setRadius(r); return [o.getRadius(), o.getBounds()]; }, CIRCLE_TOL);
+      }));
+    });
+    MB.map.setView(wasView, wasZoom, { animate: false });
     function kit0(radius) { return { radius, pmIgnore: true, interactive: false }; }
 
     // A marker and a dot: their place, and the dot's size in pixels (which no style may change by accident).
@@ -653,12 +670,174 @@ window.MB = window.MB || {};
     ask('a file of GeoJSON, its box', () => readFile(K).getBounds(), () => readFile(L, true).getBounds());
     PRECISIONS.forEach(p => ask('a file of GeoJSON, written back out to ' + p,
       () => readFile(K).toGeoJSON(p), () => readFile(L, true).toGeoJSON(p)));
+    // Its style put back: both what the file's own style function paints again, and - the half a style function
+    // cannot show - an option the file never sets, which putting the style back has to drop.
+    const painted = g => g.getLayers().map(l => [l.options.color, l.options.dashArray, l.options.weight]);
+    ask('a file of GeoJSON, restyled',
+      () => { const g = readFile(K); g.setStyle({ color: '#00f', dashArray: '5,5' }); return painted(g); },
+      () => { const g = readFile(L, true); g.setStyle({ color: '#00f', dashArray: '5,5' }); return painted(g); });
     ask('a file of GeoJSON, its style put back',
-      () => { const g = readFile(K); g.setStyle({ color: '#00f' }); g.resetStyle(); return g.getLayers().map(l => l.options.color); },
-      () => { const g = readFile(L, true); g.setStyle({ color: '#00f' }); g.resetStyle(); return g.getLayers().map(l => l.options.color); });
+      () => { const g = readFile(K); g.setStyle({ color: '#00f', dashArray: '5,5' }); g.resetStyle(); return painted(g); },
+      () => { const g = readFile(L, true); g.setStyle({ color: '#00f', dashArray: '5,5' }); g.resetStyle(); return painted(g); });
+    ask('a file of GeoJSON, one object\'s style put back',
+      () => { const g = readFile(K), l = g.getLayers()[1]; l.setStyle({ dashArray: '9,9' }); g.resetStyle(l); return painted(g); },
+      () => { const g = readFile(L, true), l = g.getLayers()[1]; l.setStyle({ dashArray: '9,9' }); g.resetStyle(l); return painted(g); });
     ask('a file of GeoJSON, a bare geometry',
       () => K.geoJSON(GEOJSON.features[2].geometry, PLAIN).getBounds(),
       () => L.geoJSON(GEOJSON.features[2].geometry, PLAIN).getBounds());
+
+    /* ---- a tip and a bubble: what the app takes back out of an object and writes into (js/features.js:1056-1079) */
+    // Every option it answers to, its class's defaults included (they sit behind the ones it was given).
+    const allOptions = o => { const out = {}; for (const k in o.options) out[k] = o.options[k]; return out; };
+    const overlay = o => o && {
+      content: o.getContent(), open: o.isOpen(), latlng: o.getLatLng() || null,
+      source: o._source ? 'the object' : 'none', options: allOptions(o)
+    };
+    const TIP_OPTIONS = [
+      ['nothing at all', undefined],
+      ['a name tip', { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: 0.95 }],
+      ['a measurement label', { permanent: true, direction: 'center', className: 'mb-measure-result', interactive: false }],
+      ['an offset', { permanent: true, direction: 'right', offset: [12, 0], className: 'mb-snap-tip', pane: 'mb-snap' }]
+    ];
+    TIP_OPTIONS.forEach(c => {
+      const what = c[0], opts = c[1];
+      ask('a tip bound with ' + what,
+        () => overlay(K.marker([1, 2], PLAIN).bindTooltip('hi', opts).getTooltip()),
+        () => overlay(L.marker([1, 2], PLAIN).bindTooltip('hi', opts).getTooltip()));
+      ask('a bubble bound with ' + what,
+        () => overlay(K.marker([1, 2], PLAIN).bindPopup('hi', opts).getPopup()),
+        () => overlay(L.marker([1, 2], PLAIN).bindPopup('hi', opts).getPopup()));
+      // the content set through the tip itself, which is what a measurement label update does
+      ask('a tip bound with ' + what + ', its content set afterwards',
+        () => { const m = K.marker([1, 2], PLAIN).bindTooltip('hi', opts); m.getTooltip().setContent('again'); return overlay(m.getTooltip()); },
+        () => { const m = L.marker([1, 2], PLAIN).bindTooltip('hi', opts); m.getTooltip().setContent('again'); return overlay(m.getTooltip()); });
+      // and bound again with no options of its own: the same tip, the same options, new words
+      ask('a tip bound with ' + what + ', then bound again with only words',
+        () => { const m = K.marker([1, 2], PLAIN).bindTooltip('hi', opts); const first = m.getTooltip(); m.bindTooltip('words'); return [m.getTooltip() === first, overlay(m.getTooltip())]; },
+        () => { const m = L.marker([1, 2], PLAIN).bindTooltip('hi', opts); const first = m.getTooltip(); m.bindTooltip('words'); return [m.getTooltip() === first, overlay(m.getTooltip())]; });
+    });
+    ask('a tip is not open off the map',
+      () => { const m = K.marker([1, 2], PLAIN).bindTooltip('hi'); m.openTooltip(); return [m.isTooltipOpen(), m.getTooltip().isOpen()]; },
+      () => { const m = L.marker([1, 2], PLAIN).bindTooltip('hi'); m.openTooltip(); return [m.isTooltipOpen(), m.getTooltip().isOpen()]; });
+    ask('a bubble is not open off the map',
+      () => { const m = K.marker([1, 2], PLAIN).bindPopup('hi'); m.openPopup(); return [m.isPopupOpen(), m.getPopup().isOpen()]; },
+      () => { const m = L.marker([1, 2], PLAIN).bindPopup('hi'); m.openPopup(); return [m.isPopupOpen(), m.getPopup().isOpen()]; });
+    ask('an object with no tip at all is not asked whether its tip is open',
+      () => K.marker([1, 2], PLAIN).isTooltipOpen(), () => L.marker([1, 2], PLAIN).isTooltipOpen());
+    ask('an object with no bubble at all says its bubble is closed',
+      () => K.marker([1, 2], PLAIN).isPopupOpen(), () => L.marker([1, 2], PLAIN).isPopupOpen());
+    ask('a tip unbound is gone',
+      () => { const m = K.marker([1, 2], PLAIN).bindTooltip('hi'); m.unbindTooltip(); return m.getTooltip(); },
+      () => { const m = L.marker([1, 2], PLAIN).bindTooltip('hi'); m.unbindTooltip(); return m.getTooltip(); });
+    ask('a tip made on its own, with a place and words of its own',
+      () => overlay(K.tooltip({ className: 'x', direction: 'left' }).setLatLng([40, -74]).setContent('hello')),
+      () => overlay(L.tooltip({ className: 'x', direction: 'left' }).setLatLng([40, -74]).setContent('hello')));
+    ask('a bubble made on its own',
+      () => overlay(K.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8] }).setLatLng([40, -74]).setContent('hello')),
+      () => overlay(L.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8] }).setLatLng([40, -74]).setContent('hello')));
+    ask('a bubble made from a place rather than from options',
+      () => overlay(K.popup([10, 20], { className: 'x' })), () => overlay(L.popup([10, 20], { className: 'x' })));
+    ask('words given as an option are its words',
+      () => overlay(K.tooltip({ content: 'from the options' })), () => overlay(L.tooltip({ content: 'from the options' })));
+    ask('a tip handed to an object whole takes the extra options and the object',
+      () => { const m = K.marker([1, 2], PLAIN), t = K.tooltip({ direction: 'left' }); m.bindTooltip(t, { permanent: true }); return [m.getTooltip() === t, overlay(t)]; },
+      () => { const m = L.marker([1, 2], PLAIN), t = L.tooltip({ direction: 'left' }); m.bindTooltip(t, { permanent: true }); return [m.getTooltip() === t, overlay(t)]; });
+
+    /* ---- being in a group, which is not the same as being on a map */
+    ask('an object taken off the map stays in its group',
+      () => { const m = K.marker([1, 2], PLAIN), g = K.featureGroup([m], PLAIN); m.remove(); return [g.hasLayer(m), g.getLayers().length]; },
+      () => { const m = L.marker([1, 2], PLAIN), g = L.featureGroup([m], PLAIN); m.remove(); return [g.hasLayer(m), g.getLayers().length]; });
+    ask('an object in two groups, taken out of one',
+      () => { const m = K.marker([1, 2], PLAIN), g1 = K.featureGroup([m], PLAIN), g2 = K.featureGroup([m], PLAIN); g2.removeLayer(m); return [g1.hasLayer(m), g2.hasLayer(m)]; },
+      () => { const m = L.marker([1, 2], PLAIN), g1 = L.featureGroup([m], PLAIN), g2 = L.featureGroup([m], PLAIN); g2.removeLayer(m); return [g1.hasLayer(m), g2.hasLayer(m)]; });
+    ask('a group asked by one of its own numbers',
+      () => { const m = K.marker([1, 2], PLAIN), g = K.featureGroup([m], PLAIN); const id = g.getLayerId(m); return [g.hasLayer(id), g.getLayer(id) === m, g.hasLayer(id + 1000)]; },
+      () => { const m = L.marker([1, 2], PLAIN), g = L.featureGroup([m], PLAIN); const id = g.getLayerId(m); return [g.hasLayer(id), g.getLayer(id) === m, g.hasLayer(id + 1000)]; });
+    ask('the same object put into a group twice',
+      () => { const m = K.marker([1, 2], PLAIN), g = K.featureGroup([], PLAIN); let said = 0; g.on('layeradd', () => said++); g.addLayer(m); g.addLayer(m); return [g.getLayers().length, said]; },
+      () => { const m = L.marker([1, 2], PLAIN), g = L.featureGroup([], PLAIN); let said = 0; g.on('layeradd', () => said++); g.addLayer(m); g.addLayer(m); return [g.getLayers().length, said]; });
+    ask('what the same method on everything in a group is handed',
+      () => { const g = K.layerGroup([K.marker([1, 2], PLAIN), K.marker([3, 4], PLAIN)], PLAIN); const n = []; g.eachLayer(function () { n.push(arguments.length); }); return n; },
+      () => { const g = L.layerGroup([L.marker([1, 2], PLAIN), L.marker([3, 4], PLAIN)], PLAIN); const n = []; g.eachLayer(function () { n.push(arguments.length); }); return n; });
+
+    /* ---- a shape with nothing in it, and one written with a part that is a plain ring */
+    [['nothing', []], ['one empty ring', [[]]], ['an empty ring and a real one', [[], [[0, 0], [0, 1], [1, 1]]]],
+      ['a plain ring', [[1, 2], [3, 4], [5, 2]]], ['a ring in a list', [[[1, 2], [3, 4], [5, 2]]]]].forEach(c => {
+      ask('is a shape of ' + c[0] + ' empty', () => K.polygon(c[1], PLAIN).isEmpty(), () => L.polygon(c[1], PLAIN).isEmpty());
+      ask('is a line of ' + c[0] + ' empty', () => K.polyline(c[1], PLAIN).isEmpty(), () => L.polyline(c[1], PLAIN).isEmpty());
+    });
+    [['a part nested and a part not', [[[[0, 0], [0, 1], [1, 1]]], [[5, 5], [5, 6], [6, 6]]]],
+      ['a shape with no area', [[10, 20], [10, 20], [10, 20]]],
+      ['a shape of points on one line', [[0, 0], [0, 5], [0, 10]]]].forEach(c => {
+      ask('shape, as GeoJSON: ' + c[0], () => K.polygon(c[1], PLAIN).toGeoJSON(false), () => L.polygon(c[1], PLAIN).toGeoJSON(false));
+      ask('shape, its middle: ' + c[0], () => K.polygon(c[1], PLAIN).getCenter(), () => onMap(L.polygon(c[1], PLAIN)).getCenter());
+      ask('shape, its rings: ' + c[0], () => K.polygon(c[1], PLAIN).getLatLngs(), () => L.polygon(c[1], PLAIN).getLatLngs());
+    });
+    // a ring closed to within the margin the library calls one place
+    [1e-10, 5e-10, 1e-9, 1e-8, 1e-7].forEach(d => ask('a ring closed to within ' + d + ' of a degree',
+      () => K.polygon([[1, 2], [3, 4], [5, 2], [1 + d, 2 - d]], PLAIN).getLatLngs(),
+      () => L.polygon([[1, 2], [3, 4], [5, 2], [1 + d, 2 - d]], PLAIN).getLatLngs()));
+
+    /* ---- what a marker and an icon start with */
+    ask('a marker\'s own defaults', () => {
+      const o = K.marker([1, 2]);
+      return [o.options.pane, o.options.shadowPane, o.options.keyboard, o.options.alt, o.options.bubblingMouseEvents, o.options.zIndexOffset];
+    }, () => {
+      const o = L.marker([1, 2]);
+      return [o.options.pane, o.options.shadowPane, o.options.keyboard, o.options.alt, o.options.bubblingMouseEvents, o.options.zIndexOffset];
+    });
+    const iconOptions = i => ({
+      iconSize: i.options.iconSize, iconAnchor: i.options.iconAnchor, popupAnchor: i.options.popupAnchor,
+      tooltipAnchor: i.options.tooltipAnchor, crossOrigin: i.options.crossOrigin, className: i.options.className,
+      html: i.options.html, iconUrl: i.options.iconUrl, shadowSize: i.options.shadowSize
+    });
+    ask('the icon a marker has when it was given none', () => iconOptions(K.marker([1, 2]).getIcon()), () => iconOptions(L.marker([1, 2]).getIcon()));
+    [['nothing', undefined], ['markup', { html: '<b>x</b>' }], ['a size of its own', { className: 'mb-ac', iconSize: [20, 20], iconAnchor: [10, 10] }],
+      ['no size at all', { className: 'mb-place', iconSize: null }]].forEach(c => {
+      ask('an icon of markup made with ' + c[0], () => iconOptions(K.divIcon(c[1])), () => iconOptions(L.divIcon(c[1])));
+    });
+
+    /* ---- the helpers the app asks for by the library's own name */
+    [['{z}/{x}/{y}.png', { z: 3, x: 1, y: 2 }],
+      ['https://{s}.tile.example.com/{z}/{x}/{y}{r}.png', { s: 'b', z: 3, x: 1, y: 2, r: '@2x' }],
+      ['{a-b}/{c_d}', { 'a-b': 1, c_d: 2 }], ['{two words}', { 'two words': 'yes' }], ['{ z}', { z: 9 }],
+      ['{z }', { z: 9 }], ['a{r}b{z}', { r: '', z: 0 }], ['nothing at all', {}], ['{z}/{x}', { z: 1 }],
+      ['{s}/{z}', { s: d => 'sub' + d.z, z: 4 }]].forEach(c => {
+      ask('an address from ' + c[0], () => K.Util.template(c[0], c[1]), () => L.Util.template(c[0], c[1]));
+    });
+    KIT_PLACES.forEach(p => {
+      ask('the projection by name at ' + p, () => K.Projection.SphericalMercator.project(K.latLng(p)), () => L.Projection.SphericalMercator.project(L.latLng(p)));
+      const m = L.Projection.SphericalMercator.project(L.latLng(p));
+      ask('and back at ' + p, () => K.Projection.SphericalMercator.unproject(K.point(m.x, m.y)), () => L.Projection.SphericalMercator.unproject(L.point(m.x, m.y)));
+    });
+    ask('an object\'s own number is the same number twice',
+      () => { const o = {}; return [K.stamp(o) === K.stamp(o), typeof K.stamp(o)]; },
+      () => { const o = {}; return [L.stamp(o) === L.stamp(o), typeof L.stamp(o)]; });
+    ask('one set of values over another',
+      () => K.extend({ a: 1, b: 2 }, { b: 3, c: 4 }), () => L.extend({ a: 1, b: 2 }, { b: 3, c: 4 }));
+
+    /* ---- thinning a line: what a piece of ink is saved as (js/ink.js). Thousands of lines, random and by hand,
+     * at the tolerances the app uses and a spread around them. Every point of every answer, bit for bit. */
+    const LINES = [];
+    LINES.push([], [[0, 0]], [[0, 0], [0, 0]], [[0, 0], [0, 0], [0, 0], [3, 0]],
+      [[0, 0], [5, 1], [10, 0]], [[0, 0], [5, 1.01], [10, 0]], [[0, 0], [10, 0], [0, 0]],
+      [[0, 0], [0.5, 0], [1, 0], [1.5, 0], [2, 0]], [[-1e6, -1e6], [0, 0], [1e6, 1e6]],
+      [[0, 0], [0.0001, 0.0001], [0.0002, 0]], [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]]);
+    for (let i = 0; i <= 40; i++) LINES.push([[0, 0], [i / 4, 1], [10, 0]]); // the middle point sweeping past the tolerance
+    // and a few thousand random ones, from a seed so that every run asks the same questions
+    let seed = 20261223;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    for (let n = 0; n < 220; n++) {
+      const pts = [], len = 2 + Math.floor(rnd() * 24), spread = [1, 10, 400, 4000][n % 4];
+      for (let i = 0; i < len; i++) pts.push([(rnd() - 0.5) * spread, (rnd() - 0.5) * spread]);
+      LINES.push(pts);
+    }
+    const TOLERANCES = [0, 0.6, 1, 1.5, 3, 25];
+    LINES.forEach((pts, i) => TOLERANCES.forEach(t => {
+      ask('a line thinned to ' + t + ' px (line ' + i + ', ' + pts.length + ' points)',
+        () => K.LineUtil.simplify(pts.map(p => K.point(p[0], p[1])), t),
+        () => L.LineUtil.simplify(pts.map(p => L.point(p[0], p[1])), t));
+    }));
 
     made.forEach(l => { try { MB.map.removeLayer(l); } catch (e) { /* nothing of the project is in here */ } });
 

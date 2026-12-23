@@ -213,11 +213,54 @@ test('a circle of a size on the ground, and the box it covers', () => {
   // a circle big enough to reach past the edge of the square world is held at that edge
   const polar = K.circle([84, 0], { radius: 500000 }).getBounds();
   near(polar.getNorth(), 85.0511287798, 'the top of the world, and no further');
-  // and a circle of no size is a box of no size
-  const none = K.circle([10, 20], { radius: 0 }).getBounds();
-  near(none.getNorth(), 10);
-  near(none.getSouth(), 10);
-  near(none.getEast(), 20);
+  // and one whose whole height is past that edge: north and south land on the same pixel, and the library then
+  // takes the circle's width for its height, so the box comes out square in the projection
+  const past = K.circle([89.9, 0], { radius: 1 }).getBounds();
+  const halfPx = (K.project([0, past.getEast()], 0).x - K.project([0, past.getWest()], 0).x) / 2;
+  assert.ok(halfPx > 0, 'it has a width');
+  const clamp = K.unproject([0, 0], 0).lat; // the very top of the world, which is where its middle landed
+  assert.ok(past.getNorth() > clamp, 'its top reaches past the top of the world');
+  assert.ok(past.getSouth() < clamp, 'and its bottom back down from there');
+  near(past.getNorth(), K.unproject([0, -halfPx], 0).lat, 'as far up as it is wide');
+  near(past.getSouth(), K.unproject([0, halfPx], 0).lat, 'and as far down');
+  // A circle of no size: a box of all but no size. Not exactly none - how far east and west it reaches comes from
+  // an arc cosine of a quotient that is exactly 1 there, and the last bits of a float are what comes back - but
+  // under a millimeter wherever it is asked, and always around its own middle.
+  for (const where of [[10, 20], [0, 0], [-54.8019, -68.303], [60, 179.9], [-33.8688, 151.2093]]) {
+    const b = K.circle(where, { radius: 0 }).getBounds();
+    const span = Math.max(b.getNorth() - b.getSouth(), b.getEast() - b.getWest());
+    assert.ok(span >= 0 && span < 1e-8, `a circle of no size at ${where} spans ${span} degrees`);
+    assert.ok(Math.abs(b.getCenter().lat - where[0]) < 1e-8, 'around its own middle: lat');
+    assert.ok(Math.abs(b.getCenter().lng - where[1]) < 1e-8, 'around its own middle: lng');
+  }
+});
+
+// A circle's box is worked out in pixels of the world, and the library works it out in pixels of the view: the two
+// agree only because the answer does not depend on which zoom's pixels those are. That is what this holds.
+test('a circle\'s box is the same place whichever zoom it is worked out in', () => {
+  const at = [[40.7128, -74.006], [0, 0], [-33.8688, 151.2093], [84, 0], [-60, 179.99]];
+  const radii = [0.01, 1, 100, 1000, 50000, 1000000];
+  for (const p of at) {
+    for (const r of radii) {
+      const b = K.circle(p, { radius: r }).getBounds();
+      // the same arithmetic again, in the pixels of some other zooms
+      for (const z of [3, 14, 19, 22]) {
+        const DEG = Math.PI / 180, latR = (r / 6371000) / DEG;
+        const top = K.project([p[0] + latR, p[1]], z), bottom = K.project([p[0] - latR, p[1]], z);
+        const mid = top.add(bottom).divideBy(2), lat2 = K.unproject(mid, z).lat;
+        let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(p[0] * DEG) * Math.sin(lat2 * DEG)) /
+          (Math.cos(p[0] * DEG) * Math.cos(lat2 * DEG))) / DEG;
+        if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * p[0]);
+        const radius = mid.x - K.project([lat2, p[1] - lngR], z).x;
+        const half = K.point(radius, (mid.y - top.y) || radius);
+        const other = K.latLngBounds(K.unproject(mid.subtract(half), z), K.unproject(mid.add(half), z));
+        for (const edge of ['getNorth', 'getSouth', 'getEast', 'getWest']) {
+          assert.ok(Math.abs(b[edge]() - other[edge]()) < 1e-8,
+            `${p} of ${r} m at zoom ${z}: ${edge} is ${other[edge]()}, not ${b[edge]()}`);
+        }
+      }
+    }
+  }
 });
 
 /* ---------------------------------------------------------------- an image on the ground */
@@ -279,19 +322,100 @@ test('a group holds objects, hands them back, and lets them go', () => {
   assert.equal(once.hasLayer(a), false);
 });
 
-test('an object knows what it belongs to, and leaves it when told', () => {
-  const g = K.layerGroup();
-  const m = K.marker([1, 2]);
-  assert.equal(m.addTo(g), m, 'addTo hands the object back');
-  assert.equal(g.hasLayer(m), true);
+/* ---------------------------------------------------------------- the map it is waiting for
+ * There is no map in the kit yet. Everything about being on one is written against the contract at the top of
+ * js/mapkit/model.js, and here that contract is a stub: the smallest map the model needs, so that the facade's real
+ * one has something to be held to. Being on a map and being in a group are two different things, and the app
+ * depends on that (js/features.js:235-237 takes an object off the map and puts it in a group). */
+
+function stubMap() {
+  const map = new (K.Evented.extend({}))();
+  map._layers = {};
+  map.log = [];
+  map.hasLayer = l => K.stamp(l) in map._layers;
+  map.addLayer = function (layer) {
+    const id = K.stamp(layer);
+    if (map._layers[id]) return map;
+    map._layers[id] = layer;
+    layer._mapToAdd = map;
+    map.log.push('add');
+    layer._layerAdd({ target: map });   // (the real map waits until it can draw; this one is always ready)
+    return map;
+  };
+  map.removeLayer = function (layer) {
+    const id = K.stamp(layer);
+    if (!map._layers[id]) return map;
+    if (layer.onRemove) layer.onRemove(map);
+    delete map._layers[id];
+    map.fire('layerremove', { layer });
+    layer.fire('remove');
+    layer._map = layer._mapToAdd = null;
+    map.log.push('remove');
+    return map;
+  };
+  map.getPane = name => ({ pane: name });
+  return map;
+}
+
+test('an object put on a map knows the map, and tells the map and itself', () => {
+  const map = stubMap(), m = K.marker([1, 2]);
+  const said = [];
+  m.on('add remove', e => said.push(e.type));
+  map.on('layeradd layerremove', e => said.push(e.type + ':' + (e.layer === m)));
+  assert.equal(m.addTo(map), m, 'addTo hands the object back');
+  assert.equal(map.hasLayer(m), true);
+  assert.equal(m._map, map);
+  assert.deepEqual(said, ['add', 'layeradd:true']);
+  assert.equal(m.getPane().pane, 'markerPane', 'and the pane its options name is the map\'s');
   assert.equal(m.remove(), m, 'and remove does too');
-  assert.equal(g.hasLayer(m), false);
-  // removeFrom names the group it is to leave
-  m.addTo(g);
-  m.removeFrom(g);
-  assert.equal(g.hasLayer(m), false);
-  // and an object that belongs to nothing can still be told to leave
+  assert.equal(map.hasLayer(m), false);
+  assert.equal(m._map, null);
+  assert.deepEqual(said, ['add', 'layeradd:true', 'layerremove:true', 'remove']);
+  // put on twice is on once
+  m.addTo(map); m.addTo(map);
+  assert.equal(Object.keys(map._layers).length, 1);
+  // and an object that is on no map can still be told to leave
   assert.equal(K.marker([0, 0]).remove().getLatLng().lat, 0);
+});
+
+test('being in a group and being on a map are two different things', () => {
+  const map = stubMap(), m = K.marker([1, 2]), g = K.featureGroup([m]);
+  assert.equal(g.hasLayer(m), true);
+  assert.equal(map.hasLayer(m), false, 'a group off the map puts nothing on it');
+
+  // taken off the map, it stays in its group
+  m.addTo(map);
+  assert.equal(map.hasLayer(m), true);
+  m.remove();
+  assert.equal(map.hasLayer(m), false);
+  assert.equal(g.hasLayer(m), true, 'remove() takes it off the map, not out of its group');
+
+  // in two groups at once, and leaving one leaves the other alone
+  const g2 = K.featureGroup([m]);
+  assert.equal(g.hasLayer(m), true);
+  assert.equal(g2.hasLayer(m), true);
+  g2.removeLayer(m);
+  assert.equal(g2.hasLayer(m), false);
+  assert.equal(g.hasLayer(m), true);
+
+  // a group put on the map puts what it holds on it, and takes it all off again
+  g.addTo(map);
+  assert.equal(map.hasLayer(m), true, 'the group carried its object onto the map');
+  assert.equal(map.hasLayer(g), true);
+  g.remove();
+  assert.equal(map.hasLayer(m), false);
+  assert.equal(g.hasLayer(m), true, 'and it is still in the group');
+
+  // while the group is on the map, joining and leaving the group joins and leaves the map
+  g.addTo(map);
+  const later = K.marker([3, 4]);
+  g.addLayer(later);
+  assert.equal(map.hasLayer(later), true);
+  g.removeLayer(later);
+  assert.equal(map.hasLayer(later), false);
+  g.clearLayers();
+  assert.equal(map.hasLayer(m), false);
+  assert.equal(g.getLayers().length, 0);
 });
 
 test('a group that is one thing: its box, its style and what it hears', () => {
@@ -401,7 +525,7 @@ test('a file of GeoJSON is read with the options the app reads it with', () => {
   assert.equal(layers[2].options.color, '#0f0');
   assert.equal(layers[2].options.pane, 'mb-data', 'and the options the whole file was read with');
   assert.equal(layers[2].options.pmIgnore, true);
-  assert.equal(layers[1].getTooltip().content, 'a line', 'the tip it was given is kept');
+  assert.equal(layers[1].getTooltip().getContent(), 'a line', 'the tip it was given is kept');
 
   // a filter leaves features out
   const some = K.geoJSON(FC, { filter: f => f.properties.name === 'a shape' });
@@ -458,28 +582,409 @@ test('an object writes itself back out as GeoJSON, in the shape the project save
 
 test('the methods that belong to a drawing keep what they were given and answer with the object', () => {
   const m = K.marker([1, 2]);
-  assert.equal(m.bindTooltip('<b>hi</b>', { sticky: true, className: 'mb-name-tip' }), m);
-  assert.equal(m.getTooltip().content, '<b>hi</b>');
-  assert.equal(m.getTooltip().options.sticky, true, 'so that whatever draws it later knows how');
-  assert.equal(m.openTooltip(), m);
-  assert.equal(m.isTooltipOpen(), true);
-  assert.equal(m.closeTooltip(), m);
-  assert.equal(m.isTooltipOpen(), false);
-  m.setTooltipContent('other');
-  assert.equal(m.getTooltip().content, 'other');
+  for (const name of ['bringToFront', 'bringToBack', 'setZIndexOffset', 'setOpacity']) {
+    assert.equal(typeof m[name] === 'function' ? m[name](1) : m, m, name + ' hands the object back');
+  }
+  assert.equal(m.getPane(), null, 'there are no panes until it is on a map');
+  assert.equal(m.getElement(), null);
+  assert.equal(K.marker([1, 2], { attribution: 'a source' }).getAttribution(), 'a source');
+});
+
+/* ---------------------------------------------------------------- a tip and a bubble
+ * The app does not only bind these: it takes the object back and writes into it (js/features.js:1056-1079 reads the
+ * tooltip, sets its content and edits its options to move a measurement label). So they are objects, with the
+ * library's own defaults under the options they were given, and they are closed, because being open means being on
+ * a map. */
+
+test('a tip is an object of its own: its content, its options over the defaults, and what it belongs to', () => {
+  const m = K.marker([1, 2]);
+  assert.equal(m.bindTooltip('<b>hi</b>', { sticky: true, className: 'mb-name-tip' }), m, 'bindTooltip hands the object back');
+  const tt = m.getTooltip();
+  assert.equal(tt.getContent(), '<b>hi</b>');
+  assert.equal(tt.options.sticky, true, 'what it was given');
+  assert.equal(tt.options.className, 'mb-name-tip');
+  assert.equal(tt.options.permanent, false, 'and the defaults of a tip for everything else');
+  assert.equal(tt.options.direction, 'auto');
+  assert.equal(tt.options.opacity, 0.9);
+  assert.deepEqual(Array.from(tt.options.offset), [0, 0]);
+  assert.equal(tt.options.pane, 'tooltipPane');
+  assert.equal(tt._source, m, 'and it knows whose tip it is');
+
+  // the app writes into it: the content through the object, and the options directly
+  assert.equal(tt.setContent('other'), tt, 'setContent hands the tip back');
+  assert.equal(tt.getContent(), 'other');
+  assert.equal(m.getTooltip().getContent(), 'other');
+  Object.assign(tt.options, { direction: 'center', offset: [0, 9] });
+  assert.equal(m.getTooltip().options.direction, 'center');
+  assert.equal(m.setTooltipContent('again'), m);
+  assert.equal(tt.getContent(), 'again');
+
+  // bound again with no options of its own, it is the same tip with the same options: only the words change
+  m.bindTooltip('words');
+  assert.equal(m.getTooltip(), tt, 'the same tip');
+  assert.equal(tt.getContent(), 'words');
+  assert.equal(tt.options.direction, 'center', 'and the options it was shown with');
+  // bound again with options, it is a new tip, and the old options are gone
+  m.bindTooltip('fresh', { permanent: true });
+  assert.notEqual(m.getTooltip(), tt);
+  assert.equal(m.getTooltip().options.permanent, true);
+  assert.equal(m.getTooltip().options.direction, 'auto', 'back to the default');
+
   assert.equal(m.unbindTooltip(), m);
   assert.equal(m.getTooltip(), null);
+  assert.throws(() => m.isTooltipOpen(), 'an object with no tip is not asked whether its tip is open');
+});
 
-  assert.equal(m.bindPopup('<p>p</p>', { maxWidth: 300 }), m);
-  assert.equal(m.getPopup().content, '<p>p</p>');
-  assert.equal(m.getPopup().options.maxWidth, 300);
+test('a tip is open only while it is on a map', () => {
+  const m = K.marker([1, 2]).bindTooltip('hi');
+  assert.equal(m.isTooltipOpen(), false);
+  assert.equal(m.openTooltip(), m, 'openTooltip hands the object back');
+  assert.equal(m.isTooltipOpen(), false, 'and opens nothing: the object is on no map');
+  assert.equal(m.getTooltip().isOpen(), false);
+  // toggling one off the map asks a map that is not there, as the library does
+  assert.throws(() => m.toggleTooltip());
+
+  // on a map it opens, and closing takes it off again
+  const map = stubMap();
+  m.addTo(map);
+  m.openTooltip();
+  assert.equal(m.isTooltipOpen(), true);
+  assert.equal(map.hasLayer(m.getTooltip()), true, 'the tip is a layer of the map while it is open');
+  assert.deepEqual(ll(m.getTooltip().getLatLng()), { lat: 1, lng: 2 }, 'placed where its object is');
+  m.closeTooltip();
+  assert.equal(m.isTooltipOpen(), false);
+  assert.equal(map.hasLayer(m.getTooltip()), false);
+  // a permanent tip opens the moment it is bound to an object that is already on the map
+  m.bindTooltip('always', { permanent: true });
+  assert.equal(m.isTooltipOpen(), true);
+  // and binding over an open tip puts the old one away
+  const was = m.getTooltip();
+  m.bindTooltip('next', { permanent: false });
+  assert.equal(map.hasLayer(was), false);
+  assert.equal(m.isTooltipOpen(), false);
+});
+
+test('a bubble is the same kind of object, with a bubble\'s defaults', () => {
+  const m = K.marker([1, 2]);
+  assert.equal(m.bindPopup('<p>p</p>', { maxWidth: 320, closeButton: false }), m);
+  const p = m.getPopup();
+  assert.equal(p.getContent(), '<p>p</p>');
+  assert.equal(p.options.maxWidth, 320);
+  assert.equal(p.options.closeButton, false);
+  assert.equal(p.options.minWidth, 50, 'and the defaults for the rest');
+  assert.equal(p.options.autoPan, true);
+  assert.equal(p.options.autoClose, true);
+  assert.equal(p.options.pane, 'popupPane');
+  assert.deepEqual(Array.from(p.options.offset), [0, 7]);
+  assert.equal(p._source, m);
+  assert.equal(m.isPopupOpen(), false, 'and an object with no bubble open says so without being asked twice');
+  assert.equal(K.marker([0, 0]).isPopupOpen(), false, 'even with no bubble at all');
   assert.equal(m.openPopup(), m);
-  assert.equal(m.isPopupOpen(), true);
+  assert.equal(m.isPopupOpen(), false, 'on no map, nothing opens');
+  assert.equal(m.setPopupContent('x'), m);
+  assert.equal(p.getContent(), 'x');
   assert.equal(m.closePopup(), m);
   assert.equal(m.unbindPopup(), m);
   assert.equal(m.getPopup(), null);
 
-  assert.equal(m.getPane(), null, 'there are no panes until something draws');
-  assert.equal(m.getElement(), null);
-  assert.equal(K.marker([1, 2], { attribution: 'a source' }).getAttribution(), 'a source');
+  // on a map: one bubble at a time unless it says otherwise
+  const map = stubMap();
+  const a = K.marker([1, 2]).bindPopup('a').addTo(map);
+  const b = K.marker([3, 4]).bindPopup('b').addTo(map);
+  a.openPopup();
+  assert.equal(a.isPopupOpen(), true);
+  b.openPopup();
+  assert.equal(b.isPopupOpen(), true);
+  assert.equal(a.isPopupOpen(), false, 'the first one closed itself');
+  // one that does not close itself leaves the other open
+  const c = K.marker([5, 6]).bindPopup('c', { autoClose: false }).addTo(map);
+  c.openPopup();
+  const d = K.marker([7, 8]).bindPopup('d').addTo(map);
+  d.openPopup();
+  assert.equal(c.isPopupOpen(), true);
+  assert.equal(d.isPopupOpen(), true);
+});
+
+test('a tip or a bubble made on its own, with a place and content of its own', () => {
+  const p = K.popup({ className: 'mb-data-popup', maxWidth: 330 }).setLatLng([40, -74]).setContent('hello');
+  assert.equal(p.getContent(), 'hello');
+  assert.deepEqual(ll(p.getLatLng()), { lat: 40, lng: -74 });
+  assert.equal(p.options.className, 'mb-data-popup');
+  assert.equal(p.options.maxWidth, 330);
+  assert.equal(p.isOpen(), false);
+  assert.equal(p.getElement(), undefined, 'nothing is drawn, so it has no box of its own');
+  // made from a place rather than from options
+  const atPlace = K.popup([10, 20], { className: 'x' });
+  assert.deepEqual(ll(atPlace.getLatLng()), { lat: 10, lng: 20 });
+  assert.equal(atPlace.options.className, 'x');
+  // content given as an option is its content
+  assert.equal(K.tooltip({ content: 'from the options' }).getContent(), 'from the options');
+  // opened on a map, and closed off it again
+  const map = stubMap();
+  assert.equal(p.openOn(map), p);
+  assert.equal(p.isOpen(), true);
+  assert.equal(p.close(), p);
+  assert.equal(p.isOpen(), false);
+  // a tip handed to an object whole takes the extra options and the object
+  const m = K.marker([1, 2]);
+  const tip = K.tooltip({ direction: 'left' });
+  m.bindTooltip(tip, { permanent: true });
+  assert.equal(m.getTooltip(), tip);
+  assert.equal(tip.options.direction, 'left', 'what it was made with');
+  assert.equal(tip.options.permanent, true, 'and what it was bound with');
+  assert.equal(tip._source, m);
+});
+
+test('a group\'s bubble opens over the first of its objects that is on the map', () => {
+  const map = stubMap();
+  const a = K.marker([1, 2]), b = K.marker([3, 4]);
+  const g = K.featureGroup([a, b]).bindPopup('group');
+  assert.equal(g.openPopup(), g);
+  assert.equal(g.isPopupOpen(), false, 'nothing of it is on a map');
+  g.addTo(map);
+  g.openPopup();
+  assert.equal(g.isPopupOpen(), true);
+  assert.deepEqual(ll(g.getPopup().getLatLng()), { lat: 1, lng: 2 }, 'over the first one');
+});
+
+/* ---------------------------------------------------------------- the corners the review found uncovered */
+
+test('a shape with no area at all still has a middle', () => {
+  // every point in the same place: there is no area to take a centroid of, and the library falls back to the first
+  // point rather than dividing by nothing
+  const dot = K.polygon([[10, 20], [10, 20], [10, 20]]);
+  assert.deepEqual(ll(dot.getCenter()), { lat: 10, lng: 20 });
+  // three points on one line: the same, and not a NaN
+  const line = K.polygon([[0, 0], [0, 5], [0, 10]]);
+  assert.equal(Number.isFinite(line.getCenter().lat), true);
+  assert.equal(Number.isFinite(line.getCenter().lng), true);
+  near(line.getCenter().lng, 0, 'on the meridian it was drawn on');
+  // and a line of points all in one place has its middle there too
+  assert.deepEqual(ll(K.polyline([[1, 2], [1, 2]]).getCenter()), { lat: 1, lng: 2 });
+});
+
+test('a shape is empty when its first ring is, however the ring was written', () => {
+  assert.equal(K.polygon([]).isEmpty(), true);
+  assert.equal(K.polygon([[]]).isEmpty(), true);
+  assert.equal(K.polygon([[], [[1, 2], [3, 4], [5, 2]]]).isEmpty(), true, 'an empty outline is an empty shape');
+  assert.equal(K.polygon([[1, 2], [3, 4], [5, 2]]).isEmpty(), false);
+  assert.equal(K.polygon([[[1, 2], [3, 4], [5, 2]]]).isEmpty(), false);
+  // a line is empty only when it holds no points at all
+  assert.equal(K.polyline([]).isEmpty(), true);
+  assert.equal(K.polyline([[1, 2]]).isEmpty(), false);
+});
+
+test('a group holds one copy of an object, and knows it by its own number', () => {
+  const g = K.featureGroup();
+  const m = K.marker([1, 2]);
+  const added = [];
+  g.on('layeradd', e => added.push(e.layer));
+  g.addLayer(m);
+  g.addLayer(m);
+  assert.equal(g.getLayers().length, 1, 'added twice, held once');
+  assert.deepEqual(added, [m], 'and said so once');
+  // by the number the group gave it
+  const id = g.getLayerId(m);
+  assert.equal(typeof id, 'number');
+  assert.equal(g.hasLayer(id), true, 'asked by its number');
+  assert.equal(g.getLayer(id), m);
+  assert.equal(g.hasLayer(id + 1000), false);
+  g.removeLayer(id);
+  assert.equal(g.hasLayer(m), false);
+  // taking out something that was never in it changes nothing and says nothing
+  const removed = [];
+  g.on('layerremove', e => removed.push(e.layer));
+  g.removeLayer(K.marker([9, 9]));
+  assert.deepEqual(removed, []);
+});
+
+test('the same method on everything in a group is handed the layer and nothing else', () => {
+  const g = K.layerGroup([K.marker([1, 2]), K.marker([3, 4])]);
+  const args = [];
+  g.eachLayer(function () { args.push(arguments.length); });
+  assert.deepEqual(args, [1, 1], 'the layer, and no index and no group after it');
+  // which is what getLayers is built on: a list of layers, not of layers and numbers
+  assert.equal(g.getLayers().length, 2);
+  assert.equal(g.getLayers().every(l => l && typeof l.getLatLng === 'function'), true);
+  // and the context it is called with is the one given
+  const ctx = { seen: 0 };
+  g.eachLayer(function () { this.seen++; }, ctx);
+  assert.equal(ctx.seen, 2);
+});
+
+test('a file of GeoJSON: what each kind of feature carries through', () => {
+  // a collection of geometries hands its feature's properties down to every object it is read as, so that the
+  // file's own styling and its point-to-object rule see them
+  const seen = [];
+  const gc = K.geoJSON({
+    type: 'Feature', properties: { name: 'a mixture', id: 7 },
+    geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [1, 2] }, { type: 'LineString', coordinates: [[0, 0], [1, 1]] }] }
+  }, { pointToLayer: (f, latlng) => { seen.push(f.properties.name); return K.circleMarker(latlng, { radius: 2 }); } });
+  const inner = gc.getLayers()[0].getLayers();
+  assert.equal(inner.length, 2, 'the collection became a group of two');
+  assert.deepEqual(seen, ['a mixture'], 'the properties reached the point as it was made');
+  assert.equal(inner[0].getRadius(), 2, 'and it was made the way the file asks for');
+  assert.deepEqual(deep(inner[1].getLatLngs()), [[0, 0], [1, 1]]);
+  assert.equal(gc.getLayers()[0].feature.properties.name, 'a mixture', 'the group keeps the feature it came from');
+
+  // the options the file is read with reach a marker only when it is asked for
+  const bare = K.geoJSON({ type: 'Point', coordinates: [1, 2] }, { title: 'from the file' });
+  assert.equal(bare.getLayers()[0].options.title, '', 'by default a marker keeps its own');
+  const inherited = K.geoJSON({ type: 'Point', coordinates: [1, 2] }, { title: 'from the file', markersInheritOptions: true });
+  assert.equal(inherited.getLayers()[0].options.title, 'from the file');
+
+  // a feature's own id is written back out with it
+  const withId = K.geoJSON({ type: 'Feature', id: 'f-1', properties: { a: 1 }, geometry: { type: 'Point', coordinates: [1, 2] } });
+  const out = plain(withId.getLayers()[0].toGeoJSON());
+  assert.equal(out.id, 'f-1');
+  assert.deepEqual(out.properties, { a: 1 });
+
+  // a collection of geometries is written back out as the collection it was read from
+  const nested = K.geoJSON({
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature', properties: { name: 'inner' },
+      geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [1, 2] }, { type: 'Point', coordinates: [3, 4] }] }
+    }]
+  });
+  const written = plain(nested.toGeoJSON());
+  assert.equal(written.type, 'FeatureCollection');
+  assert.equal(written.features.length, 1, 'one feature, as it was read');
+  assert.equal(written.features[0].geometry.type, 'GeometryCollection');
+  assert.equal(written.features[0].geometry.geometries.length, 2);
+  assert.equal(written.features[0].properties.name, 'inner');
+
+  // a group inside a group, holding nothing read from a file, is written out as one flat list of features
+  const outer = K.featureGroup([K.featureGroup([K.marker([1, 2]), K.marker([3, 4])]), K.marker([5, 6])]);
+  const flat = plain(outer.toGeoJSON());
+  assert.equal(flat.type, 'FeatureCollection');
+  assert.equal(flat.features.length, 3, 'the group inside was flattened out');
+  assert.deepEqual(flat.features.map(f => f.geometry.coordinates), [[2, 1], [4, 3], [6, 5]]);
+
+  // several points read as one feature come back as the one geometry they were
+  const mp = K.geoJSON({ type: 'Feature', properties: { name: 'dots' }, geometry: { type: 'MultiPoint', coordinates: [[1, 2], [3, 4]] } });
+  const back = plain(mp.getLayers()[0].toGeoJSON());
+  assert.equal(back.geometry.type, 'MultiPoint');
+  assert.deepEqual(back.geometry.coordinates, [[1, 2], [3, 4]]);
+  assert.equal(back.properties.name, 'dots');
+});
+
+test('a style sets an image\'s opacity, and an opacity of nothing at all does not', () => {
+  const img = K.imageOverlay('x.png', [[0, 0], [1, 1]], { opacity: 0.8 });
+  img.setStyle({ opacity: 0.4 });
+  assert.equal(img.options.opacity, 0.4);
+  // The library reads a style's opacity only when it is a value it counts as one, so an opacity of 0 is left out -
+  // an image is made invisible with setOpacity(0), not with a style. Kept, so that a project drawn under the
+  // library looks the same drawn under the kit.
+  img.setStyle({ opacity: 0 });
+  assert.equal(img.options.opacity, 0.4, 'a style saying zero changes nothing');
+  assert.equal(img.setOpacity(0), img);
+  assert.equal(img.options.opacity, 0, 'and setOpacity is how it is turned off');
+  img.setStyle({ color: 'red' });
+  assert.equal(img.options.opacity, 0, 'a style with no opacity at all leaves it alone');
+});
+
+test('a dot and a circle say when they are moved, and where from', () => {
+  for (const make of [() => K.circleMarker([1, 2], { radius: 3 }), () => K.circle([1, 2], { radius: 500 })]) {
+    const o = make();
+    let seen = null;
+    o.on('move', e => { seen = e; });
+    o.setLatLng([3, 4]);
+    assert.deepEqual(ll(seen.oldLatLng), { lat: 1, lng: 2 });
+    assert.deepEqual(ll(seen.latlng), { lat: 3, lng: 4 });
+    assert.equal(seen.target, o);
+    assert.deepEqual(ll(o.getLatLng()), { lat: 3, lng: 4 });
+  }
+});
+
+test('an event says what fired it, and a handler given the object itself is the object itself', () => {
+  const g = K.featureGroup(), line = K.polyline([[0, 0], [1, 1]]);
+  g.addLayer(line);
+  let heard = null;
+  g.on('click', e => { heard = e; });
+  line.fire('click', {}, true);
+  assert.equal(heard.target, g, 'the group is what the handler was called on');
+  assert.equal(heard.sourceTarget, line, 'and the line is where it started');
+  assert.equal(heard.layer, line);
+  assert.equal(heard.propagatedFrom, line);
+
+  // a handler given the object itself as its context is called on the object, and is not a second listener
+  const m = K.marker([1, 2]);
+  const seen = [];
+  function handler() { seen.push(this === m); }
+  m.on('x', handler, m);
+  m.on('x', handler);
+  m.fire('x');
+  assert.deepEqual(seen, [true], 'one listener, called on the object');
+  m.off('x', handler);
+  m.fire('x');
+  assert.deepEqual(seen, [true], 'and taken off by the same handler without naming the context');
+});
+
+test('a ring written closed to within a hair is closed', () => {
+  // the last point on top of the first to within a billionth of a degree is the same point, and is dropped
+  const ring = [[1, 2], [3, 4], [5, 2], [1 + 5e-10, 2 - 5e-10]];
+  assert.deepEqual(deep(K.polygon(ring).getLatLngs()), [[[1, 2], [3, 4], [5, 2]]]);
+  // a hair further out and it is a point of its own
+  const open = [[1, 2], [3, 4], [5, 2], [1 + 1e-7, 2]];
+  assert.equal(K.polygon(open).getLatLngs()[0].length, 4);
+});
+
+test('two boxes that only touch along an edge share no area', () => {
+  const b = K.latLngBounds([40, -75], [41, -74]);
+  assert.equal(b.overlaps(K.latLngBounds([40, -74], [41, -73])), false, 'touching along the east edge');
+  assert.equal(b.intersects(K.latLngBounds([40, -74], [41, -73])), true);
+  assert.equal(b.overlaps(K.latLngBounds([40, -76], [41, -75])), false, 'touching along the west edge');
+  assert.equal(b.intersects(K.latLngBounds([40, -76], [41, -75])), true);
+  assert.equal(b.overlaps(K.latLngBounds([41, -75], [42, -74])), false, 'touching along the north edge');
+  assert.equal(b.overlaps(K.latLngBounds([39, -75], [40, -74])), false, 'touching along the south edge');
+  assert.equal(b.overlaps(K.latLngBounds([40.5, -74.5], [41, -73])), true, 'and one that reaches in does');
+});
+
+test('a marker and an icon start with the defaults the library gives them', () => {
+  const m = K.marker([1, 2]);
+  assert.equal(m.options.pane, 'markerPane', 'a marker is drawn in the marker pane, not the overlay pane');
+  assert.equal(m.options.shadowPane, 'shadowPane');
+  assert.equal(m.options.bubblingMouseEvents, false);
+  assert.equal(m.options.keyboard, true);
+  assert.equal(m.options.alt, 'Marker');
+  assert.equal(m.options.zIndexOffset, 0);
+  // and with an icon, not with none
+  const icon = m.getIcon();
+  assert.ok(icon, 'a marker given no icon still has one');
+  assert.deepEqual(Array.from(icon.options.iconSize), [25, 41]);
+  assert.deepEqual(Array.from(icon.options.iconAnchor), [12, 41]);
+  assert.deepEqual(Array.from(icon.options.popupAnchor), [1, -34]);
+  assert.deepEqual(Array.from(icon.options.tooltipAnchor), [16, -28]);
+  assert.equal(icon.options.iconUrl, 'marker-icon.png', 'addressed by name; the folder is read off the stylesheet when it is drawn');
+
+  // an icon made of markup has the same anchors as any other icon, and its own size and class
+  const div = K.divIcon({ html: '<b>x</b>' });
+  assert.deepEqual(Array.from(div.options.iconSize), [12, 12]);
+  assert.equal(div.options.className, 'leaflet-div-icon');
+  assert.deepEqual(Array.from(div.options.popupAnchor), [0, 0]);
+  assert.deepEqual(Array.from(div.options.tooltipAnchor), [0, 0]);
+  assert.equal(div.options.crossOrigin, false);
+  assert.equal(div.options.html, '<b>x</b>');
+  // and one made with a size and anchor of its own keeps them
+  const sized = K.divIcon({ className: 'mb-ac', iconSize: [20, 20], iconAnchor: [10, 10] });
+  assert.deepEqual(Array.from(sized.options.iconSize), [20, 20]);
+  assert.deepEqual(Array.from(sized.options.iconAnchor), [10, 10]);
+  assert.equal(sized.options.className, 'mb-ac');
+});
+
+test('a shape of several parts, one of them a plain ring, is written out part by part', () => {
+  // the shape the clipping work can hand back: one part nested, the next not
+  const mixed = K.polygon([[[[0, 0], [0, 1], [1, 1]]], [[5, 5], [5, 6], [6, 6]]]);
+  const out = plain(mixed.toGeoJSON(false));
+  assert.equal(out.geometry.type, 'MultiPolygon');
+  // Both parts are rings of real points. The flat part comes out one level shallower than the nested one - which is
+  // what the library writes for a shape written that way, and what matters is that nothing comes out empty.
+  assert.deepEqual(out.geometry.coordinates, [
+    [[[0, 0], [1, 0], [1, 1], [0, 0]]],
+    [[5, 5], [6, 5], [6, 6], [5, 5]]
+  ], 'both parts are rings of points, not empty lists');
+  // the same for a line of several parts where one part is a plain list
+  const lines = K.polyline([[[0, 0], [1, 1]], [[2, 2], [3, 3]]]);
+  assert.deepEqual(plain(lines.toGeoJSON(false)).geometry.coordinates, [[[0, 0], [1, 1]], [[2, 2], [3, 3]]]);
 });

@@ -246,6 +246,72 @@ window.MB = window.MB || {};
     return R_EARTH * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
   }
 
+  /* ---------------------------------------------------------------- simplifying a line
+   * Douglas-Peucker, after a first pass that drops points closer together than the tolerance. This decides the
+   * geometry a piece of ink is saved with (js/ink.js), so it is the library's own arithmetic down to the operation
+   * order: which square distance is compared with which, and which comparisons are strict. */
+
+  // A list of points, not a list of lists of them (a line's own points, against a shape's rings).
+  const isFlat = ll => !isArray(ll[0]) || (typeof ll[0][0] !== 'object' && typeof ll[0][0] !== 'undefined');
+
+  const sqDist = (p1, p2) => { const dx = p2.x - p1.x, dy = p2.y - p1.y; return dx * dx + dy * dy; };
+
+  // How far p is from the segment p1-p2, squared (or the nearest point on it, when not asked for the distance).
+  function sqClosestPointOnSegment(p, p1, p2, wantSqDist) {
+    let x = p1.x, y = p1.y;
+    let dx = p2.x - x, dy = p2.y - y;
+    const dot = dx * dx + dy * dy;
+    let t;
+    if (dot > 0) {
+      t = ((p.x - x) * dx + (p.y - y) * dy) / dot;
+      if (t > 1) { x = p2.x; y = p2.y; }
+      else if (t > 0) { x += dx * t; y += dy * t; }
+    }
+    dx = p.x - x;
+    dy = p.y - y;
+    return wantSqDist ? dx * dx + dy * dy : new Point(x, y);
+  }
+
+  // The first pass: keep a point only once it is further than the tolerance from the last one kept, and always keep
+  // the last point of the line.
+  function reducePoints(points, sqTolerance) {
+    const reduced = [points[0]];
+    let prev = 0;
+    const len = points.length;
+    for (let i = 1; i < len; i++) {
+      if (sqDist(points[i], points[prev]) > sqTolerance) { reduced.push(points[i]); prev = i; }
+    }
+    if (prev < len - 1) reduced.push(points[len - 1]);
+    return reduced;
+  }
+
+  function simplifyStep(points, markers, sqTolerance, first, last) {
+    let maxSqDist = 0, index;
+    for (let i = first + 1; i <= last - 1; i++) {
+      const d = sqClosestPointOnSegment(points[i], points[first], points[last], true);
+      if (d > maxSqDist) { index = i; maxSqDist = d; }
+    }
+    if (maxSqDist > sqTolerance) {
+      markers[index] = 1;
+      simplifyStep(points, markers, sqTolerance, first, index);
+      simplifyStep(points, markers, sqTolerance, index, last);
+    }
+  }
+
+  // The points of a line, thinned to those further than `tolerance` pixels from the line the rest already draw. No
+  // tolerance, or no points: the same points back, in a list of their own.
+  function simplify(points, tolerance) {
+    if (!tolerance || !points.length) return points.slice();
+    const sqTolerance = tolerance * tolerance;
+    points = reducePoints(points, sqTolerance);
+    const len = points.length, markers = new Uint8Array(len);
+    markers[0] = markers[len - 1] = 1;
+    simplifyStep(points, markers, sqTolerance, 0, len - 1);
+    const out = [];
+    for (let i = 0; i < len; i++) if (markers[i]) out.push(points[i]);
+    return out;
+  }
+
   kit.Point = Point;
   kit.point = toPoint;
   kit.LatLng = LatLng;
@@ -263,4 +329,8 @@ window.MB = window.MB || {};
   kit.MAX_LATITUDE = MAX_LATITUDE;
   kit.R_MERC = R_MERC;
   kit.R_EARTH = R_EARTH;
+  // The projection under its own name, which is how the shape arithmetic reaches it (js/geometry.js). Its `bounds`
+  // is not here: that is a box in pixels, a value type the renderer brings with it.
+  kit.Projection = { SphericalMercator: { R: R_MERC, MAX_LATITUDE, project: mercator, unproject: unmercator } };
+  kit.LineUtil = { simplify, isFlat };
 })(window.MB);

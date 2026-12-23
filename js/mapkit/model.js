@@ -7,16 +7,35 @@
  * come back as rings inside a list, a circle's box of ground comes out of its radius in meters, a group's box is the
  * boxes of what is in it.
  *
- * Nothing here draws. The methods that only mean something to a drawing - bindTooltip, bindPopup, setIcon,
- * bringToFront, redraw and the rest - keep what they were handed and answer with the object itself, so that whatever
- * draws these later can read what was asked for. getElement answers null: there is no element, because nothing has
- * been drawn. Nothing in the app uses any of this yet.
+ * Nothing here draws. The methods that only mean something to a drawing - setIcon, bringToFront, redraw and the
+ * rest - keep what they were handed and answer with the object itself, so that whatever draws these later can read
+ * what was asked for. getElement answers null: there is no element, because nothing has been drawn. A tip and a
+ * bubble are objects of their own (Tooltip, Popup): they hold their content, their options over the library's own
+ * defaults and the object they belong to, and they are never open, because being open means being on a map.
+ * Nothing in the app uses any of this yet.
  *
+ * ---------------------------------------------------------------- the map this is waiting for
+ * There is no map in the kit yet; the facade brings one. Everything here is written against the contract the
+ * library's own map keeps, and tests/mapkitmodel.test.js drives all of it through a stub, so the map that arrives
+ * has something to be held to:
+ *   - addLayer(layer): keyed by MB.kit.stamp(layer); a layer already on the map is not added twice. It sets
+ *     layer._mapToAdd = the map, then (once the map is ready to draw) calls layer._layerAdd({ target: map }).
+ *   - _layerAdd (here, not the map's): sets layer._map, subscribes the layer's own getEvents() if it has one, calls
+ *     layer.onAdd(map), fires 'add' on the layer and 'layeradd' { layer } on the map.
+ *   - removeLayer(layer): calls layer.onRemove(map), drops it, fires 'layerremove' { layer } on the map and
+ *     'remove' on the layer, and leaves layer._map and layer._mapToAdd null.
+ *   - hasLayer(layer): whether that layer is on the map now.
+ * Being on a map and being in a group are two different things, and the app relies on that (js/features.js:235-237
+ * and :319-320 take an object out of its group and off the map one after the other): a group only passes what it
+ * holds on to the map while the group itself is on one.
+ *
+ * ---------------------------------------------------------------- the formulas
  * Where an answer has a formula behind it, it is the one the current library uses, so that the app's saved projects
  * and everything measured from them stay what they were:
- *   - a circle's box: its radius as degrees of latitude (on the 6371000 m sphere), and the degrees of longitude that
- *     arc spans at the latitude the middle of the box projects to - which is the library's own Circle._project read
- *     back through its bounds, and comes out the same at every zoom;
+ *   - a circle's box: the library's own Circle._project, read back through its bounds - its radius as degrees of
+ *     latitude on the 6371000 m sphere, the degrees of longitude that arc spans at the latitude the middle of the
+ *     box projects to, worked out in pixels of the world at zoom 0 (the library uses the map's current zoom; the
+ *     answer is the same place at any of them, and the pixels of zoom 0 are where it rounds the same way);
  *   - the middle of a line: the point halfway along it, measured in Web Mercator meters;
  *   - the middle of a shape: the centroid of its outer ring, in the same meters;
  *   - both of those taken near [0, 0] first when the object is smaller than about 1700 m square, which is where the
@@ -33,41 +52,167 @@ window.MB = window.MB || {};
   const isArray = Array.isArray;
 
   // A list of points, not a list of lists of them (a line's own points, against a shape's rings).
-  const isFlat = ll => !isArray(ll[0]) || (typeof ll[0][0] !== 'object' && typeof ll[0][0] !== 'undefined');
+  const isFlat = kit.LineUtil.isFlat;
 
   /* ---------------------------------------------------------------- what every object can do */
 
   const Layer = Evented.extend({
     options: { pane: 'overlayPane', attribution: null, bubblingMouseEvents: true },
 
-    // What it belongs to (a group, or the map once there is one): set when it is added, cleared when it is taken off.
-    addTo(target) { if (target && target.addLayer) target.addLayer(this); return this; },
-    remove() { return this.removeFrom(this._parent); },
-    removeFrom(target) { if (target && target.removeLayer) target.removeLayer(this); return this; },
+    // Which map it is on: _mapToAdd the moment the map takes it, _map once the map has it drawn. A group it is in is
+    // a different thing entirely, and is not recorded here (see the contract at the top of this file).
+    addTo(map) { map.addLayer(this); return this; },
+    remove() { return this.removeFrom(this._map || this._mapToAdd); },
+    removeFrom(obj) { if (obj) obj.removeLayer(this); return this; },
 
-    // Nothing is drawn, so there is no element and no pane: a renderer answers these once there is one.
+    // What the map calls once it is ready to draw this layer.
+    _layerAdd(e) {
+      const map = e.target;
+      if (!map.hasLayer(this)) return;
+      this._map = map;
+      if (this.getEvents) {
+        const events = this.getEvents();
+        map.on(events, this);
+        this.once('remove', function () { map.off(events, this); }, this);
+      }
+      if (this.onAdd) this.onAdd(map);
+      this.fire('add');
+      map.fire('layeradd', { layer: this });
+    },
+
+    // Nothing is drawn, so there is no element: a renderer answers this once there is one. A pane is the map's.
     getElement() { return null; },
-    getPane() { return null; },
+    getPane(name) { return this._map && this._map.getPane ? this._map.getPane(name ? (this.options[name] || name) : this.options.pane) : null; },
     getAttribution() { return this.options.attribution; },
 
-    // The tip and the bubble an object carries: kept as they were given, drawn by nobody yet.
-    bindTooltip(content, options) { this._tooltip = { content, options: options || {} }; return this; },
-    unbindTooltip() { this._tooltip = null; return this; },
-    getTooltip() { return this._tooltip; },
-    setTooltipContent(content) { if (this._tooltip) this._tooltip.content = content; return this; },
-    openTooltip() { this._tooltipOpen = true; return this; },
-    closeTooltip() { this._tooltipOpen = false; return this; },
-    toggleTooltip() { this._tooltipOpen = !this._tooltipOpen; return this; },
-    isTooltipOpen() { return !!this._tooltipOpen; },
+    // A tip or a bubble handed over whole, or made from content and options. Handed over whole, it takes the extra
+    // options and remembers which object it belongs to; made here, it is reused when the same object is bound again
+    // with no options of its own (so rebinding only the text keeps where and how it is shown).
+    _initOverlay(OverlayClass, old, content, options) {
+      let overlay = content;
+      if (content instanceof OverlayClass) { setOptions(content, options); content._source = this; }
+      else { overlay = (options || !old) ? new OverlayClass(options, this) : old; overlay.setContent(content); }
+      return overlay;
+    },
 
-    bindPopup(content, options) { this._popup = { content, options: options || {} }; return this; },
-    unbindPopup() { this._popup = null; return this; },
+    bindTooltip(content, options) {
+      if (this._tooltip && this.isTooltipOpen()) this.unbindTooltip();
+      this._tooltip = this._initOverlay(Tooltip, this._tooltip, content, options);
+      if (this._tooltip.options.permanent && this._map && this._map.hasLayer(this)) this.openTooltip();
+      return this;
+    },
+    unbindTooltip() { if (this._tooltip) { this.closeTooltip(); this._tooltip = null; } return this; },
+    getTooltip() { return this._tooltip; },
+    setTooltipContent(content) { if (this._tooltip) this._tooltip.setContent(content); return this; },
+    openTooltip(latlng) {
+      if (this._tooltip) {
+        if (!(this instanceof LayerGroup)) this._tooltip._source = this;
+        if (this._tooltip._prepareOpen(latlng)) this._tooltip.openOn(this._map);
+      }
+      return this;
+    },
+    closeTooltip() { if (this._tooltip) return this._tooltip.close(); },
+    toggleTooltip() { if (this._tooltip) this._tooltip.toggle(this); return this; },
+    // As the library: an object with no tip at all is not asked whether its tip is open.
+    isTooltipOpen() { return this._tooltip.isOpen(); },
+
+    bindPopup(content, options) {
+      this._popup = this._initOverlay(Popup, this._popup, content, options);
+      return this;
+    },
+    unbindPopup() { if (this._popup) { this.closePopup(); this._popup = null; } return this; },
     getPopup() { return this._popup; },
-    setPopupContent(content) { if (this._popup) this._popup.content = content; return this; },
-    openPopup() { this._popupOpen = true; return this; },
-    closePopup() { this._popupOpen = false; return this; },
-    togglePopup() { this._popupOpen = !this._popupOpen; return this; },
-    isPopupOpen() { return !!this._popupOpen; }
+    setPopupContent(content) { if (this._popup) this._popup.setContent(content); return this; },
+    openPopup(latlng) {
+      if (this._popup) {
+        if (!(this instanceof LayerGroup)) this._popup._source = this;
+        if (this._popup._prepareOpen(latlng || this._latlng)) this._popup.openOn(this._map);
+      }
+      return this;
+    },
+    closePopup() { if (this._popup) this._popup.close(); return this; },
+    togglePopup() { if (this._popup) this._popup.toggle(this); return this; },
+    isPopupOpen() { return !!this._popup && this._popup.isOpen(); }
+  });
+
+  /* ---------------------------------------------------------------- a tip and a bubble
+   * Both are layers of the map in their own right, which is what "open" means: a tip is open when it is on a map.
+   * Off a map - which is everywhere, until the facade brings one - opening one does nothing and it stays closed.
+   * They hold their content and their options; the box they are drawn in, where it is placed and how it is panned
+   * into view belong to the renderer. */
+
+  const DivOverlay = Layer.extend({
+    options: { interactive: false, offset: [0, 0], className: '', pane: undefined, content: '' },
+    // Made either from a place (a bubble of its own, not an object's) or from options and the object it belongs to.
+    initialize(options, source) {
+      if (options && (options instanceof LatLng || isArray(options))) { this._latlng = latLng(options); setOptions(this, source); }
+      else { setOptions(this, options); this._source = source; }
+      if (this.options.content) this._content = this.options.content;
+    },
+    openOn(map) {
+      map = arguments.length ? map : this._source._map;
+      if (!map.hasLayer(this)) map.addLayer(this);
+      return this;
+    },
+    close() { if (this._map) this._map.removeLayer(this); return this; },
+    toggle(source) {
+      if (this._map) this.close();
+      else {
+        if (arguments.length) this._source = source; else source = this._source;
+        this._prepareOpen();
+        this.openOn(source._map);
+      }
+      return this;
+    },
+    getLatLng() { return this._latlng; },
+    setLatLng(latlng) { this._latlng = latLng(latlng); if (this._map) this.update(); return this; },
+    getContent() { return this._content; },
+    setContent(content) { this._content = content; this.update(); return this; },
+    getElement() { return this._container; },
+    update() { /* the drawing's business: there is none yet */ },
+    isOpen() { return !!this._map && this._map.hasLayer(this); },
+    bringToFront() { return this; },
+    bringToBack() { return this; },
+    // Where it would open, and whether it can: an object that is on no map has nothing to open over.
+    _prepareOpen(latlng) {
+      let source = this._source;
+      if (!source._map) return false;
+      if (source instanceof LayerGroup) {
+        source = null;
+        const layers = this._source._layers;
+        for (const id in layers) if (layers[id]._map) { source = layers[id]; break; }
+        if (!source) return false;
+        this._source = source;
+      }
+      if (!latlng) {
+        if (source.getCenter) latlng = source.getCenter();
+        else if (source.getLatLng) latlng = source.getLatLng();
+        else if (source.getBounds) latlng = source.getBounds().getCenter();
+        else throw new Error('Unable to get source layer LatLng.');
+      }
+      this.setLatLng(latlng);
+      if (this._map) this.update();
+      return true;
+    }
+  });
+
+  const Tooltip = DivOverlay.extend({
+    options: { pane: 'tooltipPane', offset: [0, 0], direction: 'auto', permanent: false, sticky: false, opacity: 0.9 }
+  });
+
+  const Popup = DivOverlay.extend({
+    options: {
+      pane: 'popupPane', offset: [0, 7], maxWidth: 300, minWidth: 50, maxHeight: null, autoPan: true,
+      autoPanPaddingTopLeft: null, autoPanPaddingBottomRight: null, autoPanPadding: [5, 5], keepInView: false,
+      closeButton: true, autoClose: true, closeOnEscapeKey: true, className: ''
+    },
+    // One bubble at a time on a map, unless this one says otherwise.
+    openOn(map) {
+      map = arguments.length ? map : this._source._map;
+      if (!map.hasLayer(this) && map._popup && map._popup.options.autoClose) map.removeLayer(map._popup);
+      map._popup = this;
+      return DivOverlay.prototype.openOn.call(this, map);
+    }
   });
 
   /* ---------------------------------------------------------------- lines, shapes and circles */
@@ -132,6 +277,8 @@ window.MB = window.MB || {};
       if (isFlat(this._latlngs)) this._latlngs = [this._latlngs];
     },
     _defaultShape() { return isFlat(this._latlngs[0]) ? this._latlngs[0] : this._latlngs[0][0]; },
+    // A shape holds one empty ring rather than no points at all, so it is empty when its first ring is.
+    isEmpty() { return !this._latlngs.length || !this._latlngs[0].length; },
     // A ring is closed by being a ring: a last point written on top of the first is dropped, so that a shape read
     // from a file (where every ring is written closed) holds the same points as one drawn by hand.
     _convertLatLngs(latlngs) {
@@ -200,15 +347,26 @@ window.MB = window.MB || {};
 
   /* ---------------------------------------------------------------- markers and what they are drawn with */
 
-  // What a marker is drawn with: only the options, because the drawing is the renderer's.
-  const DivIcon = Class.extend({
-    options: { iconSize: [12, 12], html: false, bgPos: null, className: 'leaflet-div-icon' },
+  // What a marker is drawn with: only the options, because the drawing is the renderer's. An icon's addresses are
+  // kept as the library keeps them - bare file names - because the folder they sit in is read off the stylesheet
+  // when they are drawn, and nothing is drawn here.
+  const Icon = Class.extend({
+    options: { popupAnchor: [0, 0], tooltipAnchor: [0, 0], crossOrigin: false },
     initialize(options) { setOptions(this, options); }
+  });
+  const IconDefault = Icon.extend({
+    options: {
+      iconUrl: 'marker-icon.png', iconRetinaUrl: 'marker-icon-2x.png', shadowUrl: 'marker-shadow.png',
+      iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34], tooltipAnchor: [16, -28], shadowSize: [41, 41]
+    }
+  });
+  const DivIcon = Icon.extend({
+    options: { iconSize: [12, 12], html: false, bgPos: null, className: 'leaflet-div-icon' }
   });
 
   const Marker = Layer.extend({
     options: {
-      icon: null, interactive: true, keyboard: true, title: '', alt: 'Marker', zIndexOffset: 0, opacity: 1,
+      icon: new IconDefault(), interactive: true, keyboard: true, title: '', alt: 'Marker', zIndexOffset: 0, opacity: 1,
       riseOnHover: false, riseOffset: 250, pane: 'markerPane', shadowPane: 'shadowPane', bubblingMouseEvents: false,
       autoPanOnFocus: true, draggable: false, autoPan: false, autoPanPadding: [50, 50], autoPanSpeed: 10
     },
@@ -252,19 +410,28 @@ window.MB = window.MB || {};
       if (layers) for (let i = 0; i < layers.length; i++) this.addLayer(layers[i]);
     },
     getLayerId(layer) { return stamp(layer); },
-    addLayer(layer) { const id = this.getLayerId(layer); this._layers[id] = layer; layer._parent = this; return this; },
+    // Membership of the group, and - only while the group itself is on a map - of that map too.
+    addLayer(layer) {
+      const id = this.getLayerId(layer);
+      this._layers[id] = layer;
+      if (this._map) this._map.addLayer(layer);
+      return this;
+    },
     removeLayer(layer) {
       const id = layer in this._layers ? layer : this.getLayerId(layer);
-      const held = this._layers[id];
-      if (held && held._parent === this) held._parent = null;
+      if (this._map && this._layers[id]) this._map.removeLayer(this._layers[id]);
       delete this._layers[id];
       return this;
     },
+    // (a number is one of the group's own ids; nothing at all is in no group, which the library would throw over)
     hasLayer(layer) {
-      if (!layer) return false;
+      if (!layer && layer !== 0) return false;
       const id = typeof layer === 'number' ? layer : this.getLayerId(layer);
       return id in this._layers;
     },
+    // The group put on a map puts everything it holds on it, and takes it all off again.
+    onAdd(map) { this.eachLayer(map.addLayer, map); },
+    onRemove(map) { this.eachLayer(map.removeLayer, map); },
     clearLayers() { return this.eachLayer(this.removeLayer, this); },
     // The same method on everything in the group, with whatever arguments it takes.
     invoke(methodName) {
@@ -272,9 +439,9 @@ window.MB = window.MB || {};
       for (const id in this._layers) { const l = this._layers[id]; if (l[methodName]) l[methodName].apply(l, args); }
       return this;
     },
-    eachLayer(method, context) { for (const id in this._layers) method.call(context, this._layers[id], id, this); return this; },
+    eachLayer(method, context) { for (const id in this._layers) method.call(context, this._layers[id]); return this; },
     getLayer(id) { return this._layers[id]; },
-    getLayers() { const out = []; this.eachLayer(l => out.push(l)); return out; },
+    getLayers() { const out = []; this.eachLayer(out.push, out); return out; },
     setZIndex(zIndex) { return this.invoke('setZIndex', zIndex); },
     toGeoJSON(precision) {
       const type = this.feature && this.feature.geometry && this.feature.geometry.type;
@@ -344,7 +511,11 @@ window.MB = window.MB || {};
   function latLngsToCoords(latlngs, levelsDeep, closed, precision) {
     const out = [];
     for (let i = 0; i < latlngs.length; i++) {
-      out.push(levelsDeep ? latLngsToCoords(latlngs[i], levelsDeep - 1, closed, precision) : latLngToCoords(latlngs[i], precision));
+      // How deep this part really goes, not how deep the deepest one does: a shape of several parts may hold a part
+      // that is one plain ring, and that part is still a ring of points.
+      out.push(levelsDeep
+        ? latLngsToCoords(latlngs[i], isFlat(latlngs[i]) ? 0 : levelsDeep - 1, closed, precision)
+        : latLngToCoords(latlngs[i], precision));
     }
     if (!levelsDeep && closed && out.length > 0) out.push(out[0].slice());
     return out;
@@ -504,23 +675,31 @@ window.MB = window.MB || {};
     return unprojectBack(area === 0 ? pts[0] : [x / area, y / area], offset);
   }
 
-  // A circle's own box of ground, from its radius in meters (see the note at the top of this file). Worked out in
-  // projected meters rather than in pixels, which is what makes it the same answer at every zoom; the clamp at the
-  // edge of the square world applies here as it does on screen, because that is where the projection ends.
+  /* A circle's own box of ground, from its radius in meters: the library's own Circle._project, step for step and
+   * operation for operation, read back through its getBounds.
+   *
+   * The library works in pixels of the view, so the one thing to choose here is which zoom's pixels. The answer is
+   * the same place at any zoom - the arithmetic is linear in the scale - but not the same float, and zoom 0 is where
+   * it rounds the way the library does: at zoom 0 every circle this is tested with comes out bit for bit as the
+   * library's does at the zooms the app is used at. The latitude clamp at the edge of the square world applies
+   * here as it does on screen, because projecting is where it applies. */
+  const CIRCLE_ZOOM = 0;
   function circleBounds(center, mRadius) {
     const lat = center.lat, lng = center.lng;
     const latR = (mRadius / kit.R_EARTH) / DEG;
-    const top = kit.mercator(new LatLng(lat + latR, lng)).y, bottom = kit.mercator(new LatLng(lat - latR, lng)).y;
-    const midY = (top + bottom) / 2, lat2 = kit.unmercator(new Point(0, midY)).lat;
+    const top = kit.project([lat + latR, lng], CIRCLE_ZOOM);
+    const bottom = kit.project([lat - latR, lng], CIRCLE_ZOOM);
+    const p = top.add(bottom).divideBy(2);
+    const lat2 = kit.unproject(p, CIRCLE_ZOOM).lat;
     let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(lat * DEG) * Math.sin(lat2 * DEG)) /
       (Math.cos(lat * DEG) * Math.cos(lat2 * DEG))) / DEG;
     if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * lat); // (at a pole, and where the arc degenerates)
-    // How far north and south: normally to the clamped top and bottom - but when those are the same place (a circle
-    // of no size, or one whose whole height is past the edge of the world) the library falls back to the circle's
-    // width, and the box comes out square in the projection. Kept, because a project holds circles drawn under it.
-    const halfY = (top - midY) || (kit.R_MERC * lngR * DEG);
-    const north = kit.unmercator(new Point(0, midY + halfY)).lat, south = kit.unmercator(new Point(0, midY - halfY)).lat;
-    return latLngBounds([south, lng - lngR], [north, lng + lngR]);
+    const radius = isNaN(lngR) ? 0 : p.x - kit.project([lat2, lng - lngR], CIRCLE_ZOOM).x;
+    // How far north and south: to the clamped top and bottom - but when those are the same pixel (a circle of no
+    // size, or one whose whole height is past the edge of the world) the library falls back to the circle's width,
+    // and the box comes out square in the projection. Kept, because a project holds circles drawn under it.
+    const half = point(radius, (p.y - top.y) || radius);
+    return latLngBounds(kit.unproject(p.subtract(half), CIRCLE_ZOOM), kit.unproject(p.add(half), CIRCLE_ZOOM));
   }
 
   /* ---------------------------------------------------------------- what the app calls */
@@ -528,7 +707,12 @@ window.MB = window.MB || {};
   kit.Layer = Layer;
   kit.Path = Path;
   kit.Marker = Marker;
+  kit.Icon = Icon;
+  kit.Icon.Default = IconDefault;
   kit.DivIcon = DivIcon;
+  kit.DivOverlay = DivOverlay;
+  kit.Tooltip = Tooltip;
+  kit.Popup = Popup;
   kit.Polyline = Polyline;
   kit.Polygon = Polygon;
   kit.Rectangle = Rectangle;
@@ -540,7 +724,11 @@ window.MB = window.MB || {};
   kit.GeoJSON = GeoJSON;
 
   kit.marker = (latlng, options) => new Marker(latlng, options);
+  kit.icon = options => new Icon(options);
   kit.divIcon = options => new DivIcon(options);
+  // A tip or a bubble of its own, not an object's: made from a place and options, or from options and a source.
+  kit.tooltip = (options, source) => new Tooltip(options, source);
+  kit.popup = (options, source) => new Popup(options, source);
   kit.polyline = (latlngs, options) => new Polyline(latlngs, options);
   kit.polygon = (latlngs, options) => new Polygon(latlngs, options);
   kit.rectangle = (bounds, options) => new Rectangle(bounds, options);
