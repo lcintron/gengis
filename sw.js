@@ -122,7 +122,10 @@ self.addEventListener('fetch', e => {
     const keep = req.destination === 'image'; // a tile on the map (preloads and area downloads come from fetch())
     e.respondWith((async () => {
       if (await hasOfflineAreas()) {
-        const pinned = await (await cacheOf(OFFLINE_CACHE)).match(req.url);
+        // Looked in without being opened: opening a cache creates it, and the answer above is a few seconds old, so
+        // a tile drawn just after the app deleted that cache (its last area, or the clean-up at start-up) would make
+        // it again - empty - and every tile from then on would be looked up in an empty cache.
+        const pinned = await caches.match(req.url, { cacheName: OFFLINE_CACHE });
         if (pinned) return pinned;
       }
       const cache = await cacheOf(TILE_CACHE);
