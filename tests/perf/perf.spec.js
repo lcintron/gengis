@@ -17,6 +17,17 @@
 //   few animation frames a second instead of sixty, which would make every number here a work of fiction. The first
 //   case asks the browser whether the page is visible and times an idle second and a half, and the whole run stops
 //   if that check fails.
+// - Not every scenario can show every difference, and each run says which of its own are which:
+//   * at the display's floor - the map is already drawing as fast as the screen will take it, so only a slowdown can
+//     show (on this machine: the idle aircraft, the aircraft pan and the vertex drag);
+//   * noisy - the scenario's own three runs are further apart than half of a difference worth acting on, so one of
+//     that size cannot be told from the scenario measuring itself twice (on this machine: the aircraft redraw, which
+//     is under a millisecond, and the redo and the zoom when the machine is busy).
+//   Both are worked out from the numbers rather than written down here, printed at the end of a run, and kept in the
+//   results file, so the caveats travel with the figures instead of living in somebody's head.
+// - A frame time is not a continuous quantity (see framesSince below), so what is compared between two runs is the
+//   mean frame time and the share of frames that took more than one display interval, never a median or a 95th
+//   percentile - and a ratio is only ever printed where the two runs' own spreads do not overlap at all.
 //
 // Every run lands in tests/perf/results/ (not committed). GENGIS_PERF_BASELINE=1 also writes it to
 // tests/perf/baseline/<engine>-<label>.json, which is committed: the reference this machine is measured against
@@ -57,27 +68,56 @@ const median = xs => { const s = sorted(xs); const i = s.length >> 1; return s.l
 const pct = (xs, p) => sorted(xs)[Math.min(xs.length - 1, Math.floor(xs.length * p))];
 const round = v => Math.round(v * 100) / 100;
 
-// One scenario's runs: the median is what is kept, with the runs themselves and how far apart they were. A run that
-// recorded frames keeps those too - and for those the milliseconds are only how long the scenario took end to end
-// (Playwright's own round trips included), never the measurement.
+// One scenario's runs: every run of every figure is kept, because what a difference between two runs is worth can
+// only be read against how far this run's own three were apart. The median is the figure quoted; "compared" names
+// the one a later run is read against (the mean frame time and the share of frames over one interval for the frame
+// scenarios, the milliseconds for the rest), and the milliseconds of a frame scenario are only how long it took end
+// to end, Playwright's own round trips included - never the measurement.
+// A scenario whose frames are all one interval long is at the display's floor: the map is drawing as fast as the
+// screen will take it, so a later run can only show a slowdown there, never an improvement. That is worked out from
+// the numbers and written down, so the caveat travels with the file.
+const spreadOf = xs => round(Math.max(...xs) - Math.min(...xs));
+const shareOf = xs => round(median(xs) * 100);
+// How far a set of runs is apart, as a share of what they say: a scenario's own noise.
+const varies = xs => round((Math.max(...xs) - Math.min(...xs)) / Math.max(1e-9, median(xs)) * 100);
 function keep(name, runs, note) {
   const values = runs.map(r => (typeof r === 'number' ? r : r.ms));
-  const out = { ms: round(median(values)), runs: values.map(round), spread: round(Math.max(...values) - Math.min(...values)), note };
+  const out = { ms: round(median(values)), runs: values.map(round), spread: spreadOf(values), note };
   if (typeof runs[0] === 'object') {
+    const per = what => runs.map(r => r[what]);
     out.measured = 'frames';
+    out.compared = ['meanMs', 'overIntervalPct'];
     out.frames = {
-      medianMs: round(median(runs.map(r => r.medianMs))),
-      p95Ms: round(median(runs.map(r => r.p95Ms))),
-      over33: Math.round(median(runs.map(r => r.over33))),
-      counted: Math.round(median(runs.map(r => r.counted)))
+      meanMs: round(median(per('meanMs'))),
+      overIntervalPct: shareOf(per('overInterval')),
+      intervalMs: round(median(per('intervalMs'))),
+      medianMs: round(median(per('medianMs'))),
+      p95Ms: round(median(per('p95Ms'))),
+      over33: Math.round(median(per('over33'))),
+      counted: Math.round(median(per('counted')))
     };
-    out.frameRuns = runs.map(r => ({ medianMs: round(r.medianMs), p95Ms: round(r.p95Ms), over33: r.over33, counted: r.counted }));
+    out.frameRuns = runs.map(r => ({ meanMs: round(r.meanMs), overIntervalPct: round(r.overInterval * 100),
+      intervalMs: round(r.intervalMs), medianMs: round(r.medianMs), p95Ms: round(r.p95Ms), over33: r.over33, counted: r.counted }));
     out.workload = runs.map(r => r.workload);
-  } else out.measured = 'ms';
-  results.scenarios[name] = out;
+    // At the floor: the mean frame is within a tenth of one interval of the interval itself, in every run.
+    out.atTheDisplaysFloor = runs.every(r => r.meanMs < r.intervalMs * 1.1);
+    out.variesByPct = varies(out.frameRuns.map(r => r.meanMs));
+  } else {
+    out.measured = 'ms';
+    out.compared = ['ms'];
+    out.variesByPct = varies(out.runs);
+  }
+  // Noisy: this scenario's own three runs are further apart than half of the smallest difference anyone would act on
+  // (1.3x), so a difference of that size cannot be told from the scenario measuring itself twice.
+  out.noisy = out.variesByPct > 15;
   console.log(`  ${name}: ` + (out.frames
-    ? `frames median ${out.frames.medianMs} ms, 95th ${out.frames.p95Ms} ms, over 33 ms: ${out.frames.over33} (${out.frames.counted} frames; runs ${out.frameRuns.map(r => r.medianMs).join(', ')} ms)`
-    : `${out.ms} ms (runs ${out.runs.join(', ')})`));
+    ? `mean frame ${out.frames.meanMs} ms (runs ${out.frameRuns.map(r => r.meanMs).join(', ')}), ` +
+      `over one interval ${out.frames.overIntervalPct}% (runs ${out.frameRuns.map(r => r.overIntervalPct).join(', ')}), ` +
+      `interval ${out.frames.intervalMs} ms, median ${out.frames.medianMs}, 95th ${out.frames.p95Ms}, ${out.frames.counted} frames` +
+      (out.atTheDisplaysFloor ? ' - at the display\'s floor' : '')
+    : `${out.ms} ms (runs ${out.runs.join(', ')})`) +
+    (out.noisy ? ` - noisy: its own runs vary by ${out.variesByPct}%` : ''));
+  results.scenarios[name] = out;
   return out;
 }
 // A warm-up run that is thrown away, then the runs that count.
@@ -128,6 +168,14 @@ const watchFrames = page => page.evaluate(() => {
   return token;
 });
 // What they were, with the first one dropped: it measures from the call to the first frame, not between two frames.
+//
+// A frame time is not a continuous quantity: the display hands out frames at its own interval (16.7 ms at 60 Hz),
+// and a frame that misses one waits for the next, so the times come in whole intervals - 18, 36, 54 and no values in
+// between. A median or a 95th percentile of those can only land on one of the steps, so one frame more or less moves
+// it by a whole step and reads as "x2" when nothing has changed. The figures that do move smoothly, and that are
+// what this spec compares, are the mean (every frame counts towards it) and the share of frames that took more than
+// one interval. The interval itself is measured per recording from the fast end of its own frames, so that a
+// display which changes its rate mid-run (this machine's does, between 17.9 and 16.7 ms) shows rather than hides.
 async function framesSince(page, token, ms) {
   const times = await page.evaluate(t => {
     if (window.perfToken !== t) throw new Error('another recording took over while this one was running');
@@ -135,7 +183,17 @@ async function framesSince(page, token, ms) {
     return window.perfFrames.slice(1);
   }, token);
   expect(times.length, 'the page drew frames while it was being measured').toBeGreaterThan(5);
-  return { ms, medianMs: median(times), p95Ms: pct(times, 0.95), over33: times.filter(t => t > 33).length, counted: times.length };
+  const intervalMs = pct(times, 0.1); // the fast end: a frame that waited for nothing is one interval
+  return {
+    ms,
+    intervalMs,
+    meanMs: times.reduce((a, b) => a + b, 0) / times.length,
+    overInterval: times.filter(t => t > intervalMs * 1.5).length / times.length,
+    medianMs: median(times),
+    p95Ms: pct(times, 0.95),
+    over33: times.filter(t => t > 33).length,
+    counted: times.length
+  };
 }
 // Something done to the page with its frames recorded around it.
 async function whileWatching(page, what) {
@@ -147,6 +205,11 @@ async function whileWatching(page, what) {
 
 /* ---------- the app, and the workload each scenario needs on screen ---------- */
 const HOME = { lat: make.CENTER.lat, lng: make.CENTER.lng, zoom: 14 };
+// How much of a drawing of n objects must be on screen for a run to be measuring what it says. The generator lays
+// them out over the view this window gives at zoom 14 (tests/perf/make.js, SPREAD), so nearly all of them are: the
+// few that are not are at the edges, and how many that is depends on how wide the map is - the side panel's width
+// is part of that. A narrower window would show fewer, and this limit is what would say so.
+const MOST_OF = n => Math.round(n * 0.95);
 const objects = page => page.evaluate(() => MB.test.objects());
 const inView = page => page.evaluate(() => MB.test.inView());
 const aircraftShown = page => page.evaluate(() => MB.test.aircraft());
@@ -167,7 +230,7 @@ async function home(page) {
   expect(now.zoom, 'at the zoom the drawing was made for').toBe(HOME.zoom);
 }
 
-async function app(page) {
+async function app(page, headless) {
   await start(page, { tiles: true });
   results.engine = results.engine || await page.evaluate(() => MB.test.engine);
   results.version = results.version || await page.evaluate(() => MB.APP.version);
@@ -176,7 +239,7 @@ async function app(page) {
     results.browser = {
       name: browser.browserType().name(), version: browser.version(),
       channel: process.env.GENGIS_E2E_CHANNEL || '(playwright\'s own build)',
-      headless: !process.env.PWDEBUG && !process.env.HEADED
+      headless: !!headless // the fixture, which is what the run was really given
     };
     // What really draws the pixels, which is the first thing to look at when two machines disagree.
     results.webgl = await page.evaluate(() => {
@@ -193,10 +256,66 @@ const P2000 = make.drawing(2000);
 const P10000 = make.drawing(10000);
 
 // The code these numbers belong to, read here in Node and not from the page: a baseline nobody can tie to a commit
-// is a number without a subject.
+// is a number without a subject. A run on a tree with uncommitted work in it says so - "abc1234+changes" is honest
+// where "abc1234" would be a lie, because that commit cannot produce these numbers. Outside a checkout git says so
+// on its error output, which is no part of this: it is swallowed and the answer says there is no checkout.
 function commitNow() {
-  try { return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: path.join(DIR, '..', '..') }).toString().trim(); }
-  catch (e) { return '(not a git checkout)'; }
+  const git = args => execFileSync('git', args, { cwd: path.join(DIR, '..', '..'), stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+  try {
+    const head = git(['rev-parse', '--short', 'HEAD']).trim();
+    return head + (git(['status', '--porcelain']).trim() ? '+changes' : '');
+  } catch (e) { return '(not a git checkout)'; }
+}
+
+// What a difference has to be before it is worth reading. Two things are in the way of a smaller one:
+// - a scenario's own three runs are a few per cent apart (that is what "within the runs' own spread" below means);
+// - and this machine itself drifts between whole runs by far more than that. Measured here, on identical code:
+//   428, 350, 350 and 351 ms for the same 2,000-object load; 285 and 392 ms for the same undo; mean frame times of
+//   31.7, 27.1, 25.3 and 25.9 ms for the same pan. That is up to 1.4x, the slowest usually the first run after the
+//   machine has been left alone. Nothing in a spec can make a computer's clocks behave, so the floor under a finding
+//   is set above that drift - which also means a real difference smaller than this cannot be seen from here, and
+//   needs a quieter machine or many more runs.
+const WORTH_READING = 1.5;
+// A share of frames is not read as a ratio: at the display's floor it is 0%, and one frame in two hundred then reads
+// as "x infinity". It is read in percentage points, and a scenario has to move by this many to count.
+const POINTS_WORTH_READING = 15;
+
+// What one figure of one scenario did, read as honestly as three runs allow: both sides' runs, and a ratio called a
+// finding only where the two sets of runs do not overlap at all *and* the difference is beyond the drift above.
+// Anything else is this machine measuring itself twice, and saying "x1.2" of that would be making a finding out of
+// nothing.
+// The 95th percentile is printed and never compared: it is one frame of a few hundred, and on a display that hands
+// out whole intervals it steps from 18 to 36 to 54 ms, so it reads as x2 for a single frame's difference.
+function figure(label, was, now, unit, inPoints) {
+  const lo = xs => Math.min(...xs), hi = xs => Math.max(...xs);
+  const apart = hi(was) < lo(now) || hi(now) < lo(was);
+  const from = median(was), to = median(now);
+  const moved = inPoints ? Math.abs(to - from) : Math.max(to / from, from / to);
+  const big = moved >= (inPoints ? POINTS_WORTH_READING : WORTH_READING);
+  const by = inPoints ? `${to >= from ? '+' : ''}${round(to - from)} points` : `x${round(to / from)}`;
+  const runs = xs => xs.map(v => round(v)).join(', ');
+  const said = !apart ? ' - within the runs\' own spread'
+    : big ? ` - ${by}, beyond this machine's own drift between runs`
+      : ` - ${by}, which is this machine's own drift between runs, not the code's`;
+  return { finding: apart && big, text: `${label} ${round(from)} -> ${round(to)}${unit} (was ${runs(was)}; now ${runs(now)})` + said };
+}
+function compare(key, a, b) {
+  const out = [];
+  const head = `${key}:` + (b.atTheDisplaysFloor ? ' (at the display\'s floor: only a slowdown can show here)' : '');
+  if (b.measured === 'frames' && a.frames && a.frameRuns) {
+    const runsOf = (side, what) => side.frameRuns.map(r => r[what]);
+    out.push({ text: head });
+    out.push(figure('    mean frame', runsOf(a, 'meanMs'), runsOf(b, 'meanMs'), ' ms'));
+    out.push(figure('    over one interval', runsOf(a, 'overIntervalPct'), runsOf(b, 'overIntervalPct'), '%', true));
+    out.push({ text: `    the display's interval ${a.frames.intervalMs} -> ${b.frames.intervalMs} ms; 95th percentile ` +
+      `${a.frames.p95Ms} -> ${b.frames.p95Ms} ms (not compared: it moves a whole interval at a time)` });
+  } else if (b.measured === 'frames' || a.measured === 'frames') {
+    out.push({ text: `${key}: measured differently in the two runs, so not compared` });
+  } else {
+    out.push({ text: head });
+    out.push(figure('    time', a.runs, b.runs, ' ms'));
+  }
+  return out;
 }
 
 test.beforeAll(() => {
@@ -231,31 +350,38 @@ test.afterAll(() => {
     }
   }
 
-  // The run it is to be read against: the file named, or this engine's own baseline for this label.
-  const against = process.env.GENGIS_PERF_AGAINST
-    ? path.resolve(process.env.GENGIS_PERF_AGAINST.includes(path.sep) ? process.env.GENGIS_PERF_AGAINST : path.join(DIR, 'baseline', process.env.GENGIS_PERF_AGAINST))
+  // The run it is to be read against: the file named (by name in baseline/, or by a path written either way round,
+  // because a path typed on Windows has backslashes and one written in a script has slashes), or this engine's own
+  // baseline for this label.
+  const named = process.env.GENGIS_PERF_AGAINST;
+  const against = named
+    ? path.resolve(/[\\/]/.test(named) ? named : path.join(DIR, 'baseline', named))
     : path.join(DIR, 'baseline', name + '.json');
   if (fs.existsSync(against) && !process.env.GENGIS_PERF_BASELINE) {
     const before = JSON.parse(fs.readFileSync(against, 'utf8'));
     console.log(`\nAgainst ${path.relative(path.join(DIR, '..', '..'), against)} (${before.engine} ${before.version}, commit ${before.commit}, ${before.ran}):`);
+    let findings = 0;
     for (const key of WANTED) {
       const a = before.scenarios[key], b = results.scenarios[key];
       if (!a) { console.log(`  ${key}: not in that run`); continue; }
-      if (b.measured === 'frames' && a.frames) {
-        const fmt = (what, x, y) => `${what} ${x} -> ${y} ms (x${round(y / x)})`;
-        console.log(`  ${key}: ${fmt('frame median', a.frames.medianMs, b.frames.medianMs)}, ` +
-          `${fmt('95th', a.frames.p95Ms, b.frames.p95Ms)}, over 33 ms ${a.frames.over33} -> ${b.frames.over33}`);
-      } else console.log(`  ${key}: ${a.ms} -> ${b.ms} ms (x${round(b.ms / a.ms)})`);
+      for (const line of compare(key, a, b)) { console.log('  ' + line.text); if (line.finding) findings++; }
     }
+    console.log(findings
+      ? `\n${findings} figure${findings === 1 ? '' : 's'} moved beyond what the runs themselves vary by: read ${findings === 1 ? 'it' : 'them'} first.`
+      : '\nNothing moved beyond what the runs themselves vary by.');
   } else if (!process.env.GENGIS_PERF_BASELINE) {
     console.log(`\nNothing to compare with: ${path.relative(path.join(DIR, '..', '..'), against)} is not there.`);
   }
+  const floor = WANTED.filter(k => results.scenarios[k].atTheDisplaysFloor);
+  const noisy = WANTED.filter(k => results.scenarios[k].noisy);
+  if (floor.length) console.log(`\nAt the display's floor, so only a slowdown can show there: ${floor.join(', ')}.`);
+  if (noisy.length) console.log(`Noisy - their own runs vary by more than half of a difference worth acting on: ${noisy.join(', ')}.`);
   console.log(`\nResults: tests/perf/results/${name}-${stamp}.json` +
     '\nEvery scenario ran, in order, in one browser: read these numbers only beside another whole run.\n');
 });
 
-test('the frames this machine is being measured on', async ({ page }) => {
-  await app(page);
+test('the frames this machine is being measured on', async ({ page, headless }) => {
+  await app(page, headless);
   const visibility = await page.evaluate(() => document.visibilityState);
   // An idle second and a half: nothing is happening on the page, so these are the frames the display itself gives.
   const idle = await page.evaluate(() => new Promise(done => {
@@ -285,22 +411,22 @@ test('the frames this machine is being measured on', async ({ page }) => {
     + ' limit. Something else is using this machine, or the browser is throttling this page.').toBeLessThan(20);
 });
 
-test('loading a project', async ({ page }) => {
-  await app(page);
+test('loading a project', async ({ page, headless }) => {
+  await app(page, headless);
   const load = (what, project, n) => runs(async () => {
     await page.evaluate(() => MB.newProject());
     await page.waitForFunction(() => MB.serializeProject().features.length === 0);
     const ms = await loadMs(page, project);
     expect(await objects(page), `${what}: every object is on the map`).toBe(n);
-    expect(await inView(page), `${what}: and in the view, which is what was drawn`).toBeGreaterThan(n * 0.9);
+    expect(await inView(page), `${what}: and in the view, which is what was drawn`).toBeGreaterThan(MOST_OF(n));
     return ms;
   });
   keep('load-2000', await load('2,000', P2000, 2000), '2,000 objects, until two frames have passed');
   keep('load-10000', await load('10,000', P10000, 10000), '10,000 objects, until two frames have passed');
 });
 
-test('undo and redo rebuild the drawing', async ({ page }) => {
-  await app(page);
+test('undo and redo rebuild the drawing', async ({ page, headless }) => {
+  await app(page, headless);
   await loadMs(page, P2000);
   // One object added, so there is a step to take back: undo and redo each rebuild the whole project from its JSON.
   await page.evaluate(() => { MB.restoreFeature({ type: 'marker', latlng: [40.01, -100.01], style: MB.deepClone(MB.currentStyle) }); MB.commit('perf'); });
@@ -310,7 +436,7 @@ test('undo and redo rebuild the drawing', async ({ page }) => {
   keep('undo-2000', await runs(async () => {
     const ms = await undoMs(page);
     expect(await objects(page), 'the undo rebuilt the 2,000 without the marker').toBe(2000);
-    expect(await inView(page), 'all of them in the view').toBeGreaterThan(1900);
+    expect(await inView(page), 'all of them in the view').toBeGreaterThan(MOST_OF(2000));
     await redoMs(page); // put it back for the next run
     return ms;
   }), 'one undo of a 2,000-object project');
@@ -323,14 +449,14 @@ test('undo and redo rebuild the drawing', async ({ page }) => {
   }), 'one redo of a 2,000-object project');
 });
 
-test('panning and zooming a 2,000-object project', async ({ page }) => {
-  await app(page);
+test('panning and zooming a 2,000-object project', async ({ page, headless }) => {
+  await app(page, headless);
   await loadMs(page, P2000);
 
   keep('pan-2000', await runs(async () => {
     await home(page);
     const drawn = await inView(page);
-    expect(drawn, 'the objects are on screen before the pan').toBeGreaterThan(1900);
+    expect(drawn, 'the objects are on screen before the pan').toBeGreaterThan(MOST_OF(2000));
     const from = await view(page);
     const out = await whileWatching(page, () => drag(page, { x: 800, y: 400 }, { x: 200, y: 400 }, { steps: 60 }));
     const to = await view(page);
@@ -341,7 +467,7 @@ test('panning and zooming a 2,000-object project', async ({ page }) => {
   keep('zoom-2000', await runs(async () => {
     await home(page);
     const drawn = await inView(page);
-    expect(drawn, 'the objects are on screen before the zoom').toBeGreaterThan(1900);
+    expect(drawn, 'the objects are on screen before the zoom').toBeGreaterThan(MOST_OF(2000));
     const from = await view(page);
     const out = await whileWatching(page, async () => {
       const q = await at(page, { x: 475, y: 375 });
@@ -355,8 +481,8 @@ test('panning and zooming a 2,000-object project', async ({ page }) => {
   }), 'eight wheel notches in, 2,000 objects in the view');
 });
 
-test('500 aircraft', async ({ page }) => {
-  await app(page);
+test('500 aircraft', async ({ page, headless }) => {
+  await app(page, headless);
   const list = make.aircraft(500);
   await page.route(feed(page, RECEIVER), route => route.fulfill({
     status: 200, contentType: 'application/json', body: JSON.stringify({ now: Date.now() / 1000, aircraft: list })
@@ -383,7 +509,10 @@ test('500 aircraft', async ({ page }) => {
 
   keep('aircraft-pan', await runs(async () => {
     const drawn = await flying();
+    const from = await view(page);
     const out = await whileWatching(page, () => drag(page, { x: 800, y: 400 }, { x: 200, y: 400 }, { steps: 60 }));
+    const to = await view(page);
+    expect(Math.abs(to.lng - from.lng), 'and the map really moved').toBeGreaterThan(0.01);
     return Object.assign(out, { workload: drawn });
   }), '500 aircraft, a 600 px drag in 60 steps');
 
@@ -401,8 +530,8 @@ test('500 aircraft', async ({ page }) => {
   }), 'one of ten redraws of the whole feed, 500 aircraft in the view');
 });
 
-test('dragging a vertex of a 500-vertex outline', async ({ page }) => {
-  await app(page);
+test('dragging a vertex of a 500-vertex outline', async ({ page, headless }) => {
+  await app(page, headless);
   const id = await page.evaluate(f => MB.restoreFeature(f).mb.id, make.bigPolygon(500));
   await page.evaluate(() => MB.commit('perf'));
   await tool(page, 'select');
@@ -428,7 +557,7 @@ test('dragging a vertex of a 500-vertex outline', async ({ page }) => {
     // point of its own; either is the same drag and the same redraw.)
     const to = await view(page);
     expect(Math.abs(to.lat - from.lat) + Math.abs(to.lng - from.lng), 'the map did not move under the drag').toBeLessThan(0.0001);
-    await page.waitForFunction(n => MB.history.undo.length === n + 1, steps);
+    await page.waitForFunction(n => MB.history.undo.length === n + 1, steps, { timeout: 15000 });
     expect(await page.evaluate(i => MB.test.vertices(i).length, id), 'and the outline is still the one it was').toBeGreaterThan(499);
     await page.evaluate(() => MB.undo()); // the outline back as it was, for the next run
     return Object.assign(out, { workload: 500 });

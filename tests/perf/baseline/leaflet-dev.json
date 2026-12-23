@@ -2,7 +2,7 @@
   "label": "dev",
   "engine": "leaflet",
   "version": "0.21.3",
-  "commit": "8cfccfb",
+  "commit": "18fd0ee+changes",
   "browser": {
     "name": "chromium",
     "version": "159.0.4402.78",
@@ -10,134 +10,189 @@
     "headless": true
   },
   "webgl": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 (0x00002684) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-  "ran": "2026-12-23T13:00:56.653Z",
+  "ran": "2026-12-23T14:45:27.844Z",
   "frameCheck": {
     "visibility": "visible",
-    "idleMedianMs": 18,
-    "idleFps": 56,
+    "idleMedianMs": 16.7,
+    "idleFps": 60,
     "counted": 89,
     "limitMs": 20,
     "passed": true
   },
   "scenarios": {
     "load-2000": {
-      "ms": 427.5,
+      "ms": 345.8,
       "runs": [
-        450.3,
-        427.5,
-        337.8
+        351.4,
+        345.8,
+        335.5
       ],
-      "spread": 112.5,
+      "spread": 15.9,
       "note": "2,000 objects, until two frames have passed",
-      "measured": "ms"
+      "measured": "ms",
+      "compared": [
+        "ms"
+      ],
+      "variesByPct": 4.6,
+      "noisy": false
     },
     "load-10000": {
-      "ms": 2487.7,
+      "ms": 2378.3,
       "runs": [
-        2487.7,
-        2440.4,
-        2500.7
+        2580.8,
+        2332.1,
+        2378.3
       ],
-      "spread": 60.3,
+      "spread": 248.7,
       "note": "10,000 objects, until two frames have passed",
-      "measured": "ms"
+      "measured": "ms",
+      "compared": [
+        "ms"
+      ],
+      "variesByPct": 10.46,
+      "noisy": false
     },
     "undo-2000": {
-      "ms": 312.7,
+      "ms": 284.8,
       "runs": [
-        312.7,
-        287.2,
-        315.4
+        320.9,
+        284.8,
+        282.7
       ],
-      "spread": 28.2,
+      "spread": 38.2,
       "note": "one undo of a 2,000-object project",
-      "measured": "ms"
+      "measured": "ms",
+      "compared": [
+        "ms"
+      ],
+      "variesByPct": 13.41,
+      "noisy": false
     },
     "redo-2000": {
-      "ms": 283.7,
+      "ms": 290.7,
       "runs": [
-        283.7,
-        253,
-        313
+        313.5,
+        285.2,
+        290.7
       ],
-      "spread": 60,
+      "spread": 28.3,
       "note": "one redo of a 2,000-object project",
-      "measured": "ms"
+      "measured": "ms",
+      "compared": [
+        "ms"
+      ],
+      "variesByPct": 9.74,
+      "noisy": false
     },
     "pan-2000": {
-      "ms": 3569,
+      "ms": 3340,
       "runs": [
-        3436,
-        4004,
-        3569
+        3340,
+        3388,
+        3287
       ],
-      "spread": 568,
+      "spread": 101,
       "note": "a 600 px drag in 60 steps, 2,000 objects in the view",
       "measured": "frames",
+      "compared": [
+        "meanMs",
+        "overIntervalPct"
+      ],
       "frames": {
-        "medianMs": 18.15,
-        "p95Ms": 36.1,
+        "meanMs": 25.7,
+        "overIntervalPct": 48.84,
+        "intervalMs": 16.6,
+        "medianMs": 16.8,
+        "p95Ms": 33.8,
         "over33": 63,
-        "counted": 128
+        "counted": 131
       },
       "frameRuns": [
         {
-          "medianMs": 18.1,
-          "p95Ms": 36.1,
-          "over33": 63,
-          "counted": 127
-        },
-        {
-          "medianMs": 18.15,
-          "p95Ms": 54,
-          "over33": 63,
-          "counted": 132
-        },
-        {
-          "medianMs": 34.85,
-          "p95Ms": 36.1,
+          "meanMs": 25.7,
+          "overIntervalPct": 49.62,
+          "intervalMs": 16.6,
+          "medianMs": 16.8,
+          "p95Ms": 33.5,
           "over33": 65,
-          "counted": 128
+          "counted": 131
+        },
+        {
+          "meanMs": 25.7,
+          "overIntervalPct": 48.09,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 50,
+          "over33": 63,
+          "counted": 131
+        },
+        {
+          "meanMs": 25.71,
+          "overIntervalPct": 48.84,
+          "intervalMs": 16.6,
+          "medianMs": 16.8,
+          "p95Ms": 33.8,
+          "over33": 63,
+          "counted": 129
         }
       ],
       "workload": [
         1945,
         1945,
         1945
-      ]
+      ],
+      "atTheDisplaysFloor": false,
+      "variesByPct": 0.04,
+      "noisy": false
     },
     "zoom-2000": {
-      "ms": 1173,
+      "ms": 1162,
       "runs": [
-        1034,
-        1186,
-        1173
+        1080,
+        1162,
+        1223
       ],
-      "spread": 152,
+      "spread": 143,
       "note": "eight wheel notches in, 2,000 objects in the view",
       "measured": "frames",
+      "compared": [
+        "meanMs",
+        "overIntervalPct"
+      ],
       "frames": {
-        "medianMs": 36,
-        "p95Ms": 54.5,
-        "over33": 22,
-        "counted": 27
+        "meanMs": 41.03,
+        "overIntervalPct": 84.62,
+        "intervalMs": 16.7,
+        "medianMs": 49.9,
+        "p95Ms": 50.1,
+        "over33": 24,
+        "counted": 28
       },
       "frameRuns": [
         {
-          "medianMs": 36,
-          "p95Ms": 54.5,
+          "meanMs": 41.03,
+          "overIntervalPct": 84.62,
+          "intervalMs": 16.7,
+          "medianMs": 50,
+          "p95Ms": 50.1,
           "over33": 22,
           "counted": 26
         },
         {
-          "medianMs": 53,
-          "p95Ms": 71.5,
-          "over33": 22,
-          "counted": 27
+          "meanMs": 39.66,
+          "overIntervalPct": 82.76,
+          "intervalMs": 16.7,
+          "medianMs": 33.4,
+          "p95Ms": 66.6,
+          "over33": 24,
+          "counted": 29
         },
         {
-          "medianMs": 36,
-          "p95Ms": 54,
+          "meanMs": 43.46,
+          "overIntervalPct": 85.71,
+          "intervalMs": 16.8,
+          "medianMs": 49.9,
+          "p95Ms": 50.1,
           "over33": 24,
           "counted": 28
         }
@@ -146,144 +201,209 @@
         1945,
         1945,
         1945
-      ]
+      ],
+      "atTheDisplaysFloor": false,
+      "variesByPct": 9.26,
+      "noisy": false
     },
     "aircraft-idle": {
-      "ms": 5009,
+      "ms": 5002,
       "runs": [
-        5011,
+        5001,
         5003,
-        5009
+        5002
       ],
-      "spread": 8,
+      "spread": 2,
       "note": "500 aircraft on the map, five seconds of nothing else",
       "measured": "frames",
+      "compared": [
+        "meanMs",
+        "overIntervalPct"
+      ],
       "frames": {
-        "medianMs": 17.9,
-        "p95Ms": 18.1,
+        "meanMs": 16.67,
+        "overIntervalPct": 0,
+        "intervalMs": 16.6,
+        "medianMs": 16.7,
+        "p95Ms": 16.8,
         "over33": 0,
-        "counted": 281
+        "counted": 299
       },
       "frameRuns": [
         {
-          "medianMs": 17.9,
-          "p95Ms": 18.1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
           "over33": 0,
-          "counted": 281
+          "counted": 299
         },
         {
-          "medianMs": 17.9,
-          "p95Ms": 18.1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
           "over33": 0,
-          "counted": 280
+          "counted": 299
         },
         {
-          "medianMs": 17.9,
-          "p95Ms": 18.1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
           "over33": 0,
-          "counted": 282
+          "counted": 299
         }
       ],
       "workload": [
         500,
         500,
         500
-      ]
+      ],
+      "atTheDisplaysFloor": true,
+      "variesByPct": 0,
+      "noisy": false
     },
     "aircraft-pan": {
-      "ms": 2148,
+      "ms": 2052,
       "runs": [
-        2221,
-        2148,
-        2134
+        2062,
+        2052,
+        2040
       ],
-      "spread": 87,
+      "spread": 22,
       "note": "500 aircraft, a 600 px drag in 60 steps",
       "measured": "frames",
+      "compared": [
+        "meanMs",
+        "overIntervalPct"
+      ],
       "frames": {
-        "medianMs": 18,
-        "p95Ms": 18.1,
+        "meanMs": 16.67,
+        "overIntervalPct": 0,
+        "intervalMs": 16.6,
+        "medianMs": 16.7,
+        "p95Ms": 16.8,
         "over33": 0,
-        "counted": 120
+        "counted": 123
       },
       "frameRuns": [
         {
-          "medianMs": 18,
-          "p95Ms": 18.1,
-          "over33": 1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
+          "over33": 0,
           "counted": 124
         },
         {
-          "medianMs": 18,
-          "p95Ms": 18.1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
           "over33": 0,
-          "counted": 120
+          "counted": 123
         },
         {
-          "medianMs": 18,
-          "p95Ms": 18.1,
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
           "over33": 0,
-          "counted": 120
+          "counted": 121
         }
       ],
       "workload": [
         500,
         500,
         500
-      ]
+      ],
+      "atTheDisplaysFloor": true,
+      "variesByPct": 0,
+      "noisy": false
     },
     "aircraft-render": {
-      "ms": 0.65,
+      "ms": 0.72,
       "runs": [
         0.66,
-        0.65,
-        0.53
+        1.02,
+        0.72
       ],
-      "spread": 0.13,
+      "spread": 0.36,
       "note": "one of ten redraws of the whole feed, 500 aircraft in the view",
-      "measured": "ms"
+      "measured": "ms",
+      "compared": [
+        "ms"
+      ],
+      "variesByPct": 50,
+      "noisy": true
     },
     "vertex-500": {
-      "ms": 1535,
+      "ms": 1417,
       "runs": [
-        1535,
-        1728,
-        1531
+        1449,
+        1377,
+        1417
       ],
-      "spread": 197,
+      "spread": 72,
       "note": "one handle of a 500-point outline dragged 80 px in 40 steps",
       "measured": "frames",
+      "compared": [
+        "meanMs",
+        "overIntervalPct"
+      ],
       "frames": {
-        "medianMs": 18,
-        "p95Ms": 18.1,
-        "over33": 3,
-        "counted": 84
+        "meanMs": 17.06,
+        "overIntervalPct": 2.35,
+        "intervalMs": 16.6,
+        "medianMs": 16.7,
+        "p95Ms": 16.8,
+        "over33": 2,
+        "counted": 82
       },
       "frameRuns": [
         {
-          "medianMs": 18,
-          "p95Ms": 18.1,
-          "over33": 3,
-          "counted": 83
+          "meanMs": 17.89,
+          "overIntervalPct": 7.32,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 33.3,
+          "over33": 6,
+          "counted": 82
         },
         {
-          "medianMs": 18,
-          "p95Ms": 35.5,
-          "over33": 8,
-          "counted": 88
+          "meanMs": 16.67,
+          "overIntervalPct": 0,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.7,
+          "over33": 0,
+          "counted": 81
         },
         {
-          "medianMs": 17.95,
-          "p95Ms": 18.1,
-          "over33": 3,
-          "counted": 84
+          "meanMs": 17.06,
+          "overIntervalPct": 2.35,
+          "intervalMs": 16.6,
+          "medianMs": 16.7,
+          "p95Ms": 16.8,
+          "over33": 2,
+          "counted": 85
         }
       ],
       "workload": [
         500,
         500,
         500
-      ]
+      ],
+      "atTheDisplaysFloor": true,
+      "variesByPct": 7.15,
+      "noisy": false
     }
   },
   "complete": true
