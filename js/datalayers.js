@@ -246,25 +246,35 @@ window.MB = window.MB || {};
     faa: '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>',
     esri: 'Boundaries &copy; Esri'
   };
-  // Characters that are not words: the C0 and C1 controls, and the direction marks and isolates - with those a
-  // remote text could reorder the whole one-line credits strip, the base map's own required credit included.
-  const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  // Characters that are not words: the C0 and C1 controls, the zero-width ones, and the direction embeddings,
+  // overrides and isolates - with those a remote text could reorder the whole one-line credits strip, the base map's
+  // own required credit included. The plain left-to-right and right-to-left marks are not among them: they belong in
+  // a right-to-left name, and the <bdi> below already keeps the text's direction to itself.
+  const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b\u202a-\u202e\u2060\u2066-\u2069]/g;
   const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
-  // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half.
-  const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n - 1).join('') + '…' : s; };
+  // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
+  // and read no further than it has to be, however long the text is.
+  const cut = (s, n) => {
+    const some = [];
+    for (const ch of s) { some.push(ch); if (some.length > n) break; }
+    return some.length > n ? some.slice(0, n - 1).join('') + '…' : s;
+  };
   const urlHost = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
   // Remote or project-file words as a credit: cleaned, cut and escaped, inside one element of the app's own. The
   // <bdi> keeps the text's writing direction to itself, and it keeps the credits control - which counts its texts
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
+  // (whitespace becomes a space before the rest is dropped: a tab or a newline inside a name is a word break, not
+  // a character to delete)
   const plainCredit = s => {
-    s = String(s == null ? '' : s).replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
     return s ? '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>' : '';
   };
   function creditOf(ds) {
     const d = ds.def;
-    // a service of the user's own: what it declares about itself, else the name it was added under, else at least
-    // the host it comes from (a project file can carry a service with no name at all)
-    if (d.custom) return plainCredit((ds.meta && ds.meta.copyright) || d.name || urlHost(d.url));
+    // A service of the user's own: what it declares about itself, else the name it was added under, else at least
+    // the host it comes from (a project file can carry a service with no name at all). Each is cleaned before it is
+    // taken: a declaration of nothing but invisible characters is no credit, and the name is still there to use.
+    if (d.custom) return plainCredit(ds.meta && ds.meta.copyright) || plainCredit(d.name) || plainCredit(urlHost(d.url));
     if (d.group === 'Boundaries') return CREDIT.esri;
     return d.source === 'faa' ? CREDIT.faa : '';
   }
@@ -1163,7 +1173,7 @@ window.MB = window.MB || {};
     const lp = map.latLngToLayerPoint(latlng);
     const cp = containerPoint || map.latLngToContainerPoint(latlng);
     // Does an element, as drawn, cover the point? The point is turned back by the element's rotation (about its
-    // centre, which the rotation keeps in place) and tested against the element's own, unrotated size.
+    // center, which the rotation keeps in place) and tested against the element's own, unrotated size.
     const box = map.getContainer().getBoundingClientRect(), px = box.left + cp.x, py = box.top + cp.y;
     const covers = el => {
       const r = el.getBoundingClientRect();

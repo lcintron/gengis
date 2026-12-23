@@ -83,7 +83,7 @@ function makeData(opts) {
   A.buildSets();
 
   return {
-    A, MB, services, fetched, calls, counts, events,
+    A, MB, ctx, services, fetched, calls, counts, events,
     // the credits on the map now, as the control would show them
     shown: () => [...counts.keys()].filter(k => counts.get(k) > 0),
     countOf: t => counts.get(t) || 0,
@@ -223,6 +223,53 @@ test('data credits: the marks that reorder a line are not words and never reach 
   named.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await named.A.enable('custom:pads');
   assert.deepEqual(named.shown(), [bdi('Gniltnamsid')]);
+});
+
+test('data credits: a tab or a newline inside a name is a word break, not a character to drop', async () => {
+  const app = makeData({ services: [custom({ name: 'North\tRidge\nSite' })] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.deepEqual(app.shown(), [bdi('North Ridge Site')], 'read as the words it is');
+});
+
+test('data credits: a declaration of nothing but invisible characters falls back to the name, and that to the host', async () => {
+  // zero-width characters and an embedding: a credit of nothing at all, which must not stand in for the name
+  const app = makeData({ services: [custom()] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: '\u200b\u2060\u202a\u202c \t', editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.deepEqual(app.shown(), [bdi('Launch pads')], 'the name it was added under');
+
+  // and a name of nothing but those falls through to the host
+  const empty = makeData({ services: [custom({ name: '\u200b\u202e' })] });
+  empty.services[CUSTOM] = { name: 'Pads', copyrightText: '\u2060', editingInfo: { dataLastEditDate: 1 } };
+  await empty.A.enable('custom:pads');
+  assert.deepEqual(empty.shown(), [bdi('gis.example.com')], 'where it comes from');
+});
+
+test('data credits: the plain direction marks belong to a name and stay in it', async () => {
+  // U+200E and U+200F are how a right-to-left name says which way its neutral characters run; the <bdi> already
+  // keeps that to this credit, so there is nothing to protect the rest of the strip from.
+  const app = makeData({ services: [custom({ name: '\u200fمحطة الإطلاق\u200e' })] });
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.deepEqual(app.shown(), [bdi('\u200fمحطة الإطلاق\u200e')], 'the name as it is written');
+});
+
+test('data credits: a long declaration is read no further than it has to be', async () => {
+  const app = makeData({ services: [custom()] });
+  // the text's own reading is counted inside the sandbox: cutting it to 60 characters must not walk the whole of it
+  app.ctx.__read = 0;
+  vm.runInContext(`(() => {
+    const real = String.prototype[Symbol.iterator];
+    String.prototype[Symbol.iterator] = function () {
+      const it = real.call(this);
+      return { next: () => { globalThis.__read++; return it.next(); }, [Symbol.iterator]() { return this; } };
+    };
+  })();`, app.ctx);
+  app.services[CUSTOM] = { name: 'Pads', copyrightText: 'B'.repeat(200000), editingInfo: { dataLastEditDate: 1 } };
+  await app.A.enable('custom:pads');
+  assert.equal(app.shown()[0], bdi('B'.repeat(59) + '…'), 'cut to 60 characters all the same');
+  assert.ok(app.ctx.__read > 0 && app.ctx.__read < 1000, 'and read a handful of characters, not 200,000 (' + app.ctx.__read + ')');
 });
 
 test('data credits: a service that declares nothing is credited by its name, and one with no name by its host', async () => {
