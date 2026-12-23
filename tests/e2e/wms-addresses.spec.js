@@ -1,20 +1,24 @@
-// WMS tile addresses: what the engine drawing today really asks for, pinned, and the app's own address work
+// WMS tile addresses: what the map engine drawing today really asks for, pinned, and the app's own address work
 // (js/tiles.js, MB.tileAddress) held to it character for character.
+//
+// (Two different things are called an engine around here, so this file says which every time: the MAP ENGINE is the
+// library that draws the map - the one this whole move is about - and the JAVASCRIPT ENGINE is the browser's own V8,
+// whose arithmetic the last digits below come out of.)
 //
 // A WMS server is asked for a picture of a box of ground, not for a tile by its column and row, so the address
 // carries that box as four floating-point numbers - and an offline area is kept under the whole address. A box whose
 // last digit differs is a tile a downloaded area no longer answers for, and comparing a box to a tolerance cannot see
 // that, so everything here is compared as text.
 //
-// Which engine runs the page has a say in those last digits: Math.exp, Math.atan, Math.log and Math.sin are not
-// pinned by the language, and V8's became correctly rounded at some version between Chromium 130 and 159 - a browser
+// The JavaScript engine has a say in those last digits: Math.exp, Math.atan, Math.log and Math.sin are not pinned by
+// the language at all, and V8's became correctly rounded at some version between Chromium 130 and 159 - a browser
 // update has already moved about 13% of web-mercator boxes. The file this writes therefore holds the correctly
-// rounded answers, and should only ever be regenerated on an engine that gives them.
+// rounded answers, and must only ever be regenerated on a browser that gives them.
 //
-// What outlives the engine is the fixture and the second test here, which reads it back with no engine in the
-// picture. (tests/offline.test.js checks the same file on any machine, browser or not, given four functions worked
-// out to the last digit - tests/exactmath.js.) The other tests ask the engine itself, through
-// MB.test.wmsEngineUrls, and go when it does.
+// What outlives the map engine is the fixture and the second test here, which reads it back with no map engine in
+// the picture. (tests/offline.test.js checks the same file on any machine, browser or not, whatever its JavaScript
+// engine rounds like, given four functions worked out to the last digit - tests/exactmath.js.) The other tests ask
+// the map engine itself, through MB.test.wmsEngineUrls, and go when it does.
 // (Run with: npm run e2e; GENGIS_UPDATE_FIXTURES=1 rewrites the pinned file instead of comparing with it.)
 'use strict';
 const { test, expect } = require('@playwright/test');
@@ -142,9 +146,9 @@ test('every WMS address the engine asks for is the one the app works out, charac
   expect(checked, 'addresses compared with the engine').toBe(PROVIDERS.length * TILES.length);
 });
 
-// The pinned addresses read back with the engine out of the picture: this is the test that outlives it. What it
-// adds to the node test of the same file (tests/offline.test.js) is the engine actually running the page - if a
-// browser update ever moves those last digits again, this is what says so.
+// The pinned addresses read back with the map engine out of the picture: this is the test that outlives it. What
+// it adds to the node test of the same file (tests/offline.test.js) is the JavaScript engine actually running the
+// page - if a browser update ever moves those last digits again, this is what says so.
 test('every pinned WMS address is still the one the app works out, character for character', async ({ page }) => {
   test.skip(UPDATE, 'the addresses are being written, not checked');
   await start(page, { tiles: true });
@@ -243,7 +247,7 @@ test('a download of the view holds every WMS address the map really requests, at
   }
 });
 
-// TEMPORARY: the pixel density is read once, when the app starts, because that is when the engine reads it. A screen
+// TEMPORARY: the pixel density is read once, when the app starts, because that is when the map engine reads it. A screen
 // that changes under a running page (the browser's own zoom, a window dragged onto a denser screen) must not move the
 // addresses, or nothing already downloaded would be found again until the page was reloaded.
 test('a pixel density that changes while the app is running does not move a single address', async ({ page }) => {

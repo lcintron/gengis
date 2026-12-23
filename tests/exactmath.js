@@ -2,16 +2,28 @@
 /* Correctly rounded exp, atan, log and sin, for the one test that has to work a WMS bounding box out to its last
  * digit (tests/offline.test.js).
  *
- * Math.exp and friends are not pinned by the language: an engine may return either of the two doubles nearest the
- * true answer, and V8's became correctly rounded somewhere between Chromium 130 and 159. So the same arithmetic on
- * the same bits gives a slightly different box on an older engine - and the pinned addresses
- * (tests/fixtures/tiles/wms-engine.json) were recorded on a new one, where every answer is the nearest double there
- * is. Given these four, any engine old or new works the pinned addresses out exactly.
+ * Math.exp and its neighbors are not pinned by the language at all: the specification lets an implementation return
+ * any approximation of the true answer it likes, only asking that it be within tolerance and consistent with itself.
+ * V8's became correctly rounded - the nearest double there is - somewhere between Chromium 130 and 159. So the same
+ * arithmetic on the same bits gives a slightly different box on an older JavaScript engine, and the pinned addresses
+ * (tests/fixtures/tiles/wms-engine.json) were recorded on a new one. Given these four, any JavaScript engine old or
+ * new works those addresses out exactly.
  *
  * Each is worked out in fixed point with 320 bits of fraction - far more than a double's 53 - and rounded to a
  * double once, at the end, half to even, as the hardware would. The series are the textbook ones; what matters is
  * only that they are carried far enough that the 320-bit answer is nearer the true one than any double is to its
  * neighbor. They are held to known values, and to a correctly rounded engine's own answers, in tests/offline.test.js.
+ *
+ * THE RANGES. These are proven for the arguments a WMS bounding box uses, with room to spare, and for nothing else:
+ *     exp    |x| <= 100            (a box needs |y / 6378137| up to pi)
+ *     log    1e-9 <= x <= 1e18     (a box needs 0.0019 up to 527; x must be a positive number)
+ *     atan   |x| <= 1e6, or zero   (a box needs 0.043 up to 23.2)
+ *     sin    |x| <= 10, or zero    (a box needs zero up to pi/2)
+ * and no magnitude below 1e-70, which 320 bits of fraction cannot hold to 53 places. Outside them these are not merely
+ * imprecise: log of nothing never finishes, a series taken too far loses its digits, and sin of a large angle never
+ * finishes either. Since they are handed to whole modules in place of Math, every one of them says so with a
+ * RangeError rather than answering - a wrong digit in a tile's address is worse than a test that stops. (At 320 bits
+ * every answer in these ranges is the same as at 512, which is how the ranges were chosen.)
  */
 
 const BITS = 320n, ONE = 1n << BITS;
@@ -101,10 +113,38 @@ function sinFixed(x) {
   return sum;
 }
 
-const exp = v => asDouble(expFixed(fixed(v)));
-const log = v => asDouble(logFixed(fixed(v)));
-const atan = v => asDouble(atanFixed(fixed(v)));
-const sin = v => (v === 0 ? v : asDouble(sinFixed(fixed(v))));  // (sin -0 is -0, which no series gives)
+// The ranges above, held to. Every test is written the way round that a NaN fails it, since a NaN fails every
+// comparison there is - and so are both infinities, nothing at all where a positive number is wanted, and anything
+// too small for 320 bits of fraction.
+const TINY = 1e-70;
+const outside = (name, v, range) => {
+  const said = Object.is(v, -0) ? '-0' : String(v);   // (which "" + -0 would hide)
+  throw new RangeError(`exactmath.${name}(${said}): outside ${range}, which is all this is proven for`);
+};
+const refuseTiny = (name, v) => {
+  if (Math.abs(v) < TINY) outside(name, v, 'a magnitude of 1e-70 or more');
+};
+
+const exp = v => {
+  if (!(v >= -100 && v <= 100)) outside('exp', v, '-100 to 100');
+  return asDouble(expFixed(fixed(v)));                            // (exp of something tiny is 1, and comes out as 1)
+};
+const log = v => {
+  if (!(v >= 1e-9 && v <= 1e18)) outside('log', v, '1e-9 to 1e18');
+  return asDouble(logFixed(fixed(v)));
+};
+const atan = v => {
+  if (!(v >= -1e6 && v <= 1e6)) outside('atan', v, '-1e6 to 1e6');
+  if (v === 0) return v;                                          // (atan -0 is -0, which no series gives)
+  refuseTiny('atan', v);
+  return asDouble(atanFixed(fixed(v)));
+};
+const sin = v => {
+  if (!(v >= -10 && v <= 10)) outside('sin', v, '-10 to 10');
+  if (v === 0) return v;                                          // (sin -0 is -0, likewise)
+  refuseTiny('sin', v);
+  return asDouble(sinFixed(fixed(v)));
+};
 
 // This machine's Math with those four put in its place: what a module under test is handed.
 function mathWithExactFunctions() {

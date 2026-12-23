@@ -332,7 +332,7 @@ const CORRECTLY_ROUNDED = {
     [Math.PI / 2, 1]]
 };
 
-test('the four functions worked out to the last digit answer as a correctly rounded engine does', () => {
+test('the four functions worked out to the last digit answer as a correctly rounded engine does', t => {
   let differsHere = 0, checked = 0;
   for (const name of Object.keys(CORRECTLY_ROUNDED)) {
     for (const [input, want] of CORRECTLY_ROUNDED[name]) {
@@ -342,18 +342,52 @@ test('the four functions worked out to the last digit answer as a correctly roun
     }
   }
   assert.equal(checked, 26);
-  // This machine's own Math is not enough: it answers some of these otherwise. (If that ever reaches zero because
-  // node has caught up, the four functions are still what makes the test below work on a machine that has not.)
-  assert.ok(differsHere > 0, 'and they are needed: this engine answers ' + differsHere + ' of them differently');
+  // How many of them this machine's own Math gets otherwise: said, never asserted on. It is 13 on a node whose V8
+  // predates Chromium 159 and 0 on one that has caught up, and both are fine - the four functions are what makes the
+  // test below work on a machine that has not caught up, and they cost nothing on one that has.
+  t.diagnostic(`this engine answers ${differsHere} of the ${checked} differently`);
+
   // the identities, as a reader's sanity check on the series above
   assert.equal(exactMath.exp(0), 1);
   assert.equal(exactMath.log(1), 0);
   assert.equal(exactMath.atan(0), 0);
   assert.equal(exactMath.sin(0), 0);
   assert.equal(Object.is(exactMath.sin(-0), -0), true, 'and sin of minus nothing is minus nothing');
+  assert.equal(Object.is(exactMath.atan(-0), -0), true, 'as is arctan of it');
   assert.equal(exactMath.atan(1) * 4, Math.PI);
   assert.equal(exactMath.log(2), Math.LN2);
   assert.equal(exactMath.exp(1), Math.E);
+});
+
+test('each of the four refuses anything outside the range it is proven for, rather than answering', () => {
+  // They stand in for Math inside whole modules (the test below), so a value they cannot do has to stop the test
+  // loudly: the alternatives are a wrong digit in a tile's address, or a loop that never ends. Nothing here calls
+  // one with a value that could hang - every case is refused before any series starts.
+  const refuses = (name, v) => assert.throws(() => exactMath[name](v), RangeError,
+    `${name}(${Object.is(v, -0) ? '-0' : v}) is refused`);
+  const NOT_A_NUMBER = [NaN, Infinity, -Infinity];
+  for (const name of ['exp', 'log', 'atan', 'sin']) for (const v of NOT_A_NUMBER) refuses(name, v);
+  // too big for the series each one is carried for
+  refuses('exp', 100.0000001); refuses('exp', -100.0000001); refuses('exp', 1e300);
+  refuses('log', 1.0000001e18); refuses('log', 1e300);
+  refuses('atan', 1000000.1); refuses('atan', 1e300);
+  refuses('sin', 10.0000001); refuses('sin', -10.0000001); refuses('sin', 1e6);
+  // and log, which is a logarithm: nothing at all, either sign of it, and anything below it
+  refuses('log', 0); refuses('log', -0); refuses('log', -1); refuses('log', 9.9e-10); refuses('log', -1e300);
+  // too small for 320 bits of fraction to hold - where the answer would quietly come out as nothing
+  refuses('atan', 1e-71); refuses('atan', -1e-71); refuses('atan', Number.MIN_VALUE);
+  refuses('sin', 1e-71); refuses('sin', -1e-71); refuses('sin', -Number.MIN_VALUE);
+
+  // the edges themselves are answered, and so is every value the box arithmetic really uses
+  for (const [name, v] of [['exp', 100], ['exp', -100], ['exp', 0], ['exp', -0], ['exp', Number.MIN_VALUE],
+    ['log', 1e-9], ['log', 1e18], ['log', 1], ['log', 4194304], ['atan', 1e6], ['atan', -1e6], ['atan', 1e-70], ['atan', 0], ['atan', -0],
+    ['sin', 10], ['sin', -10], ['sin', 1e-70], ['sin', 0], ['sin', -0]]) {
+    assert.equal(Number.isFinite(exactMath[name](v)), true, `${name}(${Object.is(v, -0) ? '-0' : v}) is answered`);
+  }
+  // the message says which function and which value, so a later test under this Math is easy to place
+  assert.throws(() => exactMath.log(0), /exactmath\.log\(0\): outside 1e-9 to 1e18/);
+  assert.throws(() => exactMath.log(-0), /exactmath\.log\(-0\)/, 'minus nothing is not hidden as nothing');
+  assert.throws(() => exactMath.sin(1e6), /exactmath\.sin\(1000000\): outside -10 to 10/);
 });
 
 test('every pinned WMS address is the one js/tiles.js works out, character for character', () => {
@@ -389,10 +423,12 @@ test('every pinned WMS address is the one js/tiles.js works out, character for c
     'and the digits the engine asked that one for');
 });
 
-test('the same addresses on this machine\'s own Math differ only in the last digits of the box', () => {
+test('on this machine\'s own Math those addresses differ, at most, in the last digits of the box', t => {
   // Said out loud rather than left to be discovered: without the four functions above the app is still right about
-  // every address, and about the ground every box covers, but an older engine's rounding shows in the digits. That
-  // is the engine's doing and not the app's, and it is why the test above hands over its own arithmetic.
+  // every address, and about the ground every box covers, but a JavaScript engine that rounds its exp and log the
+  // old way shows in the digits. That is the engine's doing and not the app's, and it is why the test above hands
+  // over its own arithmetic. On an engine that has caught up nothing differs at all, which is just as good: how many
+  // differ is reported, never asserted on.
   const app = offlineApp(), A = app.MB.tileAddress;
   A.retina = () => !!ENGINE.retina;
   const bbox = /bbox=([^&]*)$/;
@@ -409,8 +445,9 @@ test('the same addresses on this machine\'s own Math differ only in the last dig
       lastDigits++;
     });
   }
-  assert.equal(same + lastDigits, ENGINE.cases.length * ENGINE.tiles.length);
-  assert.ok(same > lastDigits, `most addresses come out identical even here: ${same} of ${same + lastDigits}`);
+  const total = ENGINE.cases.length * ENGINE.tiles.length;
+  assert.equal(same + lastDigits, total, 'every pinned address was looked at');
+  t.diagnostic(`${same} of ${total} addresses come out identical on this engine's own Math; ${lastDigits} differ in the last digits of the box`);
 });
 
 test('a WMS tile\'s box of ground is the ground that tile covers', () => {
