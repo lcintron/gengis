@@ -7,9 +7,9 @@
 //
 // The real modules run in a sandbox with a map library that records instead of drawing (as tests/parity.test.js), a
 // Cache Storage of plain Maps, and the fixture providers as the device's own. WMS is in it too: the box of ground a
-// WMS address carries is js/tiles.js's own arithmetic now, and is held here, as text, to the addresses recorded from
-// the engine that drew the map (tests/fixtures/tiles/wms-engine.json) - all of them but the last digits of the box,
-// which are the recording browser's own to round and are read back in a browser instead (tests/e2e/wms-addresses.spec.js).
+// WMS address carries is js/tiles.js's own arithmetic now, and every digit of it is held here, as text, to the
+// addresses recorded from the engine that drew the map (tests/fixtures/tiles/wms-engine.json) - with no browser and
+// no library, which is what tests/exactmath.js is for.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -209,8 +209,11 @@ const newDevice = opts => ({
       : fakeLocks()
 });
 
-function offlineApp(device) {
+// opts.math: the Math the modules run with, for the one test that needs arithmetic rounded better than this
+// machine's own (tests/exactmath.js).
+function offlineApp(device, opts) {
   const dev = device || newDevice();
+  const math = (opts && opts.math) || Math;
   const L = fakeLibrary();
   const cache = dev.cache;
   const ls = dev.ls;
@@ -234,7 +237,7 @@ function offlineApp(device) {
   const logs = [];  // what the app would write to the console
   const dom = { splash: null }; // the start-up splash, while the app still has one up
   const ctx = {
-    window: {}, L, Math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal,
+    window: {}, L, Math: math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal,
     console: { warn: (...a) => logs.push(a.map(v => String(v && v.message ? v.message : v)).join(' ')), log() {}, error() {} },
     document: { createElement: node, getElementById: id => (id === 'splash' ? dom.splash : null), body: { appendChild() {} }, addEventListener() {} },
     navigator: { onLine: true, storage: {}, locks: dev.locks || undefined },
@@ -293,83 +296,89 @@ test('every base map\'s addresses are the ones it is pinned asking for, at both 
 
 /* ---------------------------------------------------------------- the WMS addresses, as text
  * A WMS server is asked for a picture of a box of ground, which the address carries as four floating-point numbers,
- * and an offline area is kept under the whole address. Two ways of writing one conversion between degrees and
- * radians - dividing by pi/180, multiplying by 180/pi - give a different last digit for about a quarter of all
- * tiles, and a box whose last digit differs is a tile a downloaded area no longer answers for. No comparison to a
- * tolerance can see that: the wrong formula moves a box by about three parts in 10^15, and two JavaScript engines
- * running the right one differ by up to four (Math.exp is theirs to round, and the difference grows through the
- * atan, sin and log that follow). So the box has to be compared as text against an answer worked out in the very
- * engine the comparison runs in - here, by the library's own expression sequence written out below.
+ * and an offline area is kept under the whole address, so a box whose last digit differs is a tile a downloaded area
+ * no longer answers for. Two things can move that last digit, and only one of them is a bug:
+ *   - writing one of the library's own steps the other way round (dividing by pi/180 where it multiplies by 180/pi)
+ *     changes about a quarter of all tiles, by about three parts in 10^15;
+ *   - and the engine itself: Math.exp, Math.atan, Math.log and Math.sin are not pinned by the language, and V8's
+ *     became correctly rounded - always the nearest double there is - somewhere between Chromium 130 and 159. An
+ *     older engine answers up to four parts in 10^15 away on some inputs, which has already moved about 13% of
+ *     web-mercator boxes once. Nothing compared to a tolerance can tell the two apart.
  *
  * tests/fixtures/tiles/wms-engine.json is the addresses themselves, recorded tile by tile from the engine that drew
- * the map (tests/e2e/wms-addresses.spec.js), and it is what the app is held to once that engine is gone. Everything
- * in it but the box is compared here as text. The digits of the box are the recording browser's own and are
- * compared, character for character, in the browser - by the same spec, which keeps doing it after the engine goes. */
+ * the map (tests/e2e/wms-addresses.spec.js) on a browser whose answers are the correctly rounded ones. Given four
+ * correctly rounded functions (tests/exactmath.js), any machine works those same strings out - so they are compared
+ * here, as text, with no browser and no map library, which is the witness that outlives both. The browser reads the
+ * same file back a second time, which says the app agrees with the engine actually running it. */
 
 const ENGINE = tilesJson('wms-engine.json');
+const exactMath = require('./exactmath.js');
 
-// The map library's own arithmetic for a WMS box, step for step out of its source (vendor/leaflet/leaflet.js:
-// Map.unproject -> CRS.pointToLatLng -> Transformation.untransform -> SphericalMercator.unproject, then
-// CRS.project -> SphericalMercator.project or LonLat.project, then Bounds, then join). Written out here so that
-// js/tiles.js is measured against the library and not against itself - a conversion written the other way round
-// (dividing where the library multiplies) comes out of this with different digits.
-const L_EARTH = 6378137, L_MAX_LAT = 85.0511287798, L_RAD = Math.PI / 180, L_DEG = 180 / Math.PI;
-const libGround = (px, py, z) => {
-  const scale = 256 * Math.pow(2, z), a = 0.5 / (Math.PI * L_EARTH);
-  const x = (px / scale - 0.5) / a, y = (py / scale - 0.5) / -a;
-  return { lat: (2 * Math.atan(Math.exp(y / L_EARTH)) - Math.PI / 2) * L_DEG, lng: x * L_DEG / L_EARTH };
+// What a correctly rounded engine answers, for inputs this arithmetic really uses. Recorded from Chrome 159, whose
+// Math is correctly rounded, and written out as decimals, which round-trip exactly. Thirteen of these twenty-six are
+// inputs where node's own Math answers differently - so this is also the list that says the four functions below are
+// needed at all.
+const CORRECTLY_ROUNDED = {
+  exp: [[2.3561944901923453, 10.550724074197765], [-0.1963495408493621, 0.8217249580338771],
+    [-3.092505268377453, 0.04538810247151128], [3.1170489609836234, 22.579647805825108],
+    [1, 2.718281828459045], [0, 1], [-1, 0.36787944117144233], [0.5, 1.6487212707001282]],
+  atan: [[0.05258927313972453, 0.05254087257651529], [3.5709103338006978, 1.2977499426086128],
+    [1, 0.7853981633974483], [0.5, 0.4636476090008061], [2, 1.1071487177940904]],
+  log: [[23.140692632779313, 3.1415926535897953], [22.579647805825093, 3.1170489609836225],
+    [0.21174161234835634, -1.552388557340269], [0.21858978008733157, -1.5205584559916423],
+    [2, 0.6931471805599453], [10, 2.302585092994046], [1.5, 0.4054651081081644]],
+  sin: [[-1.4800823803256156, -0.9958883107162974], [-1.3566697291491328, -0.977162359695075],
+    [0.2802653400290147, 0.2766106453105522], [1, 0.8414709848078965], [0.5, 0.479425538604203],
+    [Math.PI / 2, 1]]
 };
-const libBoxPoint = (ll, geo) => {
-  if (geo) return { x: ll.lng, y: ll.lat };
-  const s = Math.sin(Math.max(Math.min(L_MAX_LAT, ll.lat), -L_MAX_LAT) * L_RAD);
-  return { x: L_EARTH * ll.lng * L_RAD, y: L_EARTH * Math.log((1 + s) / (1 - s)) / 2 };
-};
-function libBox(spec, x, y, z) {
-  const t = spec.options.tileSize || 256, mapZoom = z - (spec.options.zoomOffset || 0);
-  const geo = spec.crs === 'EPSG:4326', v13 = parseFloat(spec.options.version) >= 1.3;
-  const a = libBoxPoint(libGround(x * t, y * t, mapZoom), geo);
-  const b = libBoxPoint(libGround(x * t + t, y * t + t, mapZoom), geo);
-  const min = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) }, max = { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) };
-  return (geo && v13 ? [min.y, min.x, max.y, max.x] : [min.x, min.y, max.x, max.y]).join(',');
-}
-const BBOX_AT_END = /bbox=([^&]*)$/;
 
-test('every WMS address the engine asked for is the one the app works out, character for character', () => {
-  const app = offlineApp(), A = app.MB.tileAddress;
+test('the four functions worked out to the last digit answer as a correctly rounded engine does', () => {
+  let differsHere = 0, checked = 0;
+  for (const name of Object.keys(CORRECTLY_ROUNDED)) {
+    for (const [input, want] of CORRECTLY_ROUNDED[name]) {
+      assert.equal(exactMath[name](input), want, `${name}(${input})`);
+      if (Math[name](input) !== want) differsHere++;
+      checked++;
+    }
+  }
+  assert.equal(checked, 26);
+  // This machine's own Math is not enough: it answers some of these otherwise. (If that ever reaches zero because
+  // node has caught up, the four functions are still what makes the test below work on a machine that has not.)
+  assert.ok(differsHere > 0, 'and they are needed: this engine answers ' + differsHere + ' of them differently');
+  // the identities, as a reader's sanity check on the series above
+  assert.equal(exactMath.exp(0), 1);
+  assert.equal(exactMath.log(1), 0);
+  assert.equal(exactMath.atan(0), 0);
+  assert.equal(exactMath.sin(0), 0);
+  assert.equal(Object.is(exactMath.sin(-0), -0), true, 'and sin of minus nothing is minus nothing');
+  assert.equal(exactMath.atan(1) * 4, Math.PI);
+  assert.equal(exactMath.log(2), Math.LN2);
+  assert.equal(exactMath.exp(1), Math.E);
+});
+
+test('every pinned WMS address is the one js/tiles.js works out, character for character', () => {
+  // The app's own modules, with those four functions in place of this machine's: no browser, no map library, and
+  // every address of the file compared as the text it is.
+  const app = offlineApp(null, { math: exactMath.mathWithExactFunctions() }), A = app.MB.tileAddress;
   A.retina = () => !!ENGINE.retina; // the density the file was recorded at ({r} in a WMS address follows the device)
   assert.ok(Array.isArray(ENGINE._note) && ENGINE._note.length, 'the file says what it is');
   assert.ok(ENGINE.tiles.length > 150, 'a few hundred tiles');
   assert.ok(ENGINE.cases.length > 10, 'and a base map per way a WMS address comes out');
-  let checked = 0, lastPlace = 0;
+  let checked = 0;
   for (const c of ENGINE.cases) {
     assert.equal(c.urls.length, ENGINE.tiles.length, c.name + ': an address per tile');
     assert.equal(c.spec.kind, 'wms', c.name + ': a WMS base map');
     ENGINE.tiles.forEach(([x, y, z], i) => {
-      // The base map is in the file as plain data, so this needs no provider list and no engine. (A fresh copy each
-      // time: nothing here may write into the file's own data.)
+      // The base map is in the file as plain data, so this needs no provider list either. (A fresh copy each time:
+      // nothing here may write into the file's own data.)
       const spec = JSON.parse(JSON.stringify(c.spec));
-      const where = `${c.name}: tile ${x}/${y} at level ${z}`;
-      const mine = A.urlsAt(spec, x, y, z)[0], pinned = c.urls[i];
-      const pinnedBox = BBOX_AT_END.exec(pinned);
-      assert.ok(pinnedBox, where + ': the pinned address ends in the box of ground it asks for');
-      // the whole address, with the box this engine's own answer to the library's own arithmetic
-      assert.equal(mine, pinned.replace(BBOX_AT_END, 'bbox=' + libBox(spec, x, y, z)), where);
-      // and the digits the browser recorded are the same ground: the same number, or the last place of it
-      const want = pinnedBox[1].split(',').map(Number), got = BBOX_AT_END.exec(mine)[1].split(',').map(Number);
-      got.forEach((v, k) => {
-        if (v !== want[k]) lastPlace++;
-        assert.ok(Math.abs(v - want[k]) <= Math.abs(want[k]) * 1e-13, `${where}: corner ${k}: ${v} is not ${want[k]}`);
-      });
+      assert.equal(A.urlsAt(spec, x, y, z)[0], c.urls[i], `${c.name}: tile ${x}/${y} at level ${z}`);
       checked++;
     });
   }
   // every case, at every tile - the count is here so that a file quietly emptied of cases cannot pass
   assert.equal(checked, ENGINE.cases.length * ENGINE.tiles.length);
   assert.ok(checked > 2000, 'addresses checked as text: ' + checked);
-  // The corners where this engine and the recording browser round differently: a few, and only ever the last place.
-  // (They are not the app's doing - the library itself gives the running engine's digits - and they are why the
-  // digits are compared in a browser rather than here.)
-  assert.ok(lastPlace < checked / 2, 'most corners come out with the very digits the browser recorded: ' + lastPlace + ' of ' + (checked * 4) + ' differ');
 
   // and the file really holds the two tiles that tell the two ways of writing the conversion apart
   for (const t of [[0, 14, 4], [0, 15, 4]]) {
@@ -378,6 +387,30 @@ test('every WMS address the engine asked for is the one the app works out, chara
   const m = ENGINE.cases.find(c => c.name === 'm111');
   assert.match(m.urls[ENGINE.tiles.findIndex(([x, y, z]) => x === 0 && y === 14 && z === 4)], /-17532819\.79994061/,
     'and the digits the engine asked that one for');
+});
+
+test('the same addresses on this machine\'s own Math differ only in the last digits of the box', () => {
+  // Said out loud rather than left to be discovered: without the four functions above the app is still right about
+  // every address, and about the ground every box covers, but an older engine's rounding shows in the digits. That
+  // is the engine's doing and not the app's, and it is why the test above hands over its own arithmetic.
+  const app = offlineApp(), A = app.MB.tileAddress;
+  A.retina = () => !!ENGINE.retina;
+  const bbox = /bbox=([^&]*)$/;
+  let same = 0, lastDigits = 0;
+  for (const c of ENGINE.cases) {
+    ENGINE.tiles.forEach(([x, y, z], i) => {
+      const mine = A.urlsAt(JSON.parse(JSON.stringify(c.spec)), x, y, z)[0], pinned = c.urls[i];
+      if (mine === pinned) { same++; return; }
+      assert.equal(mine.replace(bbox, ''), pinned.replace(bbox, ''), `${c.name}: ${x}/${y} at ${z}: only the box differs`);
+      const got = bbox.exec(mine)[1].split(','), want = bbox.exec(pinned)[1].split(',');
+      assert.equal(got.length, want.length, 'the box still has four corners');
+      got.forEach((v, k) => assert.ok(Math.abs(Number(v) - Number(want[k])) <= Math.abs(Number(want[k])) * 1e-13,
+        `${c.name}: ${x}/${y} at ${z}: corner ${k}: ${v} is not ${want[k]}`));
+      lastDigits++;
+    });
+  }
+  assert.equal(same + lastDigits, ENGINE.cases.length * ENGINE.tiles.length);
+  assert.ok(same > lastDigits, `most addresses come out identical even here: ${same} of ${same + lastDigits}`);
 });
 
 test('a WMS tile\'s box of ground is the ground that tile covers', () => {
@@ -958,6 +991,72 @@ test('a WMS area is protected from another area\'s delete, whichever base map is
   const kept = await O.addresses(O.areas);
   assert.deepEqual(sorted(kept), wms);
 });
+
+test('two WMS areas over the same ground: deleting one leaves the other every tile', async () => {
+  const app = offlineApp(), O = app.MB.offline, A = app.MB.tileAddress;
+  // Two areas of one WMS base map, overlapping: the delete must look at what the areas that stay hold, exactly as it
+  // does for every other kind. A prune that ignored its keepers would pass every WMS test above.
+  app.use('custom:wms111');
+  await O.download({ name: 'West', bounds: WEST, zMin: 10, zMax: 11 });
+  await O.download({ name: 'East', bounds: EAST, zMin: 10, zMax: 12 });
+  const spec = A.spec('custom:wms111');
+  const west = new Set(Array.from(A.urls(spec, WEST, 10, 11)).map(named));
+  const east = new Set(Array.from(A.urls(spec, EAST, 10, 12)).map(named));
+  const shared = Array.from(west).filter(u => east.has(u));
+  assert.ok(shared.length > 0, 'the two areas really hold tiles in common');
+  assert.deepEqual(sorted(app.cached()), sorted(new Set([...west, ...east])), 'both areas hold every tile of theirs');
+
+  assert.equal(await O.remove(O.areas.find(a => a.name === 'West').id), 'deleted');
+  assert.deepEqual(sorted(app.cached()), sorted(east), 'the east area kept every tile, the shared ones included');
+  for (const u of shared) assert.ok(app.cached().includes(u), 'a tile both areas covered is still there: ' + u);
+  assert.equal(await O.remove(O.areas[0].id), 'deleted', 'and with nothing left to protect them they go');
+  assert.deepEqual(app.cached(), []);
+});
+
+/* A provider that covers a box of ground and names {bounds} in its address: the map library holds that coverage as an
+ * object of its own, so the tile the map asks for is ".../[object Object]/...". The area's own record has to carry
+ * the coverage too, or a delete works out ".../null/..." and leaves every tile behind. */
+
+const BOUNDED = [
+  { id: 'bxyz', name: 'Bounded plain tiles', type: 'xyz', url: 'https://tiles.example.com/b/{bounds}/{z}/{x}/{y}.png',
+    subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '', attribution: 'test fixture', bounds: [[40.4, -74.3], [41, -73.6]] },
+  { id: 'bquad', name: 'Bounded quadkey', type: 'xyz', url: 'https://tiles.example.com/q/{bounds}/{q}.jpeg',
+    subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '', attribution: 'test fixture', bounds: [[40.4, -74.3], [41, -73.6]] }
+];
+
+for (const p of BOUNDED) {
+  test(`${p.name} with {bounds} in its address: downloaded, found again, deleted and protected`, async () => {
+    const app = offlineApp(), O = app.MB.offline, A = app.MB.tileAddress;
+    app.providers.push(JSON.parse(JSON.stringify(p)));
+    const key = 'custom:' + p.id;
+    app.use(key);
+    // what the map asks for: the library fills {bounds} with its own coverage object, which has no text of its own
+    const want = sorted(new Set(Array.from(A.urls(A.spec(key), WEST, 10, 11)).map(named)));
+    assert.ok(want.length > 3, 'the area covers several tiles');
+    assert.ok(want.every(u => u.includes('[object%20Object]')), 'and every address carries the coverage as the library writes it');
+
+    await O.download({ name: 'Bounded', bounds: WEST, zMin: 10, zMax: 11 });
+    assert.deepEqual(sorted(app.cached()), want, 'every tile was stored under the address the map asks for');
+    const area = O.areas[0];
+    assert.deepEqual(plain(area.spec.bounds), p.bounds, 'the area records the coverage its addresses were worked out with');
+    assert.equal(/key/i.test(JSON.stringify(area.spec.bounds)), false, 'and nothing else');
+
+    // found again by the record alone: this provider is gone from the device, and the addresses are still the
+    // downloaded ones (which is what the record is for)
+    const gone = JSON.parse(JSON.stringify(area));
+    const [taken] = app.providers.splice(app.providers.findIndex(q => q.id === p.id), 1);
+    assert.deepEqual(sorted(Array.from(O.areaUrls(gone)).map(named)), want, 'the area is addressed by what it holds');
+    app.providers.push(taken);
+
+    // and it protects its own tiles from another area's delete, then goes with its own
+    app.use('custom:letters');
+    await O.download({ name: 'Plain', bounds: WEST, zMin: 10, zMax: 10 });
+    assert.equal(await O.remove(O.areas.find(a => a.name === 'Plain').id), 'deleted');
+    assert.deepEqual(sorted(app.cached()), want, 'the bounded area kept every tile');
+    assert.equal(await O.remove(O.areas[0].id), 'deleted', 'and its own delete finds them');
+    assert.deepEqual(app.cached(), [], 'every one of them');
+  });
+}
 
 test('a WMS area is only deleted while its own base map is on screen, and says so', async () => {
   const app = offlineApp(), O = app.MB.offline;

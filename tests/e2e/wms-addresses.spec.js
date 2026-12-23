@@ -2,15 +2,19 @@
 // (js/tiles.js, MB.tileAddress) held to it character for character.
 //
 // A WMS server is asked for a picture of a box of ground, not for a tile by its column and row, so the address
-// carries that box as four floating-point numbers - and an offline area is kept under the whole address. Two ways of
-// writing the same conversion between degrees and radians give different last digits, and a box whose last digit
-// differs is a tile a downloaded area no longer answers for. Comparing a box to a tolerance cannot see that, so
-// everything here is compared as text.
+// carries that box as four floating-point numbers - and an offline area is kept under the whole address. A box whose
+// last digit differs is a tile a downloaded area no longer answers for, and comparing a box to a tolerance cannot see
+// that, so everything here is compared as text.
 //
-// Two of the three tests below are temporary: while the old engine is still here they ask it, through
-// MB.test.wmsEngineUrls, and go with it. The one that outlives it is the first - it writes what the engine answered into
-// tests/fixtures/tiles/wms-engine.json, which tests/offline.test.js then holds the app to with no browser and no
-// engine at all. After the move that fixture is the only witness to these addresses.
+// Which engine runs the page has a say in those last digits: Math.exp, Math.atan, Math.log and Math.sin are not
+// pinned by the language, and V8's became correctly rounded at some version between Chromium 130 and 159 - a browser
+// update has already moved about 13% of web-mercator boxes. The file this writes therefore holds the correctly
+// rounded answers, and should only ever be regenerated on an engine that gives them.
+//
+// What outlives the engine is the fixture and the second test here, which reads it back with no engine in the
+// picture. (tests/offline.test.js checks the same file on any machine, browser or not, given four functions worked
+// out to the last digit - tests/exactmath.js.) The other tests ask the engine itself, through
+// MB.test.wmsEngineUrls, and go when it does.
 // (Run with: npm run e2e; GENGIS_UPDATE_FIXTURES=1 rewrites the pinned file instead of comparing with it.)
 'use strict';
 const { test, expect } = require('@playwright/test');
@@ -138,10 +142,9 @@ test('every WMS address the engine asks for is the one the app works out, charac
   expect(checked, 'addresses compared with the engine').toBe(PROVIDERS.length * TILES.length);
 });
 
-// The pinned addresses read back in a browser, which is where their last digits were decided: the engine is not in
-// this one at all, so it is the test that outlives the engine. (Math.exp is the running engine's own to round, and
-// the rounding grows through the atan, sin and log that follow, so a browser's digits can only be checked in a
-// browser - tests/offline.test.js checks everything else about these same addresses without one.)
+// The pinned addresses read back with the engine out of the picture: this is the test that outlives it. What it
+// adds to the node test of the same file (tests/offline.test.js) is the engine actually running the page - if a
+// browser update ever moves those last digits again, this is what says so.
 test('every pinned WMS address is still the one the app works out, character for character', async ({ page }) => {
   test.skip(UPDATE, 'the addresses are being written, not checked');
   await start(page, { tiles: true });

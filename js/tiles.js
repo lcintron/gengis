@@ -91,9 +91,13 @@ window.MB = window.MB || {};
   // whole address, box included.
   // So every step below is the library's own step in the library's own order, down to which way round a conversion
   // between degrees and radians is written: dividing by pi/180 and multiplying by 180/pi disagree in the last digit
-  // for about a quarter of all tiles. (The last digits are the browser's own either way - Math.exp is each engine's
-  // to round, and the atan, sin and log that follow spread the difference - which is why they are checked in a
-  // browser, against addresses recorded from the library itself: tests/e2e/wms-addresses.spec.js.)
+  // for about a quarter of all tiles.
+  // The engine has a say in the last digits too, and no code here can take it away: Math.exp, Math.atan, Math.log
+  // and Math.sin are not pinned by the language, and V8's became correctly rounded - the nearest double there is -
+  // at some version between Chromium 130 and 159, which moved about 13% of web-mercator boxes. An older engine
+  // works out a box a few parts in 10^15 away. The addresses are pinned as the correctly rounded ones
+  // (tests/fixtures/tiles/wms-engine.json), which any machine can check given four functions worked out to the last
+  // digit (tests/exactmath.js, used by tests/offline.test.js).
   const EARTH = 6378137;          // the sphere the web mercator grid is drawn on
   const MAX_LAT = 85.0511287798;  // where that grid stops, north and south
   const RAD = Math.PI / 180;      // degrees to radians, as the projection does it

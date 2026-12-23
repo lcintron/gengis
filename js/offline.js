@@ -153,6 +153,11 @@ window.MB = window.MB || {};
       // The screen density too: a provider with {r} in its address is stored under @2x on a high-density screen, and
       // the same device can report another density later (another monitor), which would move every one of its tiles.
       const out = { kind: spec.kind, options, retina: A.retina() };
+      // Whether the base map covers a box of ground rather than the world, and which: the map library holds that as
+      // an object of its own, so an address template naming {bounds} is filled with "[object Object]", and an area
+      // downloaded under such an address has to go on being looked for under it. (The provider's own coverage, not
+      // the area's box - and coordinates either way, never anything of a key.)
+      if (spec.bounds) out.bounds = spec.bounds.map(c => c.slice());
       if (String(key).startsWith('custom:')) {
         const p = (MB.getProvider && MB.getProvider(key.slice(7))) || {};
         out.url = String(p.url || spec.url); // as the user wrote it: {key} and all
@@ -178,6 +183,7 @@ window.MB = window.MB || {};
       const key = encodeURIComponent((p ? p.key : s.keyGroup ? MB.builtinKey(s.keyGroup) : '') || '');
       const fillKey = u => String(u).replace(/\{key\}/g, key);
       const out = { kind: s.kind, url: fillKey(s.url), options: Object.assign({}, s.options), retina: !!s.retina };
+      if (Array.isArray(s.bounds)) out.bounds = s.bounds.map(c => (Array.isArray(c) ? c.slice() : c)); // its coverage, as downloaded
       if (s.sublayers) out.sublayers = s.sublayers.map(l => Object.assign({}, l, { url: fillKey(l.url) }));
       return out;
     },
