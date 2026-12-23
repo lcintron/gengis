@@ -191,6 +191,41 @@ test('the rules above catch what they are for, and leave the app\'s own names al
   for (const line of allowed) assert.equal(breaks(line), null, 'should be allowed: ' + line);
 });
 
+/* ---------------------------------------------------------------- the address work, on its own
+ * Where a tile is and what it is called is the app's own arithmetic (js/tiles.js, MB.tileAddress): every offline
+ * area a user has downloaded is kept under the exact address it was fetched with, so those addresses have to go on
+ * being the same ones after the map library is replaced. "It does not name the library" is a property of the source
+ * itself, so it is read off the source - which is also the only way to say it about the whole module at once,
+ * rather than about the few calls a test happens to make. */
+
+test('nothing in the tile-address work names the map library or asks a layer of its own', () => {
+  const src = read('js/tiles.js');
+  // The preload at the end of the file is the other half of the module, and it does ask the map where the view is
+  // (MB.map): that is the app's question about its own screen, not an address. Everything above it - all of
+  // MB.tileAddress - may not even do that.
+  const at = src.indexOf('MB.tilePrefetch');
+  assert.ok(at > 0, 'js/tiles.js is still the addresses and the preload');
+  const forbidden = [
+    [/(^|[^\w$.])L\s*\./, 'the library global (L.x)'],
+    [/(^|[^\w$.])L\s*\[/, 'the library global, by name (L["x"])'],
+    [/MB\s*\.\s*baseLayer\b/, 'the base map on screen (MB.baseLayer)'],
+    [/\.\s*getTileUrl\s*\(/, 'a layer asked for an address (.getTileUrl)'],
+    [/\.\s*(project|unproject|latLngToPoint|pointToLatLng)\s*\(/, 'the library\'s own projection arithmetic'],
+    [/\blive\b/, 'a live layer carried on a spec (.live)']
+  ];
+  const where = [[src, 'js/tiles.js'], [src.slice(0, at), 'the tile addresses in js/tiles.js']];
+  for (const [text, what] of where) {
+    for (const [re, names] of forbidden) {
+      const line = text.split('\n').find(l => re.test(l));
+      assert.equal(line, undefined, `${what} names ${names}: work it out instead\n  ${String(line).trim()}`);
+    }
+  }
+  const addresses = src.slice(0, at);
+  assert.ok(!/MB\s*\.\s*map\b/.test(addresses), 'and the addresses never ask the map itself anything');
+  // and what it does instead is here: the arithmetic a WMS tile's box of ground is worked out by
+  assert.match(addresses, /const wmsBox =/, 'a WMS tile\'s box of ground is this file\'s own');
+});
+
 /* ---------------------------------------------------------------- the fixture projects
  * tests/fixtures/projects holds a hand-written project per area and, beside it, the file the app saves after
  * opening it. The browser suite (tests/e2e/fixtures.spec.js) proves those files still open and save back as
@@ -324,8 +359,10 @@ const tilesJson = f => JSON.parse(fs.readFileSync(path.join(TILES_DIR, f), 'utf8
 const PROVIDERS = tilesJson('providers.json').providers;
 
 // Leaflet 1.9.4's own option names: the options of Layer, GridLayer, TileLayer and TileLayer.WMS together
-// (vendor/leaflet/leaflet.js). js/mapsources.js reads them off the class to tell a WMS request parameter from an
-// option of the layer, which an imported file or a project must never be able to set.
+// (vendor/leaflet/leaflet.js). Telling a WMS request parameter from an option of the layer - which an imported file
+// or a project must never be able to set - is asked of these names, and js/mapsources.js holds its own frozen copy
+// of them rather than reading them off the class, so that the question outlives the library. The test below reads
+// that copy against this one.
 const WMS_OPTIONS = {
   pane: 'overlayPane', attribution: null, bubblingMouseEvents: true,
   tileSize: 256, opacity: 1, updateWhenIdle: false, updateWhenZooming: true, updateInterval: 200, zIndex: 1,
@@ -674,6 +711,19 @@ test('a spec is a copy: nothing that reads one can write into the user\'s own pr
   // and the spec the next reader gets is the provider's own again
   assert.deepEqual(JSON.parse(JSON.stringify(MB.baseMapSpec('custom:bounded').bounds)), [[40.4, -74.3], [41, -73.6]]);
   assert.deepEqual(JSON.parse(JSON.stringify(MB.baseMapSpec('custom:blend').alphas)), [1, 0.45]);
+});
+
+test('the tile-layer option names js/mapsources.js holds are the map library\'s own, every one of them', () => {
+  const src = read('js/mapsources.js');
+  const list = src.match(/const LIB_OPTIONS = \[[\s\S]*?\];/);
+  assert.ok(list, 'js/mapsources.js writes the names out');
+  const mine = list[0].match(/'[A-Za-z]+'/g).map(s => s.slice(1, -1));
+  assert.deepEqual(mine.slice().sort(), Object.keys(WMS_OPTIONS).sort(),
+    'one name missing lets an imported file or a project set an option of the layer itself (an "attribution" among ' +
+    'them puts a file\'s own HTML into the credits); one name too many drops a request parameter a WMS server was ' +
+    'really asked with, which changes the picture that comes back');
+  assert.equal(new Set(mine).size, mine.length, 'and each name is written once');
+  assert.ok(!/TileLayer\s*\.\s*WMS/.test(src), 'and none of them is read off the library any more');
 });
 
 test('a provider cannot set an option of the map library through its WMS parameters', () => {

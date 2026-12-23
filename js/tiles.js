@@ -2,6 +2,9 @@
  * its tiles in the browser's cache instead of starting from a blank grid.
  * MB.tileAddress works a tile's address out of a base map as plain data (MB.baseMapSpec, js/store.js). Offline areas
  * (js/offline.js) and the preload below both go through it, so what is stored offline is what the map asks for.
+ * Nothing of it asks the map library anything: every address, a WMS tile's box of ground included, is this file's own
+ * arithmetic, written to give the very addresses the library gives today - an area a user has already downloaded is
+ * kept under the address it was fetched with, so an address that changed would lose it.
  * The preload is off unless switched on (Settings > Interface): it competes with the tiles on screen for the
  * connection, which made the map slower to fill than it saves. When on it is gentle: it starts only after the map
  * has been still for a while, stops as soon as it moves again, takes the center of the view one level in, and a few
@@ -34,14 +37,19 @@ window.MB = window.MB || {};
     const s = String(v || 'abc'), words = s.split(/\s+/);
     return words.length > 1 ? words : s.split('');
   };
+  // Whether this is a "mobile" device, as the map library decides it (Leaflet 1.9.4, Browser.mobile: a device that
+  // reports a screen orientation, or one whose user agent says so). One tile-layer option below is this and nothing
+  // else, so a template that names it is answered with the same word the library would give.
+  const mobile = () => typeof orientation !== 'undefined' ||
+    /mobile/.test(String((typeof navigator !== 'undefined' && navigator.userAgent) || '').toLowerCase());
   // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
   // too, so an address template may name one of them ({tileSize}, {minZoom}...). All 25 of them, copied from the
   // vendored library (vendor/leaflet/leaflet.js: the layer's defaults, then the grid layer's, then the tile
-  // layer's), and held to it by tests/offline.test.js. One is the device's own, so it is read when a template names
+  // layer's), and pinned by tests/offline.test.js. One is the device's own, so it is read when a template names
   // it; two have no value there either, and naming one of those is the same error in the library as it is here.
   const LIB_OPTIONS = {
     pane: 'tilePane', attribution: null, bubblingMouseEvents: true,
-    tileSize: 256, opacity: 1, updateWhenIdle: () => !!(window.L && L.Browser && L.Browser.mobile), updateWhenZooming: true,
+    tileSize: 256, opacity: 1, updateWhenIdle: mobile, updateWhenZooming: true,
     updateInterval: 200, zIndex: 1, bounds: null, maxNativeZoom: undefined, minNativeZoom: undefined, noWrap: false,
     className: '', keepBuffer: 2,
     minZoom: 0, maxZoom: 18, subdomains: 'abc', errorTileUrl: '', zoomOffset: 0, tms: false, zoomReverse: false,
@@ -60,24 +68,69 @@ window.MB = window.MB || {};
   // at every level too.
   const covers = (l, g) => !(g < l.minZoom || g > l.maxZoom);
 
+  /* ---------- a WMS tile's box of ground ---------- */
+  // A WMS server is not asked for a tile by its column and row but for a picture of a box of ground, so the address
+  // carries that box. It is the tile's own corner pixels read back as ground on the grid the map is drawn on
+  // (EPSG:3857, which is the map's own projection), then put into the projection the server is asked in. Written
+  // out here to give the very numbers the map library gives, digit for digit: an offline area is found again by the
+  // whole address, box included.
+  const EARTH = 6378137;          // the sphere the web mercator grid is drawn on
+  const MAX_LAT = 85.0511287798;  // where that grid stops, north and south
+  const RAD = Math.PI / 180;
+  // A pixel of the map's own grid at map zoom z, as a point of ground.
+  const asGround = (px, py, z) => {
+    const scale = 256 * Math.pow(2, z), a = 0.5 / (Math.PI * EARTH);
+    const x = (px / scale - 0.5) / a, y = (py / scale - 0.5) / -a;
+    return { lat: (2 * Math.atan(Math.exp(y / EARTH)) - Math.PI / 2) / RAD, lng: x / RAD / EARTH };
+  };
+  // That point in the projection the box is given in: meters of web mercator, or - for EPSG:4326 - the longitude
+  // and latitude themselves.
+  const asBoxPoint = (ll, geo) => {
+    if (geo) return { x: ll.lng, y: ll.lat };
+    const s = Math.sin(Math.max(Math.min(MAX_LAT, ll.lat), -MAX_LAT) * RAD);
+    return { x: EARTH * ll.lng * RAD, y: EARTH * Math.log((1 + s) / (1 - s)) / 2 };
+  };
+  // The box of tile x, y at map zoom z as the request spells it: west, south, east, north - or south, west, north,
+  // east from WMS 1.3.0 on when it is asked in EPSG:4326, whose own axis order puts latitude first.
+  const wmsBox = (s, x, y, z, geo, v13) => {
+    const t = s.options.tileSize || 256;
+    const a = asBoxPoint(asGround(x * t, y * t, z), geo), b = asBoxPoint(asGround(x * t + t, y * t + t, z), geo);
+    const min = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) }, max = { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) };
+    return (geo && v13 ? [min.y, min.x, max.y, max.x] : [min.x, min.y, max.x, max.y]).join(',');
+  };
+  // What WMS itself is asked for when a base map says nothing (the map library's own defaults for the request).
+  const WMS_DEFAULTS = { service: 'WMS', request: 'GetMap', layers: '', styles: '', format: 'image/jpeg', transparent: false, version: '1.1.1' };
+  // The request parameters of a WMS tile, in the order they are sent: those defaults; then everything a base map
+  // carries that is no option of the tile layer (js/mapsources.js, isLibOption - which is how a <customWmsMapSource>
+  // names its layers, format, version and styles); then the size of the picture asked for; then the extra
+  // parameters the provider asks with; and last the projection, named "crs" from WMS 1.3.0 on and "srs" before it.
+  const wmsParams = (s, retina) => {
+    const p = Object.assign({}, WMS_DEFAULTS);
+    for (const k in s.options) if (!MB.mapSources.isLibOption(k)) p[k] = s.options[k];
+    const t = s.options.tileSize || 256, px = t * (s.options.detectRetina && retina ? 2 : 1);
+    p.width = px;
+    p.height = px;
+    Object.assign(p, s.params || {});
+    p[parseFloat(p.version) >= 1.3 ? 'crs' : 'srs'] = s.crs === 'EPSG:4326' ? 'EPSG:4326' : 'EPSG:3857';
+    return p;
+  };
+  const query = p => Object.keys(p).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(p[k])).join('&');
+
   // Where a base map's tiles are, and what each one is called, from its spec (MB.baseMapSpec) and plain arithmetic:
   // the very addresses the map asks for. Offline areas are downloaded, found again and deleted by these, and the
   // preload below fetches these, so the two can never name different tiles.
   // A zoom given here is always the map's own zoom - the number the sliders and the status line show. The level an
   // address names is one less where a provider's tiles are 512 px, whose grid is one level coarser (level()).
   MB.tileAddress = {
-    // The base map as plain data. A WMS tile's box of ground comes out of the map library's own projection
-    // arithmetic, so such a spec carries the live layer to ask - which exists only while that base map is on screen.
-    spec(key) {
-      const s = MB.baseMapSpec(key);
-      if (s && s.kind === 'wms') s.live = (key === MB.state.basemap && MB.baseLayer) || null;
-      return s;
-    },
-    // No spec (a key that is a name of Object's own - "constructor", "toString" - is no base map at all), no address
-    // template, or a WMS source that is not the one on screen: nothing can be worked out, so nothing is downloaded,
-    // deleted or preloaded. A blended source is addressed by its sublayers alone, so an address of its own is not asked of it.
-    can: s => !!s && (s.kind === 'blended' ? !!(s.sublayers && s.sublayers.length) : !!s.url && (s.kind !== 'wms' || !!s.live)),
-    retina: () => !!(window.L && L.Browser && L.Browser.retina), // the one question put to the map library
+    // The base map as plain data, and nothing besides: every address below is worked out from this alone, so a base
+    // map that is not the one on screen is addressed as readily as the one that is.
+    spec: key => MB.baseMapSpec(key),
+    // No spec (a key that is a name of Object's own - "constructor", "toString" - is no base map at all) or no
+    // address template: nothing can be worked out, so nothing is downloaded, deleted or preloaded. A blended source
+    // is addressed by its sublayers alone, so an address of its own is not asked of it.
+    can: s => !!s && (s.kind === 'blended' ? !!(s.sublayers && s.sublayers.length) : !!s.url),
+    // This screen's pixel density, as the map library reads it (Leaflet 1.9.4, Browser.retina).
+    retina: () => (window.devicePixelRatio || 1) > 1,
     // Which density a spec's tiles are: this screen's, or the one a spec was stored with (an area keeps its own).
     density(s) { return s && s.retina !== undefined ? !!s.retina : this.retina(); },
     box: b => [[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]],
@@ -99,12 +152,16 @@ window.MB = window.MB || {};
     // that level (as js/mapsources.js blends them), any other source once.
     urlsAt(s, x, y, g) {
       if (s.kind === 'wms') {
-        // A WMS address carries a box of ground, which the map library works out by unprojecting the tile's own
-        // corner pixels: it has to be handed a point of the library's (a plain object has no arithmetic on it), and
-        // the zoom those pixels are measured at is the map's own, not the level named above.
-        const at = L.point(x, y);
-        at.z = g - (s.options.zoomOffset || 0);
-        return [s.live.getTileUrl(at)];
+        // The server's own address first (a template like any other), then the request: the parameters, and last the
+        // box of ground. The pixels that box is measured from are the map's own zoom, not the level named above.
+        const south = Math.pow(2, g) - 1 - y;
+        const data = { r: this.retina() ? '@2x' : '', s: pick(s.options.subdomains, x, y), x, y, z: g, '-y': south };
+        if (s.options.tms) data.y = south;
+        const url = fill(s.url, Object.assign(data, merged(s)));
+        const p = wmsParams(s, this.retina());
+        const geo = s.crs === 'EPSG:4326', v13 = parseFloat(p.version) >= 1.3;
+        return [url + (url.includes('?') ? '&' : '?') + query(p) +
+          '&bbox=' + wmsBox(s, x, y, g - (s.options.zoomOffset || 0), geo, v13)];
       }
       const q = MB.mapSources ? MB.mapSources.quadkey(x, y, g) : ''; // Bing's quadkey addresses ({q})
       if (s.kind === 'blended') {
@@ -216,7 +273,7 @@ window.MB = window.MB || {};
     async run() {
       if (!this.enabled() || this.running || !navigator.onLine) return;
       const A = MB.tileAddress, spec = A.spec(MB.state.basemap);
-      if (!A.can(spec)) return; // (a WMS base map off screen has no address to work out)
+      if (!A.can(spec)) return; // (a base map with no address template: nothing to preload)
       const z = Math.round(MB.map.getZoom());
       const maxZ = spec.options.maxZoom || 19;
       const b = MB.map.getBounds().pad(-0.25); // the center half of the view: where a zoom in lands

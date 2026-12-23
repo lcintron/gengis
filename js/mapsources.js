@@ -73,8 +73,16 @@ window.MB = window.MB || {};
   }
 
   const WMS_OWN = ['SERVICE', 'REQUEST', 'LAYERS', 'VERSION', 'FORMAT', 'STYLES', 'TRANSPARENT', 'SRS', 'CRS', 'BBOX', 'WIDTH', 'HEIGHT'];
-  let optionNames = null; // Leaflet's tile layer options (attribution, crs, tileSize, crossOrigin…), lower-cased
-  const isOption = k => { if (!optionNames) { optionNames = new Set(); for (const o in L.TileLayer.WMS.prototype.options) optionNames.add(o.toLowerCase()); } return optionNames.has(k.toLowerCase()); };
+  // The names a tile layer takes as options of its own rather than as WMS request parameters: all 27 of them
+  // (attribution, crs, tileSize, crossOrigin…), written out here so that telling the two apart needs no map library
+  // at all. Copied from the vendored one (vendor/leaflet/leaflet.js: the options of the layer, the grid layer, the
+  // tile layer and the WMS layer together) and held to it by tests/parity.test.js.
+  const LIB_OPTIONS = ['pane', 'attribution', 'bubblingMouseEvents', 'tileSize', 'opacity', 'updateWhenIdle',
+    'updateWhenZooming', 'updateInterval', 'zIndex', 'bounds', 'minZoom', 'maxZoom', 'maxNativeZoom', 'minNativeZoom',
+    'noWrap', 'className', 'keepBuffer', 'subdomains', 'errorTileUrl', 'zoomOffset', 'tms', 'zoomReverse',
+    'detectRetina', 'crossOrigin', 'referrerPolicy', 'crs', 'uppercase'];
+  const optionNames = new Set(LIB_OPTIONS.map(o => o.toLowerCase()));
+  const isOption = k => optionNames.has(String(k).toLowerCase());
   // Extra WMS parameters as they may be sent: a name that is a request parameter of WMS itself or an option of the
   // layer (which would change the layer, or its credits shown as HTML) is dropped, wherever the parameters came from.
   function safeWmsParams(obj) {
@@ -241,6 +249,9 @@ window.MB = window.MB || {};
 
   MB.mapSources = {
     quadkey, parseSource, unzip, safeWmsParams,
+    // Whether a name is an option of the tile layer: asked here of an imported file's parameters, and by
+    // js/tiles.js of a base map's own options, which is how a WMS request is told from the layer it draws with.
+    isLibOption: isOption,
 
     pick() {
       let input = document.getElementById('mapSourceFile');

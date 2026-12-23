@@ -6,9 +6,9 @@
 // holds a download, a delete and a preload to the same arithmetic written out again here by hand.
 //
 // The real modules run in a sandbox with a map library that records instead of drawing (as tests/parity.test.js), a
-// Cache Storage of plain Maps, and the fixture providers as the device's own. WMS is left out: its tile addresses
-// carry a box of ground that comes out of the library's own floating-point projection, so the app asks the live
-// layer for them (js/tiles.js, urlsAt) and there is nothing to work out here.
+// Cache Storage of plain Maps, and the fixture providers as the device's own. WMS is in it too: the box of ground a
+// WMS address carries is js/tiles.js's own arithmetic now, and is held here to the pinned addresses as text - every
+// digit of it, which is what an offline area is found again by.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -273,8 +273,6 @@ test('every base map\'s addresses are the ones it is pinned asking for, at both 
   for (const dpr of ['dpr1', 'dpr2']) {
     A.retina = () => dpr === 'dpr2';
     for (const key of Object.keys(URLS[dpr])) {
-      const p = providerOf(key);
-      if (p && p.type === 'wms') continue; // (its box of ground is the library's own arithmetic: urlsAt asks the layer)
       const spec = A.spec(key);
       assert.ok(spec, key + ': a spec');
       URLS[dpr][key].forEach(c => {
@@ -288,8 +286,75 @@ test('every base map\'s addresses are the ones it is pinned asking for, at both 
       });
     }
   }
-  // every non-WMS base map, at every pinned place, at both densities, and the blended source's second layer
-  assert.equal(checked, 110, 'addresses checked against the pinned ones');
+  // every base map, at every pinned place, at both densities, and the blended source's second layer
+  assert.equal(checked, 140, 'addresses checked against the pinned ones');
+});
+
+test('a WMS tile\'s box of ground is the one the map library works out, digit for digit', () => {
+  const app = offlineApp(), A = app.MB.tileAddress;
+  // The pinned addresses above already hold the whole WMS address to the text it was recorded as. What is read here
+  // is the box itself: that it is the ground the tile covers (the tile's own corners, worked out a second time from
+  // the slippy-map formula), in the projection the server is asked in, with the axis order WMS 1.3.0 gives
+  // EPSG:4326 - latitude first. An address asked for with the corners swapped is a picture of somewhere else.
+  const box = (key, x, y, z) => {
+    const u = new URL(A.urlsAt(A.spec(key), x, y, z)[0]);
+    return { bbox: u.searchParams.get('bbox').split(',').map(Number), crs: u.searchParams.get('crs') || u.searchParams.get('srs') };
+  };
+  const corners = (x, y, z) => ({ west: lngAt(x, z), east: lngAt(x + 1, z), north: latAt(y, z), south: latAt(y + 1, z) });
+  const mercator = (lat, lng) => ({ x: 6378137 * lng * RAD, y: 6378137 * Math.log(Math.tan(Math.PI / 4 + lat * RAD / 2)) });
+  for (const [x, y, z] of [[4, 3, 3], [1205, 1540, 12], [120589, 78655, 17], [0, 0, 1]]) {
+    const c = corners(x, y, z), where = `${x}/${y} at ${z}`;
+    // EPSG:4326: the corners in degrees. 1.1.1 sends them x first, 1.3.0 latitude first.
+    const geo111 = box('custom:wms111geo', x, y, z);
+    assert.equal(geo111.crs, 'EPSG:4326', where + ': the projection it is asked in');
+    [c.west, c.south, c.east, c.north].forEach((v, i) => assert.ok(Math.abs(geo111.bbox[i] - v) < 1e-9, `${where}: 1.1.1 in degrees, corner ${i}: ${geo111.bbox[i]} is not ${v}`));
+    const geo130 = box('custom:wms130geo', x, y, z);
+    [c.south, c.west, c.north, c.east].forEach((v, i) => assert.ok(Math.abs(geo130.bbox[i] - v) < 1e-9, `${where}: 1.3.0 in degrees, latitude first, corner ${i}: ${geo130.bbox[i]} is not ${v}`));
+    // EPSG:3857: the same corners in meters, and the axis order is x first whatever the version
+    const sw = mercator(c.south, c.west), ne = mercator(c.north, c.east);
+    for (const key of ['custom:wms111', 'custom:wms130']) {
+      const m = box(key, x, y, z);
+      assert.equal(m.crs, 'EPSG:3857', where + ': ' + key + ' is asked in meters');
+      [sw.x, sw.y, ne.x, ne.y].forEach((v, i) => assert.ok(Math.abs(m.bbox[i] - v) < 1e-5, `${where}: ${key}, corner ${i}: ${m.bbox[i]} is not ${v}`));
+    }
+  }
+  // and the level a WMS tile is addressed at is the map's own zoom: a box at one level is not the box at another
+  const deep = box('custom:wms111', 2410, 3080, 13);
+  assert.ok(Math.abs(deep.bbox[0] - mercator(0, lngAt(2410, 13)).x) < 1e-5, 'a deeper level is a smaller box, in its own place');
+
+  // The first and last row of a level run to where the web mercator grid itself stops, which is a whisker short of
+  // where the row's own edge would be (the library holds a latitude to 85.0511287798, and the top row's edge is
+  // 85.05112877980659): 8.5 micrometers of ground, and a different address all the same.
+  const top = box('custom:wms111', 0, 0, 1), bottom = box('custom:wms111', 0, 1, 1);
+  const edge = 6378137 * Math.log(Math.tan(Math.PI / 4 + 85.0511287798 * RAD / 2));
+  assert.ok(Math.abs(top.bbox[3] - edge) < 1e-9, `the top of the grid: ${top.bbox[3]} is not ${edge}`);
+  assert.ok(Math.abs(bottom.bbox[1] + edge) < 1e-9, `and the bottom of it: ${bottom.bbox[1]} is not ${-edge}`);
+});
+
+test('a WMS base map of another tile size, or with the row in its address, is asked as the map library asks it', () => {
+  const app = offlineApp(), A = app.MB.tileAddress;
+  // Shapes the settings form and a hand-made map source file can give a WMS base map but the fixture providers do
+  // not have: a tile size of its own, and an address that spells the row out. The map library takes both (the
+  // picture it asks for is the tile's size, and a WMS address is a template like any other), so they are read here.
+  const wms = (url, options) => ({ kind: 'wms', crs: '', url, options: Object.assign({ layers: 'test:roads', format: 'image/png', transparent: false, version: '1.1.1' }, options) });
+  const at = (spec, x, y, g) => new URL(A.urlsAt(spec, x, y, g)[0]);
+
+  // 512 px tiles: the picture asked for is 512 px square, and the box is the ground of that bigger tile - which is
+  // the ground of the 256 px tile of the level below, because the level in an address is already the coarser one.
+  const big = at(wms('https://w.example.com/wms', { tileSize: 512, zoomOffset: -1 }), 1205, 1540, 12);
+  assert.equal(big.searchParams.get('width'), '512', 'the picture is as big as the tile');
+  assert.equal(big.searchParams.get('height'), '512');
+  assert.equal(big.searchParams.get('bbox'), at(wms('https://w.example.com/wms'), 1205, 1540, 12).searchParams.get('bbox'),
+    'and it covers the ground that column and row of that level covers');
+  const plain256 = at(wms('https://w.example.com/wms'), 1205, 1540, 12);
+  assert.equal(plain256.searchParams.get('width'), '256', 'a 256 px tile asks for a 256 px picture');
+
+  // The row in the address: counted from the north as it stands, from the south as {-y}, and {y} itself flipped
+  // where the source says its rows are inverted - the same three the map library fills a template with.
+  const rows = u => u.pathname;
+  assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{y}/{-y}/wms'), 1205, 1540, 12)), '/12/1205/1540/2555/wms');
+  assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{y}/{-y}/wms', { tms: true }), 1205, 1540, 12)), '/12/1205/2555/2555/wms');
+  assert.equal(rows(at(wms('https://w.example.com/{z}/{x}/{-y}/wms'), 0, 0, 3)), '/3/0/7/wms', 'the last row of the level, not of the view');
 });
 
 test('a tile count is the number of addresses, and a 512 px provider counts the level below', () => {
@@ -386,24 +451,65 @@ test('a template that names an option the map library has by default is filled i
   assert.throws(() => A.urlsAt(big, 150, 192, 9), /No value provided/);
 });
 
-test('the map library still has the default tile-layer options an address is filled from', () => {
-  const lib = read('vendor/leaflet/leaflet.js');
-  // The three blocks a tile layer's options are made of, innermost first. Every name in them is one the library
-  // hands its own template filling, so every one of them has to be in LIB_OPTIONS (js/tiles.js).
-  const layer = 'options:{pane:"overlayPane",attribution:null,bubblingMouseEvents:!0}';
-  const grid = 'options:{tileSize:256,opacity:1,updateWhenIdle:b.mobile,updateWhenZooming:!0,updateInterval:200,zIndex:1,bounds:null,minZoom:0,maxZoom:void 0,maxNativeZoom:void 0,minNativeZoom:void 0,noWrap:!1,pane:"tilePane",className:"",keepBuffer:2}';
-  const tile = 'options:{minZoom:0,maxZoom:18,subdomains:"abc",errorTileUrl:"",zoomOffset:0,tms:!1,zoomReverse:!1,detectRetina:!1,crossOrigin:!1,referrerPolicy:!1}';
-  assert.ok(lib.includes(layer), 'the layer\'s own default options are the ones copied into js/tiles.js');
-  assert.ok(lib.includes(grid), 'the grid layer\'s, which go over them');
-  assert.ok(lib.includes(tile), 'and the tile layer\'s over those');
-  assert.ok(lib.includes('q(this._url,l(e,this.options))}'), 'and a template is still filled from the whole merged set');
-  assert.ok(lib.includes('"string"==typeof e.subdomains&&(e.subdomains=e.subdomains.split(""))'),
-    'a word of subdomains is still split into letters before a template ever sees it');
+// The default tile-layer options an address template may name, written out here as the table they were copied from:
+// the three blocks Leaflet 1.9.4 makes a tile layer's options of, innermost first (the layer's, the grid layer's,
+// the tile layer's). It used to be read out of vendor/leaflet/leaflet.js; it is pinned instead so that the app's own
+// table survives the vendored library being deleted - the names are the app's side of the bargain now, not the
+// library's, and a user's address template naming one of them has to go on meaning the same thing.
+const LAYER_DEFAULTS = 'options:{pane:"overlayPane",attribution:null,bubblingMouseEvents:!0}';
+const GRID_DEFAULTS = 'options:{tileSize:256,opacity:1,updateWhenIdle:b.mobile,updateWhenZooming:!0,updateInterval:200,zIndex:1,bounds:null,minZoom:0,maxZoom:void 0,maxNativeZoom:void 0,minNativeZoom:void 0,noWrap:!1,pane:"tilePane",className:"",keepBuffer:2}';
+const TILE_DEFAULTS = 'options:{minZoom:0,maxZoom:18,subdomains:"abc",errorTileUrl:"",zoomOffset:0,tms:!1,zoomReverse:!1,detectRetina:!1,crossOrigin:!1,referrerPolicy:!1}';
+
+test('an address is filled from the whole set of default tile-layer options, and from no others', () => {
   const mine = read('js/tiles.js').match(/const LIB_OPTIONS = \{[\s\S]*?\n  \};/)[0];
-  const names = new Set((layer + grid + tile).match(/[A-Za-z]+:/g).map(s => s.slice(0, -1)).filter(n => n !== 'options'));
+  const names = new Set((LAYER_DEFAULTS + GRID_DEFAULTS + TILE_DEFAULTS).match(/[A-Za-z]+:/g).map(s => s.slice(0, -1)).filter(n => n !== 'options'));
   assert.equal(names.size, 25, 'the three blocks name 25 options between them (pane, minZoom and maxZoom are in two)');
   for (const n of names) assert.match(mine, new RegExp('[{ ]' + n + ':'), 'js/tiles.js fills in ' + n);
   assert.equal((mine.match(/[A-Za-z]+:/g) || []).length, 25, 'and nothing else');
+});
+
+/* ---------------------------------------------------------------- the device, as the address work reads it
+ * Two values in an address are the device's own and nothing else: whether tiles are asked for at @2x, and the one
+ * tile-layer option whose default is "is this a mobile device" ({updateWhenIdle}). They used to be two questions put
+ * to the map library (Browser.retina, Browser.mobile); they are read here, so a device answered the wrong way is a
+ * failure and not a quietly different address. js/tiles.js alone is enough for this: filling a template is all it is
+ * asked to do. */
+
+function tilesOnDevice(device) {
+  const ctx = Object.assign({
+    window: {}, Math, Date, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+    console: { warn() {}, log() {}, error() {} },
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {}
+  }, device);
+  vm.createContext(ctx);
+  vm.runInContext(read('js/tiles.js'), ctx, { filename: 'js/tiles.js' });
+  return ctx.window.MB.tileAddress;
+}
+const onDevice = (device, url) => tilesOnDevice(device).urlsAt({ kind: 'xyz', url, options: {} }, 3, 5, 7)[0];
+
+test('a high-density screen is the one that asks for @2x tiles, as the map library decides it', () => {
+  const url = 'https://t.example.com/{z}/{x}/{y}{r}.png';
+  assert.equal(onDevice({ window: {} }, url), 'https://t.example.com/7/3/5.png', 'a device that says nothing of its density');
+  assert.equal(onDevice({ window: { devicePixelRatio: 1 } }, url), 'https://t.example.com/7/3/5.png', 'an ordinary screen');
+  assert.equal(onDevice({ window: { devicePixelRatio: 2 } }, url), 'https://t.example.com/7/3/5@2x.png', 'a retina screen');
+  assert.equal(onDevice({ window: { devicePixelRatio: 1.5 } }, url), 'https://t.example.com/7/3/5@2x.png', 'and anything over 1, as the library has it');
+  assert.equal(onDevice({ window: { devicePixelRatio: 3 } }, url), 'https://t.example.com/7/3/5@2x.png');
+});
+
+test('a template that names the option whose default is the device itself gets this device\'s answer', () => {
+  // Leaflet 1.9.4's Browser.mobile: a device that reports a screen orientation, or one whose user agent says so.
+  const url = 'https://t.example.com/{updateWhenIdle}/{z}/{x}/{y}.png';
+  const at = v => 'https://t.example.com/' + v + '/7/3/5.png';
+  assert.equal(onDevice({}, url), at('false'), 'a desktop browser');
+  assert.equal(onDevice({ navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Safari/537.36' } }, url), at('true'),
+    'a user agent that says "Mobile"');
+  assert.equal(onDevice({ navigator: { userAgent: 'MOBILE' } }, url), at('true'), 'however it is spelled');
+  assert.equal(onDevice({ orientation: 0 }, url), at('true'), 'a device that reports a screen orientation');
+  assert.equal(onDevice({ orientation: 90 }, url), at('true'), 'whichever way up it is held');
+  assert.equal(onDevice({ navigator: {} }, url), at('false'), 'and a browser that says nothing at all');
+  // the base map's own option still wins over the device's answer, as it does for every other one
+  const spec = { kind: 'xyz', url, options: { updateWhenIdle: true } };
+  assert.equal(tilesOnDevice({}).urlsAt(spec, 3, 5, 7)[0], at('true'));
 });
 
 /* ---------------------------------------------------------------- downloading and deleting */

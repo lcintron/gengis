@@ -114,7 +114,7 @@ window.MB = window.MB || {};
     /* ----- tile math (MB.tileAddress, js/tiles.js: the addresses the map itself asks for) ----- */
 
     // The addresses an area's tiles are kept under, over its own zoom range. Null when the base map it was
-    // downloaded from is gone, or when it is a WMS source that is not the one on screen.
+    // downloaded from is gone.
     areaUrls(a) {
       const A = MB.tileAddress, spec = this.areaSpec(a);
       return A.can(spec) ? A.urls(spec, a.bounds, a.zMin, a.zMax) : null;
@@ -144,7 +144,7 @@ window.MB = window.MB || {};
     // built-in base map's own options - afterwards cannot make a delete look for the wrong tiles, or leave another
     // area's unprotected. The address is the template as it is written, with its {key} placeholder still in it, and
     // for a built-in base map the key its group gives, by the group's name: no API key is ever stored. A WMS source
-    // has no such record - its addresses are the map library's own arithmetic, asked of the live layer.
+    // has no such record: a box of ground is no template, so such an area is addressed by its provider as it stands.
     addressing(key) {
       const A = MB.tileAddress, spec = A.spec(key);
       if (!spec || spec.kind === 'wms' || !A.can(spec)) return null;
@@ -324,8 +324,8 @@ window.MB = window.MB || {};
     },
 
     // Says what it did: "busy" (a download is running, so nothing was touched), "onscreen" (a WMS area whose own
-    // base map is not the one on screen: its addresses cannot be worked out, so nothing was touched), "gone" (no
-    // such area), "deleted", or "kept" (the record went; not one of its tiles could be found).
+    // base map is not the one on screen, which is only ever deleted while it is: see removeNow), "gone" (no such
+    // area), "deleted", or "kept" (the record went; not one of its tiles could be found).
     // A delete waits for nothing a download does: one can run for minutes, in this window or in another. This
     // window's own download is answered at once, before anything is awaited, so a delete asked for after a download
     // was asked for is refused rather than left waiting - and so that a delete asked for first keeps its place.
@@ -342,7 +342,10 @@ window.MB = window.MB || {};
       const area = this.areas.find(a => a.id === id);
       if (!area) return 'gone';
       const spec = this.areaSpec(area);
-      if (spec && spec.kind === 'wms' && !spec.live) return 'onscreen'; // the record stays: nothing of it can be found
+      // A WMS area is only ever deleted while its own base map is the one on screen, as it always has been: its
+      // tiles are addressed by the provider as it stands now and by nothing kept with the area (addressing), so the
+      // base map being up is the user's own sign that the two still agree. The record stays.
+      if (spec && spec.kind === 'wms' && area.basemap !== MB.state.basemap) return 'onscreen';
       this.areas = this.areas.filter(a => a.id !== id);
       this.save();
       // Whatever the cache makes of it, the record is gone and the app says what really happened: an address the
@@ -375,7 +378,7 @@ window.MB = window.MB || {};
     // Only ever called from inside a queued turn (queue): the cache must not change under it.
     async prune(area, keepers) {
       const A = MB.tileAddress, spec = this.areaSpec(area), out = { addressed: 0, deleted: 0, kept: 0 };
-      if (!A.can(spec)) return out; // its provider is gone, or it is a WMS source that is not on screen
+      if (!A.can(spec)) return out; // its provider is gone, so nothing says where its tiles are
       if (!(await caches.has(CACHE))) return out; // nothing was downloaded here (and none is made to look)
       const keep = await this.addresses(keepers);
       const cache = await caches.open(CACHE);
@@ -518,7 +521,7 @@ window.MB = window.MB || {};
             if (await MB.ask('Delete offline area "' + a.name + '" and its cached tiles?', 'Delete', 'Cancel', { danger: true })) {
               const how = await this.remove(a.id); // what it says is what happened: a download in flight stops a delete
               MB.toast(how === 'busy' ? 'A download is running: delete this area once it is done'
-                : how === 'onscreen' ? `Show the base map "${a.basemapName || a.basemap}" first: this area's tiles can only be found while it is on screen`
+                : how === 'onscreen' ? `Show the base map "${a.basemapName || a.basemap}" first: this area's tiles are only deleted while it is on screen`
                   : how === 'kept' ? 'Offline area deleted; its tiles could not be found' : 'Offline area deleted');
             }
           }
