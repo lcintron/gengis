@@ -255,10 +255,16 @@ window.MB = window.MB || {};
   // otherwise drop it and join the words it separates.
   const SPACES = /[\s\u0085]+/g;
   // Characters with no glyph of their own that the clean-up leaves in place: the direction marks, the joiners, the
-  // format and filler characters and the blanks that are not whitespace. Text with none but these shows a reader
-  // nothing, so it is no credit at all - inside text that does have something to show they stay where they are (a
-  // direction mark belongs in a right-to-left name, a joiner inside an emoji).
-  const UNSEEN = /[\s\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2060-\u2064\u206a-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\u{e0000}-\u{e01ef}]/gu;
+  // format, filler and variation characters and the blanks that are not whitespace - inside text that does have
+  // something to show they stay where they are (a direction mark belongs in a right-to-left name, a joiner inside
+  // an emoji), but text made of nothing else shows a reader nothing, and a run of them at either end would crowd
+  // the words out of the 60 characters below. This is Unicode's own Default_Ignorable_Code_Point set written out,
+  // with whitespace, the braille blank and the object replacement character: asking for the property by name
+  // (\p{...}) is read only by engines from 2018 on, and an unknown property escape is a syntax error - which would
+  // take this whole file down on an older browser rather than show one credit differently.
+  const UNSEEN = /[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufffc\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
+  // Both ends of a credit, cut back to the first and last thing a reader can see (built from the one list above).
+  const UNSEEN_ENDS = new RegExp('^(?:' + UNSEEN.source + ')+|(?:' + UNSEEN.source + ')+$', 'gu');
   const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
   // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
   // and read no further than it has to be, however long the text is.
@@ -273,10 +279,10 @@ window.MB = window.MB || {};
   // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
   // (whitespace becomes a space before the rest is dropped: a tab or a newline inside a name is a word break, not
   // a character to delete)
-  const cleanCredit = s => String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' ').trim();
+  const cleanCredit = s => String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' ').replace(UNSEEN_ENDS, '');
   const plainCredit = s => {
     s = cleanCredit(s);
-    if (!s || !s.replace(UNSEEN, '')) return ''; // nothing a reader would see is no credit: what comes next is still there to use
+    if (!s) return ''; // nothing a reader would see is no credit: what comes next is still there to use
     return '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>';
   };
   function creditOf(ds) {

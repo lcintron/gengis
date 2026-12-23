@@ -268,17 +268,22 @@ test('what is saved after an undo holds the units and the layers the user chose,
 
 test('a project opened or switched to brings its own units and data layers', () => {
   const { MB } = app();
-  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' }];
+  MB.dataCatalog = [{ id: 'airports', name: 'Airports', url: 'https://gis.example.com/air/FeatureServer/0' },
+    { id: 'parks', name: 'Parks', url: 'https://gis.example.com/parks/FeatureServer/0' }];
   Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });
   MB.state.dataLayers = { airports: { on: true, off: [] } };
   MB.loadProject({
     format: MB.PROJECT_FORMAT, schema: MB.PROJECT_SCHEMA, id: 'p2', name: 'Theirs',
     units: { system: 'metric', shortDistances: 'm', coordinates: 'dm' },
-    dataSources: [{ uri: 'https://gis.example.com/air/FeatureServer/0', name: 'Airports', enabled: false, hidden: [] }],
+    // the file has the one in hand switched off and another one on: opening it is not an undo, so what it says goes
+    dataSources: [{ uri: 'https://gis.example.com/air/FeatureServer/0', name: 'Airports', enabled: false, hidden: [] },
+      { uri: 'https://gis.example.com/parks/FeatureServer/0', name: 'Parks', enabled: true, hidden: ['p9'] }],
     layers: [{ id: 'L9', name: 'Layer 1', visible: true }], features: []
   });
   assert.deepEqual(units(MB), { units: 'metric', shortUnit: 'm', coordFormat: 'dm' }, 'the project that was opened decides');
-  assert.deepEqual(layersOn(MB), [], 'and its own data layers');
+  assert.deepEqual(layersOn(MB), ['parks'], 'the layer the file has on is on, and the one that was in hand is off');
+  assert.deepEqual(plain(MB.state.dataLayers.parks.off), ['p9'], 'with what the file hides inside it');
+  assert.equal(MB.state.dataLayers.airports.on, false, 'the one in hand was switched off, not simply left out');
 
   // an older file that names neither: the defaults, not whatever was in hand
   Object.assign(MB.state, { units: 'imperial', coordFormat: 'dms' });

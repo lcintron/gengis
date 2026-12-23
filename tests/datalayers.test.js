@@ -250,7 +250,14 @@ test('data credits: a declaration a reader would see nothing of falls through, w
   // Characters the clean-up leaves in place because they belong inside words - a direction mark, a joiner, a soft
   // hyphen, a filler, a blank that is not whitespace - but which on their own show a reader an empty credit.
   const nothings = ['\u200e', '\u200f', '\u200d', '\u00ad', '\u3164', '\u2800', '\u2061', '\ufeff', '\u180e', '\ufe0f',
-    '\u{e0061}', '\u200e \u00ad\u200d', '\u0085', '\u061c'];
+    '\u{e0061}', '\u200e \u00ad\u200d', '\u0085', '\u061c',
+    // the fillers, the variation selectors and the other format characters, each on its own
+    '\u115f', '\u1160', '\u17b4', '\u17b5', '\u206a', '\u206b', '\u206c', '\u206d', '\u206e', '\u206f', '\ufe00', '\ufe0e',
+    // and the ones no class of the app's own held before: the combining grapheme joiner, the Mongolian selectors,
+    // the halfwidth filler, the interlinear annotation and object replacement characters, the musical ties and the
+    // last of the tag characters
+    '\u034f', '\u180b', '\u180c', '\u180d', '\u180f', '\u2065', '\uffa0', '\ufff0', '\ufff8', '\ufffc',
+    '\u{1bca0}', '\u{1d173}', '\u{1d17a}', '\u{e01f0}', '\u{e0fff}'];
   for (const text of nothings) {
     const app = makeData({ services: [custom()] });
     app.services[CUSTOM] = { name: 'Pads', copyrightText: text, editingInfo: { dataLastEditDate: 1 } };
@@ -264,11 +271,50 @@ test('data credits: a declaration a reader would see nothing of falls through, w
     assert.deepEqual(named.shown(), [bdi('gis.example.com')], JSON.stringify(text) + ': and a name of it is no name');
   }
 
-  // but any of them beside something to read stays where it was written
+  // but any of them between the words stays where it was written (at either end they are cut away: see the run test
+  // below, and the <bdi> around the credit does what a mark there would)
   const kept = makeData({ services: [custom()] });
-  kept.services[CUSTOM] = { name: 'Pads', copyrightText: '\u200eCity of X\u00ad', editingInfo: { dataLastEditDate: 1 } };
+  kept.services[CUSTOM] = { name: 'Pads', copyrightText: 'City\u200e of\u00ad X', editingInfo: { dataLastEditDate: 1 } };
   await kept.A.enable('custom:pads');
-  assert.deepEqual(kept.shown(), [bdi('\u200eCity of X\u00ad')], 'the text as it was written');
+  assert.deepEqual(kept.shown(), [bdi('City\u200e of\u00ad X')], 'the text as it was written');
+});
+
+test('data credits: a run of unseen characters never crowds the words out of a credit', async () => {
+  // They are kept where they stand inside a text, so a long run of them at either end would fill the 60 characters
+  // shown on the map - and the 300 kept for the service - leaving a reader nothing but the mark that says it was cut.
+  const marks = '\u200e'.repeat(400), joiners = '\u200d'.repeat(70);
+  const cases = [
+    [marks + 'City of Example', 'City of Example', 'a run before the words'],
+    ['City of Example' + marks, 'City of Example', 'a run after them'],
+    [marks + 'City of Example' + marks, 'City of Example', 'one at either end'],
+    [joiners + 'City of Example', 'City of Example', 'joiners before them'],
+    ['  ' + marks + ' \u00ad City of Example \u200f ', 'City of Example', 'a run of several kinds, whitespace and all']
+  ];
+  for (const [declared, words, what] of cases) {
+    const app = makeData({ services: [custom()] });
+    app.services[CUSTOM] = { name: 'Pads', copyrightText: declared, editingInfo: { dataLastEditDate: 1 } };
+    await app.A.enable('custom:pads');
+    assert.deepEqual(app.shown(), [bdi(words)], what + ': the words are what is shown');
+    assert.equal(app.A.sets['custom:pads'].meta.copyright, words, what + ': and what is kept for the service');
+  }
+
+  // and a text of nothing but such a run is no credit at all, however long it is: the name is used, and a name like
+  // that falls through to the host in its turn
+  const empty = makeData({ services: [custom()] });
+  empty.services[CUSTOM] = { name: 'Pads', copyrightText: marks, editingInfo: { dataLastEditDate: 1 } };
+  await empty.A.enable('custom:pads');
+  assert.deepEqual(empty.shown(), [bdi('Launch pads')], 'the name it was added under');
+  assert.equal(empty.A.sets['custom:pads'].meta.copyright, '', 'and nothing is kept for it');
+
+  const named = makeData({ services: [custom({ name: joiners + 'Depot' })] });
+  named.services[CUSTOM] = { name: 'Pads', copyrightText: marks, editingInfo: { dataLastEditDate: 1 } };
+  await named.A.enable('custom:pads');
+  assert.deepEqual(named.shown(), [bdi('Depot')], 'a name with such a run before it is still that name');
+
+  const host = makeData({ services: [custom({ name: marks })] });
+  host.services[CUSTOM] = { name: 'Pads', copyrightText: joiners, editingInfo: { dataLastEditDate: 1 } };
+  await host.A.enable('custom:pads');
+  assert.deepEqual(host.shown(), [bdi('gis.example.com')], 'and a name of nothing but a run is no name');
 });
 
 test('data credits: the next line is a word break, and a name of 0 is no name', async () => {
@@ -312,13 +358,20 @@ test('data credits: a declaration is cut before it is escaped, so no entity is c
   assert.deepEqual(named.shown(), [bdi('North Ridge Site')], 'one space there too');
 });
 
-test('data credits: the plain direction marks belong to a name and stay in it', async () => {
-  // U+200E and U+200F are how a right-to-left name says which way its neutral characters run; the <bdi> already
-  // keeps that to this credit, so there is nothing to protect the rest of the strip from.
-  const app = makeData({ services: [custom({ name: '\u200fمحطة الإطلاق\u200e' })] });
+test('data credits: the plain direction marks belong inside a name and stay there', async () => {
+  // U+200E and U+200F are how a name says which way its neutral characters run, so they are not dropped the way the
+  // marks that reorder a line are: between the words of a mixed name they stay exactly where they were written.
+  const app = makeData({ services: [custom({ name: 'محطة\u200e 7 \u200fالإطلاق' })] });
   app.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
   await app.A.enable('custom:pads');
-  assert.deepEqual(app.shown(), [bdi('\u200fمحطة الإطلاق\u200e')], 'the name as it is written');
+  assert.deepEqual(app.shown(), [bdi('محطة\u200e 7 \u200fالإطلاق')], 'the name as it is written');
+
+  // At either end they are cut away with any other run of unseen characters: the <bdi> around the credit already
+  // keeps its direction to itself, and a run allowed there is what crowds the words out of what is shown.
+  const ends = makeData({ services: [custom({ name: '\u200fمحطة الإطلاق\u200e' })] });
+  ends.services[CUSTOM] = { name: 'Pads', copyrightText: '', editingInfo: { dataLastEditDate: 1 } };
+  await ends.A.enable('custom:pads');
+  assert.deepEqual(ends.shown(), [bdi('محطة الإطلاق')], 'the words, with the ends cut back to them');
 });
 
 test('data credits: a long declaration is read no further than it has to be', async () => {
