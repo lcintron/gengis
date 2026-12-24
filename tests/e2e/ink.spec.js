@@ -171,10 +171,21 @@ test('two quick marks a locked layer refuses leave the map where it was as well'
   const q = await at(page, { x: 520, y: 400 });
   await page.keyboard.down('Shift');
   await page.mouse.dblclick(q.x, q.y);
-  await page.keyboard.up('Shift');
   await expect(page.locator('#mb-toast.show')).toContainText('unlock it to annotate');
   await still(page);
   expect((await view(page)).zoom, 'a mark the layer refuses is still a mark of this tool\'s').toBe(zoom);
+
+  // and again with the second of them held down a good while: a refused mark is over when it is let go, not on a
+  // clock that starts when it was made (the click counts are what make the browser call the second one a
+  // double-click, as it does when two marks come quickly)
+  await page.mouse.move(q.x, q.y);
+  await page.mouse.down({ clickCount: 1 }); await page.mouse.up({ clickCount: 1 });
+  await page.mouse.down({ clickCount: 2 });
+  await page.waitForTimeout(700);
+  await page.mouse.up({ clickCount: 2 });
+  await page.keyboard.up('Shift');
+  await still(page);
+  expect((await view(page)).zoom, 'however long the second one was held').toBe(zoom);
   expect((await inks(page)).length, 'and nothing was written on the locked layer').toBe(1);
 });
 
@@ -188,6 +199,7 @@ test('a tool chosen in the middle of a mark does not take the click that ends it
   await page.mouse.move(q.x + 60, q.y + 20, { steps: 6 });
   await page.keyboard.press('d'); // the measuring tool, with the button still down
   await page.waitForFunction(() => MB.tools.current === 'measure-distance');
+  await page.waitForTimeout(800); // and the button held a good while longer: the release is what ends the mark
   await page.mouse.up();
   await page.keyboard.up('Shift');
 

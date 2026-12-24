@@ -61,11 +61,16 @@ function loadInk() {
   };
   const ctx = { MB, L, document: doc, console, Math, Date, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame() {} };
   ctx.window = ctx;
+  // the window itself listens too: a mark given up is settled wherever its pointer is let go
+  const winListeners = {};
+  ctx.addEventListener = (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); };
+  ctx.removeEventListener = () => {};
+  const win = { fire: (type, e) => { (winListeners[type] || []).slice().forEach(fn => fn(e)); return e; } };
   vm.createContext(ctx);
   vm.runInContext(read('js/ink.js'), ctx, { filename: 'js/ink.js' });
   ctx.MB.ink.init();
   ctx.MB.ink.start();
-  return { MB: ctx.MB, ink: ctx.MB.ink, wrap, map, added, held };
+  return { MB: ctx.MB, ink: ctx.MB.ink, wrap, win, map, added, held };
 }
 
 // A press on the map, as the browser sends one.
@@ -80,7 +85,13 @@ function event(map, over) {
   return e;
 }
 const press = (wrap, map, over) => wrap.fire('pointerdown', event(map, over));
-const lift = (wrap, map, over) => wrap.fire('pointerup', event(map, Object.assign({ buttons: 0 }, over)));
+// A release, as the browser delivers one: the window hears it first (the capture phase), then the map's own box.
+function lift(c, over) {
+  const e = event(c.map, Object.assign({ buttons: 0 }, over));
+  c.win.fire('pointerup', e);
+  c.wrap.fire('pointerup', e);
+  return e;
+}
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 test('the stylus writes, and so does the mouse with Shift held', () => {
@@ -131,11 +142,11 @@ test('a mark holds the map\'s double-click zoom off, and gives it back a moment 
   const c = loadInk();
   press(c.wrap, c.map, { pointerType: 'pen' });
   assert.equal(c.held.doubleClickZoom, false, 'while the mark is being made');
-  lift(c.wrap, c.map, { pointerType: 'pen' });
+  lift(c, { pointerType: 'pen' });
   assert.equal(c.held.doubleClickZoom, false, 'and after it: the next mark is still this tool\'s');
   // a second mark in the window starts the wait again
   press(c.wrap, c.map, { pointerType: 'pen' });
-  lift(c.wrap, c.map, { pointerType: 'pen' });
+  lift(c, { pointerType: 'pen' });
   assert.equal(c.held.doubleClickZoom, false);
   await sleep(c.ink.DBL_MS + 120);
   assert.equal(c.held.doubleClickZoom, true, 'and the map has it back once the window is over');
@@ -145,7 +156,7 @@ test('the double-click zoom comes back at once for a press of somebody else\'s, 
   // a plain mouse press is not a mark: whoever made it may be about to double-click, and that must still zoom
   const c = loadInk();
   press(c.wrap, c.map, { pointerType: 'pen' });
-  lift(c.wrap, c.map, { pointerType: 'pen' });
+  lift(c, { pointerType: 'pen' });
   assert.equal(c.held.doubleClickZoom, false);
   press(c.wrap, c.map, {}); // the plain mouse, no Shift
   assert.equal(c.held.doubleClickZoom, true, 'given back without waiting');
@@ -153,7 +164,7 @@ test('the double-click zoom comes back at once for a press of somebody else\'s, 
   // and the tool switched off while a mark is still inside the window
   const d = loadInk();
   press(d.wrap, d.map, { pointerType: 'pen' });
-  lift(d.wrap, d.map, { pointerType: 'pen' });
+  lift(d, { pointerType: 'pen' });
   assert.equal(d.held.doubleClickZoom, false);
   d.ink.stop();
   assert.equal(d.held.doubleClickZoom, true, 'the tool is gone: the map has its zoom back this instant');
@@ -161,21 +172,28 @@ test('the double-click zoom comes back at once for a press of somebody else\'s, 
   assert.equal(d.held.doubleClickZoom, true, 'and the wait that was running puts nothing back twice');
 });
 
-test('a mark the layer refuses is still a mark: two of them in one place are no double-click either', async () => {
+test('a mark the layer refuses is still a mark, however long it is held, and is over when it is let go', async () => {
   const c = loadInk();
   c.MB.state.layers = [{ id: 'ink', name: 'Annotations', visible: true, locked: true }];
   press(c.wrap, c.map, { pointerType: 'pen' });
   assert.equal(c.ink.stroke, null, 'the locked layer takes nothing');
   assert.equal(c.held.doubleClickZoom, false, 'and the map still cannot zoom from the one after it');
+  await sleep(c.ink.DBL_MS + 120); // the button held far longer than any double-click window
+  assert.equal(c.held.doubleClickZoom, false, 'held, it is not over, so nothing is given back yet');
+  lift(c, { pointerType: 'pen' });
+  assert.equal(c.held.doubleClickZoom, false, 'let go: the mark after it is still this tool\'s');
   await sleep(c.ink.DBL_MS + 120);
-  assert.equal(c.held.doubleClickZoom, true, 'given back by the same wait as any other mark');
+  assert.equal(c.held.doubleClickZoom, true, 'and the wait runs from the release, as it does for a mark that wrote');
 });
 
-test('the click that ends a mark is swallowed once, and the tool that follows takes the next one', () => {
+test('the click that ends a mark is swallowed once, however late it comes, and the next click is the new tool\'s', async () => {
   const c = loadInk();
   press(c.wrap, c.map, { pointerType: 'pen' });
   assert.ok(c.ink.stroke, 'a mark is being made');
   c.ink.stop(); // another tool chosen from the keyboard, with the stylus still down
+  await sleep(600); // and the button held for a good while after that
+  assert.equal(c.wrap.fire('click', event(c.map)).stopped, false, 'nothing is swallowed before the release');
+  lift(c, { pointerType: 'pen' });
   const swallowed = c.wrap.fire('click', event(c.map));
   assert.equal(swallowed.stopped, true, 'the release\'s click is the given-up mark\'s, not the new tool\'s first point');
   assert.equal(swallowed.prevented, true);
@@ -184,11 +202,34 @@ test('the click that ends a mark is swallowed once, and the tool that follows ta
   assert.equal(next.prevented, false);
 });
 
+test('a release that never comes leaves nothing waiting: the next press, or the window losing the keyboard, settles it', async () => {
+  // A pointer can be lost without a release of its own (the window goes away with the button down, a pointer the
+  // browser stops reporting). Nothing of this tool may be left armed or switched off because of it.
+  const c = loadInk();
+  press(c.wrap, c.map, { pointerType: 'pen' });
+  c.ink.stop();
+  assert.equal(c.ink.waiting, 1, 'the mark is waiting for a release');
+  c.win.fire('blur', {});
+  assert.equal(c.ink.waiting, null, 'the window lost the keyboard: the mark is over');
+  assert.ok(!c.ink.swallow, 'and no click is swallowed, because none is coming');
+  await sleep(c.ink.DBL_MS + 120);
+  assert.equal(c.held.doubleClickZoom, true, 'the map has its double-click zoom back');
+
+  // a second finger's release is not the first one's, and a fresh press settles whatever was still waiting
+  const d = loadInk();
+  press(d.wrap, d.map, { pointerType: 'pen' });
+  d.ink.stop();
+  lift(d, { pointerType: 'pen', pointerId: 2 });
+  assert.equal(d.ink.waiting, 1, 'another pointer being let go settles nothing');
+  press(d.wrap, d.map, { pointerType: 'pen', pointerId: 3 });
+  assert.equal(d.ink.waiting, null, 'but a press that comes before it does');
+});
+
 test('a double-click zoom that was already off is never switched on by the annotation tool', async () => {
   const c = loadInk();
   c.MB.map.doubleClickZoom.disable(); // another tool, or a setting, had it off before the pen touched the glass
   press(c.wrap, c.map, { pointerType: 'pen' });
-  lift(c.wrap, c.map, { pointerType: 'pen' });
+  lift(c, { pointerType: 'pen' });
   await sleep(c.ink.DBL_MS + 120);
   assert.equal(c.held.doubleClickZoom, false, 'it is left as it was found');
   c.ink.stop();

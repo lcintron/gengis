@@ -70,13 +70,18 @@ window.MB = window.MB || {};
   MB.ink = {
     active: false, stroke: null,
     zoomHeld: false, zoomTimer: 0, // the map's double-click zoom, held off around a mark (see holdZoom below)
+    waiting: null, // the pointer of a mark that is over for this tool but has not been let go yet (see waitRelease)
 
     init() {
       const wrap = document.getElementById('mapwrap');
-      // the capture phase on the map's parent: the pen's events never reach Leaflet (no pan, no click on an object)
+      // the capture phase on the map's parent: the pen's events never reach the map (no pan, no click on an object)
       wrap.addEventListener('pointerdown', e => this.down(e), true);
       wrap.addEventListener('pointermove', e => this.move(e), true);
       ['pointerup', 'pointercancel'].forEach(t => wrap.addEventListener(t, e => this.up(e, t === 'pointercancel'), true));
+      // A mark given up or refused is settled when its own pointer is let go, which can be long afterwards and
+      // anywhere at all - over the panel, outside the window - so this listens on the window and not on the map.
+      ['pointerup', 'pointercancel'].forEach(t => window.addEventListener(t, e => this.released(e), true));
+      window.addEventListener('blur', () => this.settle(false)); // the release will never arrive now
       // The click a mark leaves behind is the mark's, and nobody else's: it is swallowed, once. Clearing the mark
       // here is what makes it one click and not every click for the next moment - and if no click ever follows (a
       // mark the pointer left the map in), the moment runs out and nothing is left armed.
@@ -97,8 +102,10 @@ window.MB = window.MB || {};
       MB.map.getContainer().classList.add('mb-ink-tool');
     },
     stop() {
+      const live = !!this.stroke; // a mark still being made: its release is still to come, and settles it
       this.cancel();
       this.hideCursor();
+      if (!live) this.settle(false); // nothing in hand: a mark still waiting for a release that never came is over
       this.freeZoom(); // the tool is going: the map's double-click zoom is its own again, this instant
       this.active = false;
       MB.map.getContainer().classList.remove('mb-ink-tool');
@@ -111,6 +118,7 @@ window.MB = window.MB || {};
     },
     down(e) {
       if (this.stroke && e.pointerType !== this.stroke.type) { e.preventDefault(); e.stopPropagation(); return; } // a palm on the glass while writing: nothing
+      this.settle(false); // a press before the last mark was let go: that one is over, however it ended
       if (!this.active || !drawsWith(e) || this.stroke || !this.onMap(e)) {
         if (!this.stroke) this.freeZoom(); // a press of somebody else's: the map's double-click zoom is its own again
         return;
@@ -125,7 +133,7 @@ window.MB = window.MB || {};
       if (erase && target && !target.visible) MB.toast('The Annotations layer is hidden: show it to erase its strokes');
       if (target && target.locked) {
         MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate'));
-        this.freeZoomSoon();
+        this.waitRelease(e.pointerId); // refused, but still this tool's mark until the button is let go
         return;
       }
       this.hold(true);
@@ -187,10 +195,10 @@ window.MB = window.MB || {};
       this.hideCursor();
       if (!s) return;
       // The button is still down - the tool was changed, or the map was pinched, in the middle of a mark - so the
-      // release is still to come and the browser will send its click. That click belongs to the mark that was given
-      // up, and never to the tool that has just come into hand (which would take it for its first point).
-      this.swallow = Date.now() + 400;
-      this.freeZoomSoon();
+      // release is still to come, whenever that is, and the browser will send its click. That click belongs to the
+      // mark that was given up, never to the tool that has just come into hand (which would take it for its first
+      // point), so the mark is settled by that release and not by the clock.
+      this.waitRelease(s.id);
       if (s.erase) { this.endErase(s); return; } // what it wiped stays wiped (and is one undo step)
       this.stroke = null;
       this.hold(false);
@@ -203,6 +211,24 @@ window.MB = window.MB || {};
       const m = MB.map;
       if (on) { this.held = ['dragging', 'touchZoom'].filter(h => m[h] && m[h].enabled()); this.held.forEach(h => m[h].disable()); }
       else if (this.held) { this.held.forEach(h => m[h].enable()); this.held = null; }
+    },
+
+    /* ---------- a mark that is over before its pointer is ----------
+     * A mark the layer refused, or one given up because the tool changed under it, is finished as far as this tool
+     * is concerned while its button is still down. Nothing of it is settled until that button is let go: the release
+     * is what sends the click nobody else may have, and what the window for the next mark is measured from. Both
+     * were measured from the moment the mark ended instead, which held for a quick release and for nothing slower.
+     * It is tied to that one pointer, so a second finger's release settles nothing of the first one's. */
+
+    waitRelease(id) { this.waiting = id; },
+    released(e) { if (this.waiting != null && e.pointerId === this.waiting) this.settle(true); },
+    // The mark is really over: its own click is swallowed (one, and only if one is still to come), and the hold on
+    // the map's double-click zoom runs out from here. Nothing is left waiting, armed or switched off.
+    settle(clickFollows) {
+      if (this.waiting == null) return;
+      this.waiting = null;
+      if (clickFollows) this.swallow = Date.now() + 400;
+      this.freeZoomSoon();
     },
 
     /* ---------- two marks in one place are not a double-click ----------
