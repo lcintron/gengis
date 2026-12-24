@@ -39,12 +39,16 @@ window.MB = window.MB || {};
   const ENGINE_MIN = -2, ENGINE_MAX = 24;
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
-  // One of the engine's own handlers, behind the names the app switches them by.
-  function handler(get) {
+  // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
+  // kit asks the map's own drag about: whether a press has already moved the view, so that the click ending a drag
+  // is not taken for a click on what was under it.
+  function handler(get, isMoving) {
     return {
       enable() { const h = get(); if (h) h.enable(); return this; },
       disable() { const h = get(); if (h) h.disable(); return this; },
-      enabled() { const h = get(); return !!(h && h.isEnabled()); }
+      enabled() { const h = get(); return !!(h && h.isEnabled()); },
+      moved: isMoving || (() => false),
+      moving: isMoving || (() => false)
     };
   }
 
@@ -52,6 +56,10 @@ window.MB = window.MB || {};
   // in. Nothing is drawn in them yet (js/mapkit/pending.js says which areas are still to come), but they are made so
   // that what is drawn later lands where it always did.
   const PANE_Z = { tilePane: 200, overlayPane: 400, shadowPane: 500, markerPane: 600, tooltipPane: 650, popupPane: 700 };
+
+  // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, what the app
+  // draws over it, and the selection glow over all of it.
+  const SLOTS = ['base', 'draw', 'top'];
 
   const KitMap = Evented.extend({
     options: {
@@ -116,6 +124,9 @@ window.MB = window.MB || {};
       });
 
       this._size = this._readSize();
+      this._pointerHooks = [];
+      this._layerStack = [];           // the engine's own layers, bottom to top, as this file put them there
+      this._layerSlot = {};            // and which slot each of them is in
       this._layers = {};
       this._panes = {};
       this._corners = kit.makeCorners(container);
@@ -123,7 +134,7 @@ window.MB = window.MB || {};
       this._relayEvents();
 
       // The handlers, by the names the app switches them by.
-      this.dragging = handler(() => this._gl.dragPan);
+      this.dragging = handler(() => this._gl.dragPan, () => !!(this._gl.isMoving() && this._gl.dragPan && this._gl.dragPan.isActive && this._gl.dragPan.isActive()));
       this.doubleClickZoom = handler(() => this._gl.doubleClickZoom);
       this.boxZoom = handler(() => this._gl.boxZoom);
       this.scrollWheelZoom = handler(() => this._gl.scrollZoom);
@@ -139,6 +150,54 @@ window.MB = window.MB || {};
     /* ---------------------------------------------------------------- what it is made of */
 
     getContainer() { return this._container; },
+
+    // What is drawn on the map hears a pointer event before the map does: a marker above the map
+    // (js/mapkit/html.js), then the objects the engine draws (js/mapkit/draw.js). A hook answers true when the event
+    // was that object's and the map is not to hear it as one of its own; they are asked in the order they were
+    // added, and the first that answers true ends it.
+    onPointer(fn) { if (typeof fn === 'function') this._pointerHooks.push(fn); return this; },
+
+    /* ---------------------------------------------------------------- the stack of what the engine draws
+     * Every layer the engine is given goes in a slot, and the slots are the stack: the base map at the bottom, the
+     * project and the data over it, the selection glow over all of it. A caller names its slot rather than the
+     * layer it wants to sit under, because the two things that stack change at different moments - a base map is
+     * swapped long after a project has been drawn, and it must still land underneath it, not on top of everything.
+     * `before` picks a place inside the slot (js/mapkit/draw.js keeps its panes in order that way).
+     * The order is kept here rather than read back from the engine: reading it means serializing the whole style,
+     * and a pane of a large project is rebuilt layer by layer. */
+
+    addEngineLayer(spec, slot, before) {
+      const at = Math.max(0, SLOTS.indexOf(slot));
+      let anchor = before && this._gl.getLayer(before) ? before : null;
+      if (!anchor) {
+        for (const id of this._layerStack) if (this._layerSlot[id] > at) { anchor = id; break; }
+      }
+      // The engine first: a layer it refuses is in no slot and in no stack, so a second try is not told that the
+      // layer is already there and the stack never holds the name of something that was never added.
+      this._gl.addLayer(spec, anchor || undefined);
+      this._layerSlot[spec.id] = at;
+      const i = anchor ? this._layerStack.indexOf(anchor) : -1;
+      if (i < 0) this._layerStack.push(spec.id); else this._layerStack.splice(i, 0, spec.id);
+      return this;
+    },
+    removeEngineLayer(id) {
+      if (this._gl.getLayer(id)) this._gl.removeLayer(id);
+      const i = this._layerStack.indexOf(id);
+      if (i >= 0) this._layerStack.splice(i, 1);
+      delete this._layerSlot[id];
+      return this;
+    },
+    // Whether the base map really is underneath everything the map draws. Only the stack can answer it, and a test
+    // asks it rather than naming a layer of the engine's (js/testhooks.js).
+    baseMapUnderneath() {
+      let seen = false;
+      for (const id of this._layerStack) {
+        if (this._layerSlot[id] === 0) { if (seen) return false; }
+        else seen = true;
+      }
+      return true;
+    },
+
     // The engine itself. js/mapkit/ only: nothing above this folder may reach it (tests/parity.test.js).
     engine() { return this._gl; },
     cornerFor(position) { return this._corners.corners[position] || null; },
@@ -158,10 +217,12 @@ window.MB = window.MB || {};
     },
     styleReady() { return this._styleLoaded; },
 
+    // The class is the pane's name as a class of the kit's own: 'markerPane' is mb-marker-pane, and a pane the app
+    // names itself ('mb-adsb') is mb-adsb-pane - the same names css/app.css has always styled, under this prefix.
     createPane(name, container) {
+      const base = String(name).replace(/Pane$/, '').replace(/^mb-/, '');
       const pane = this._panes[name] = this._panes[name] ||
-        kit.DomUtil.create('div', 'mb-pane mb-' + String(name).replace('Pane', '') + '-pane',
-          container || this._gl.getCanvasContainer());
+        kit.DomUtil.create('div', 'mb-pane mb-' + base + '-pane', container || this._gl.getCanvasContainer());
       if (PANE_Z[name]) pane.style.zIndex = PANE_Z[name];
       return pane;
     },
@@ -250,6 +311,14 @@ window.MB = window.MB || {};
       options = options || {};
       if (options.animate === false) this._gl.jumpTo({ center: toLngLat(center) });
       else this._gl.easeTo({ center: toLngLat(center), duration: 250 });
+      return this;
+    },
+    // The view moved by so many pixels: what brings a bubble or a marker that has the keyboard into view.
+    panBy(offset, options) {
+      const p = point(offset);
+      options = options || {};
+      if (options.animate === false) this._gl.panBy([p.x, p.y], { duration: 0 });
+      else this._gl.panBy([p.x, p.y], { duration: 250 });
       return this;
     },
     setZoom(zoom, options) {
@@ -423,7 +492,11 @@ window.MB = window.MB || {};
           // Anything the furniture over the map has already handled is not an event on the map
           // (kit.DomEvent.stopPropagation marks it).
           if (e.originalEvent && e.originalEvent._stopped) return;
-          this.fire(type, this._pointerEvent(e));
+          const ev = this._pointerEvent(e);
+          // Whatever is drawn under the pointer takes it first, and it only goes on to the map if that object lets
+          // it (see onPointer).
+          for (const hook of this._pointerHooks) if (hook(type, ev) === true) return;
+          this.fire(type, ev);
         });
       }
       const plain = ['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend', 'dragstart', 'drag', 'dragend', 'load', 'idle'];

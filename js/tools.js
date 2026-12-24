@@ -13,6 +13,11 @@ window.MB = window.MB || {};
     layerGroup: group, snappable: MB.state.snapping, resizeableCircle: true, resizeableCircleMarker: false
   });
 
+  // A click of the map's that places something. A press with Ctrl or Meta held is the map's own in every tool - it is
+  // how the camera is turned - so a click carrying one places no point and no object (MB.edit.canStart says the same
+  // of a press; the drawing modes say it of their own clicks).
+  const placingClick = e => !(e.originalEvent && (e.originalEvent.ctrlKey || e.originalEvent.metaKey));
+
   MB.tools = {
     current: 'select',
     shapes: { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' },
@@ -699,7 +704,9 @@ window.MB = window.MB || {};
     down(e) {
       if (!this.active) return;
       if (this.g) { if (e.pointerId !== this.g.id) this.cancel(); return; } // a second finger: not a drawing
-      if (e.pointerType === 'mouse' || !e.isPrimary || e.button !== 0 || !MB.ink.onMap(e)) return;
+      // Ctrl or Meta held turns the map: that press is the engine's, never a drawing of ours (as every other pointer
+      // path of the editor refuses one, MB.edit.canStart).
+      if (e.pointerType === 'mouse' || !e.isPrimary || e.button !== 0 || e.ctrlKey || e.metaKey || !MB.ink.onMap(e)) return;
       e.preventDefault(); e.stopPropagation();
       const box = MB.circleRadius.box();
       if (box && document.activeElement === box) box.blur(); // the phone's keyboard is in the way of the map
@@ -815,6 +822,7 @@ window.MB = window.MB || {};
     _clearTemp() { this.tempGroup.clearLayers(); },
 
     _click(e) {
+      if (!placingClick(e)) return; // Ctrl or Meta held: the map's own press
       const last = this.pts[this.pts.length - 1];
       if (last && last.equals(e.latlng)) return;
       this.pts.push(e.latlng);
@@ -892,6 +900,7 @@ window.MB = window.MB || {};
       MB.map.off('click', this._click, this);
     },
     _click(e) {
+      if (!placingClick(e)) return; // Ctrl or Meta held: the map's own press
       const layer = MB.createSvgFeature(e.latlng, this.svgId);
       if (!layer) return;
       MB.commit('place svg');
@@ -924,7 +933,7 @@ window.MB = window.MB || {};
     },
     _click(e) {
       const icon = this.icon;
-      if (!icon) return;
+      if (!icon || !placingClick(e)) return; // Ctrl or Meta held: the map's own press
       const style = Object.assign(MB.newShapeStyle(true), { markerShape: 'icon', markerIcon: icon.name, markerHalo: icon.halo !== false });
       const layer = MB.restoreFeature({ type: 'marker', latlng: [e.latlng.lat, e.latlng.lng], layerId: MB.activeLayer().id, name: icon.name, style });
       if (!layer) return;

@@ -312,8 +312,8 @@ test('the popup: wide enough to read, words kept whole, no Select on the object 
   assert.match(dl, /b\.parentNode\.hidden = !!h && h\.layer === MB\.selected;/, 'and following the selection while the popup is open');
   assert.match(css, /@supports not \(field-sizing: content\) \{[^}]*\.attr-table textarea\.attr-multi \{ overflow: auto; resize: vertical;/, 'a long cell reachable where boxes do not size themselves');
   assert.match(dl, /L\.popup\(\{ minWidth: Math\.max\(160, Math\.min\(280, MB\.map\.getSize\(\)\.x - 72\)\),/);
-  assert.match(css, /\.leaflet-popup-content \.mb-datatable td \{ overflow-wrap: break-word; \}/);
-  assert.match(css, /\.leaflet-popup-content \.mb-rich \{ overflow-wrap: break-word; \}/);
+  assert.match(css, /\.mb-popup-content \.mb-datatable td \{ overflow-wrap: break-word; \}/);
+  assert.match(css, /\.mb-popup-content \.mb-rich \{ overflow-wrap: break-word; \}/);
 });
 
 test('Properties: the attributes come last, a field renamed or removed on the whole layer', () => {

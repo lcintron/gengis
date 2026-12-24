@@ -1147,10 +1147,15 @@ window.MB = window.MB || {};
     }
   });
 
-  // One shared Canvas renderer for every data layer: thousands of features become a single bitmap instead of
-  // thousands of SVG nodes, which roughly halves paint and zoom cost and keeps the DOM small.
+  // What every data layer is drawn with. The map draws these itself now (js/mapkit/draw.js: one source and a handful
+  // of layers for the whole dataset), so this is no longer a renderer of anything - only the tolerance is still
+  // read, by the hit test, which is why it is still handed to every object. The two chart band effects above wait
+  // for the data work (js/mapkit/pending.js, area "data").
   function dataRenderer() {
-    if (!MB.data.renderer) MB.data.renderer = new ChartCanvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
+    if (!MB.data.renderer) {
+      const options = { pane: 'mb-data', padding: 0.5, tolerance: 3 };
+      MB.data.renderer = ChartCanvas ? new ChartCanvas(options) : L.canvas(options);
+    }
     return MB.data.renderer;
   }
   MB.data.dataRenderer = dataRenderer;
@@ -1204,25 +1209,15 @@ window.MB = window.MB || {};
 
   /* ---------- identify: everything under a click in one popup ---------- */
 
-  // Is a layer point inside a polygon's filled area (not merely within the click tolerance of its outline)?
-  function inside(l, p) {
-    if (!l._parts || !l._rawPxBounds || !l._rawPxBounds.contains(p)) return false;
-    let into = false;
-    for (const part of l._parts) {
-      for (let j = 0, k = part.length - 1; j < part.length; k = j++) {
-        const a = part[j], b = part[k];
-        if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) into = !into;
-      }
-    }
-    return into;
-  }
   // Does a click at this point concern the layer? Points within a few pixels; lines and outlines within the click
   // tolerance; for a tiled dataset, only the square the point is in (a tap near an edge is not also its neighbour).
+  // The test against what is drawn is the map kit's, done against the very geometry the engine was given
+  // (js/mapkit/draw.js, L.hitTest).
   function hitTest(ds, l, lp, cp) {
     try {
       if (l.getLatLng) return MB.map.latLngToContainerPoint(l.getLatLng()).distanceTo(cp) <= 14;
-      if (ds.def.tiled && l instanceof L.Polygon) return inside(l, lp);
-      return !!(l._containsPoint && l._pxBounds && l._pxBounds.contains(lp) && l._containsPoint(lp));
+      if (ds.def.tiled && l instanceof L.Polygon) return L.hitTest.inside(l, lp);
+      return L.hitTest.at(l, lp);
     } catch (err) { return false; }
   }
 
@@ -1283,16 +1278,14 @@ window.MB = window.MB || {};
       (byLayer[l.id] || []).slice().reverse().forEach(f => {
         if (!map.hasLayer(f)) return;
         try {
-          if (f instanceof L.Path) { if (f._pxBounds && f._pxBounds.contains(lp) && f._containsPoint(lp)) shapes.push(f); }
+          if (f instanceof L.Path) { if (L.hitTest.at(f, lp)) shapes.push(f); }
           else if (f.getLatLng) {
             // what is drawn: the (rotated) image of a pinned SVG or the text box, not the icon's unrotated wrapper
             const el = f.getElement && f.getElement(), shown = el ? Array.from(el.querySelectorAll('img, svg, textarea')) : [];
             if (el && (shown.length ? shown.some(covers) : covers(el))) marks.push(f);
           }
-          else if (f.getBounds) { // ground images: a turned one by what it covers on screen, its bounds being upright
-            const el = MB.normAngle(f.mb.svg && f.mb.svg.rotation) && f.getElement && f.getElement();
-            if (el ? covers(el) : f.getBounds().contains(latlng)) shapes.push(f);
-          }
+          // ground images: by the four corners they are drawn between, which is what a turned one really covers
+          else if (f.getBounds) { if (L.hitTest.at(f, lp)) shapes.push(f); }
         } catch (e) { /* ignore */ }
       });
     });
@@ -1318,7 +1311,8 @@ window.MB = window.MB || {};
   }
   function clearHighlight() {
     if (!highlighted) return;
-    if (highlighted.own) { // the user's object: a class, so its own style is never touched
+    if (highlighted.own) { // the user's object: drawn over it, so its own style is never touched
+      if (highlighted.layer.setHighlight) highlighted.layer.setHighlight(false);
       const el = highlighted.layer.getElement ? highlighted.layer.getElement() : highlighted.layer._path;
       if (el) L.DomUtil.removeClass(el, 'mb-ident-hl');
       highlighted = null;
@@ -1336,6 +1330,7 @@ window.MB = window.MB || {};
   function highlight(h) {
     clearHighlight();
     if (h.own) {
+      if (h.layer.setHighlight) h.layer.setHighlight(true);
       const el = h.layer.getElement ? h.layer.getElement() : h.layer._path;
       if (el) L.DomUtil.addClass(el, 'mb-ident-hl');
       highlighted = h;

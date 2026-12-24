@@ -58,10 +58,25 @@ test('the hidden attribute always hides (no display rule of its own may show a h
   assert.match(css, /^\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/m, 'css/app.css keeps [hidden] { display: none !important; }');
 });
 
+test('only what the map draws to be clicked is in the pointer\'s way', () => {
+  // A name label, a measurement, a heading beam, a drone's home marker and an icon's shadow all lie over the object
+  // they belong to. None of them takes a pointer, or it would swallow the click, the hover and the menu meant for
+  // what is under it (js/mapkit/html.js marks the ones that do take one with mb-interactive).
+  assert.match(css, /\.mb-marker-icon, \.mb-marker-shadow \{[^}]*pointer-events: none;/, 'what the map places takes no pointer');
+  assert.match(css, /\.mb-marker-icon\.mb-interactive \{ pointer-events: auto; \}/, 'only an object that is meant to be clicked does');
+});
+
 test('aircraft icons glide only between position reports, never through a zoom', () => {
   // an icon's own transition-duration (transition-property defaults to all) would glide every move, a zoom included
   assert.doesNotMatch(js['adsb.js'], /style\.transition(Duration)?\s*=/, 'js/adsb.js sets no transition on an icon itself');
-  assert.match(css, /\.leaflet-mb-adsb-pane\.smooth \.mb-ac\.glide \{ transition: transform var\(--glide/, 'the glide is the pane\'s "smooth" rule, its length the icon\'s --glide');
+  // The slide itself is the kit's and no longer a transition in the stylesheet: the map places every icon afresh on
+  // each of its frames, and a transition would be restarted by every one of them. What js/adsb.js says is unchanged
+  // - the icon's "glide" class and its --glide, over the pane's "smooth" - and the kit reads exactly those three.
+  assert.doesNotMatch(css, /transition: transform var\(--glide/, 'css/app.css no longer slides an icon with a transition');
+  const kit = js['mapkit/html.js'];
+  assert.match(kit, /classList\.contains\('glide'\)/, 'the kit slides an icon marked "glide"');
+  assert.match(kit, /getPropertyValue\('--glide'\)/, 'for as long as that icon\'s --glide says');
+  assert.match(kit, /classList\.contains\('smooth'\)/, 'and only while its pane is "smooth"');
   assert.match(js['adsb.js'], /'zoomstart', \(\) => \{[^}]*classList\.remove\('smooth'\)/, 'a zoom switches the glide off');
 });
 

@@ -448,7 +448,7 @@ window.MB = window.MB || {};
     }
   });
   const DivIcon = Icon.extend({
-    options: { iconSize: [12, 12], html: false, bgPos: null, className: 'leaflet-div-icon' }
+    options: { iconSize: [12, 12], html: false, bgPos: null, className: 'mb-div-icon' }
   });
 
   const Marker = Layer.extend({
@@ -762,31 +762,14 @@ window.MB = window.MB || {};
     return unprojectBack(area === 0 ? pts[0] : [x / area, y / area], offset);
   }
 
-  /* A circle's own box of ground, from its radius in meters: the library's own Circle._project, step for step and
-   * operation for operation, read back through its getBounds.
-   *
-   * The library works in pixels of the view, so the one thing to choose here is which zoom's pixels. The answer is
-   * the same place at any zoom - the arithmetic is linear in the scale - but not the same float, and zoom 0 is where
-   * it rounds the way the library does: at zoom 0 every circle this is tested with comes out bit for bit as the
-   * library's does at the zooms the app is used at. The latitude clamp at the edge of the square world applies
-   * here as it does on screen, because projecting is where it applies. */
-  const CIRCLE_ZOOM = 0;
+  /* A circle's own box of ground, from its radius in meters: the box around the ellipse the library drew
+   * (js/mapkit/geo.js, kit.circleShape - the library's own Circle._project, step for step). The ellipse is worked
+   * out in one place because everything about a circle has to agree: this box, the ring of points it is drawn as,
+   * and the pixels a click on it lands in. */
   function circleBounds(center, mRadius) {
-    const lat = center.lat, lng = center.lng;
-    const latR = (mRadius / kit.R_EARTH) / DEG;
-    const top = kit.project([lat + latR, lng], CIRCLE_ZOOM);
-    const bottom = kit.project([lat - latR, lng], CIRCLE_ZOOM);
-    const p = top.add(bottom).divideBy(2);
-    const lat2 = kit.unproject(p, CIRCLE_ZOOM).lat;
-    let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(lat * DEG) * Math.sin(lat2 * DEG)) /
-      (Math.cos(lat * DEG) * Math.cos(lat2 * DEG))) / DEG;
-    if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * lat); // (at a pole, and where the arc degenerates)
-    const radius = isNaN(lngR) ? 0 : p.x - kit.project([lat2, lng - lngR], CIRCLE_ZOOM).x;
-    // How far north and south: to the clamped top and bottom - but when those are the same pixel (a circle of no
-    // size, or one whose whole height is past the edge of the world) the library falls back to the circle's width,
-    // and the box comes out square in the projection. Kept, because a project holds circles drawn under it.
-    const half = point(radius, (p.y - top.y) || radius);
-    return latLngBounds(kit.unproject(p.subtract(half), CIRCLE_ZOOM), kit.unproject(p.add(half), CIRCLE_ZOOM));
+    const s = kit.circleShape(center, mRadius);
+    const half = point(s.rx, s.ry);
+    return latLngBounds(kit.unproject(s.center.subtract(half), s.zoom), kit.unproject(s.center.add(half), s.zoom));
   }
 
   /* ---------------------------------------------------------------- what the app calls */

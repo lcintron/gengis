@@ -2344,12 +2344,8 @@ window.MB = window.MB || {};
   const PENDING_UI = [
     ['edit', ['#toolbar [data-tool="move"]', '#toolbar [data-tool="scale"]']],
     ['draw', ['#toolbar [data-tool="marker"]', '#toolbar [data-tool="line"]', '#toolbar [data-tool="polygon"]',
-      '#shapeBtn', '#toolbar [data-tool="rectangle"]', '#toolbar [data-tool="circle"]', '#toolbar [data-tool="svg"]',
-      '#toolbar [data-tool="measure-distance"]', '#toolbar [data-tool="measure-area"]', '#iconBtn',
-      '.tabs button[data-tab="svg"]']],
+      '#shapeBtn', '#toolbar [data-tool="rectangle"]', '#toolbar [data-tool="circle"]']],
     ['text', ['#toolbar [data-tool="text"]']],
-    ['ink', ['#toolbar [data-tool="annotate"]']],
-    ['markers', ['.tabs button[data-tab="places"]']],
     ['data', ['.tabs button[data-tab="data"]']],
     ['export', ['[data-act="export"]']]
   ];

@@ -736,21 +736,11 @@ window.MB = window.MB || {};
     });
   };
 
-  // An image lying on the ground, which can be turned. The engine places the <img> on the (upright) bounds with a
-  // transform of its own, every pan, zoom and resize: the rotation is appended to whatever it just set, about the
-  // middle of that box (so the image keeps its place and only turns).
+  // An image lying on the ground, which can be turned. The map lays a picture on its four corners, so the angle the
+  // object holds is all it has to say: the corners of its (upright) box are turned about the middle by that angle
+  // and the picture is drawn between them (js/mapkit/draw.js).
   MB.GroundImage = L.ImageOverlay.extend({
-    _turn() {
-      const img = this._image, a = MB.normAngle(this.mb && this.mb.svg && this.mb.svg.rotation);
-      if (!img || !a) return;
-      const w = parseFloat(img.style.width) || 0, h = parseFloat(img.style.height) || 0;
-      img.style.transformOrigin = '0 0';
-      img.style.transform = (img.style.transform || '') + ` translate(${w / 2}px, ${h / 2}px) rotate(${a}deg) translate(${-w / 2}px, ${-h / 2}px)`;
-    },
-    // Both are the engine's own moments, and nothing is drawn in this build (js/mapkit/pending.js, area "shapes"):
-    // the guard is so that an unported path can never throw instead of simply drawing nothing.
-    _reset() { const base = L.ImageOverlay.prototype._reset; if (base) base.call(this); this._turn(); },
-    _animateZoom(e) { const base = L.ImageOverlay.prototype._animateZoom; if (base) base.call(this, e); this._turn(); }
+    drawAngle() { return MB.normAngle(this.mb && this.mb.svg && this.mb.svg.rotation); }
   });
 
   MB.buildSvgLayer = function (latlng, svg) {
@@ -880,6 +870,7 @@ window.MB = window.MB || {};
       } catch (e) { console.warn(e); }
     }
     if (editable && moveOnly) MB.scaler.attach(layer, { frame: true }); // what is being moved: its box, as the Scale tool's without handles
+    if (layer.setSelected) layer.setSelected(true); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
     const el = layer.getElement ? layer.getElement() : layer._path;
     if (el) L.DomUtil.addClass(el, 'mb-selected');
     MB.emit('selection', layer);
@@ -899,6 +890,7 @@ window.MB = window.MB || {};
       if (l.dragging) l.dragging.disable();
       removeGroundHandle(l);
     }
+    if (l.setSelected) l.setSelected(false);
     const el = l.getElement ? l.getElement() : l._path;
     if (el) L.DomUtil.removeClass(el, 'mb-selected');
     MB.emit('selection', null);

@@ -57,8 +57,9 @@ window.MB = window.MB || {};
     return out;
   }
 
-  // What draws: a stylus, or the mouse (or touchpad) with Shift held.
-  const drawsWith = e => e.pointerType === 'pen' || (e.pointerType === 'mouse' && e.shiftKey);
+  // What draws: a stylus, or the mouse (or touchpad) with Shift held. Never with Ctrl or Meta held: that press turns
+  // the map, and no tool of ours may take it (the same rule as every other pointer path, MB.edit.canStart).
+  const drawsWith = e => !e.ctrlKey && !e.metaKey && (e.pointerType === 'pen' || (e.pointerType === 'mouse' && e.shiftKey));
 
   // The layer strokes go to: "Annotations", made (not activated) on the first stroke.
   const isInkLayer = l => l.name.trim().toLowerCase() === LAYER.toLowerCase();
@@ -68,6 +69,7 @@ window.MB = window.MB || {};
 
   MB.ink = {
     active: false, stroke: null,
+    zoomHeld: false, zoomTimer: 0, // the map's double-click zoom, held off around a mark (see holdZoom below)
 
     init() {
       const wrap = document.getElementById('mapwrap');
@@ -89,6 +91,7 @@ window.MB = window.MB || {};
     stop() {
       this.cancel();
       this.hideCursor();
+      this.freeZoom(); // the tool is going: the map's double-click zoom is its own again, this instant
       this.active = false;
       MB.map.getContainer().classList.remove('mb-ink-tool');
     },
@@ -100,13 +103,17 @@ window.MB = window.MB || {};
     },
     down(e) {
       if (this.stroke && e.pointerType !== this.stroke.type) { e.preventDefault(); e.stopPropagation(); return; } // a palm on the glass while writing: nothing
-      if (!this.active || !drawsWith(e) || this.stroke || !this.onMap(e)) return;
+      if (!this.active || !drawsWith(e) || this.stroke || !this.onMap(e)) {
+        if (!this.stroke) this.freeZoom(); // a press of somebody else's: the map's double-click zoom is its own again
+        return;
+      }
       const end = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32)); // the stylus turned over: its eraser end
       if (e.button !== 0 && !end) return; // the barrel button (2): nothing
       e.preventDefault(); e.stopPropagation();
       const target = MB.state.layers.find(isInkLayer), erase = end || conf().tip === 'eraser';
       if (erase && target && !target.visible) MB.toast('The Annotations layer is hidden: show it to erase its strokes');
       if (target && target.locked) { MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate')); return; }
+      this.holdZoom();
       this.hold(true);
       try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* gone already */ }
       if (erase) {
@@ -152,6 +159,7 @@ window.MB = window.MB || {};
       if (!s || e.pointerId !== s.id) return;
       e.preventDefault(); e.stopPropagation();
       this.swallow = Date.now() + 400;
+      this.freeZoomSoon();
       if (s.erase) { this.endErase(s); return; }
       this.stroke = null;
       this.hold(false);
@@ -164,18 +172,50 @@ window.MB = window.MB || {};
       const s = this.stroke;
       this.hideCursor();
       if (!s) return;
+      this.freeZoomSoon();
       if (s.erase) { this.endErase(s); return; } // what it wiped stays wiped (and is one undo step)
       this.stroke = null;
       this.hold(false);
       if (s.frame) cancelAnimationFrame(s.frame);
       MB.map.removeLayer(s.preview);
     },
-    // While a stroke is drawn the map stays put: its drag and pinch are off (what Leaflet might start from a touch
+    // While a stroke is drawn the map stays put: its drag and pinch are off (what the map might start from a touch
     // that got through before the pen), back as they were after.
     hold(on) {
       const m = MB.map;
       if (on) { this.held = ['dragging', 'touchZoom'].filter(h => m[h] && m[h].enabled()); this.held.forEach(h => m[h].disable()); }
       else if (this.held) { this.held.forEach(h => m[h].enable()); this.held = null; }
+    },
+
+    /* ---------- two marks in one place are not a double-click ----------
+     * A mark and the one after it reach the map as a double-click (and, where a stylus arrives as touches, as a
+     * double tap), and the map zooms on either. That zoom is the map's own handler and not one of the events this
+     * tool swallows, so it is held off instead: from the moment a mark begins until a moment after the last one
+     * ends. It is only ever put back if it was on when it was taken, it is always put back - the tool switched off,
+     * a stroke given up, a lost pointer - and the first press that is not this tool's gives it back at once, so a
+     * plain double-click still zooms. */
+    DBL_MS: 500, // a second mark this soon after one is still this tool's (longer than any double-click window)
+
+    holdZoom() {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = 0;
+      if (this.zoomHeld) return;
+      const h = MB.map.doubleClickZoom;
+      this.zoomHeld = !!(h && h.enabled());
+      if (this.zoomHeld) h.disable();
+    },
+    // The mark is over; the hold outlives it by the double-click window, which is where the trouble was.
+    freeZoomSoon() {
+      if (!this.zoomHeld) return;
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = setTimeout(() => this.freeZoom(), this.DBL_MS);
+    },
+    freeZoom() {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = 0;
+      if (!this.zoomHeld) return;
+      this.zoomHeld = false;
+      if (MB.map.doubleClickZoom) MB.map.doubleClickZoom.enable();
     },
     point(e) {
       const r = MB.map.getContainer().getBoundingClientRect();

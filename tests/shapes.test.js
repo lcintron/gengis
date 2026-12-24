@@ -752,7 +752,8 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   assert.ok(drag, 'js/tools.js has MB.drawDrag');
   const d = drag[0];
   assert.match(d, /addEventListener\('pointerdown', e => this\.down\(e\), true\)/, 'the capture phase: Leaflet never pans');
-  assert.match(d, /if \(e\.pointerType === 'mouse' \|\| !e\.isPrimary \|\| e\.button !== 0 \|\| !MB\.ink\.onMap\(e\)\) return;/);
+  // and a press the map itself turns from - Ctrl or Meta held - is never a drawing of ours
+  assert.match(d, /if \(e\.pointerType === 'mouse' \|\| !e\.isPrimary \|\| e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| !MB\.ink\.onMap\(e\)\) return;/);
   assert.match(d, /this\.fire\('click', g\.p0, e\)/, 'the first point where the finger went down');
   assert.match(d, /this\.fire\('mousemove', p, e\)/, 'then the moves Geoman previews from');
   assert.match(d, /if \(!g\.placed\) \{ this\.fire\('mousemove', p, e\); return; \}/, "a tap is left alone (Geoman snaps the point, then takes the browser's own click)");
@@ -766,6 +767,28 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   assert.match(tools, /if \(name === 'rectangle' \|\| name === 'circle'\) MB\.drawDrag\.start\(\)/);
   assert.match(tools, /MB\.drawDrag\.stop\(\);/);
   assert.match(read('css/app.css'), /#map\.mb-shape-draw \{ touch-action: none; \}/);
+});
+
+test('a press or a click with Ctrl or Meta held is the map\'s own, whatever tool is in hand', () => {
+  // The camera is turned with Ctrl (or Meta) held, in every tool. So no tool of ours takes such a press - it must
+  // reach the map neither prevented nor stopped - and no click carrying one places a point or an object. The
+  // editor's own presses say the same thing in one place (MB.edit.canStart); these are the tools beside it.
+  const tools = read('js/tools.js');
+  const helper = /\n  const placingClick = .*;\n/.exec(tools);
+  assert.ok(helper, 'js/tools.js says which clicks of the map\'s may place something');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext('var ' + helper[0].trim().replace(/^const /, ''), ctx, { filename: 'js/tools.js (placingClick)' });
+  assert.equal(ctx.placingClick({ originalEvent: { shiftKey: true } }), true, 'an ordinary click places');
+  assert.equal(ctx.placingClick({ originalEvent: { ctrlKey: true } }), false, 'with Ctrl held it does not');
+  assert.equal(ctx.placingClick({ originalEvent: { metaKey: true } }), false, 'nor with Meta (the Command key)');
+  assert.equal(ctx.placingClick({}), true, 'a click the app fires itself carries no press and is not refused');
+  // every tool that places something on a click of the map's asks first
+  assert.equal((tools.match(/placingClick\(e\)/g) || []).length, 3,
+    'the measuring tools, the image placement and the icon placement each ask');
+  // and the presses: the annotation tool, a finger dragging a shape out (above) and a preset shape dragged out
+  assert.match(read('js/ink.js'), /const drawsWith = e => !e\.ctrlKey && !e\.metaKey &&/);
+  assert.match(read('js/shapes.js'), /if \(!this\.active\(\) \|\| e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\|/);
 });
 
 test('the vendored Geoman still has every private name the rectangle and circle tools build on', () => {

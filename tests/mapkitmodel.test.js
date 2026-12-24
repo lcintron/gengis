@@ -988,7 +988,7 @@ test('a marker and an icon start with the defaults the library gives them', () =
   // an icon made of markup has the same anchors as any other icon, and its own size and class
   const div = K.divIcon({ html: '<b>x</b>' });
   assert.deepEqual(Array.from(div.options.iconSize), [12, 12]);
-  assert.equal(div.options.className, 'leaflet-div-icon');
+  assert.equal(div.options.className, 'mb-div-icon');
   assert.deepEqual(Array.from(div.options.popupAnchor), [0, 0]);
   assert.deepEqual(Array.from(div.options.tooltipAnchor), [0, 0]);
   assert.equal(div.options.crossOrigin, false);

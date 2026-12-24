@@ -409,17 +409,19 @@ test('every entry of the pending list names a spec that is there, a title or a p
         'keeps its own place between cases and would match every other one; take the flag off.');
     }
     assert.ok(PENDING.AREAS.includes(area), `${where}: ${area} is not one of the areas (${PENDING.AREAS.join(', ')})`);
-    const key = `${spec}\u0000${match instanceof RegExp ? 're:' + match.source + '/' + match.flags : 't:' + match}\u0000${area}`;
+    const key = `${spec}\u0000${match instanceof RegExp ? 're:' + match.source + '/' + match.flags : 't:' + match}`;
     assert.ok(!seen.has(key), `${where}: the same entry is on the list twice`);
     seen.add(key);
   });
 });
 
-// How an entry is compared with the frozen copy: by what it matches, not by where it sits in the list.
-const pendingKey = ([spec, match, area]) => (match instanceof RegExp
-  ? `pattern\u0000${spec}\u0000${match.source}\u0000${match.flags}\u0000${area}`
-  : `title\u0000${spec}\u0000${match}\u0000\u0000${area}`);
-const frozenKey = e => `${e.kind}\u0000${e.spec}\u0000${e.match}\u0000${e.flags || ''}\u0000${e.area}`;
+// How an entry is compared with the frozen copy: by the case it matches, not by where it sits in the list, nor by the
+// area it is under. A case often needs several areas, and it was listed under one of them: when that one is ported
+// the case waits for the next, so its area may change - to one the app still refuses, which the test below holds.
+const pendingKey = ([spec, match]) => (match instanceof RegExp
+  ? `pattern\u0000${spec}\u0000${match.source}\u0000${match.flags}`
+  : `title\u0000${spec}\u0000${match}\u0000`);
+const frozenKey = e => `${e.kind}\u0000${e.spec}\u0000${e.match}\u0000${e.flags || ''}`;
 
 test('the pending list is a subset of the one frozen at the switch, and that file is still the one that was frozen', () => {
   if (!fs.existsSync(FROZEN)) {

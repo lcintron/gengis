@@ -178,7 +178,8 @@ window.MB = window.MB || {};
     active() { return MB.tools.current === 'shape'; },
 
     onDown(e) {
-      if (!this.active() || e.button !== 0 || e.target.closest('.mb-control, #toolbar, #shapePalette, #rectPalette, .mb-popup')) return;
+      // Ctrl or Meta held turns the map: that press is the engine's, never a shape of ours (MB.edit.canStart).
+      if (!this.active() || e.button !== 0 || e.ctrlKey || e.metaKey || e.target.closest('.mb-control, #toolbar, #shapePalette, #rectPalette, .mb-popup')) return;
       e.preventDefault();
       this.down = { p: MB.map.mouseEventToContainerPoint(e), id: e.pointerId };
       try { MB.map.getContainer().setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }

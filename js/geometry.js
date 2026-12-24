@@ -19,6 +19,7 @@ window.MB = window.MB || {};
   const toArr = p => [+p.lat.toFixed(7), +p.lng.toFixed(7)];
 
   function mark(layer, on) {
+    if (layer.setSelected) layer.setSelected(on); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
     const el = layer.getElement ? layer.getElement() : layer._path;
     if (el) L.DomUtil[on ? 'addClass' : 'removeClass'](el, 'mb-selected');
   }

@@ -505,7 +505,7 @@ test('the panes are there, in the order and at the heights the app has always dr
   const own = map.createPane('mb-adsb');
   own.style.zIndex = 362;
   assert.equal(map.getPane('mb-adsb'), own);
-  assert.equal(own.className, 'mb-pane mb-mb-adsb-pane');
+  assert.equal(own.className, 'mb-pane mb-adsb-pane');
   assert.equal(map.createPane('mb-adsb'), own, 'asked for twice, it is the same pane');
 });
 

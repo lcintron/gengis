@@ -66,10 +66,12 @@ test('the app runs on the kit, and only the kit reaches the engine', () => {
     assert.equal(/\bmaplibregl\b/.test(read('js/' + f)), false,
       `js/${f} names the engine; only js/mapkit/ may (js/testhooks.js asks the facade, MB.map.engine())`);
   }
-  // Inside the kit, one file: the map facade. The base map and the pending stand-ins go through it.
+  // Inside the kit, three files: the map facade, and the two that hand the engine an address of ours to ask them
+  // for a picture with (a base map's tiles, and a picture on the ground). The pending stand-ins go through the
+  // facade.
   const inKit = fs.readdirSync(path.join(ROOT, 'js', 'mapkit')).filter(f => f.endsWith('.js'))
     .filter(f => /\bmaplibregl\b/.test(read('js/mapkit/' + f)));
-  assert.deepEqual(inKit, ['basemap.js', 'map.js'], 'the facade and the base map, and nothing else');
+  assert.deepEqual(inKit, ['basemap.js', 'draw.js', 'map.js'], 'the facade and the two picture protocols, and nothing else');
 });
 
 /* ---------------------------------------------------------------- classes */

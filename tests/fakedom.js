@@ -14,13 +14,24 @@ function makeElement(tag, doc) {
     ownerDocument: doc,
     parentNode: null,
     children: [],
-    style: {},
+    // Plain properties, plus the two ways a custom property is read and written (--glide, on a live icon).
+    style: {
+      setProperty(k, v) { this[k] = String(v); },
+      getPropertyValue(k) { return this[k] === undefined ? '' : this[k]; },
+      removeProperty(k) { delete this[k]; }
+    },
     attrs: {},
     textContent: '',
     _html: '',
     _listeners: {},
     clientWidth: 0,
     clientHeight: 0,
+    // How large the browser would say it is: a test that needs a size sets these.
+    offsetWidth: 0,
+    offsetHeight: 0,
+    scrollWidth: 0,
+    scrollHeight: 0,
+    nodeType: 1,
 
     get className() { return Array.from(classes).join(' '); },
     set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
@@ -114,6 +125,13 @@ function makeDocument(ids) {
   };
   doc.body = makeElement('body', doc);
   doc.documentElement = makeElement('html', doc);
+  // The document listens too: a drag follows the pointer across the whole page, and Escape closes a bubble
+  // wherever the keyboard is.
+  const docEl = makeElement('div', doc);
+  doc.addEventListener = (type, fn) => docEl.addEventListener(type, fn);
+  doc.removeEventListener = (type, fn) => docEl.removeEventListener(type, fn);
+  doc.dispatch = (type, extra) => docEl.dispatch(type, extra);
+  doc.listeners = type => docEl.listeners(type);
   for (const id of ids || []) {
     const el = makeElement('div', doc);
     el.attrs.id = id;
@@ -131,7 +149,8 @@ function makeWindow(doc, extra) {
     innerWidth: 1280,
     innerHeight: 800,
     CSS: { supports: () => true },
-    matchMedia: () => ({ matches: false })
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: el => (el && el.style) || {}
   }, extra || {});
   win.window = win;
   win.document = doc;

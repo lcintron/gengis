@@ -120,12 +120,13 @@ test('the tools and panels of an unported area are switched off, with the reason
   assert.ok(table, 'js/ui.js says which control belongs to which area');
   const areas = [...table.matchAll(/\['([a-z]+)',/g)].map(m => m[1]);
   assert.ok(areas.length, 'the areas it switches off');
-  // every tool the toolbar has, bar the one this build can do, is named by one of those areas
+  // every tool the toolbar has, bar the ones this build can do, is named by one of those areas
   const html = read('index.html');
   const tools = [...html.matchAll(/<button data-tool="([\w-]+)"/g)].map(m => m[1]);
   const off = new Set([...table.matchAll(/\[data-tool="([\w-]+)"\]/g)].map(m => m[1]));
   const left = tools.filter(t => !off.has(t));
-  assert.deepEqual(left, ['select'], 'Select is the one tool this build offers: ' + left.join(', '));
+  assert.deepEqual(left, ['select', 'svg', 'annotate', 'measure-distance', 'measure-area'],
+    'the tools this build offers, in the toolbar\'s own order: ' + left.join(', '));
   // and the switching-off really happens, after the menus and the panels are built
   assert.match(ui, /function applyPending\(\) \{[\s\S]*?el\.disabled = true;\s*\n\s*el\.title = why;/,
     'each control is disabled and says why');
@@ -151,29 +152,26 @@ function loadGate() {
   return { MB, said, table: ctx.table };
 }
 
-test('every route to a tool of an unported area is refused with that area\'s own reason', () => {
-  const { MB, said } = loadGate();
-  // Every tool the toolbar has, bar the one this build offers: refused, and the reason said out loud.
+test('every control on the table is refused with its own area\'s reason, and no other tool is', () => {
+  const { MB, said, table } = loadGate();
+  // Read off the table itself, so this has less to say with every tool that lands and never has to be edited for it.
+  const areaOf = sel => (table.find(([area, sels]) => MB.pending.has(area) && sels.some(s => s.includes(sel))) || [])[0];
   const tools = [...read('index.html').matchAll(/<button data-tool="([\w-]+)"/g)].map(m => m[1]);
-  for (const t of tools.filter(n => n !== 'select')) {
-    const why = MB.pendingWhy('tool', t);
-    assert.ok(why, t + ' is refused');
-    assert.equal(MB.pending.list().some(a => MB.pending.why(a) === why), true, t + ': the reason is an area\'s own');
-    assert.equal(MB.refusePending('tool', t), true, t + ': the route is refused');
-    assert.equal(said.pop(), why, t + ': and the reason is said out loud');
+  assert.ok(tools.includes('select') && tools.length > 5, 'the toolbar was read');
+  for (const t of tools) {
+    const area = areaOf(`[data-tool="${t}"]`), why = area ? MB.pending.why(area) : '';
+    assert.equal(MB.pendingWhy('tool', t), why, t + ': the reason is its area\'s own, or none');
+    assert.equal(MB.refusePending('tool', t), !!area, t + ': refused exactly while it is on the table');
+    assert.deepEqual(said.splice(0), area ? [why] : [], t + ': and the reason is said out loud');
   }
-  // Select is the tool this build has, and nothing is said about it.
-  assert.equal(MB.pendingWhy('tool', 'select'), '');
-  assert.equal(MB.refusePending('tool', 'select'), false);
-  assert.deepEqual(said, [], 'a tool that is there says nothing');
+  assert.equal(MB.pendingWhy('tool', 'select'), '', 'Select is always there');
   // The preset shapes (armed from their own button, whatever preset it holds), the icon picker's dialog, the
   // panels, and the Export menu item.
-  assert.equal(MB.pendingWhy('tool', 'shape'), MB.pending.why('draw'), 'the preset shapes');
-  assert.equal(MB.pendingWhy('sel', '#iconBtn'), MB.pending.why('draw'), 'the icon picker');
-  assert.equal(MB.pendingWhy('tab', 'places'), MB.pending.why('markers'));
-  assert.equal(MB.pendingWhy('tab', 'data'), MB.pending.why('data'));
-  assert.equal(MB.pendingWhy('tab', 'svg'), MB.pending.why('draw'));
-  assert.equal(MB.pendingWhy('sel', '[data-act="export"]'), MB.pending.why('export'));
+  const reason = sel => { const a = areaOf(sel); return a ? MB.pending.why(a) : ''; };
+  assert.equal(MB.pendingWhy('tool', 'shape'), reason('#shapeBtn'), 'the preset shapes');
+  assert.equal(MB.pendingWhy('sel', '#iconBtn'), reason('#iconBtn'), 'the icon picker');
+  for (const t of ['places', 'data', 'svg']) assert.equal(MB.pendingWhy('tab', t), reason(`[data-tab="${t}"]`), t);
+  assert.equal(MB.pendingWhy('sel', '[data-act="export"]'), reason('[data-act="export"]'));
   // A name no control is named by is no route, however it is written.
   for (const n of ['constructor', '__proto__', 'toString', 'nosuchtool', '']) {
     assert.equal(MB.pendingWhy('tool', n), '', n + ' is no tool');
@@ -183,24 +181,24 @@ test('every route to a tool of an unported area is refused with that area\'s own
 
 test('a tool switched back on in the table is open on every route at once, and an area that lands clears its own', () => {
   const { MB, table } = loadGate();
-  // The coders switch the tools of an area on one at a time: one selector off the table, and that tool is refused
+  // Two areas made up for this, so that it says the same whatever is still owed.
+  MB.pending.AREAS.one = 'One is not here yet';
+  MB.pending.AREAS.two = 'Two is not here yet';
+  table.push(['one', ['#toolbar [data-tool="aa"]', '#toolbar [data-tool="bb"]', '.tabs button[data-tab="cc"]', '#dd']],
+    ['two', ['#toolbar [data-tool="ee"]']]);
+  assert.equal(MB.pendingWhy('tool', 'aa'), 'One is not here yet');
+  // The tools of an area are switched on one at a time: one selector off the table, and that tool is refused
   // nowhere - while the rest of its area still is.
-  const draw = table.find(row => row[0] === 'draw');
-  const circle = draw[1].findIndex(s => s.includes('[data-tool="circle"]'));
-  assert.ok(circle >= 0, 'the circle tool is on the table');
-  draw[1].splice(circle, 1);
-  assert.equal(MB.pendingWhy('tool', 'circle'), '', 'the circle tool is open');
-  assert.equal(MB.refusePending('tool', 'circle'), false);
-  assert.ok(MB.pendingWhy('tool', 'marker'), 'and the rest of the drawing area is still refused');
+  table.find(row => row[0] === 'one')[1].shift();
+  assert.equal(MB.pendingWhy('tool', 'aa'), '', 'the tool is open');
+  assert.equal(MB.refusePending('tool', 'aa'), false);
+  assert.ok(MB.pendingWhy('tool', 'bb'), 'and the rest of its area is still refused');
   // And a whole area landing opens every route of that area, and touches no other.
-  delete MB.pending.AREAS.draw;
-  for (const t of ['marker', 'line', 'polygon', 'rectangle', 'svg', 'measure-distance', 'measure-area', 'shape']) {
-    assert.equal(MB.pendingWhy('tool', t), '', t + ' is open with its area');
-  }
-  assert.equal(MB.pendingWhy('tab', 'svg'), '', 'and so is its panel');
-  assert.equal(MB.pendingWhy('sel', '#iconBtn'), '', 'and the icon picker');
-  assert.equal(MB.pendingWhy('tool', 'annotate'), MB.pending.why('ink'), 'the areas still owed are untouched');
-  assert.equal(MB.pendingWhy('tool', 'text'), MB.pending.why('text'));
+  delete MB.pending.AREAS.one;
+  assert.equal(MB.pendingWhy('tool', 'bb'), '', 'a tool is open with its area');
+  assert.equal(MB.pendingWhy('tab', 'cc'), '', 'and so is its panel');
+  assert.equal(MB.pendingWhy('sel', '#dd'), '', 'and a control of its own');
+  assert.equal(MB.pendingWhy('tool', 'ee'), 'Two is not here yet', 'the areas still owed are untouched');
 });
 
 test('every route to a tool asks the gate: the keys, the map menu, the icon picker, a dropped file, ?poi= and MB.tools.set', () => {
@@ -237,9 +235,9 @@ test('the map\'s right-click menu shows the items of an unported area disabled, 
   for (const [label, tool] of [['Add marker here', 'marker'], ['Add text here', 'text'],
     ['Place image here', 'svg'], ['Measure from here', 'measure-distance']]) {
     const why = MB.pendingWhy('tool', tool);
-    assert.ok(why, tool + ' is still owed, so its item is switched off');
     const it = find(label);
     assert.ok(it, label + ' is in the menu');
+    if (!why) { assert.equal(it.title, undefined, label + ' has landed: nothing to explain'); continue; }
     assert.equal(it.disabled, true, label + ' is switched off');
     assert.equal(it.title, why, label + ' says why');
   }

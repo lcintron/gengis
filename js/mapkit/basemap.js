@@ -140,7 +140,7 @@ window.MB = window.MB || {};
       // reused: handed the same name again in the same breath, the engine keeps the tiles it had loaded under it and
       // asks for nothing - so the map would go on showing the base map that had just been taken off.
       for (const id of Object.keys(map._baseMapIds || {})) {
-        if (gl.getLayer(id)) gl.removeLayer(id);
+        map.removeEngineLayer(id);
         if (gl.getSource(id)) gl.removeSource(id);
         delete map._baseMapIds[id];
       }
@@ -148,10 +148,12 @@ window.MB = window.MB || {};
       map._baseMapIds = map._baseMapIds || {};
       map._baseMapIds[base.id] = true;
       gl.addSource(base.id, describe(base));
-      gl.addLayer({
+      // In the base map's own slot, which is the bottom of the stack: a base map is usually swapped long after the
+      // project is drawn, and it has to land underneath it rather than over everything (js/mapkit/map.js).
+      map.addEngineLayer({
         id: base.id, type: 'raster', source: base.id,
         paint: { 'raster-fade-duration': map._fadeMs === undefined ? 200 : map._fadeMs }
-      });
+      }, 'base');
     });
     // The map follows the base map's own zoom range, as it always has.
     map.setZoomRange(base.options.minZoom === undefined ? 0 : base.options.minZoom,

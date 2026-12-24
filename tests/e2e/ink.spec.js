@@ -3,7 +3,7 @@
 // a stroke it crosses in two; and a hidden or locked Annotations layer is said so. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, drag, tool, features, steps, near } = require('./support/app');
+const { guard, start, at, dblclick, drag, tool, features, steps, near, still, view } = require('./support/app');
 
 guard(test);
 
@@ -19,6 +19,22 @@ const color = (page, hex) => page.locator(`#toolHint .ink-color[data-color="${he
 const write = (page, from, to) => drag(page, from, to, { steps: 16, modifiers: ['Shift'] });
 // The Annotations layer's own row in the panel.
 const row = page => page.locator('#layerScroll .layer-node', { hasText: 'Annotations' }).locator('.layer-item');
+
+// Two marks of a stylus in one place, as the browser sends them: the pen's own pointer events, and then the mouse
+// events a page is given for a pointer that has a place of its own - the double-click among them, which is what the
+// map zooms on. They are sent to whatever is drawn at that point, which is where the map listens for them.
+async function penTwice(page, p) {
+  const box = await page.locator('#map').boundingBox();
+  await page.evaluate(([b, a]) => {
+    const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true };
+    const el = document.elementFromPoint(where.clientX, where.clientY) || document.getElementById('map');
+    const pen = (t, buttons) => el.dispatchEvent(new PointerEvent(t, Object.assign({}, where, { pointerId: 9, pointerType: 'pen', isPrimary: true, button: 0, buttons })));
+    const mouse = (t, detail) => el.dispatchEvent(new MouseEvent(t, Object.assign({}, where, { button: 0, buttons: 0, detail })));
+    pen('pointerdown', 1); pen('pointerup', 0); mouse('click', 1);
+    pen('pointerdown', 1); pen('pointerup', 0); mouse('click', 2);
+    mouse('dblclick', 2);
+  }, [{ x: box.x, y: box.y }, p]);
+}
 
 test('Shift and a drag write a stroke into an Annotations layer of its own, as one step', async ({ page }) => {
   await start(page);
@@ -109,6 +125,36 @@ test('the eraser cuts a stroke it crosses in two, as one step', async ({ page })
   await write(page, { x: 300, y: 320 }, { x: 440, y: 320 });
   await page.waitForFunction(() => MB.serializeProject().features.length === 1);
   expect((await inks(page)).length, 'what the eraser passed along the whole of is gone').toBe(1);
+});
+
+test('two quick marks in one place never zoom the map, and a plain double-click still does', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  const zoom = (await view(page)).zoom;
+
+  // two marks of the mouse, as fast as it can send them: to the map the second is a double-click
+  const q = await at(page, { x: 400, y: 300 });
+  await page.keyboard.down('Shift');
+  await page.mouse.dblclick(q.x, q.y);
+  await page.keyboard.up('Shift');
+  await page.waitForFunction(() => MB.serializeProject().features.length === 2);
+  await still(page);
+  expect((await view(page)).zoom, 'two marks of the mouse leave the map where it was').toBe(zoom);
+
+  // and two marks of a stylus, which has no Shift to hold
+  await penTwice(page, { x: 540, y: 360 });
+  await page.waitForFunction(() => MB.serializeProject().features.length === 4);
+  await still(page);
+  expect((await view(page)).zoom, 'and so do two marks of a stylus').toBe(zoom);
+  expect((await inks(page)).length, 'each mark is a stroke of its own').toBe(4);
+
+  // a plain double-click is nobody's mark: it zooms, in this tool and in the next
+  await dblclick(page, { x: 320, y: 430 });
+  await page.waitForFunction(z => MB.test.view().zoom === z + 1, zoom);
+  expect((await inks(page)).length, 'and it writes nothing').toBe(4);
+  await tool(page, 'select');
+  await dblclick(page, { x: 320, y: 430 });
+  await page.waitForFunction(z => MB.test.view().zoom === z + 2, zoom);
 });
 
 test('a hidden Annotations layer is shown again to be written on, and a locked one refuses with a notice', async ({ page }) => {

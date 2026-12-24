@@ -236,6 +236,41 @@ window.MB = window.MB || {};
     return unmercator(new Point((p.x / s - 0.5) / MERC_HALF, (p.y / s - 0.5) / -MERC_HALF));
   }
 
+  /* ---------------------------------------------------------------- a circle of so many meters
+   * A circle on the ground is not a circle in the projection and not a circle on screen either: it is an ellipse,
+   * with a middle of its own that is not the place it was given. Mercator stretches north-south more the further
+   * from the equator, so the top of the circle is stretched more than the bottom, and the whole thing slides north.
+   *
+   * This is the previous library's own Circle._project, step for step and operation for operation: its radius as
+   * degrees of latitude on the 6371000 m sphere; the middle of the projected top and bottom as the middle of the
+   * ellipse; the degrees of longitude that arc spans at the latitude that middle projects back to; and from those
+   * the half-width and the half-height in pixels. Everything that has to agree about a circle comes from here - the
+   * box of ground it covers (js/mapkit/model.js), the ring of points it is drawn as and the pixels a click on it
+   * must land in (js/mapkit/draw.js) - so that they cannot drift apart.
+   *
+   * In pixels of the world at zoom 0: the answer is the same place at any zoom (the arithmetic is linear in the
+   * scale), and zoom 0 is where it rounds the way the library did at the zooms the app is used at. The latitude
+   * clamp at the edge of the square world applies here as it does on screen, because projecting is where it
+   * applies. */
+  const CIRCLE_ZOOM = 0;
+  function circleShape(center, mRadius) {
+    const c = toLatLng(center), lat = c.lat, lng = c.lng;
+    const latR = (mRadius / R_EARTH) / DEG;
+    const top = project([lat + latR, lng], CIRCLE_ZOOM);
+    const bottom = project([lat - latR, lng], CIRCLE_ZOOM);
+    const p = top.add(bottom).divideBy(2);
+    const lat2 = unproject(p, CIRCLE_ZOOM).lat;
+    let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(lat * DEG) * Math.sin(lat2 * DEG)) /
+      (Math.cos(lat * DEG) * Math.cos(lat2 * DEG))) / DEG;
+    if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * lat); // (at a pole, and where the arc degenerates)
+    const rx = isNaN(lngR) ? 0 : p.x - project([lat2, lng - lngR], CIRCLE_ZOOM).x;
+    // How tall: to the clamped top - but when the top and the middle are the same pixel (a circle of no size, or
+    // one whose whole height is past the edge of the world) the library fell back to the circle's width, and the
+    // circle came out round in the projection. Kept, because a project holds circles drawn under it.
+    const ry = (p.y - top.y) || rx;
+    return { center: p, rx, ry, zoom: CIRCLE_ZOOM };
+  }
+
   // How far apart two places are over the ground, in meters: the great circle (haversine).
   function distance(a, b) {
     a = toLatLng(a); b = toLatLng(b);
@@ -320,6 +355,7 @@ window.MB = window.MB || {};
   kit.latLngBounds = toLatLngBounds;
   kit.project = project;
   kit.unproject = unproject;
+  kit.circleShape = circleShape;
   kit.distance = distance;
   kit.mercator = mercator;         // (the raw projection, in meters: what the clipping work reads)
   kit.unmercator = unmercator;

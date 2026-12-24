@@ -219,7 +219,7 @@ svg.mi { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentC
 .mb-no-map-box h2 { margin: 10px 0 8px; font-size: 18px; }
 .mb-no-map-box p { margin: 0 0 8px; line-height: 1.5; }
 .mb-no-map-box .note { color: var(--text-dim); }
-#map.mb-crosshair, #map.mb-crosshair .leaflet-interactive { cursor: crosshair !important; }
+#map.mb-crosshair, #map.mb-crosshair .mb-interactive { cursor: crosshair !important; }
 /* the Scale tool: a box around the selected object, a handle at each corner and side (scaletool.js) */
 .mb-scale-box { position: absolute; display: none; z-index: 650; pointer-events: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
 .mb-scale-h { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: #fff; border: 2px solid var(--accent); border-radius: 2px;
@@ -243,7 +243,7 @@ svg.mi { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentC
 .mb-scale-box.below .mb-rot-h::before { top: auto; bottom: 100%; }
 .mb-scale-box.dragging .mb-rot-h { opacity: .6; cursor: grabbing; }
 .mb-scale-box.frame .mb-rot-h, .mb-scale-box.no-rotate .mb-rot-h { display: none; } /* the Move tool's frame, a circle, a plain marker */
-#map.mb-scale-tool .leaflet-interactive, #map.mb-scale-tool .mb-svg-pin, #map.mb-scale-tool .pm-text-marker { cursor: pointer !important; }
+#map.mb-scale-tool .mb-interactive, #map.mb-scale-tool .mb-svg-pin, #map.mb-scale-tool .pm-text-marker { cursor: pointer !important; }
 body.presenting .mb-scale-box { display: none !important; }
 @media (pointer: coarse) {
   .mb-scale-h { width: 18px; height: 18px; margin: -9px 0 0 -9px; }
@@ -348,7 +348,7 @@ body.presenting .mb-scale-box { display: none !important; }
 .ink-eraser-ring { position: absolute; z-index: 650; display: none; pointer-events: none; border-radius: 50%;
   border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.55), inset 0 0 0 1px rgba(0,0,0,.35); background: rgba(255,255,255,.08); }
 /* the strokes: their ends and joins as a pen's */
-.leaflet-overlay-pane path.mb-ink { stroke-linecap: round; stroke-linejoin: round; }
+.mb-overlay-pane path.mb-ink { stroke-linecap: round; stroke-linejoin: round; }
 
 /* a measure on the map, in a label that can be typed in: the circle's radius (tools.js), with a dimension line from
    the center out to the edge. Docked under the tool's instructions until there is a circle to measure. */
@@ -408,6 +408,59 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-zoomctl a.mb-disabled { cursor: default; }
 /* the boxes the map draws its own things in (js/mapkit/map.js): one per pane, stacked by their own z-index */
 .mb-pane { position: absolute; left: 0; top: 0; }
+/* The pointer over a line, shape, circle or picture the map has drawn (js/mapkit/draw.js finds it and sets this):
+   objects drawn by the engine are not elements, so the cursor cannot come from one. */
+#map.mb-over-object .maplibregl-canvas-container,
+#map.mb-over-object .maplibregl-canvas-container.maplibregl-interactive { cursor: pointer; }
+
+/* ---------- what the map shows as HTML (js/mapkit/html.js) ----------
+   A pane is a box of no size at the map's top-left corner, and everything in it is placed from there by a transform
+   of its own, so only the drawings themselves take the pointer and never the area around them. */
+/* Only an object that takes a pointer is in the way of one: a label, a shadow, a heading beam or a home marker lies
+   over what it belongs to and must never swallow the click, the hover or the menu meant for it. */
+.mb-marker-icon, .mb-marker-shadow { position: absolute; left: 0; top: 0; pointer-events: none; }
+.mb-marker-icon.mb-interactive { pointer-events: auto; }
+.mb-marker-icon { display: block; }
+.mb-interactive { cursor: pointer; }
+.mb-marker-draggable { cursor: move; }
+.mb-div-icon { background: #fff; border: 1px solid #666; }
+
+/* a tip: the box, and the arrow on whichever side of its object it ended up on */
+.mb-tooltip {
+  position: absolute; padding: 6px; background: #fff; border: 1px solid #fff; border-radius: 3px; color: #222;
+  white-space: nowrap; user-select: none; pointer-events: none; box-shadow: 0 1px 3px rgba(0,0,0,.4);
+}
+.mb-tooltip.mb-interactive { cursor: pointer; pointer-events: auto; }
+.mb-tooltip-top::before, .mb-tooltip-bottom::before, .mb-tooltip-left::before, .mb-tooltip-right::before {
+  position: absolute; pointer-events: none; border: 6px solid transparent; background: transparent; content: "";
+}
+.mb-tooltip-bottom { margin-top: 6px; }
+.mb-tooltip-top { margin-top: -6px; }
+.mb-tooltip-bottom::before, .mb-tooltip-top::before { left: 50%; margin-left: -6px; }
+.mb-tooltip-top::before { bottom: 0; margin-bottom: -12px; border-top-color: #fff; }
+.mb-tooltip-bottom::before { top: 0; margin-top: -12px; border-bottom-color: #fff; }
+.mb-tooltip-left { margin-left: -6px; }
+.mb-tooltip-right { margin-left: 6px; }
+.mb-tooltip-left::before, .mb-tooltip-right::before { top: 50%; margin-top: -6px; }
+.mb-tooltip-left::before { right: 0; margin-right: -12px; border-left-color: #fff; }
+.mb-tooltip-right::before { left: 0; margin-left: -12px; border-right-color: #fff; }
+
+/* a bubble: the box above its place, its tail, its close button. Its own class is mb-popup-box, because .mb-popup
+   is the app's class for a block of content put inside a bubble (js/search.js, js/datalayers.js). */
+.mb-popup-box { position: absolute; text-align: center; margin-bottom: 20px; }
+.mb-popup-content-wrapper { padding: 1px; text-align: left; border-radius: 12px; }
+.mb-popup-content { margin: 13px 24px 13px 20px; line-height: 1.3; font-size: 13px; min-height: 1px; }
+.mb-popup-content p { margin: 10px 0; }
+.mb-popup-tip-container { width: 40px; height: 20px; position: absolute; left: 50%; margin-top: -1px; margin-left: -20px; overflow: hidden; pointer-events: none; }
+.mb-popup-tip { width: 17px; height: 17px; padding: 1px; margin: -10px auto 0; pointer-events: auto; transform: rotate(45deg); }
+.mb-popup-content-wrapper, .mb-popup-tip { background: #fff; color: #333; box-shadow: 0 3px 14px rgba(0,0,0,.4); }
+.mb-popup-close-button {
+  position: absolute; top: 0; right: 0; width: 24px; height: 24px; border: 0; text-align: center;
+  font: 16px/24px var(--font); color: var(--text-dim); text-decoration: none; background: transparent;
+}
+.mb-popup-close-button:hover, .mb-popup-close-button:focus-visible { color: var(--text); }
+@media (pointer: coarse) { .mb-popup-close-button { width: 40px; height: 40px; line-height: 40px; } } /* a finger's size */
+.mb-popup-scrolled { overflow: auto; }
 
 .mb-top.mb-right { top: 0; }
 .mb-bar a { background: var(--bg-2); color: var(--text); border-bottom-color: var(--border); }
@@ -481,22 +534,22 @@ body.presenting #mapwrap.narrow :is(.mb-alt-legend, .mb-zoom-hint, .mb-clock) { 
 /* the zoom level, and the height of the ground under the pointer (elevation.js): an icon then the value */
 .mb-status :is(.zoom, .elev) { display: inline-flex; align-items: center; gap: 3px; color: var(--text); }
 .mb-status :is(.zoom, .elev) svg { width: 1.15em; height: 1.15em; fill: none; stroke: var(--text-dim); stroke-width: 2.4; stroke-linecap: round; flex: 0 0 auto; }
-.leaflet-popup-content-wrapper { background: var(--bg-2); color: var(--text); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
-.leaflet-popup-tip { background: var(--bg-2); }
-.leaflet-popup-content { margin: 10px 12px; }
+.mb-popup-content-wrapper { background: var(--bg-2); color: var(--text); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+.mb-popup-tip { background: var(--bg-2); }
+.mb-popup-content { margin: 10px 12px; }
 .mb-popup-title { font-weight: 600; margin-bottom: 4px; }
 .mb-popup-coords { color: var(--text-dim); font-size: 11px; margin-bottom: 8px; }
 .mb-popup-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .mb-popup-actions .grow { flex: 1 1 auto; }
 
-.leaflet-tooltip.mb-measure-label, .leaflet-tooltip.mb-measure-result {
+.mb-tooltip.mb-measure-label, .mb-tooltip.mb-measure-result {
   background: rgba(27,31,39,.88); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; padding: 3px 7px;
   font-size: 11px; box-shadow: none; text-align: center; line-height: 1.3; font-variant-numeric: tabular-nums;
 }
-.leaflet-tooltip.mb-measure-result { border-color: var(--warn); }
-.leaflet-tooltip.mb-measure-label::before, .leaflet-tooltip.mb-measure-result::before { display: none; }
-.leaflet-tooltip.mb-measure-label .k { color: rgba(255,255,255,.65); }
-.leaflet-tooltip.mb-name-tip { background: var(--bg-2); color: var(--text); border-color: var(--border); }
+.mb-tooltip.mb-measure-result { border-color: var(--warn); }
+.mb-tooltip.mb-measure-label::before, .mb-tooltip.mb-measure-result::before { display: none; }
+.mb-tooltip.mb-measure-label .k { color: rgba(255,255,255,.65); }
+.mb-tooltip.mb-name-tip { background: var(--bg-2); color: var(--text); border-color: var(--border); }
 
 .mb-seg-label span {
   display: inline-block; transform: translate(-50%, -50%); background: rgba(27,31,39,.85); color: var(--warn); font-size: 10px;
@@ -579,11 +632,11 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 .row.sub label { padding-left: 12px; } /* a setting of the row above (a background's or shadow's opacity, blur…) */
 /* phones: a popup no wider than the screen (data at a point, airspace…), its text wrapping */
 @media (max-width: 640px) {
-  .leaflet-popup-content { max-width: calc(100vw - 72px); }
-  .leaflet-popup-content-wrapper { max-width: calc(100vw - 24px); }
+  .mb-popup-content { max-width: calc(100vw - 72px); }
+  .mb-popup-content-wrapper { max-width: calc(100vw - 24px); }
 }
-.leaflet-popup-content .mb-datatable td { overflow-wrap: break-word; } /* (between words: "anywhere" let the popup shrink to a letter's width, breaking names and numbers) */
-.leaflet-popup-content .mb-rich { overflow-wrap: break-word; }
+.mb-popup-content .mb-datatable td { overflow-wrap: break-word; } /* (between words: "anywhere" let the popup shrink to a letter's width, breaking names and numbers) */
+.mb-popup-content .mb-rich { overflow-wrap: break-word; }
 /* a slider's number box with - and + (ui.js) */
 .stepper { flex: 0 0 auto; display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); height: 26px; overflow: hidden; }
 .stepper-arrows { display: flex; flex-direction: column; border-right: 1px solid var(--border); }
@@ -808,7 +861,7 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 .mb-scale-labels span:nth-child(3) { right: 0; }
 
 /* ---------- move tool ---------- */
-#map.mb-move .leaflet-interactive, #map.mb-move .mb-svg-pin, #map.mb-move .pm-text-marker { cursor: move !important; }
+#map.mb-move .mb-interactive, #map.mb-move .mb-svg-pin, #map.mb-move .pm-text-marker { cursor: move !important; }
 
 /* ---------- text format controls ---------- */
 .tog-group { display: inline-flex; gap: 4px; }
@@ -1036,8 +1089,8 @@ button.link:hover { text-decoration: underline; }
 :is(.mb-label-held, .mb-move, .mb-scale-tool, .mb-crosshair) .mb-name-label { pointer-events: none; }
 
 /* ---------- snap indicator ---------- */
-.leaflet-tooltip.mb-snap-tip { background: rgba(27,31,39,.9); color: #fff; border: 1px solid rgba(255,255,255,.25); border-radius: 4px; padding: 1px 6px; font-size: 10px; box-shadow: none; }
-.leaflet-tooltip.mb-snap-tip::before { display: none; }
+.mb-tooltip.mb-snap-tip { background: rgba(27,31,39,.9); color: #fff; border: 1px solid rgba(255,255,255,.25); border-radius: 4px; padding: 1px 6px; font-size: 10px; box-shadow: none; }
+.mb-tooltip.mb-snap-tip::before { display: none; }
 
 .brand-name { font-weight: 700; font-size: 15px; color: var(--text); letter-spacing: .02em; }
 .brand-name sup { font-size: 10px; color: var(--accent); }
@@ -1233,8 +1286,8 @@ details.ds-source[open] > summary { margin-bottom: 8px; }
 .mb-data-icon.mb-data-hl svg { filter: drop-shadow(0 0 4px #ffd166) drop-shadow(0 0 2px #ffd166); transform: scale(1.25); }
 /* one of the user's objects, hovered or expanded in the identify popup */
 path.mb-ident-hl { stroke: #ffd166 !important; stroke-opacity: 1 !important; stroke-width: 5px; }
-.leaflet-marker-icon.mb-ident-hl, .leaflet-image-layer.mb-ident-hl { filter: drop-shadow(0 0 4px #ffd166) drop-shadow(0 0 2px #ffd166); }
-.leaflet-image-layer.mb-ident-hl { outline: 3px solid #ffd166; }
+.mb-marker-icon.mb-ident-hl, .mb-image-layer.mb-ident-hl { filter: drop-shadow(0 0 4px #ffd166) drop-shadow(0 0 2px #ffd166); }
+.mb-image-layer.mb-ident-hl { outline: 3px solid #ffd166; }
 .mb-ident-own .mb-ident-ds { color: var(--accent); }
 .mb-ident-own .btn-row { margin: 6px 0 2px; }
 body.presenting .mb-ident-own .btn-row { display: none; }
@@ -1252,9 +1305,11 @@ body.presenting .mb-ident-own .btn-row { display: none; }
   display: none; position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 3px; white-space: nowrap; pointer-events: none;
   font-size: 10.5px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;
 }
-.leaflet-mb-adsb-pane.labels .mb-ac-label, .mb-ac.sel .mb-ac-label { display: block; }
-/* glide on from each position report along the track (dead reckoning); switched off while the map zooms */
-.leaflet-mb-adsb-pane.smooth .mb-ac.glide { transition: transform var(--glide, 1s) linear; } /* --glide: per icon, the time until its next report is due; no glide while zooming (no .smooth) */
+.mb-adsb-pane.labels .mb-ac-label, .mb-ac.sel .mb-ac-label { display: block; }
+/* Glide on from each position report along the track (dead reckoning), switched off while the map zooms: the icon's
+   "glide" class and its --glide (the time until its next report is due) over the pane's "smooth". The slide itself is
+   the kit's (js/mapkit/html.js) and no longer a transition here: every icon's position is written afresh on each
+   frame of the map, and a transition would be restarted by every one of them. */
 .mb-alt-legend {
   width: 250px; max-width: 100%; margin: 0 12px 8px 0 !important; pointer-events: none; /* (its column's width, not the window's) */
   background: rgba(27,31,39,.85); border: 1px solid var(--border); border-radius: 6px; padding: 5px 14px 4px; font-size: 10px; color: var(--text);
@@ -1295,7 +1350,7 @@ body.presenting .mb-ident-own .btn-row { display: none; }
   display: none; position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 3px; white-space: nowrap; pointer-events: none;
   font-size: 10.5px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;
 }
-.leaflet-mb-ais-pane.labels .mb-vs-label, .mb-vs.sel .mb-vs-label { display: block; }
+.mb-ais-pane.labels .mb-vs-label, .mb-vs.sel .mb-vs-label { display: block; }
 .ais-types svg { width: 14px; height: 14px; overflow: visible; }
 .mb-vs-info .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; border: 1px solid rgba(255,255,255,.3); }
 .mb-vs-links { margin-top: 6px; font-size: 11px; }
@@ -1303,8 +1358,8 @@ body.presenting .mb-ident-own .btn-row { display: none; }
 
 /* live traffic sits above the user's objects (aircraft, vessels and drones open their details on a click); the
    drawing tools and Scale click straight through it */
-#map.mb-crosshair :is(.leaflet-mb-adsb-pane, .leaflet-mb-ais-pane, .leaflet-mb-uav-pane) .leaflet-marker-icon,
-#map.mb-scale-tool :is(.leaflet-mb-adsb-pane, .leaflet-mb-ais-pane, .leaflet-mb-uav-pane) .leaflet-marker-icon { pointer-events: none; }
+#map.mb-crosshair :is(.mb-adsb-pane, .mb-ais-pane, .mb-uav-pane) .mb-marker-icon,
+#map.mb-scale-tool :is(.mb-adsb-pane, .mb-ais-pane, .mb-uav-pane) .mb-marker-icon { pointer-events: none; }
 
 /* ---------- live drones (MAVLink) ---------- */
 .mb-uav { background: transparent; border: 0; }

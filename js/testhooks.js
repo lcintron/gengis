@@ -23,6 +23,21 @@ window.MB = window.MB || {};
     if (l.getLatLng) return [l.getLatLng()];
     return [MB.svgCenter(l)];
   }
+  // The element the map really draws an object with: a text's box, and for a marker or an image the drawing inside
+  // the box the map places (that is what carries the turn). A line or a shape has no element of its own here.
+  function drawnEl(l) {
+    const t = l && l.mb && l.mb.type;
+    if (t === 'text') return (l.pm && l.pm.textArea) || null;
+    if (t !== 'marker' && t !== 'svg') return null;
+    const el = l.getElement ? l.getElement() : null;
+    if (!el) return null;
+    return (el.querySelector && el.querySelector('img, svg')) || el;
+  }
+  // What an element covers, in pixels relative to #map.
+  function elBox(el) {
+    const r = el.getBoundingClientRect(), m = MB.map.getContainer().getBoundingClientRect();
+    return { x: r.left - m.left + r.width / 2, y: r.top - m.top + r.height / 2 };
+  }
   // An area of the app the map port has not reached yet: the hook refuses, and says which area, so that no spec can
   // pass on an answer that was never given. Never a neutral value - no empty list, no zero, no null.
   // TEMPORARY, with js/mapkit/pending.js.
@@ -92,6 +107,30 @@ window.MB = window.MB || {};
     // The middle of the object, in pixels relative to #map.
     center(id) { const l = at(id), c = l && MB.featureCenter(l); return c ? cp(c) : null; },
 
+    // Where the object's drawing really is on screen, read off the element the map placed (null: nothing is drawn
+    // there - it is off the map, hidden, or too far outside the view to be worth drawing).
+    drawnAt(id) {
+      const l = at(id), el = l && l.getElement && l.getElement();
+      if (!el || !el.isConnected || el.style.visibility === 'hidden') return null;
+      const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      return { x: m.e, y: m.f };
+    },
+    // Where the engine itself puts a place, which is where it draws the ground. Any difference between this and
+    // drawnAt for the same place is drift against the base map: what the eye sees as jitter while the map moves.
+    enginePoint(lat, lng) { const p = MB.map.engine().project([lng, lat]); return { x: p.x, y: p.y }; },
+
+    // The place names the map has drawn: each with its name, whether it is really on screen, and the pixel of its
+    // place. They belong to no project, so nothing else can see them.
+    placeNames() {
+      if (!MB.places || !MB.places.markers) return [];
+      const out = [];
+      MB.places.markers.forEach(m => {
+        const el = m.getElement();
+        out.push({ name: el ? String(el.textContent || '').trim() : '', shown: !!(el && el.style.visibility !== 'hidden'), at: cp(m.getLatLng()) });
+      });
+      return out;
+    },
+
     // How far the object is turned, in degrees: its own angle where it has one (a text, an image, an icon marker),
     // otherwise the angle its first edge lies at (a rectangle, a shape). This is the angle the project keeps.
     angle(id) {
@@ -106,11 +145,75 @@ window.MB = window.MB || {};
     // never answered: an object drawn by its points (a line, a shape), one with nothing on the map to measure (a
     // text on a hidden layer: its box is not there), and an icon marker still drawn as a placeholder dot because the
     // icon set has not loaded - the drawing that would carry its turn does not exist yet.
-    shownAngle(id) { return notPorted('markers'); },
+    shownAngle(id) {
+      const l = at(id), el = drawnEl(l);
+      if (!el || !el.isConnected || !el.getClientRects().length) return null;
+      const m = l.mb;
+      if (m.type === 'marker' && MB.markerShape(m.style) === 'icon' && !MB.iconInner(m.style.markerIcon)) return null;
+      const t = getComputedStyle(el).transform;
+      if (!t) return null; // (an element outside the page answers nothing at all)
+      if (t === 'none') return 0;
+      const mx = new DOMMatrixReadOnly(t);
+      return MB.normAngle(Math.atan2(mx.b, mx.a) * 180 / Math.PI);
+    },
 
-    // A point where a click picks the object. Nothing is drawn yet, so nothing can be picked: the question has no
-    // honest answer until the renderer and the hit testing land.
-    hitPoint(id) { return notPorted('shapes'); },
+    // A point where a click picks the object: on its ink, or inside it where it is filled.
+    hitPoint(id) {
+      const l = at(id);
+      if (!l) return null;
+      const m = l.mb, t = m.type;
+      if (t === 'marker') { // a pin stands on its point: its head is above it; the small shapes sit on theirs
+        const p = cp(l.getLatLng());
+        return MB.markerShape(m.style) === 'pin' ? { x: p.x, y: p.y - 18 } : p;
+      }
+      if (t === 'text') { const ta = l.pm && l.pm.textArea; return ta ? elBox(ta) : cp(l.getLatLng()); } // the middle of its box
+      if (t === 'svg') return m.svg && m.svg.mode === 'ground' ? MB.test.center(id) : cp(MB.svgCenter(l));
+      if (t === 'circle') return cp(MB.destination(l.getLatLng(), 90, l.getRadius())); // on its edge, due east
+      const v = MB.test.vertices(id); // a line, shape or stroke: the middle of its first edge
+      if (v.length > 1) return { x: (v[0].x + v[1].x) / 2, y: (v[0].y + v[1].y) / 2 };
+      return v[0] || null;
+    },
+    // Which object a click at this point would pick, top-most first (null: none). The map answers it, because the
+    // map is what draws them and what the click would really reach.
+    pickAt(x, y) {
+      const l = MB.map.drawnAt([x, y], f => !!(f && f.mb));
+      return l ? l.mb.id : null;
+    },
+    // The objects the map is drawing a glow or an identify highlight around, in no particular order.
+    highlighted() {
+      return Object.keys(MB.featureLayers).filter(id => !!MB.featureLayers[id]._drawHl);
+    },
+    // The color and width the map is really drawing an object's stroke with, as it has them now - not what the
+    // project says, which is the question the panel answers.
+    paintOf(id) {
+      const l = at(id);
+      if (!l || !l.options) return null;
+      const o = l.options;
+      return { color: o.color, weight: o.weight, opacity: o.opacity, fill: !!o.fill, fillColor: o.fillColor,
+        fillOpacity: o.fillOpacity, fillPattern: o.fillPattern || null, dashArray: o.dashArray || null };
+    },
+    // How many lines the lat/long grid has on the map now (0: none).
+    gridLines() {
+      const g = MB.grids && MB.grids.group;
+      return g && MB.map.hasLayer(g) ? g.getLayers().length : 0;
+    },
+    // Whether the base map is really underneath everything the map draws. Only the map can answer it: what is drawn
+    // is not elements of the page that a test could read the order of.
+    baseMapUnderneath() { return MB.map.baseMapUnderneath(); },
+    // Which run of its pane an object is drawn in. Objects of one run share a set of layers, so one of them can only
+    // be drawn over another where the layers say so; two that have to be kept apart are in different runs.
+    drawRun(id) { return MB.map.drawRunOf(MB.featureLayers[id] || null); },
+    // What the map is really drawing for a picture on the ground: where its corners are, how see-through it is,
+    // and the picture it is drawing there - which is the object's own and not the one that happened to be at that
+    // place before. Null where nothing is drawn for it.
+    pictureOf(id) { return MB.map.drawnPictureOf(MB.featureLayers[id] || null); },
+    // How many pictures on the ground the map is drawing at all: one layer each, so a picture left behind by an
+    // object that no longer exists shows up here as one more than the project holds.
+    picturesDrawn() { return MB.map.drawnPictures(); },
+
+    // What a text holds, as the app reads it: its box while it is on the map, the model otherwise. Typing in one
+    // waits for the editor (area "text"); what it says can be asked for now.
+    textOf(id) { const l = at(id); return l ? MB.features.textOf(l) : null; },
 
     // The box a text is typed in, while it is on the map.
     textBox(id) { return notPorted('text'); },
@@ -121,10 +224,23 @@ window.MB = window.MB || {};
 
     // What "my location" has drawn: where the position is, the dot, the ring of its accuracy and how wide that ring
     // is on the ground, in meters.
-    location() { return notPorted('markers'); },
+    location() {
+      const lo = MB.locate;
+      if (!lo || !lo.fix) return null;
+      return {
+        at: { lat: lo.fix.latlng.lat, lng: lo.fix.latlng.lng },
+        dot: !!(lo.dot && MB.map.hasLayer(lo.dot)),
+        ring: !!(lo.ring && MB.map.hasLayer(lo.ring)),
+        accuracy: lo.ring ? lo.ring.getRadius() : null
+      };
+    },
 
-    // The corners of the outline a search drew around an MGRS square, on the ground.
-    searchOutline() { return notPorted('shapes'); },
+    // The corners of the outline a search drew around an MGRS square, on the ground (null: none drawn). It belongs
+    // to no project either, and a shape has no element of its own a test could find.
+    searchOutline() {
+      const o = MB.search && MB.search.outline;
+      return o && MB.map.hasLayer(o) ? flatten(o.getLatLngs(), []).map(p => ({ lat: p.lat, lng: p.lng })) : null;
+    },
 
     // Which tile of the base map's own grid covers a point, as the map is asking for tiles now. Not the spec's own
     // arithmetic: the map's zoom can sit between two levels while tiles only exist at whole ones, and a 512 px

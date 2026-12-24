@@ -78,9 +78,9 @@
     MB.applyTileFade();
     MB.setBasemap(MB.state.basemap); // the default until the autosaved project says otherwise
 
-    if (ported('draw')) MB.measure.init();
+    MB.measure.init();
     MB.tools.init();
-    if (ported('ink')) MB.ink.init();
+    MB.ink.init();
     if (ported('edit')) {
       MB.scaler.init();
       MB.geometry.init();
@@ -95,10 +95,8 @@
     MB.map.on('moveend', () => MB.autosave('view'));
 
     MB.ui.init();
-    if (ported('draw')) {
-      MB.shapes.init();
-      MB.icons.init();
-    }
+    if (ported('draw')) MB.shapes.init();
+    MB.icons.init(); // the icon picker places a marker, which needs no drawing tool
     MB.projects.start() // the saved copy in the database, if newer; saving starts once it has settled
       // then cloud sync (once the open project is settled) - but never while anything is on the unported list: a
       // build with gaps must not send a project to an account that released installs share (js/cloudui.js says so)
@@ -112,10 +110,10 @@
       MB.ais.init();
       MB.mavlink.init();
     }
-    if (ported('markers')) {
-      MB.places.init();
-      MB.locate.init();
-    }
+    if (ported('markers')) MB.places.init();
+    // My location draws a dot and a ring of its accuracy as well as the heading beam, and the first two are drawn
+    // objects: the whole feature waits for both areas rather than appearing without its dot.
+    if (ported('markers') && ported('shapes')) MB.locate.init();
     if (ported('shapes')) {
       MB.grids.init();
       MB.mgrs.init();

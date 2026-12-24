@@ -280,11 +280,9 @@ window.MB = window.MB || {};
   };
 
   // The order the objects are drawn in: the layers bottom to top, and the objects of each in their own order
-  // (MB.featureLayers, bottom-most first). It is worked out here and kept as a list, which is what the renderer will
-  // draw from, object by object, when it lands (js/mapkit/pending.js, areas "shapes" and "markers").
-  //
-  // Nothing in this build draws, so nothing is restacked. The list is still kept up to date on every change, because
-  // it is the order a project is read and written in and the order the layers panel shows.
+  // (MB.featureLayers, bottom-most first). It is worked out here and kept as a list, and the list is what the map
+  // draws from, object by object (js/mapkit/draw.js). What is drawn as HTML is still to come
+  // (js/mapkit/pending.js, area "markers").
   MB.drawOrder = [];
   MB.applyZOrder = function () {
     const byLayer = {};
@@ -296,6 +294,7 @@ window.MB = window.MB || {};
       (byLayer[l.id] || []).forEach(f => { if (MB.map.hasLayer(f)) order.push(f); });
     });
     MB.drawOrder = order;
+    if (MB.map && MB.map.setDrawOrder) MB.map.setDrawOrder(order);
   };
   // Once the current task is done: an object just added (drawn, pasted, loaded) joins the order.
   let zPending = false;

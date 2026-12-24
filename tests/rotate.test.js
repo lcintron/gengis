@@ -98,21 +98,17 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
     'a pinned image: its angle through normAngle too (a crafted Infinity never reaches the CSS)');
 });
 
-test('a ground image can be turned: the rotation is appended to the transform the engine sets, and it is hit-tested as drawn', () => {
+test('a ground image can be turned: the angle is the object\'s, and the map lays it on turned corners', () => {
   const features = read('js/features.js');
   const gi = features.match(/MB\.GroundImage = L\.ImageOverlay\.extend\(\{[\s\S]*?\n  \}\);/)[0];
-  // The two moments the engine places the image again. Nothing draws in this build (js/mapkit/pending.js, area
-  // "shapes"), so the kit's own image object has neither method yet and each call is guarded; the turn is still
-  // appended to whatever placed the image, which is what the renderer has to keep doing.
-  assert.match(gi, /_reset\(\) \{ const base = L\.ImageOverlay\.prototype\._reset; if \(base\) base\.call\(this\); this\._turn\(\); \}/, 'every pan, zoom and resize');
-  assert.match(gi, /_animateZoom\(e\) \{ const base = L\.ImageOverlay\.prototype\._animateZoom; if \(base\) base\.call\(this, e\); this\._turn\(\); \}/, 'during a zoom animation too');
-  assert.match(gi, /MB\.normAngle\(this\.mb && this\.mb\.svg && this\.mb\.svg\.rotation\)/);
-  assert.match(gi, /transformOrigin = '0 0'/);
-  assert.match(gi, /translate\(\$\{w \/ 2\}px, \$\{h \/ 2\}px\) rotate\(\$\{a\}deg\) translate\(\$\{-w \/ 2\}px, \$\{-h \/ 2\}px\)/,
-    'about the middle of the box the engine just sized: the image keeps its place and only turns');
+  // The map draws a picture between four corners of its own choosing (js/mapkit/draw.js), so the object only has to
+  // say how far it is turned; turning the corners and hit-testing the turned quad are the map's, and are proven in
+  // tests/mapkitdraw.test.js ("a picture on the ground is laid on its four corners" and "...is hit over the picture").
+  assert.match(gi, /drawAngle\(\) \{ return MB\.normAngle\(this\.mb && this\.mb\.svg && this\.mb\.svg\.rotation\); \}/,
+    'a crafted Infinity never reaches the corners either');
   assert.match(features, /return new MB\.GroundImage\(lib\.dataUrl, b, \{/, 'that is what a ground image is built as');
-  // a click on a turned image: its bounds are still upright, so what it covers on screen decides
-  assert.match(read('js/datalayers.js'), /const el = MB\.normAngle\(f\.mb\.svg && f\.mb\.svg\.rotation\) && f\.getElement && f\.getElement\(\);\s*\n\s*if \(el \? covers\(el\) : f\.getBounds\(\)\.contains\(latlng\)\) shapes\.push\(f\);/);
+  // and a click on one goes through the same test as everything else drawn
+  assert.match(read('js/datalayers.js'), /else if \(f\.getBounds\) \{ if \(L\.hitTest\.at\(f, lp\)\) shapes\.push\(f\); \}/);
 });
 
 test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it back', () => {

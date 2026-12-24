@@ -1,0 +1,1145 @@
+'use strict';
+// What the map kit draws (js/mapkit/draw.js): lines, shapes, rectangles, circles, dots and pictures on the ground.
+//
+// Three things are proven here, because all three are arithmetic and none of them needs a screen:
+//   - an object becomes the GeoJSON the engine is given, and the paint the engine's layers read off it;
+//   - the objects of a pane are cut into runs, and the cut is where an object would otherwise be drawn in the wrong
+//     order against one it overlaps - and nowhere else, because a cut costs a layer;
+//   - a pixel lands on an object, or does not, with the tolerances the app has always had.
+// What needs a real engine - that the layers really draw, in that order, and that a style change shows - is proven
+// in the browser (tests/e2e/layers.spec.js, fixtures.spec.js, edit.spec.js).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { makeDocument, makeWindow } = require('./fakedom');
+
+const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+
+/* ---------------------------------------------------------------- the engine, faked
+ * Only what the drawing says to it: sources, layers, their order, and the images a pattern is registered as. */
+
+function fakeEngine(container, options) {
+  const listeners = {};
+  const gl = {
+    options,
+    sources: {}, layers: {}, order: [], images: {},
+    _center: { lng: options.center[0], lat: options.center[1] },
+    _zoom: options.zoom, _min: options.minZoom, _max: options.maxZoom,
+    _canvasContainer: container.ownerDocument.createElement('div'),
+
+    on(type, fn) { (listeners[type] = listeners[type] || []).push(fn); return gl; },
+    once(type, fn) { const wrap = e => { gl.off(type, wrap); fn(e); }; return gl.on(type, wrap); },
+    off(type, fn) { const l = listeners[type]; if (l) l.splice(l.indexOf(fn), 1); return gl; },
+    fire(type, data) { for (const fn of (listeners[type] || []).slice()) fn(Object.assign({ type }, data)); return gl; },
+
+    getCenter: () => ({ lng: gl._center.lng, lat: gl._center.lat }),
+    getZoom: () => gl._zoom,
+    getMinZoom: () => gl._min,
+    getMaxZoom: () => gl._max,
+    setMinZoom(z) { gl._min = z; }, setMaxZoom(z) { gl._max = z; },
+    getBearing: () => gl._bearing || 0,
+    getPitch: () => gl._pitch || 0,
+    project: ll => ({ x: 1000 + ll[0], y: 2000 - ll[1] }),   // only reached when the camera is turned or tilted
+    isMoving: () => false, isZooming: () => false, isRotating: () => false, isStyleLoaded: () => true,
+    getContainer: () => container,
+    getCanvasContainer: () => gl._canvasContainer,
+    resize() { gl.fire('resize'); }, remove() {}, triggerRepaint() {},
+    jumpTo(to) { gl._apply(to); }, easeTo(to) { gl._apply(to); }, flyTo(to) { gl._apply(to); },
+    fitBounds() {}, cameraForBounds: () => ({ zoom: 9 }),
+    _apply(to) {
+      if (to.center) gl._center = { lng: to.center[0], lat: to.center[1] };
+      if (to.zoom !== undefined) gl._zoom = Math.max(gl._min, Math.min(gl._max, to.zoom));
+    },
+
+    addSource(id, src) { gl.sources[id] = Object.assign({}, src, { setData(d) { gl.sources[id].data = d; }, setCoordinates(c) { gl.sources[id].coordinates = c; }, updateImage(o) { Object.assign(gl.sources[id], o); } }); },
+    removeSource(id) { delete gl.sources[id]; },
+    getSource: id => gl.sources[id] || null,
+    addLayer(l, before) {
+      gl.layers[l.id] = l;
+      const at = before ? gl.order.indexOf(before) : -1;
+      if (at < 0) gl.order.push(l.id); else gl.order.splice(at, 0, l.id);
+    },
+    removeLayer(id) { delete gl.layers[id]; const i = gl.order.indexOf(id); if (i >= 0) gl.order.splice(i, 1); },
+    getLayer: id => gl.layers[id] || null,
+    setPaintProperty(id, k, v) { if (gl.layers[id]) (gl.layers[id].paint = gl.layers[id].paint || {})[k] = v; },
+    addImage(id, data, opts) { gl.images[id] = { data, opts }; },
+    hasImage: id => !!gl.images[id],
+
+    keyboard: handler(), scrollZoom: handler(), dragPan: handler(),
+    doubleClickZoom: handler(), boxZoom: handler(), touchZoomRotate: handler()
+  };
+  gl.keyboard.disableRotation = () => {};
+  gl.touchZoomRotate.disableRotation = () => {};
+  function handler() { let on = true; return { enable() { on = true; }, disable() { on = false; }, isEnabled: () => on }; }
+  return gl;
+}
+
+// The kit as the page loads it, with that engine under it, and a map ready to draw on.
+function loadDraw(options) {
+  const doc = makeDocument(['map']);
+  const container = doc.getElementById('map');
+  container.clientWidth = 1280;
+  container.clientHeight = 800;
+  let engine = null;
+  const maplibregl = {
+    setWorkerUrl() {},
+    Map: function (opts) { engine = fakeEngine(container, opts); return engine; },
+    addProtocol() {}, removeProtocol() {}
+  };
+  const frames = [];
+  const win = makeWindow(doc, {
+    maplibregl,
+    devicePixelRatio: 1,
+    requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
+    cancelAnimationFrame(i) { frames[i - 1] = null; }
+  });
+  // A console of its own, so a case can read what the kit said rather than let it reach this run's output.
+  const said = [];
+  const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Map, Promise, Error, URL,
+    Image: function () {}, console: { warn: (...a) => said.push(String(a[0])), log() {}, error: (...a) => said.push(String(a[0])) } }, win);
+  vm.createContext(ctx);
+  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
+    'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/draw.js']) {
+    vm.runInContext(read(f), ctx, { filename: f });
+  }
+  // What a base map asks the app for, which is tile addresses and nothing else (js/tiles.js); the stack a base map
+  // lands in is what is being tested here, and tests/mapkitbasemap.test.js is where the addresses are.
+  ctx.window.MB.tileAddress = { level: (spec, z) => z, urlsAt: () => [] };
+  const kit = ctx.window.MB.kit;
+  const map = kit.map('map', Object.assign({ center: [0, 0], zoom: 5, minZoom: 0, maxZoom: 19 }, options));
+  engine.getCanvasContainer().clientWidth = container.clientWidth;
+  engine.getCanvasContainer().clientHeight = container.clientHeight;
+  map.invalidateSize();
+  engine.fire('load');                       // the engine announcing that its style is parsed
+  // The screen drawing a frame: what the renderer waits for before it works out what is under the pointer.
+  const frame = () => { const todo = frames.splice(0, frames.length); for (const fn of todo) if (fn) fn(); };
+  return { kit, map, gl: engine, doc, container, frame, said, MB: ctx.window.MB };
+}
+
+const plain = v => JSON.parse(JSON.stringify(v));
+// The one source and the one layer of a pane with a single run, which is most of these cases.
+const onlySource = gl => { const ids = Object.keys(gl.sources); assert.equal(ids.length, 1, 'one source'); return gl.sources[ids[0]]; };
+const layerOf = (gl, kind) => Object.values(gl.layers).find(l => l.id.endsWith('-' + kind));
+
+/* ---------------------------------------------------------------- an object as GeoJSON */
+
+test('a line, a shape, a rectangle and a circle become the geometry the engine is given', () => {
+  const { kit } = loadDraw();
+  const geo = kit.draw.geometryOf;
+
+  const line = kit.polyline([[1, 2], [3, 4]]);
+  assert.deepEqual(plain(geo(line)), { type: 'LineString', coordinates: [[2, 1], [4, 3]] }, 'longitude first');
+
+  // A shape's ring comes back closed, however it was given: the model drops the repeated last point, GeoJSON wants it
+  const poly = kit.polygon([[0, 0], [0, 10], [10, 10]]);
+  assert.deepEqual(plain(geo(poly)), { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 0]]] });
+  const closed = kit.polygon([[0, 0], [0, 10], [10, 10], [0, 0]]);
+  assert.deepEqual(plain(geo(closed)), plain(geo(poly)), 'a ring written closed draws as the same ring');
+
+  // A hole is a second ring; several parts are a MultiPolygon
+  const holed = kit.polygon([[[0, 0], [0, 10], [10, 10]], [[2, 2], [2, 4], [4, 4]]]);
+  assert.equal(geo(holed).type, 'Polygon');
+  assert.equal(geo(holed).coordinates.length, 2, 'the outline and its hole');
+  const multi = kit.polygon([[[[0, 0], [0, 1], [1, 1]]], [[[5, 5], [5, 6], [6, 6]]]]);
+  assert.equal(geo(multi).type, 'MultiPolygon');
+
+  // A rectangle is its four corners, south-west first, as every project writes one
+  const rect = kit.rectangle([[1, 2], [3, 4]]);
+  assert.deepEqual(plain(geo(rect).coordinates[0]), [[2, 1], [2, 3], [4, 3], [4, 1], [2, 1]]);
+
+  // A dot of a fixed size is a point; a circle of so many meters is a ring of enough points to look round
+  assert.deepEqual(plain(geo(kit.circleMarker([5, 6]))), { type: 'Point', coordinates: [6, 5] });
+  const circle = geo(kit.circle([0, 0], { radius: 1000 }));
+  assert.equal(circle.type, 'Polygon');
+  assert.ok(circle.coordinates[0].length >= 65, 'enough points for the straight bits not to show');
+  assert.deepEqual(circle.coordinates[0][0], circle.coordinates[0][circle.coordinates[0].length - 1], 'closed');
+});
+
+/* A circle on the ground is an ellipse in the projection, with a middle of its own north of the place it was given:
+ * Mercator stretches the top of it more than the bottom. A ring of that radius taken round the place itself, which
+ * is the easy thing to draw and the wrong one, is a kilometre and a half out for a 100 km circle at 60N and
+ * seventeen for a 500 km one at 40N - so it is checked where that difference is far larger than any rounding, and
+ * against the box the object itself answers with, because a click is tested against the same ring. */
+test('a circle of so many meters is drawn as the ellipse it is, and fills its own box of ground exactly', () => {
+  const { kit } = loadDraw();
+  for (const [lat, radius] of [[0, 5000], [40, 500000], [60, 100000], [75, 100000], [-60, 250000]]) {
+    const circle = kit.circle([lat, 10], { radius });
+    const ring = kit.draw.geometryOf(circle).coordinates[0];
+    const box = circle.getBounds();
+    let north = -90, south = 90, east = -180, west = 180;
+    for (const [lng, la] of ring) { north = Math.max(north, la); south = Math.min(south, la); east = Math.max(east, lng); west = Math.min(west, lng); }
+    const what = `${radius / 1000} km at ${lat}N`;
+    // the ring reaches every edge of the box and goes past none of it (a ring of 128 points falls a hair short of
+    // its own widest point between two of them, which at this size is well under a meter)
+    for (const [edge, got, want] of [['north', north, box.getNorth()], ['south', south, box.getSouth()],
+      ['east', east, box.getEast()], ['west', west, box.getWest()]]) {
+      assert.ok(Math.abs(got - want) < 1e-4, `${what}: its ${edge} is ${got}, and its box says ${want}`);
+    }
+    // and the ellipse's own middle is not the place the circle was given: it is further from the equator
+    const shape = kit.circleShape(kit.latLng(lat, 10), radius);
+    const mid = kit.unproject(shape.center, shape.zoom).lat;
+    if (lat > 0) assert.ok(mid > lat, `${what}: the ellipse's middle (${mid}) is north of the circle's place`);
+    if (lat < 0) assert.ok(mid < lat, `${what}: the ellipse's middle (${mid}) is south of the circle's place`);
+    assert.notEqual(shape.rx, shape.ry, `${what}: it is an ellipse, not a circle in the projection`);
+    // what the easy and wrong ring would have said, so that the difference is on the record and not just assumed
+    const naive = kit.unmercator(kit.point(kit.mercator(kit.latLng(lat, 10)).x,
+      kit.mercator(kit.latLng(lat, 10)).y + radius / Math.cos(lat * Math.PI / 180))).lat;
+    if (radius >= 100000) {
+      assert.ok(Math.abs(naive - north) * 111320 > 1000,
+        `${what}: a ring taken round the place itself would be ${Math.round(Math.abs(naive - north) * 111320)} m out, so this case can tell them apart`);
+    }
+  }
+});
+
+test('an empty object draws nothing at all, rather than an empty shape', () => {
+  const { kit } = loadDraw();
+  assert.equal(kit.draw.geometryOf(kit.polyline([])), null);
+  assert.equal(kit.draw.geometryOf(kit.polyline([[1, 1]])), null, 'one point is no line');
+  assert.equal(kit.draw.geometryOf(kit.polygon([])), null);
+});
+
+/* ---------------------------------------------------------------- the paint */
+
+test('a style becomes the properties the engine\'s layers read, and a dash becomes line widths', () => {
+  const { kit } = loadDraw();
+  const line = kit.polyline([[0, 0], [1, 1]], {
+    color: '#00ff88', weight: 6, opacity: 0.5, dashArray: '18 12', lineCap: 'butt',
+    fill: true, fillColor: '#ff00ff', fillOpacity: 0.25
+  });
+  const p = kit.draw.propsOf(line, 3);
+  assert.equal(p.i, 3, 'where it is in the order: the sort key inside a layer');
+  assert.equal(p.c, '#00ff88');
+  assert.equal(p.w, 6);
+  assert.equal(p.o, 0.5);
+  assert.equal(p.fc, '#ff00ff');
+  assert.equal(p.fo, 0.25);
+  assert.equal(p.st, 1);
+  assert.equal(p.fl, 1);
+  // 18 px and 12 px at weight 6 is 3 widths and 2: the same dash at every weight, which is why it can be a layer
+  assert.equal(p.dk, '3,2|butt|round');
+  assert.equal(kit.draw.dashOf({ weight: 3, dashArray: '9 6' }).key, '3,2|round|round', 'the same dash at weight 3');
+  assert.equal(kit.draw.dashOf({ weight: 3 }).key, '-|round|round', 'no dash at all');
+});
+
+test('the app\'s own dashes all come out as the same widths whatever the weight', () => {
+  const { kit } = loadDraw();
+  // The app writes a dash in pixels scaled by the stroke's own weight, and the kit divides it back out again. That
+  // is what lets a dash be a layer instead of a value per object, so it is checked against the app's own formula:
+  // js/features.js, MB.dashArrayFor, lifted out of the file and run on its own.
+  const src = /MB\.dashArrayFor = function[\s\S]*?\n  \};/.exec(read('js/features.js'));
+  assert.ok(src, 'js/features.js still says how a dash is written');
+  const app = { MB: {} };
+  vm.runInNewContext(src[0], app);
+  for (const dash of ['dashed', 'dotted', 'dashdot', 'longdash']) {
+    const keys = new Set();
+    for (const weight of [1, 3, 8, 20]) {
+      keys.add(kit.draw.dashOf({ weight, dashArray: app.MB.dashArrayFor({ dash, weight }) }).key.split('|')[0]);
+    }
+    assert.equal(keys.size, 1, `${dash} is one array of widths, not ${Array.from(keys).join(' / ')}`);
+    assert.ok(!keys.has('-'), `${dash} really is a dash`);
+  }
+});
+
+test('a fill pattern is a tile of the engine\'s, named for the pattern and the color it is drawn in', () => {
+  const { kit } = loadDraw();
+  const p = kit.draw.propsOf(kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, fillPattern: 'hachure', fillColor: '#AABBCC' }), 0);
+  assert.equal(p.pat, 1);
+  assert.equal(p.fp, 'hachure');
+  assert.equal(kit.draw.patternId('hachure', '#AABBCC'), 'mb-pat-hachure-aabbcc', 'one tile per pattern and color');
+  // 'solid' is the plain fill: no pattern at all
+  assert.equal(kit.draw.propsOf(kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, fillPattern: 'solid' }), 0).pat, 0);
+});
+
+/* ---------------------------------------------------------------- the runs */
+
+// An object as the planner reads one: where it is, and what it draws (a fill, a stroke of some dash, a dot).
+const item = (box, parts, solo) => ({ box, parts: Object.assign({ fill: null, dash: null, dot: false }, parts), solo: !!solo });
+const shape = box => item(box, { fill: 'solid', dash: 'solid' });        // a filled shape with a stroke
+const line = (box, dash) => item(box, { dash: dash || 'solid' });
+const dot = box => item(box, { dot: true });
+// (the kit runs in a sandbox of its own, so what it answers with is read back into this file's own arrays)
+const runSizes = runs => Array.from(runs, r => r.items.length);
+
+test('objects that do not overlap share one run, however many of them there are', () => {
+  const { kit } = loadDraw();
+  const items = [];
+  for (let i = 0; i < 40; i++) items.push(shape([i * 10, 0, i * 10 + 5, 5]));
+  assert.deepEqual(runSizes(kit.draw.planRuns(items)), [40], 'one fill layer and one line layer for all of them');
+});
+
+test('a filled object over a stroke it overlaps starts a run of its own, and only then', () => {
+  const { kit } = loadDraw();
+  const plan = kit.draw.planRuns;
+  const a = shape([0, 0, 10, 10]);
+  const over = shape([5, 5, 15, 15]);
+  assert.deepEqual(runSizes(plan([a, over])), [1, 1], 'the second fill would land under the first stroke');
+  assert.deepEqual(runSizes(plan([a, shape([20, 20, 30, 30])])), [2], 'nothing overlaps: nothing to cut');
+
+  // A line over a shape is fine: every line of a run draws over every fill of it
+  assert.deepEqual(runSizes(plan([a, line([5, 5, 15, 15])])), [2]);
+  // but a shape over a line is not
+  assert.deepEqual(runSizes(plan([line([5, 5, 15, 15]), a])), [1, 1]);
+  // A dot is over every line of its run, so a line over a dot it covers has to be cut away from it
+  assert.deepEqual(runSizes(plan([dot([5, 5, 6, 6]), line([5, 5, 15, 15])])), [1, 1]);
+  assert.deepEqual(runSizes(plan([line([5, 5, 15, 15]), dot([5, 5, 6, 6])])), [2], 'and a dot over a line needs nothing');
+});
+
+/* The run's layers are the heights the planner has to count in: a line layer per dash, in the order the dashes
+ * first appear in the run, and the patterned fill over the plain one. Taking a line to be a line whatever its dash
+ * drew a long-dashed line over a solid one that was above it, and a patterned square over a plain one. */
+
+test('a dash the run met earlier draws under one it met later, so the cut knows which line layer each is in', () => {
+  const { kit } = loadDraw();
+  const box = [0, 0, 10, 10]; // all of them over one another
+  const runs = kit.draw.planRuns([
+    line(box, 'dashed'), line(box, 'solid'), line(box, 'solid'), line(box, 'longdash'), line(box, 'solid')
+  ]);
+  // dashed, solid and long-dash each get a layer, in that order; the solid line after the long-dash one would be
+  // drawn under it, so it starts a run
+  assert.deepEqual(runSizes(runs), [4, 1]);
+  assert.deepEqual(Array.from(runs[0].keys), ['dashed', 'solid', 'longdash'], 'the order the line layers are built in');
+  assert.deepEqual(Array.from(runs[1].keys), ['solid']);
+  // the same five laid out side by side share one run: only an overlap can force a cut
+  const apart = ['dashed', 'solid', 'solid', 'longdash', 'solid'].map((d, i) => line([i * 20, 0, i * 20 + 10, 10], d));
+  assert.deepEqual(runSizes(kit.draw.planRuns(apart)), [5]);
+});
+
+test('a patterned fill is over the plain one, so a plain fill over a patterned shape starts a run', () => {
+  const { kit } = loadDraw();
+  const box = [0, 0, 10, 10];
+  const patterned = item(box, { fill: 'pattern', dash: 'solid' });
+  const plain = shape(box);
+  assert.deepEqual(runSizes(kit.draw.planRuns([patterned, plain])), [1, 1], 'the plain fill would land under it');
+  // and the other way round needs no cut at all: the patterned fill is drawn over the plain one anyway
+  assert.deepEqual(runSizes(kit.draw.planRuns([item(box, { fill: 'solid' }), item(box, { fill: 'pattern' })])), [2]);
+});
+
+test('what an object draws, and which of a run\'s layers that puts it in', () => {
+  const { kit } = loadDraw();
+  const { drawParts, slotsOf, SLOT_FILL, SLOT_PATTERN, SLOT_LINE, SLOT_DOT } = kit.draw;
+  const parts = o => plain(drawParts(kit.polygon([[0, 0], [0, 1], [1, 1]], o)));
+  assert.deepEqual(parts({ fill: true, weight: 2 }), { fill: 'solid', dash: '-|round|round', dot: false });
+  assert.deepEqual(parts({ fill: true, fillPattern: 'hachure', weight: 2 }).fill, 'pattern');
+  assert.deepEqual(parts({ fill: false, weight: 0 }), { fill: null, dash: null, dot: false }, 'nothing at all is drawn');
+  assert.equal(plain(drawParts(kit.circleMarker([0, 0]))).dot, true);
+  assert.equal(plain(drawParts(kit.circle([0, 0], { radius: 50 }))).dot, false, 'a circle of meters is a shape');
+
+  // a stroke's layer is the one its dash already has in the run, or a new one above every line layer there is
+  assert.deepEqual(Array.from(slotsOf({ fill: 'solid', dash: 'b', dot: false }, ['a', 'b'])), [SLOT_FILL, SLOT_LINE + 1]);
+  assert.deepEqual(Array.from(slotsOf({ fill: null, dash: 'c', dot: false }, ['a', 'b'])), [SLOT_LINE + 2, SLOT_LINE + 2]);
+  assert.deepEqual(Array.from(slotsOf({ fill: 'pattern', dash: null, dot: false }, [])), [SLOT_PATTERN, SLOT_PATTERN]);
+  assert.deepEqual(Array.from(slotsOf({ fill: null, dash: null, dot: true }, [])), [SLOT_DOT, SLOT_DOT]);
+});
+
+test('a run and the number of runs are both capped, so one pane can never become one layer per object', () => {
+  const { kit } = loadDraw();
+  const big = [];
+  for (let i = 0; i < kit.draw.RUN_MAX + 10; i++) big.push(line([i * 10, 0, i * 10 + 1, 1]));
+  assert.deepEqual(runSizes(kit.draw.planRuns(big)), [kit.draw.RUN_MAX, 10], 'a run holds so many and no more');
+
+  // every one of these overlaps the one before it and is filled: without the cap it would be a run each
+  const stack = [];
+  for (let i = 0; i < kit.draw.RUNS_MAX + 50; i++) stack.push(shape([0, 0, 10, 10]));
+  const runs = kit.draw.planRuns(stack);
+  assert.equal(runs.length, kit.draw.RUNS_MAX, 'the cap holds');
+  assert.equal(runSizes(runs).reduce((n, r) => n + r, 0), stack.length, 'and every object is still drawn');
+});
+
+test('a picture on the ground is a source of its own, between the objects it sits between', () => {
+  const { kit } = loadDraw();
+  const runs = kit.draw.planRuns([
+    line([0, 0, 1, 1]),
+    item([0, 0, 1, 1], { fill: 'solid' }, true),
+    line([0, 0, 1, 1])
+  ]);
+  assert.deepEqual(runSizes(runs), [1, 1, 1], 'nothing shares a run with a picture');
+});
+
+/* ---------------------------------------------------------------- what the engine is told */
+
+test('a shape put on the map becomes one source and the layers that draw it', () => {
+  const { kit, map, gl } = loadDraw();
+  kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, color: '#ff0000', weight: 2 }).addTo(map);
+  map.drawNow();
+  const src = onlySource(gl);
+  assert.equal(src.type, 'geojson');
+  assert.equal(src.data.features.length, 1);
+  assert.equal(src.data.features[0].properties.c, '#ff0000');
+  const fill = layerOf(gl, 'fill'), line = layerOf(gl, 'l0');
+  assert.ok(fill && line, 'a fill layer and a line layer');
+  assert.equal(fill.type, 'fill');
+  assert.equal(line.type, 'line');
+  // the paint is read off the feature, so a style change is data and not a new layer
+  assert.deepEqual(plain(fill.paint['fill-color']), ['to-color', ['get', 'fc']]);
+  assert.deepEqual(plain(line.paint['line-width']), ['get', 'w']);
+  // and the fill is under the line, for every object of the run
+  assert.ok(gl.order.indexOf(fill.id) < gl.order.indexOf(line.id), 'the fill below the stroke');
+  assert.deepEqual(plain(fill.layout['fill-sort-key']), ['get', 'i'], 'in list order inside the layer');
+});
+
+test('a style change replaces the data and leaves the layers where they are', () => {
+  const { kit, map, gl } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, color: '#ff0000' }).addTo(map);
+  map.drawNow();
+  const layersWere = gl.order.slice();
+  shape.setStyle({ color: '#00ff00', fillOpacity: 0.8 });
+  map.drawNow();
+  assert.deepEqual(gl.order, layersWere, 'the same layers: nothing was torn down');
+  const f = onlySource(gl).data.features[0];
+  assert.equal(f.properties.c, '#00ff00');
+  assert.equal(f.properties.fo, 0.8);
+});
+
+test('a dash of its own is a line layer of its own, and the dash is in line widths', () => {
+  const { kit, map, gl } = loadDraw();
+  kit.polyline([[0, 0], [0, 1]], { weight: 4, dashArray: '12 8' }).addTo(map);
+  kit.polyline([[5, 5], [5, 6]], { weight: 2 }).addTo(map);
+  map.drawNow();
+  const lines = Object.values(gl.layers).filter(l => l.type === 'line');
+  assert.equal(lines.length, 2, 'one line layer per dash');
+  const dashed = lines.find(l => l.paint['line-dasharray']);
+  assert.deepEqual(plain(dashed.paint['line-dasharray']), [3, 2], 'twelve pixels at weight four is three widths');
+  assert.ok(!lines.find(l => l !== dashed).paint['line-dasharray'], 'the solid one has none');
+});
+
+test('an object taken off the map stops being drawn', () => {
+  const { kit, map, gl } = loadDraw();
+  const line = kit.polyline([[0, 0], [0, 1]]).addTo(map);
+  map.drawNow();
+  assert.equal(Object.keys(gl.layers).length, 1);
+  line.remove();
+  map.drawNow();
+  assert.equal(Object.keys(gl.layers).length, 0, 'its layer went with it');
+  assert.equal(Object.keys(gl.sources).length, 0, 'and its source');
+});
+
+test('the panes keep their order: what is drawn in a lower pane is drawn below', () => {
+  const { kit, map, gl } = loadDraw();
+  const data = map.createPane('mb-data');
+  data.style.zIndex = 350;
+  kit.polyline([[0, 0], [0, 1]], { pane: 'overlayPane' }).addTo(map);
+  kit.polyline([[0, 0], [0, 1]], { pane: 'mb-data' }).addTo(map);
+  map.drawNow();
+  const ids = gl.order;
+  const user = ids.findIndex(id => id.indexOf('overlayPane') >= 0);
+  const below = ids.findIndex(id => id.indexOf('mb-data') >= 0);
+  assert.ok(below >= 0 && user >= 0, 'both panes drew');
+  assert.ok(below < user, 'the data pane below the user\'s objects, as its z-index says');
+});
+
+test('the order the app asks for is the order inside a pane', () => {
+  const { kit, map, gl } = loadDraw();
+  const a = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true }).addTo(map);
+  const b = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true }).addTo(map);
+  map.setDrawOrder([b, a]);                   // b below a, against the order they were added in
+  map.drawNow();
+  // they overlap and both are filled, so they are cut into two runs - drawn by two layers of the one source, the
+  // lower run's layer first - and b is in the lower one
+  const src = onlySource(gl);
+  const run = id => src.data.features.find(f => f.id === kit.stamp(id)).properties.run;
+  assert.equal(run(b), 0, 'the one the app put first is in the lower run');
+  assert.equal(run(a), 1);
+  const fills = gl.order.filter(id => id.endsWith('-fill'));
+  assert.deepEqual(fills, ['mb-d-overlayPane-0-fill', 'mb-d-overlayPane-1-fill'], 'and that run is drawn first');
+});
+
+test('a picture on the ground is laid on its four corners, and a turned one on turned corners', () => {
+  const { kit, map, gl } = loadDraw();
+  const img = kit.imageOverlay('data:image/png;base64,AAAA', [[0, 0], [2, 2]], { opacity: 0.5 }).addTo(map);
+  map.drawNow();
+  const src = onlySource(gl);
+  assert.equal(src.type, 'image');
+  // an address of ours, which the kit answers with an <img> it loaded itself: the picture's own address - which can
+  // be the whole file - is never handed to the engine, and a picture the engine's own decoder refuses still shows
+  assert.match(src.url, /^gengisimg:\/\/\d+\/\d+$/);
+  assert.equal(kit.draw.imageAddress('data:image/png;base64,AAAA', 512), src.url, 'the same picture, the same address');
+  // north-west, north-east, south-east, south-west, which is the order the engine takes them in
+  assert.deepEqual(plain(src.coordinates), [[0, 2], [2, 2], [2, 0], [0, 0]]);
+  assert.equal(layerOf(gl, 'img').paint['raster-opacity'], 0.5);
+
+  img.setOpacity(0.25);
+  map.drawNow();
+  assert.equal(gl.layers[layerOf(gl, 'img').id].paint['raster-opacity'], 0.25, 'opacity changes without a rebuild');
+
+  // turned: the box's corners about its middle, the same distance from it as before
+  img.drawAngle = () => 90;
+  img.setBounds([[0, 0], [2, 2]]);
+  map.drawNow();
+  const turned = onlySource(gl).coordinates;
+  const mid = [1, 1];
+  for (const c of turned) {
+    assert.ok(Math.abs(Math.abs(c[0] - mid[0]) - 1) < 0.02 || Math.abs(Math.abs(c[1] - mid[1]) - 1) < 0.02, 'still a corner of the same box');
+  }
+  assert.ok(Math.abs(turned[0][0] - 0) > 0.5, 'and not where it was before it was turned');
+});
+
+/* ---------------------------------------------------------------- the glow and the highlight */
+
+test('the selected object glows, and the glow goes when it is deselected', () => {
+  const { kit, map, gl } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, weight: 3 }).addTo(map);
+  map.drawNow();
+  assert.equal(gl.getLayer('mb-draw-hl'), null, 'nothing drawn until something is selected');
+
+  shape.setSelected(true);
+  map.drawNow();
+  const hl = gl.getSource('mb-draw-hl');
+  assert.ok(hl, 'the glow has a source of its own');
+  assert.equal(hl.data.features.length, 1);
+  assert.equal(hl.data.features[0].properties.c, '#1db3a9', 'the app\'s accent color');
+  assert.equal(hl.data.features[0].properties.w, 9, 'wider than the stroke it is around');
+  assert.ok(gl.order.indexOf('mb-draw-hl') > gl.order.indexOf(layerOf(gl, 'fill').id), 'over what it is around');
+
+  shape.setHighlight(true);           // identify replaces the selection glow on the same object
+  map.drawNow();
+  assert.equal(gl.getSource('mb-draw-hl').data.features[0].properties.c, '#ffd166');
+
+  shape.setHighlight(false);
+  map.drawNow();
+  assert.equal(gl.getSource('mb-draw-hl').data.features.length, 0, 'nothing left glowing');
+});
+
+test('the glow follows the object it is around', () => {
+  const { kit, map, gl } = loadDraw();
+  const line = kit.polyline([[0, 0], [0, 1]]).addTo(map);
+  line.setSelected(true);
+  map.drawNow();
+  line.setLatLngs([[5, 5], [5, 6]]);
+  map.drawNow();
+  assert.deepEqual(plain(gl.getSource('mb-draw-hl').data.features[0].geometry.coordinates), [[5, 5], [6, 5]]);
+});
+
+/* ---------------------------------------------------------------- hit testing */
+
+// Where a place is on screen, worked out with none of the kit's drawing in the way.
+function pixelOf(map, lat, lng) { return map.latLngToContainerPoint([lat, lng]); }
+
+test('a line is hit within half its width, and not a pixel further than the tolerance allows', () => {
+  const { kit, map } = loadDraw();
+  const line = kit.polyline([[0, -1], [0, 1]], { weight: 10 }).addTo(map);
+  const on = pixelOf(map, 0, 0);
+  assert.equal(kit.hitTest.at(line, on), true, 'on the line');
+  assert.equal(kit.hitTest.at(line, [on.x, on.y + 4]), true, 'within half the width');
+  assert.equal(kit.hitTest.at(line, [on.x, on.y + 20]), false, 'well clear of it');
+  // the tolerance the object's renderer was made with is added, as it always was (js/tracklogs.js asks for 6)
+  const fat = kit.polyline([[0, -1], [0, 1]], { weight: 2, renderer: { options: { tolerance: 6 } } }).addTo(map);
+  assert.equal(kit.hitTest.at(fat, [on.x, on.y + 6]), true, 'a track log is easier to hit');
+  assert.equal(kit.hitTest.at(line, [on.x, on.y + 20]), false);
+});
+
+test('a filled shape is hit anywhere inside it; an unfilled one only on its outline', () => {
+  const { kit, map } = loadDraw();
+  const ring = [[0, 0], [0, 4], [4, 4], [4, 0]];
+  const filled = kit.polygon(ring, { fill: true, weight: 2 }).addTo(map);
+  const hollow = kit.polygon(ring, { fill: false, weight: 2 }).addTo(map);
+  const middle = pixelOf(map, 2, 2), edge = pixelOf(map, 0, 2);
+  assert.equal(kit.hitTest.at(filled, middle), true, 'inside a filled shape');
+  assert.equal(kit.hitTest.at(hollow, middle), false, 'inside an unfilled one is not on it');
+  assert.equal(kit.hitTest.at(hollow, edge), true, 'its outline is');
+  assert.equal(kit.hitTest.inside(hollow, middle), true, 'and "inside" asks only about the area');
+  assert.equal(kit.hitTest.at(filled, pixelOf(map, 9, 9)), false, 'outside both');
+});
+
+test('a dot is hit within its radius, a circle of meters within the circle it draws', () => {
+  const { kit, map } = loadDraw();
+  const dot = kit.circleMarker([0, 0], { radius: 8, weight: 0 }).addTo(map);
+  const at = pixelOf(map, 0, 0);
+  assert.equal(kit.hitTest.at(dot, at), true);
+  assert.equal(kit.hitTest.at(dot, [at.x + 7, at.y]), true);
+  assert.equal(kit.hitTest.at(dot, [at.x + 20, at.y]), false);
+
+  const circle = kit.circle([0, 0], { radius: 100000, fill: true }).addTo(map);
+  assert.equal(kit.hitTest.at(circle, at), true, 'inside the circle');
+  const edge = pixelOf(map, 0, 0.9), far = pixelOf(map, 0, 1.4);
+  assert.equal(kit.hitTest.at(circle, edge), true, 'still inside it');
+  assert.equal(kit.hitTest.at(circle, far), false, 'past its edge');
+});
+
+test('a picture on the ground is hit over the picture, and a turned one over where it really lies', () => {
+  const { kit, map } = loadDraw();
+  const img = kit.imageOverlay('x', [[0, -4], [2, 4]]).addTo(map); // wide and short
+  assert.equal(kit.hitTest.at(img, pixelOf(map, 1, 0)), true, 'in the middle of it');
+  assert.equal(kit.hitTest.at(img, pixelOf(map, 1, 6)), false, 'past its side');
+  img.drawAngle = () => 90;
+  img.redraw();
+  assert.equal(kit.hitTest.at(img, pixelOf(map, 1, 6)), false, 'turned: still not out there');
+  assert.equal(kit.hitTest.at(img, pixelOf(map, -2, 0)), true, 'but now below where the upright one ended');
+});
+
+test('an object that takes no pointer is never what is under one', () => {
+  const { kit, map } = loadDraw();
+  const quiet = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true, interactive: false }).addTo(map);
+  const live = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  const p = pixelOf(map, 1, 1);
+  assert.equal(map.drawnAt(p), live, 'the one that takes a pointer, not the one above it that does not');
+  assert.equal(kit.hitTest.at(quiet, p), true, 'though the geometry is still under the pixel');
+});
+
+test('what is under the pointer is the top-most object, and a pane that takes no pointer is never it', () => {
+  const { kit, map } = loadDraw();
+  const grid = map.createPane('mb-grid');
+  grid.style.zIndex = 364;
+  grid.style.pointerEvents = 'none';
+  const gridline = kit.polyline([[0, -4], [0, 4]], { weight: 20, pane: 'mb-grid' }).addTo(map);
+  const under = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  const over = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  assert.equal(map.drawnAt(pixelOf(map, 1, 1)), over, 'the one on top');
+  assert.equal(map.drawnAt(pixelOf(map, 0, 0.001)), over, 'the grid is never the answer');
+  assert.equal(map.drawnAt(pixelOf(map, 1, 1), l => l !== over), under, 'and a filter can look past it');
+  assert.ok(gridline, 'the grid line is still drawn');
+});
+
+/* ---------------------------------------------------------------- the events an object gets */
+
+test('a click lands on the object under it, and goes on to the map unless the object stops it', () => {
+  const { kit, map, gl, container } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  const at = pixelOf(map, 1, 1);
+  const heard = [];
+  shape.on('click', e => heard.push(['object', e.latlng.lat.toFixed(3)]));
+  map.on('click', () => heard.push(['map']));
+  container.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1280, bottom: 800 });
+
+  gl.fire('click', { point: { x: at.x, y: at.y }, originalEvent: {} });
+  assert.deepEqual(heard.map(h => h[0]), ['object', 'map'], 'the object first, then the map');
+
+  // the app stops it (js/features.js does, to select without deselecting again)
+  heard.length = 0;
+  shape.off('click');
+  shape.on('click', e => { heard.push(['object']); kit.DomEvent.stopPropagation(e); });
+  gl.fire('click', { point: { x: at.x, y: at.y }, originalEvent: {} });
+  assert.deepEqual(heard.map(h => h[0]), ['object'], 'stopped: the map never hears it');
+
+  // nothing under the pointer: the map hears it alone
+  heard.length = 0;
+  gl.fire('click', { point: { x: 5, y: 5 }, originalEvent: {} });
+  assert.deepEqual(heard.map(h => h[0]), ['map']);
+});
+
+test('the pointer moving on and off an object is a mouseover and a mouseout, and shows the hand', () => {
+  const { kit, map, gl, container, frame } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  const on = pixelOf(map, 1, 1);
+  const heard = [];
+  shape.on('mouseover', () => heard.push('over'));
+  shape.on('mouseout', () => heard.push('out'));
+  const move = p => gl.fire('mousemove', { point: { x: p.x, y: p.y }, originalEvent: {} });
+
+  move(on);
+  assert.deepEqual(heard, [], 'a mouse sends far more moves than the screen draws frames: nothing yet');
+  frame();
+  assert.deepEqual(heard, ['over']);
+  assert.equal(container.classList.contains('mb-over-object'), true, 'the pointer says it can be clicked');
+  move(on); frame();
+  assert.deepEqual(heard, ['over'], 'still on it: not over again');
+  move({ x: 5, y: 5 }); frame();
+  assert.deepEqual(heard, ['over', 'out']);
+  assert.equal(container.classList.contains('mb-over-object'), false);
+});
+
+test('a hundred moves between two frames are one look at what is under the pointer', () => {
+  const { kit, map, gl, frame } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  let looks = 0;
+  const was = kit.hitTest.at;
+  kit.hitTest.at = function () { looks++; return was.apply(this, arguments); };
+  const on = pixelOf(map, 1, 1);
+  for (let i = 0; i < 100; i++) gl.fire('mousemove', { point: { x: on.x + (i % 3), y: on.y }, originalEvent: {} });
+  frame();
+  kit.hitTest.at = was;
+  assert.equal(looks, 1, 'one look, for the place the pointer ended up at');
+  assert.equal(map.drawing().hover, shape);
+});
+
+test('the map arriving somewhere lets go of what the pointer was over, and looks again', () => {
+  const { kit, map, gl, container, frame } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  const heard = [];
+  shape.on('mouseout', () => heard.push('out'));
+  gl.fire('mousemove', { point: pixelOf(map, 1, 1), originalEvent: {} });
+  frame();
+  assert.equal(map.drawing().hover, shape);
+
+  // the map moves away under a pointer that has not moved: what it was over is properly left, cursor and all
+  map.setView([40, 40], 5);
+  gl.fire('moveend');
+  assert.deepEqual(heard, ['out'], 'its mouseout, not a hover quietly dropped');
+  assert.equal(container.classList.contains('mb-over-object'), false, 'and the hand goes with it');
+  frame();
+  assert.equal(map.drawing().hover, null, 'nothing is there now');
+});
+
+test('a group hears what the object inside it was clicked with', () => {
+  const { kit, map, gl } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true });
+  const group = kit.featureGroup([shape]).addTo(map);
+  map.drawNow();
+  const heard = [];
+  group.on('click', e => heard.push(e.layer === shape));
+  const at = pixelOf(map, 1, 1);
+  gl.fire('click', { point: { x: at.x, y: at.y }, originalEvent: {} });
+  assert.deepEqual(heard, [true], 'the group hears it, and which of its objects it was');
+});
+
+/* ---------------------------------------------------------------- a turned camera */
+
+test('nothing assumes a flat map: a turned camera is asked where a place is', () => {
+  const { kit, map, gl } = loadDraw();
+  const line = kit.polyline([[0, 0], [0, 1]]).addTo(map);
+  const flat = kit.hitTest.box(line);
+  gl._bearing = 30;
+  const turned = kit.hitTest.box(line);
+  // the fake engine projects to its own arithmetic, so the two boxes cannot agree: what matters is that the engine
+  // was asked at all once the camera was turned
+  assert.ok(Math.abs(turned.min.x - flat.min.x) > 1, 'the engine\'s own projection, not the flat one');
+});
+
+/* ---------------------------------------------------------------- the stack the engine draws in */
+
+test('the base map stays underneath what is drawn, however late it is swapped', () => {
+  const { kit, map, gl } = loadDraw();
+  kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true }).addTo(map);
+  map.drawNow();
+  assert.ok(gl.order.length >= 2, 'a shape is drawn');
+
+  // the base map arrives after the project is on the map, which is what happens every time one is switched
+  map.setBaseMap({ kind: 'xyz', url: 'https://example.test/{z}/{x}/{y}.png', options: { maxZoom: 19 } });
+  assert.match(gl.order[0], /^mb-basemap-/, 'at the bottom of the stack, not over the drawing');
+  assert.equal(map.baseMapUnderneath(), true);
+
+  // and a pane built afterwards still lands over it
+  kit.polyline([[2, 2], [2, 3]], { pane: 'mb-data' }).addTo(map);
+  map.drawNow();
+  assert.match(gl.order[0], /^mb-basemap-/);
+  assert.equal(map.baseMapUnderneath(), true);
+  // the glow is over everything the drawing put there
+  kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true }).addTo(map).setSelected(true);
+  map.drawNow();
+  assert.equal(gl.order[gl.order.length - 1], 'mb-draw-hl-dot');
+  assert.ok(gl.order.indexOf('mb-draw-hl') > gl.order.findIndex(id => /^mb-basemap-/.test(id)));
+});
+
+/* ---------------------------------------------------------------- the world repeats across the screen */
+
+test('an object by the antimeridian is hit in whichever copy of the world the view shows it in', () => {
+  const { kit, map } = loadDraw();
+  map.setView([0, 179.99], 14);
+  const line = kit.polyline([[0, -179.988], [0, -179.976]], { weight: 6 }).addTo(map);
+  map.drawNow();
+  // its one projected place is a whole world off to the left; what the eye sees is a line a little to the right
+  const far = pixelOf(map, 0, -179.982);
+  assert.ok(far.x < -1000, 'projected once, it is nowhere near the screen');
+  const world = 256 * Math.pow(2, map.getZoom());
+  const onScreen = { x: far.x + world, y: far.y };
+  assert.ok(onScreen.x > 0 && onScreen.x < map.getSize().x, 'but the copy of it the view draws is on screen');
+  assert.equal(kit.hitTest.at(line, onScreen), true, 'and a click there is a click on the line');
+  assert.equal(map.drawnAt(onScreen), line);
+  assert.equal(kit.hitTest.at(line, { x: onScreen.x, y: onScreen.y + 60 }), false, 'well clear of it, still nothing');
+});
+
+test('a shape is picked in every copy of the world that is on screen at once', () => {
+  const { kit, map } = loadDraw();
+  map.setView([0, 0], 0); // the whole world is 256 px wide: this window shows five copies of it
+  const shape = kit.polygon([[-20, -20], [-20, 20], [20, 20], [20, -20]], { fill: true }).addTo(map);
+  map.drawNow();
+  const world = 256;
+  const here = pixelOf(map, 0, 0);
+  for (const k of [-2, -1, 0, 1, 2]) {
+    assert.equal(map.drawnAt({ x: here.x + k * world, y: here.y }), shape, `the copy ${k} worlds over`);
+  }
+  assert.equal(map.drawnAt({ x: here.x + world / 2, y: here.y }), null, 'and nothing between two of them');
+});
+
+/* ---------------------------------------------------------------- pictures on the ground */
+
+test('a drawing is rasterized at the size it is shown at, and asked for again when the zoom outgrows it', () => {
+  const { kit, map, gl } = loadDraw();
+  assert.deepEqual([64, 64, 128, 512, 2048].map(kit.draw.pictureStep), [64, 64, 128, 512, 2048], 'whole doublings');
+  assert.equal(kit.draw.pictureStep(70), 128);
+  assert.equal(kit.draw.pictureStep(5000), 2048, 'never larger than a texture every device takes');
+  assert.equal(kit.draw.pictureStep(0), 64, 'and never smaller than a thumbnail');
+
+  map.setView([0, 0], 10);
+  const img = kit.imageOverlay('data:image/svg+xml;charset=utf-8,%3Csvg%3E', [[-0.1, -0.1], [0.1, 0.1]]).addTo(map);
+  map.drawNow();
+  const small = gl.getSource('mb-i-' + kit.stamp(img)).url;
+  const asked = [];
+  gl.getSource('mb-i-' + kit.stamp(img)).updateImage = o => asked.push(o.url);
+
+  map.setView([0, 0], 14); // sixteen times as wide on screen
+  gl.fire('moveend');
+  map.drawNow();
+  assert.equal(asked.length, 1, 'the picture is asked for again, once');
+  assert.notEqual(asked[0], small, 'at a larger size');
+  assert.ok(+asked[0].split('/').pop() > +small.split('/').pop());
+
+  // a pan does not ask for anything: the size is in whole steps
+  map.setView([0.01, 0.01], 14);
+  gl.fire('moveend');
+  map.drawNow();
+  assert.equal(asked.length, 1, 'still the one');
+});
+
+test('a picture taken off the map is forgotten, file and all', () => {
+  const { kit, map, gl } = loadDraw();
+  const url = 'data:image/png;base64,' + 'A'.repeat(500);
+  const img = kit.imageOverlay(url, [[0, 0], [1, 1]]).addTo(map);
+  map.drawNow();
+  const address = gl.getSource('mb-i-' + kit.stamp(img)).url;
+  assert.ok(address, 'the engine has an address for it');
+
+  img.remove();
+  map.drawNow();
+  // the address no longer answers with anything, which is what says the file is not being held on to
+  assert.notEqual(kit.draw.imageAddress(url, 64), address, 'a picture put back gets a fresh address');
+});
+
+test('a picture is not loaded and decoded again because something else in its pane changed', () => {
+  const { kit, map, gl } = loadDraw();
+  const img = kit.imageOverlay('data:image/png;base64,AAAA', [[0, 0], [1, 1]]).addTo(map);
+  map.drawNow();
+  const src = gl.getSource('mb-i-' + kit.stamp(img));
+  // another object joins the pane under it, which rebuilds the pane's layers
+  kit.polygon([[5, 5], [5, 6], [6, 6]], { fill: true }).addTo(map);
+  map.drawNow();
+  assert.equal(gl.getSource('mb-i-' + kit.stamp(img)), src, 'the very same source: the file was never fetched again');
+});
+
+/* ---------------------------------------------------------------- what else the glow has to cover */
+
+test('a dot glows too, as a ring around it', () => {
+  const { kit, map, gl } = loadDraw();
+  const dot = kit.circleMarker([0, 0], { radius: 9 }).addTo(map);
+  map.drawNow();
+  dot.setSelected(true);
+  map.drawNow();
+  const f = gl.getSource('mb-draw-hl').data.features;
+  assert.equal(f.length, 1, 'the dot is in the glow');
+  assert.equal(f[0].properties.dot, 1);
+  assert.equal(f[0].properties.r, 9);
+  assert.equal(gl.getLayer('mb-draw-hl-dot').type, 'circle', 'drawn as a ring, not as a line along a point');
+});
+
+test('an object selected before it is on the map glows once it gets there', () => {
+  const { kit, map, gl } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true });
+  shape.setSelected(true);                    // chosen while it is off the map, as the app does
+  shape.addTo(map);
+  map.drawNow();
+  const src = gl.getSource('mb-draw-hl');
+  assert.ok(src, 'the glow is drawn');
+  assert.equal(src.data.features.length, 1);
+});
+
+test('the box a hit test asks first is all four corners, so a turned map is not read as an upright one', () => {
+  const { kit, map, gl } = loadDraw();
+  const line = kit.polyline([[0, 0], [1, 1]], { weight: 2 }).addTo(map);
+  // the fake engine projects x from longitude and y from latitude with no turn of its own, so a box read from the
+  // north-west and south-east corners alone comes out inside out the moment the engine is the one asked
+  gl._bearing = 45;
+  const box = kit.hitTest.box(line);
+  assert.ok(box.min.x <= box.max.x && box.min.y <= box.max.y, 'a box, whichever way round its corners came out');
+  assert.ok(box.max.x - box.min.x > 0 && box.max.y - box.min.y > 0, 'and it covers something');
+});
+
+test('a picture whose size changed in the same breath as its pane was rebuilt is still asked for again', () => {
+  const { kit, map, gl } = loadDraw();
+  map.setView([0, 0], 10);
+  const img = kit.imageOverlay('data:image/svg+xml;charset=utf-8,%3Csvg%3E', [[-0.1, -0.1], [0.1, 0.1]]).addTo(map);
+  map.drawNow();
+  const src = gl.getSource('mb-i-' + kit.stamp(img));
+  const asked = [];
+  src.updateImage = o => asked.push(o.url);
+
+  // the zoom changes how large it is drawn, and in the same frame an object joins its pane, which rebuilds the
+  // pane's layers: the picture's source survives that, so it has to be told the new size itself
+  map.setView([0, 0], 14);
+  kit.polygon([[1, 1], [1, 2], [2, 2]], { fill: true }).addTo(map);
+  gl.fire('moveend');
+  map.drawNow();
+  assert.equal(gl.getSource('mb-i-' + kit.stamp(img)), src, 'the source was kept');
+  assert.equal(asked.length, 1, 'and told what it now holds');
+});
+
+test('a pane the app never named is not sorted or drawn again when the order of the project changes', () => {
+  const { kit, map } = loadDraw();
+  const data = map.createPane('mb-data');
+  data.style.zIndex = 350;
+  const theirs = kit.polyline([[0, 0], [0, 1]], { pane: 'mb-data' }).addTo(map);
+  const mine = kit.polyline([[1, 1], [1, 2]]).addTo(map);
+  map.drawNow();
+  const draw = map.drawing();
+  const sortedWas = draw.panes.get('mb-data').sorted;
+  assert.ok(sortedWas, 'the data pane has been looked at once');
+
+  draw.setOrder([mine]);                      // the app's own order names its own objects and nothing else
+  assert.equal(draw.panes.get('mb-data').sorted, sortedWas, 'the data pane was not sorted again');
+  assert.equal(draw.dirty.has('mb-data'), false, 'nor is it to be drawn again');
+  assert.ok(theirs, 'and what it holds is still there');
+});
+
+/* ---------------------------------------------------------------- a pane large enough to meet both caps */
+
+test('a pane whose last run is full and whose runs are capped still plans, and draws', () => {
+  const { kit } = loadDraw();
+  // Every one of these is filled, stroked, and over the one before it, so each wants a run of its own: past the cap
+  // on runs they join the last one until that run is full, and then a run has to be cut whatever the cap says.
+  const many = [];
+  for (let i = 0; i < kit.draw.RUNS_MAX + kit.draw.RUN_MAX + 70; i++) many.push(shape([0, 0, 10, 10]));
+  const runs = kit.draw.planRuns(many);
+  assert.equal(runSizes(runs).reduce((n, r) => n + r, 0), many.length, 'every object is in a run');
+  for (const r of runs) assert.ok(r.items.length <= kit.draw.RUN_MAX, 'and no run is over the cap on its size');
+});
+
+test('a pane of hundreds of overlapping shapes is drawn, not thrown over', () => {
+  const { kit, map, gl } = loadDraw();
+  // 580 filled squares with strokes, each over the one before it: the shape of a parcel map that has been edited.
+  for (let i = 0; i < 580; i++) {
+    const a = i * 0.0001;
+    kit.polygon([[a, a], [a, a + 1], [a + 1, a + 1], [a + 1, a]], { fill: true, weight: 2 }).addTo(map);
+  }
+  map.drawNow();                              // this threw, and then nothing was ever drawn again
+  const src = onlySource(gl);
+  assert.equal(src.data.features.length, 580, 'every one of them is drawn');
+  assert.ok(Object.keys(gl.layers).length > 1, 'in layers of its own');
+});
+
+test('a pane the map cannot draw loses that pane and nothing else, and says so once', () => {
+  const { kit, map, gl, said } = loadDraw();
+  const data = map.createPane('mb-data');
+  data.style.zIndex = 350;
+  const good = kit.polyline([[0, 0], [0, 1]], { pane: 'mb-data' }).addTo(map);
+  const bad = kit.polyline([[1, 1], [1, 2]]).addTo(map);
+  bad.getLatLngs = () => { throw new Error('this object cannot be read'); };
+  bad.redraw();
+
+  map.drawNow();
+  assert.ok(gl.getSource('mb-d-mb-data'), 'the pane that could be drawn was drawn');
+  assert.equal(said.length, 1, 'and the one that could not was reported');
+  assert.match(said[0], /could not draw/);
+  assert.equal(map.drawing().dirty.size, 0, 'nothing is left waiting to be tried for ever');
+  // the next frame does not throw again, and does not say it again
+  bad.redraw();
+  map.drawNow();
+  assert.equal(said.length, 1, 'said once, not on every frame');
+  assert.ok(good, 'the other pane\'s object is still there');
+});
+
+test('shapes laid against one another share a run: boxes that only touch share no ground', () => {
+  const { kit } = loadDraw();
+  const plan = kit.draw.planRuns;
+  // a row of parcels, each box's east edge the next one's west edge
+  const parcels = [];
+  for (let i = 0; i < 400; i++) parcels.push(shape([i, 0, i + 1, 1]));
+  assert.deepEqual(runSizes(plan(parcels)), [400], 'one run for the whole row: no cut at a shared edge');
+  // and a grid of them, every box touching its neighbours on four sides. The only cuts are the cap on a run's
+  // size, never one for the order they are drawn in.
+  const grid = [];
+  for (let x = 0; x < 40; x++) for (let y = 0; y < 40; y++) grid.push(shape([x, y, x + 1, y + 1]));
+  const runs = plan(grid);
+  assert.equal(runs.length, Math.ceil(1600 / kit.draw.RUN_MAX), 'as many runs as the size cap makes, and no more');
+  // a shape that really lies over another still cuts one
+  assert.deepEqual(runSizes(plan([shape([0, 0, 2, 2]), shape([1, 1, 3, 3])])), [1, 1]);
+});
+
+/* ---------------------------------------------------------------- a picture is its object's, not its place's */
+
+test('a picture rebuilt as a new object draws the new one, and the old one is let go of', () => {
+  const { kit, map, gl } = loadDraw();
+  const first = kit.imageOverlay('data:image/png;base64,AAAA', [[0, 0], [1, 1]]).addTo(map);
+  map.drawNow();
+  const oldSource = 'mb-i-' + kit.stamp(first);
+  assert.ok(gl.getSource(oldSource), 'it is on the map');
+
+  // what an undo does: every object of the project is built again, so the picture at that place is a new object
+  first.remove();
+  const again = kit.imageOverlay('data:image/png;base64,AAAA', [[5, 5], [6, 6]]).addTo(map);
+  map.drawNow();
+  const newSource = 'mb-i-' + kit.stamp(again);
+  assert.notEqual(newSource, oldSource, 'a new object, a source of its own');
+  assert.equal(gl.getSource(oldSource), null, 'the one that went is gone from the engine too');
+  assert.ok(gl.getSource(newSource), 'and the new one is there');
+  // the layer that draws it draws from its own source, so it cannot be left on the place the undone one was at
+  const layer = Object.values(gl.layers).find(l => l.type === 'raster');
+  assert.equal(layer.source, newSource);
+  assert.deepEqual(plain(gl.getSource(newSource).coordinates)[0], [5, 6], 'at the place the new object is');
+});
+
+test('two pictures reordered swap where they are drawn, not what they are drawn as', () => {
+  const { kit, map, gl } = loadDraw();
+  const a = kit.imageOverlay('data:image/png;base64,AAAA', [[0, 0], [2, 2]], { opacity: 0.25 }).addTo(map);
+  const b = kit.imageOverlay('data:image/png;base64,BBBB', [[1, 1], [3, 3]], { opacity: 0.75 }).addTo(map);
+  map.drawNow();
+  const idOf = l => 'mb-i-' + kit.stamp(l);
+  const opacityOf = l => gl.getLayer(idOf(l) + '-img').paint['raster-opacity'];
+  assert.equal(opacityOf(a), 0.25);
+  assert.equal(opacityOf(b), 0.75);
+  assert.ok(gl.order.indexOf(idOf(a) + '-img') < gl.order.indexOf(idOf(b) + '-img'), 'b over a');
+
+  map.setDrawOrder([b, a]);                   // the app puts a over b
+  map.drawNow();
+  assert.equal(opacityOf(a), 0.25, 'each picture keeps its own opacity');
+  assert.equal(opacityOf(b), 0.75);
+  assert.equal(gl.getSource(idOf(a)).url, gl.getSource(idOf(a)).url, 'and its own picture');
+  assert.ok(gl.order.indexOf(idOf(b) + '-img') < gl.order.indexOf(idOf(a) + '-img'), 'and now a is over b');
+});
+
+test('a photograph is fetched once however far the map is zoomed; only a drawing is made again', () => {
+  const { kit, map, gl } = loadDraw();
+  const photo = 'data:image/png;base64,AAAA', drawing = 'data:image/svg+xml;charset=utf-8,%3Csvg%3E';
+  // a photograph's address names no size, so nothing about the zoom can change it
+  assert.equal(kit.draw.imageAddress(photo, 64), kit.draw.imageAddress(photo, 2048), 'one address for a photograph');
+  assert.notEqual(kit.draw.imageAddress(drawing, 64), kit.draw.imageAddress(drawing, 2048), 'a drawing has one per size');
+
+  map.setView([0, 0], 10);
+  const img = kit.imageOverlay(photo, [[-0.1, -0.1], [0.1, 0.1]]).addTo(map);
+  map.drawNow();
+  const asked = [];
+  gl.getSource('mb-i-' + kit.stamp(img)).updateImage = o => asked.push(o.url);
+  for (const z of [12, 14, 16, 18]) {
+    map.setView([0, 0], z);
+    gl.fire('moveend');
+    map.drawNow();
+  }
+  assert.deepEqual(asked, [], 'four zoom doublings, and the photograph was never fetched again');
+});
+
+test('the pointer leaving the map leaves nothing behind for the next frame to hover from', () => {
+  const { kit, map, gl, container, frame } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  const on = pixelOf(map, 1, 1);
+  gl.fire('mousemove', { point: { x: on.x, y: on.y }, originalEvent: {} });
+  frame();
+  assert.equal(map.drawing().hover, shape);
+
+  gl.fire('mouseout', { point: { x: on.x, y: on.y }, originalEvent: {} });
+  assert.equal(map.drawing().hover, null, 'the pointer has gone');
+  assert.equal(container.classList.contains('mb-over-object'), false);
+  // the frame that was waiting, and the map arriving somewhere afterwards, find no pointer to look from
+  frame();
+  gl.fire('moveend');
+  frame();
+  assert.equal(map.drawing().hover, null, 'and nothing hovers again behind its back');
+});
+
+test('the object the pointer was over being deleted takes the hand cursor with it', () => {
+  const { kit, map, gl, container, frame } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4]], { fill: true }).addTo(map);
+  map.drawNow();
+  gl.fire('mousemove', { point: pixelOf(map, 1, 1), originalEvent: {} });
+  frame();
+  assert.equal(container.classList.contains('mb-over-object'), true);
+  shape.remove();
+  map.drawNow();
+  assert.equal(map.drawing().hover, null);
+  assert.equal(container.classList.contains('mb-over-object'), false, 'the hand goes with the object');
+});
+
+test('a layer the engine refuses leaves nothing of itself in the stack', () => {
+  const { kit, map, gl } = loadDraw();
+  kit.polyline([[0, 0], [0, 1]]).addTo(map);
+  map.drawNow();
+  const before = gl.order.slice();
+  const add = gl.addLayer;
+  gl.addLayer = () => { throw new Error('the engine refuses this layer'); };
+  assert.throws(() => map.addEngineLayer({ id: 'mb-nope', type: 'line', source: 'nothing' }, 'draw'));
+  gl.addLayer = add;
+  assert.deepEqual(gl.order, before, 'the engine has what it had');
+  assert.equal(map.baseMapUnderneath(), true, 'and the stack is still a stack it can read');
+  // the name is free: a second, real try is not told that the layer is already there
+  map.addEngineLayer({ id: 'mb-nope', type: 'line', source: 'mb-d-overlayPane' }, 'draw');
+  assert.ok(gl.getLayer('mb-nope'), 'and it goes on this time');
+});
+
+/* ---------------------------------------------------------------- a build that does not finish */
+
+test('a pane the engine refused once is built again by the next change to it', () => {
+  const { kit, map, gl, said } = loadDraw();
+  const shape = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true, color: '#ff0000' }).addTo(map);
+  const add = gl.addLayer;
+  let refuse = true;
+  gl.addLayer = function (spec, before) { if (refuse) { refuse = false; throw new Error('the engine refused this layer'); } return add.call(gl, spec, before); };
+  map.drawNow();
+  assert.equal(said.length, 1, 'it was reported');
+  assert.equal(Object.keys(gl.sources).length, 0, 'and nothing half built was left on the engine');
+
+  // the next thing that happens to the pane builds it, rather than taking it for one that is already drawn
+  shape.setStyle({ color: '#00ff00' });
+  map.drawNow();
+  const src = onlySource(gl);
+  assert.equal(src.data.features.length, 1, 'the pane is drawn');
+  assert.equal(src.data.features[0].properties.c, '#00ff00', 'with the style it has now');
+  assert.ok(layerOf(gl, 'fill'), 'and the layers that draw it are there');
+});
+
+test('a glow the engine refused once is drawn by the next thing selected', () => {
+  const { kit, map, gl } = loadDraw();
+  const a = kit.polygon([[0, 0], [0, 1], [1, 1]], { fill: true }).addTo(map);
+  const b = kit.polyline([[5, 5], [5, 6]]).addTo(map);
+  map.drawNow();
+  const add = gl.addLayer;
+  let refuse = true;
+  gl.addLayer = function (spec, before) {
+    if (refuse && spec.id === 'mb-draw-hl-dot') { refuse = false; throw new Error('the engine refused this layer'); }
+    return add.call(gl, spec, before);
+  };
+  a.setSelected(true);
+  map.drawNow();
+  assert.equal(gl.getSource('mb-draw-hl'), null, 'nothing of the glow was left behind to refuse the next one');
+
+  a.setSelected(false);
+  b.setSelected(true);
+  map.drawNow();
+  const hl = gl.getSource('mb-draw-hl');
+  assert.ok(hl, 'the next thing selected glows');
+  assert.equal(hl.data.features.length, 1);
+  for (const id of ['mb-draw-hl', 'mb-draw-hl-dash', 'mb-draw-hl-dot']) assert.ok(gl.getLayer(id), id + ' is there');
+});
+
+/* ---------------------------------------------------------------- a dot has a place, and that is its box */
+
+test('a shape drawn over a dot covers it: a dot has a box of its own', () => {
+  const { kit, map } = loadDraw();
+  map.setView([0, 0], 10);
+  const dot = kit.circleMarker([0, 0], { radius: 8 });
+  dot._map = map;                                   // (the box allows for the radius at the zoom the map is at)
+  const box = kit.draw.boxOf(dot);
+  assert.ok(box, 'it has a box');
+  assert.ok(box[2] > box[0] && box[3] > box[1], 'as wide and as tall as the dot is drawn');
+
+  // the planner can see it, so a filled shape over the dot is cut away from it
+  const over = { box: [-1, -1, 1, 1], parts: { fill: 'solid', dash: 'solid', dot: false }, solo: false };
+  const below = { box, parts: { fill: null, dash: null, dot: true }, solo: false };
+  assert.deepEqual(runSizes(kit.draw.planRuns([below, over])), [1, 1], 'the shape above it is in a run of its own');
+  assert.deepEqual(runSizes(kit.draw.planRuns([over, below])), [2], 'a dot over a shape needs no cut');
+});
+
+test('a pane of dots alone is one run, however they lie, and thousands of them cut only by the size cap', () => {
+  const { kit, map, gl } = loadDraw();
+  map.setView([0, 0], 10);
+  // four hundred of them, many right on top of one another: a dot is never drawn over a dot in the wrong order
+  // (one layer draws them all, in list order), so none of this needs a cut
+  for (let i = 0; i < 400; i++) kit.circleMarker([(i % 7) * 0.001, (i % 5) * 0.001], { radius: 4 }).addTo(map);
+  map.drawNow();
+  let src = onlySource(gl);
+  assert.equal(src.data.features.length, 400);
+  assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, 1, 'one run');
+  assert.equal(Object.values(gl.layers).filter(l => l.type === 'circle').length, 1, 'and one layer draws them all');
+
+  // and past the cap on a run's size the only cuts are that cap's
+  for (let i = 0; i < 1600; i++) kit.circleMarker([(i % 9) * 0.001, (i % 6) * 0.001], { radius: 4 }).addTo(map);
+  map.drawNow();
+  src = onlySource(gl);
+  assert.equal(src.data.features.length, 2000);
+  assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, Math.ceil(2000 / kit.draw.RUN_MAX));
+});

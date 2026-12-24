@@ -1,7 +1,10 @@
 /* GenGIS - fill patterns for shapes: instead of a flat fill, a shape can be hatched, cross-hatched, dotted or
- * gridded. Each is an SVG <pattern> drawn in the fill color; the shape's fill opacity still dims the whole thing.
- * The patterns live in one <defs> inside the map container, so they are captured by the image/PDF export too.
- * A pattern tile is 8x8 user units; the strokes keep their width whatever the shape's size (userSpaceOnUse).
+ * gridded. Each is an 8x8 px tile drawn in the shape's fill color, repeated across the shape at a fixed size on
+ * screen whatever the zoom; the shape's fill opacity still dims the whole thing.
+ *
+ * The tile is drawn here and registered with the map engine by js/mapkit/draw.js, which is what puts it on the
+ * shape: the pattern is part of the shape's style (fillPattern), so it follows the object through a redraw, a hide
+ * and show, an undo and a save with nothing to re-apply.
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -13,63 +16,33 @@ window.MB = window.MB || {};
     vertical: 'Vertical', grid: 'Grid', dots: 'Dots'
   };
 
-  // The tile's innards for each pattern, drawn in `c` (the fill color). Lines are 1.3 wide; dots are filled.
-  function shapes(pattern, c) {
-    const line = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="1.3"/>`;
-    switch (pattern) {
-      case 'horizontal': return { body: line(0, 4, 8, 4) };
-      case 'vertical': return { body: line(4, 0, 4, 8) };
-      case 'grid': return { body: line(0, 4, 8, 4) + line(4, 0, 4, 8) };
-      case 'dots': return { body: `<circle cx="4" cy="4" r="1.3" fill="${c}"/>` };
-      case 'cross': return { body: line(0, 4, 8, 4) + line(4, 0, 4, 8), rotate: 45 }; // a diagonal cross-hatch
-      case 'hachure': default: return { body: line(4, 0, 4, 8), rotate: 45 }; // diagonal lines
-    }
-  }
+  const TILE = 8; // the tile's size in px: fixed on screen, at every zoom
 
-  let defs = null;
-  const made = {}; // id -> true, so each pattern+color is built once
-  function defsEl() {
-    if (defs && defs.isConnected) return defs;
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'mb-patterns'); svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('width', '0'); svg.setAttribute('height', '0');
-    svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
-    defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-    svg.appendChild(defs);
-    (MB.map ? MB.map.getContainer() : document.body).appendChild(svg);
-    return defs;
-  }
-
-  // Make sure the <pattern> for this pattern+color exists, and return its id (for fill="url(#id)").
   MB.fillPattern = {
-    ensure(pattern, color) {
-      const col = String(color || '#000000').toLowerCase();
-      const id = 'mb-pat-' + pattern + '-' + col.replace(/[^0-9a-z]/g, '');
-      if (made[id]) return id;
-      const d = defsEl(), { body, rotate } = shapes(pattern, col);
-      const p = document.createElementNS('http://www.w3.org/2000/svg', 'pattern');
-      p.setAttribute('id', id);
-      p.setAttribute('patternUnits', 'userSpaceOnUse');
-      p.setAttribute('width', '8'); p.setAttribute('height', '8');
-      if (rotate) p.setAttribute('patternTransform', 'rotate(' + rotate + ')');
-      p.innerHTML = body;
-      d.appendChild(p);
-      made[id] = true;
-      return id;
-    },
-    // Apply (or clear) a pattern on a path's fill. Returns true when a pattern was set. Leaflet rebuilds the <path>
-    // (and resets its fill to the flat color) every time the layer is added to the map - on a layer or object being
-    // shown, a zoom rule revealing it, a move to another layer - so the pattern is re-applied on each 'add' too.
-    apply(layer, style) {
-      if (!layer) return false;
-      if (!layer._mbPatHook) {
-        layer._mbPatHook = true;
-        layer.on('add', () => { const m = layer.mb; MB.fillPattern.apply(layer, m && m.style && m.style.fill ? m.style : null); });
+    TILE,
+    // One tile, drawn into a 2D context whose units are the tile's own 8x8. Lines are 1.3 wide; dots are filled.
+    // The diagonals run corner to corner rather than being a turned tile, because a turned tile does not repeat.
+    tile(pattern, color, ctx) {
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1.3;
+      const line = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+      switch (pattern) {
+        case 'horizontal': line(0, 4, 8, 4); break;
+        case 'vertical': line(4, 0, 4, 8); break;
+        case 'grid': line(0, 4, 8, 4); line(4, 0, 4, 8); break;
+        case 'dots': ctx.beginPath(); ctx.arc(4, 4, 1.3, 0, 2 * Math.PI); ctx.fill(); break;
+        case 'cross': line(-1, 9, 9, -1); line(-1, -1, 9, 9); break;
+        default: line(-1, 9, 9, -1); break; // hachure
       }
-      if (!layer._path) return false;
-      const on = style && style.fill && style.fillPattern && style.fillPattern !== 'solid';
-      if (on) layer._path.setAttribute('fill', 'url(#' + this.ensure(style.fillPattern, style.fillColor) + ')');
-      return !!on;
+    },
+    // Apply (or clear) a pattern on a shape's fill; answers whether one was set. Nothing but the style changes: the
+    // map draws the tile from it (js/mapkit/draw.js).
+    apply(layer, style) {
+      if (!layer || !layer.setStyle) return false;
+      const on = !!(style && style.fill && style.fillPattern && style.fillPattern !== 'solid');
+      layer.setStyle({ fillPattern: on ? style.fillPattern : null });
+      return on;
     }
   };
 })(window.MB);

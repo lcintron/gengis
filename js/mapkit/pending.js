@@ -1,8 +1,9 @@
 /* GenGIS map kit - what this build cannot do yet, and the temporary pieces that hold the rest of the app together
  * while it cannot.
  *
- * TEMPORARY, ALL OF IT. The map engine is being replaced (MapLibre GL JS); the map, the view, the base maps and the
- * project data are ported, and everything drawn on the map is not. This file is the one place that says so:
+ * TEMPORARY, ALL OF IT. The map engine is being replaced (MapLibre GL JS); the map, the view, the base maps, the
+ * project data and the lines, shapes, circles and ground pictures drawn on it are ported, and what is drawn as HTML
+ * (pins, labels, popups), the editor and the rest are not. This file is the one place that says so:
  *   - MB.pending.areas: the parts of the app that are not ported, each with the sentence the interface shows on the
  *     control it has had to switch off. js/ui.js disables a tool or a panel by asking here, so a feature is never
  *     half-available: it is either there or visibly refused.
@@ -18,16 +19,13 @@ window.MB = window.MB || {};
 
   const kit = MB.kit;
 
-  // One line per area, in the words the interface uses on a switched-off control. The names are the same ten the
-  // browser suite's list uses (tests/e2e/pending.js), so the two lists can be read against each other.
+  // One line per area, in the words the interface uses on a switched-off control. The names are the ones the browser
+  // suite's list uses (tests/e2e/pending.js), so the two lists can be read against each other.
   const AREAS = {
     tiles: 'Blended base maps are not available in this build yet',
-    markers: 'Pins, icons, labels and popups are not drawn in this build yet',
-    shapes: 'Lines, shapes, circles and pictures are not drawn in this build yet',
     edit: 'Moving and reshaping objects is not available in this build yet',
     draw: 'Drawing and measuring are not available in this build yet',
     text: 'Text boxes are not available in this build yet',
-    ink: 'Freehand annotation is not available in this build yet',
     data: 'Data layers, imported files and live traffic are not available in this build yet',
     export: 'Exporting a picture or a PDF is not available in this build yet'
   };
@@ -36,7 +34,7 @@ window.MB = window.MB || {};
   const STAND_INS = [
     ['window.L = MB.kit', 'the app keeps calling the kit L until the one rename commit at the end of the port'],
     ['MB.map.pm', 'an inert stand-in for the drawing plugin, so js/tools.js runs unchanged until js/edit/ lands (M5, M6)'],
-    ['L.canvas, L.svg, L.TileLayer, L.tileLayer', 'inert stand-ins for the drawing and tile classes of the previous library (M2, M4)'],
+    ['L.canvas, L.svg, L.TileLayer, L.tileLayer', 'inert stand-ins for the tile classes of the previous library, and for the renderer an object was made with - only its tolerance is still read, by the hit test (M2, M8)'],
     ['L.CRS.EPSG4326', 'a marker for the one projection a WMS base map may be addressed in; the real one comes with the WMS work (M2)'],
     ['MB.cloud switched off', 'cloud sync is off while anything is on this list: a build with gaps must never sync a project to an account released installs share'],
     ['js/ui.js: PENDING_UI', 'the tools and panels of the areas above, disabled with the reason, and the gate every other route to them is refused by (MB.pendingWhy, MB.refusePending: the letter keys, the map menu, the icon picker, a dropped file, ?poi=, MB.tools.set)']
