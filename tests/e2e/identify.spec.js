@@ -226,3 +226,62 @@ test('the address the app is opened at puts the map there: lat, lon and zoom, or
   const v = await view(page);
   expect(Math.abs(v.lat - 38.8895) + Math.abs(v.lng + 77.0353), `the view is at ${v.lat}, ${v.lng}`).toBeLessThan(1e-6);
 });
+
+/* TEMPORARY, with js/mapkit/pending.js and tests/e2e/pending.js: while the map engine is being replaced, the parts of
+ * the app that draw on the map are not ported, and every route to one of them has to refuse out loud rather than
+ * half-work. The toolbar's buttons are disabled; this case takes the other routes - every tool's letter key and the
+ * map's own menu - and finds the Select tool still in hand, nothing added to the project, no dialog opened and no
+ * error raised (guard(test) fails the case on one).
+ *
+ * It asks the running app which tools are still owed, so it has less to check as areas land and nothing to rewrite:
+ * a tool that has been switched back on is checked by the cases that are about that tool. It goes with the lists. */
+test('a tool this build has not ported is refused by its key and by the map menu, and draws nothing', async ({ page }) => {
+  await start(page);
+  const refused = name => page.evaluate(n => (window.MB.pendingWhy ? MB.pendingWhy('tool', n) : ''), name);
+  const current = () => page.evaluate(() => MB.tools.current);
+
+  // Every letter that arms a tool (js/ui.js: the key handler), and the icon picker's after them. A tool the app no
+  // longer refuses is passed over here: the cases that are about that tool are where it is checked, so this one has
+  // less to do as areas land and nothing to rewrite - and nothing at all left to check when the lists are empty and
+  // it goes with them.
+
+  const KEYS = { v: 'select', g: 'move', k: 'scale', m: 'marker', t: 'text', l: 'line', p: 'polygon',
+    r: 'rectangle', c: 'circle', s: 'svg', n: 'annotate', d: 'measure-distance', a: 'measure-area' };
+  for (const [key, name] of Object.entries(KEYS)) {
+    const why = await refused(name);
+    if (!why) continue;
+    await page.keyboard.press(key);
+    expect(await current(), `${key}: the tool in hand is left as it was`).toBe('select');
+    await expect(page.locator('#mb-toast.show'), `${key}: the reason is on screen`).toHaveText(why);
+  }
+  // I opens the icon picker, whose button is switched off for the same reason: the dialog stays away.
+  const iconWhy = await page.evaluate(() => (window.MB.pendingWhy ? MB.pendingWhy('sel', '#iconBtn') : ''));
+  if (iconWhy) {
+    await page.keyboard.press('i');
+    await expect(page.locator('#iconDialog'), 'the picker is not opened').toBeHidden();
+    await expect(page.locator('#mb-toast.show'), 'and the reason is on screen').toHaveText(iconWhy);
+  }
+  // Whatever a refused key might have left listening: the pointer crosses the map, and nothing throws or is drawn.
+  await click(page, { x: 400, y: 300 });
+  await page.mouse.move(460, 340);
+  await page.mouse.move(520, 380);
+  expect(await features(page), 'nothing has been added to the project').toEqual([]);
+  expect(await current(), 'and Select is still the tool in hand').toBe('select');
+
+  // The map's own menu: an item of an area still owed is shown disabled, with the reason as its title, and a click
+  // on it adds nothing.
+  for (const [label, name] of [['Add marker here', 'marker'], ['Add text here', 'text'],
+    ['Measure from here', 'measure-distance']]) {
+    const why = await refused(name);
+    if (!why) continue;
+    await rightClick(page, { x: 420, y: 300 });
+    const li = item(page, label);
+    await expect(li, `${label} is switched off`).toHaveClass(/disabled/);
+    await expect(li, `${label} says why`).toHaveAttribute('title', why);
+    await li.click();
+    await page.keyboard.press('Escape');
+    await expect(menu(page), 'the menu is away again').toBeHidden();
+    expect(await features(page), `${label} added nothing`).toEqual([]);
+    expect(await current(), `${label} left Select in hand`).toBe('select');
+  }
+});

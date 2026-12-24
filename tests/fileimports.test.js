@@ -389,7 +389,8 @@ test('wired in: the page loads it (offline too), the Data panel draws its block,
   assert.match(dl, /MB\.imports\.sets\(\)[\s\S]{0,400}hitTest\(ds, c, lp, cp\)[\s\S]{0,100}hitTest\(ds, l, lp, cp\)[\s\S]{0,200}return imported\.concat\(hits\);/);
   assert.match(dl, /'data-imp'/, 'a row\'s layer decides whether the panel is patched or rebuilt');
   const ui = read('js/ui.js');
-  assert.match(ui, /MB\.imports\.isImportFile\(f\)[\s\S]{0,200}MB\.imports\.openFiles\(imports\)/);
+  assert.match(ui, /MB\.imports\.isImportFile\(f\)/, 'the map takes dropped import files');
+  assert.match(ui, /imports\.length[^\n]*MB\.imports\.openFiles\(imports\)/, 'and opens them');
   assert.match(ui, /MB\.imports\.sortZips\(zips\)[\s\S]{0,300}MB\.mapSources\.importFiles\(other\)/, 'a zip of map sources still goes to the map sources');
 });
 

@@ -5,6 +5,14 @@ window.MB = window.MB || {};
 
   const esc = MB.escapeHtml;
 
+  // TEMPORARY, with js/mapkit/pending.js. An item that would add something this build cannot draw is shown disabled
+  // with the reason as its title, from the same table that switches the matching tool's button off (js/ui.js:
+  // PENDING_UI), so a tool switched back on there opens its menu item in the same change. Spread into the item.
+  const pend = tool => {
+    const why = MB.pendingWhy ? MB.pendingWhy('tool', tool) : '';
+    return why ? { disabled: true, title: why } : {};
+  };
+
   MB.contextMenu = {
     el: null, actions: null,
 
@@ -46,7 +54,7 @@ window.MB = window.MB || {};
         const id = 'm' + (n++);
         if (it.action) this.actions.set(id, it.action);
         const cls = [it.disabled ? 'disabled' : '', it.children ? 'has-sub' : '', it.danger ? 'danger' : ''].filter(Boolean).join(' ');
-        return `<li data-id="${id}" class="${cls}"><span class="lbl">${it.html || esc(it.label)}</span>` +
+        return `<li data-id="${id}" class="${cls}"${it.title ? ` title="${esc(it.title)}"` : ''}><span class="lbl">${it.html || esc(it.label)}</span>` +
           (it.hint ? `<span class="hint">${esc(it.hint)}</span>` : '') +
           (it.children ? `<span class="arrow">&#9656;</span><ul class="mb-ctx sub">${render(it.children)}</ul>` : '') + '</li>';
       }).join('');
@@ -215,21 +223,21 @@ window.MB = window.MB || {};
         { label: 'Center map here', action: () => MB.map.panTo(ll) },
         { label: 'Zoom in here', action: () => MB.map.setView(ll, Math.min(MB.map.getMaxZoom ? MB.map.getMaxZoom() : 19, MB.map.getZoom() + 2)) },
         { sep: true },
-        { label: 'Add marker here', action: () => {
+        { label: 'Add marker here', ...pend('marker'), action: () => {
           const f = MB.restoreFeature({ type: 'marker', latlng: [ll.lat, ll.lng], style: MB.newShapeStyle(true) });
           MB.commit('add marker'); MB.tools.set('select'); if (f) MB.selectFeature(f); MB.noteAdded(f);
         } },
-        { label: 'Add text here', action: () => {
+        { label: 'Add text here', ...pend('text'), action: () => {
           const f = MB.restoreFeature({ type: 'text', latlng: [ll.lat, ll.lng], text: 'Label', style: MB.deepClone(MB.currentStyle) });
           MB.commit('add text'); MB.tools.set('select'); MB.noteAdded(f);
           if (f) { MB.selectFeature(f); try { f.pm.focus(); f.pm.textArea.select(); } catch (err) { /* ignore */ } }
         } },
-        { label: 'Place image here', disabled: !hasSvg, action: () => {
+        { label: 'Place image here', disabled: !hasSvg, ...pend('svg'), action: () => {
           const id = (MB.svgPlace.svgId && MB.state.svgLibrary[MB.svgPlace.svgId]) ? MB.svgPlace.svgId : Object.keys(MB.state.svgLibrary)[0];
           const f = MB.createSvgFeature(ll, id);
           MB.commit('place svg'); MB.tools.set('select'); if (f) MB.selectFeature(f); MB.noteAdded(f);
         } },
-        { label: 'Measure from here', action: () => {
+        { label: 'Measure from here', ...pend('measure-distance'), action: () => {
           MB.tools.set('measure-distance');
           MB.measure._click({ latlng: ll, containerPoint: MB.map.latLngToContainerPoint(ll) });
         } },

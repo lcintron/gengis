@@ -132,6 +132,128 @@ test('the tools and panels of an unported area are switched off, with the reason
   assert.match(ui, /MB\.ui\.renderSettings\(\);\s*\n\s*applyPending\(\);/, 'after the panels are there');
 });
 
+/* ---------------------------------------------------------------- the gate every route goes through */
+
+// The table and the gate out of js/ui.js, run here as the page runs them, over the app's own list of areas: the
+// test drives the real code and the real sentences, not a copy of either. ($$ is only applyPending's, which is
+// about the page and is checked above.)
+function loadGate() {
+  const src = read('js/ui.js');
+  const from = src.indexOf('const PENDING_UI = [');
+  const to = src.indexOf('MB.refusePending = refusePending;');
+  assert.ok(from > 0 && to > from, 'js/ui.js keeps the table and the gate together');
+  const MB = loadKit().MB;
+  const said = [];
+  MB.toast = m => said.push(m);
+  const ctx = vm.createContext({ MB, $$: () => [], Object, Map, String });
+  vm.runInContext(src.slice(from, to) + 'MB.refusePending = refusePending; globalThis.table = PENDING_UI;',
+    ctx, { filename: 'js/ui.js (the table and the gate)' });
+  return { MB, said, table: ctx.table };
+}
+
+test('every route to a tool of an unported area is refused with that area\'s own reason', () => {
+  const { MB, said } = loadGate();
+  // Every tool the toolbar has, bar the one this build offers: refused, and the reason said out loud.
+  const tools = [...read('index.html').matchAll(/<button data-tool="([\w-]+)"/g)].map(m => m[1]);
+  for (const t of tools.filter(n => n !== 'select')) {
+    const why = MB.pendingWhy('tool', t);
+    assert.ok(why, t + ' is refused');
+    assert.equal(MB.pending.list().some(a => MB.pending.why(a) === why), true, t + ': the reason is an area\'s own');
+    assert.equal(MB.refusePending('tool', t), true, t + ': the route is refused');
+    assert.equal(said.pop(), why, t + ': and the reason is said out loud');
+  }
+  // Select is the tool this build has, and nothing is said about it.
+  assert.equal(MB.pendingWhy('tool', 'select'), '');
+  assert.equal(MB.refusePending('tool', 'select'), false);
+  assert.deepEqual(said, [], 'a tool that is there says nothing');
+  // The preset shapes (armed from their own button, whatever preset it holds), the icon picker's dialog, the
+  // panels, and the Export menu item.
+  assert.equal(MB.pendingWhy('tool', 'shape'), MB.pending.why('draw'), 'the preset shapes');
+  assert.equal(MB.pendingWhy('sel', '#iconBtn'), MB.pending.why('draw'), 'the icon picker');
+  assert.equal(MB.pendingWhy('tab', 'places'), MB.pending.why('markers'));
+  assert.equal(MB.pendingWhy('tab', 'data'), MB.pending.why('data'));
+  assert.equal(MB.pendingWhy('tab', 'svg'), MB.pending.why('draw'));
+  assert.equal(MB.pendingWhy('sel', '[data-act="export"]'), MB.pending.why('export'));
+  // A name no control is named by is no route, however it is written.
+  for (const n of ['constructor', '__proto__', 'toString', 'nosuchtool', '']) {
+    assert.equal(MB.pendingWhy('tool', n), '', n + ' is no tool');
+    assert.equal(MB.pendingWhy('tab', n), '', n + ' is no panel');
+  }
+});
+
+test('a tool switched back on in the table is open on every route at once, and an area that lands clears its own', () => {
+  const { MB, table } = loadGate();
+  // The coders switch the tools of an area on one at a time: one selector off the table, and that tool is refused
+  // nowhere - while the rest of its area still is.
+  const draw = table.find(row => row[0] === 'draw');
+  const circle = draw[1].findIndex(s => s.includes('[data-tool="circle"]'));
+  assert.ok(circle >= 0, 'the circle tool is on the table');
+  draw[1].splice(circle, 1);
+  assert.equal(MB.pendingWhy('tool', 'circle'), '', 'the circle tool is open');
+  assert.equal(MB.refusePending('tool', 'circle'), false);
+  assert.ok(MB.pendingWhy('tool', 'marker'), 'and the rest of the drawing area is still refused');
+  // And a whole area landing opens every route of that area, and touches no other.
+  delete MB.pending.AREAS.draw;
+  for (const t of ['marker', 'line', 'polygon', 'rectangle', 'svg', 'measure-distance', 'measure-area', 'shape']) {
+    assert.equal(MB.pendingWhy('tool', t), '', t + ' is open with its area');
+  }
+  assert.equal(MB.pendingWhy('tab', 'svg'), '', 'and so is its panel');
+  assert.equal(MB.pendingWhy('sel', '#iconBtn'), '', 'and the icon picker');
+  assert.equal(MB.pendingWhy('tool', 'annotate'), MB.pending.why('ink'), 'the areas still owed are untouched');
+  assert.equal(MB.pendingWhy('tool', 'text'), MB.pending.why('text'));
+});
+
+test('every route to a tool asks the gate: the keys, the map menu, the icon picker, a dropped file, ?poi= and MB.tools.set', () => {
+  // MB.tools.set is the way in for the toolbar, the panels and every tool a module arms itself, so the gate sits in
+  // its first line - before a draw mode is disarmed or a selection let go.
+  assert.match(read('js/tools.js'),
+    /set\(name\) \{\n\s*if \(MB\.refusePending && MB\.refusePending\('tool', name\)\) return;/,
+    'js/tools.js refuses before it changes anything');
+  const ui = read('js/ui.js');
+  assert.match(ui, /if \(tool && refusePending\('tool', tool\)\) \{ e\.preventDefault\(\); return; \}/,
+    'the letter keys ask before the rectangle\'s mode or the polygon\'s preset is stepped');
+  assert.match(ui, /MB\.on\('poi-request', term => \{ if \(refusePending\('tab', 'places'\)\) return;/,
+    '?poi= does not open a panel that is switched off');
+  assert.match(ui, /const dataWhy = pendingWhy\('tab', 'data'\), imageWhy = pendingWhy\('tool', 'svg'\);/,
+    'a dropped file is answered with the reason of its area');
+  assert.match(read('js/icons.js'), /open\(\) \{\n\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*if \(MB\.refusePending && MB\.refusePending\('sel', '#iconBtn'\)\) return;/,
+    'the icon picker refuses before it opens its dialog');
+  assert.match(read('js/contextmenu.js'), /MB\.pendingWhy\('tool', tool\)/, 'and the map menu asks too');
+});
+
+test('the map\'s right-click menu shows the items of an unported area disabled, with the reason as their title', () => {
+  const { MB } = loadGate();
+  // js/contextmenu.js as the page loads it, with the gate above it and the menu itself captured rather than drawn.
+  const ctx = vm.createContext({ window: { MB }, MB, Math, Object, JSON, console, navigator: {},
+    document: { addEventListener() {} } });
+  MB.escapeHtml = s => String(s);
+  MB.state = { svgLibrary: {} };
+  MB.formatLatLng = () => '40.00000, -100.00000';
+  vm.runInContext(read('js/contextmenu.js'), ctx, { filename: 'js/contextmenu.js' });
+  let items = null;
+  MB.contextMenu.show = (x, y, list) => { items = list; };
+  MB.menus.map({ latlng: { lat: 40, lng: -100 }, originalEvent: { clientX: 10, clientY: 20 } });
+  const find = label => items.find(it => it.label === label);
+  for (const [label, tool] of [['Add marker here', 'marker'], ['Add text here', 'text'],
+    ['Place image here', 'svg'], ['Measure from here', 'measure-distance']]) {
+    const why = MB.pendingWhy('tool', tool);
+    assert.ok(why, tool + ' is still owed, so its item is switched off');
+    const it = find(label);
+    assert.ok(it, label + ' is in the menu');
+    assert.equal(it.disabled, true, label + ' is switched off');
+    assert.equal(it.title, why, label + ' says why');
+  }
+  // and what the map itself can do is untouched
+  for (const label of ['Copy coordinates', 'Center map here', 'Zoom in here', "What's here?"]) {
+    const it = find(label);
+    assert.ok(it, label + ' is in the menu');
+    assert.ok(!it.disabled, label + ' is offered');
+    assert.equal(it.title, undefined, label + ' has nothing to explain');
+  }
+  // the title is written into the menu as an attribute, escaped like every other piece of text in it
+  assert.match(read('js/contextmenu.js'), /\$\{it\.title \? ` title="\$\{esc\(it\.title\)\}"` : ''\}/);
+});
+
 test('the lists and their stand-ins are all marked as temporary, so none of them can be left behind', () => {
   // Three files hold the port's gaps, and all three are deleted together when it is complete. Each says so in its
   // own first lines, which is where a reader looks, and tests/parity.test.js holds them to each other until then.

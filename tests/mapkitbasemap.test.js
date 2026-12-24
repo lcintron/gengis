@@ -101,7 +101,7 @@ function loadApp(opts) {
   const map = MB.map = MB.kit.map('map', { center: [40.7128, -74.006], zoom: 13, minZoom: 0, maxZoom: 19 });
   MB.kit.control.attribution({ prefix: false }).addTo(map);
   if (!opts.noStyleYet) engine.fire('load'); // the engine announcing that its style is parsed
-  return { MB, map, gl: engine, protocols, images, doc };
+  return { MB, map, gl: engine, protocols, images, doc, ctx };
 }
 
 // A base map gets a name of its own on the engine's style each time one is put on the map, so what the engine was
@@ -403,6 +403,33 @@ test('MB.baseLayer answers what the app asks a base map, and nothing of the engi
   MB.map.engine().fire('dataloading', { sourceId: MB.baseLayer.id, dataType: 'source' });
   MB.map.engine().fire('idle');
   assert.deepEqual(heard, ['loading', 'load']);
+});
+
+// The same promise one level up: 'basemap' is also emitted for a base map that is already on screen (the menu, a
+// project that names the one in use, a provider saved with nothing changed), and the pill's hook is called with the
+// layer it already listens to. Hooking it again each time made one tile load say "loading" as many times as the base
+// map had been announced.
+test('the busy pill listens to each base layer once, however often the base map is announced', () => {
+  const { MB, ctx, doc } = loadApp();
+  doc.add('mapwrap', doc.createElement('div')); // the pill's host, which the page has
+  vm.runInContext(read('js/busy.js'), ctx, { filename: 'js/busy.js' });
+  MB.setBasemap('osm');
+  MB.busy.init();
+  const calls = [];
+  MB.busy.set = k => calls.push('set ' + k);
+  MB.busy.clear = k => calls.push('clear ' + k);
+
+  for (let i = 0; i < 4; i++) MB.setBasemap('osm'); // the base map on screen, asked for again: no new layer
+  calls.length = 0;
+  MB.baseLayer.fire('loading');
+  MB.baseLayer.fire('load');
+  assert.deepEqual(calls, ['set tiles', 'clear tiles'], 'one tile load is one "loading" and one "load"');
+
+  // and a base map really swapped is listened to, once
+  MB.setBasemap('topo');
+  calls.length = 0;
+  MB.baseLayer.fire('loading');
+  assert.deepEqual(calls, ['set tiles']);
 });
 
 test('swapping base maps does not pile up listeners on the engine', () => {

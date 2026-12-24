@@ -79,6 +79,9 @@ window.MB = window.MB || {};
     },
 
     open() {
+      // TEMPORARY (js/mapkit/pending.js): the picker needs the icon set and a dialog this build does not set up. Its
+      // button is disabled; the I key and anything else that asks are refused here, with that button's own reason.
+      if (MB.refusePending && MB.refusePending('sel', '#iconBtn')) return;
       MB.ui.openDialog(this.dlg);
       // the search takes the keyboard, except on a touch screen, where its keyboard would cover half the icons
       if (!matchMedia('(pointer: coarse)').matches) this.dlg.querySelector('#iconSearch').focus();

@@ -90,6 +90,33 @@ test('the zoom buttons step to the next whole level', async ({ page }) => {
   await page.waitForFunction(() => MB.test.view().zoom === 14);
   await still(page);
   expect((await view(page)).zoom).toBe(14);
+
+  // Two quick presses are two levels: the second counts from the level the first one is still gliding to, not from
+  // the frame on screen.
+  const zoomIn = page.locator('[data-mb-act="zoom-in"]');
+  await zoomIn.click();
+  await zoomIn.click();
+  await page.waitForFunction(() => MB.test.view().zoom === 16);
+  await still(page);
+  expect((await view(page)).zoom, 'pressed twice over, two levels').toBe(16);
+});
+
+test('the map goes as far out as a project asks, and no further out of the world than Mercator reaches', async ({ page }) => {
+  await start(page);
+  // A view saved from far out comes back as it was saved - the whole world in a window taller than it, which is
+  // where a map engine is tempted to zoom back in and re-center on the equator of its own accord.
+  await page.evaluate(() => MB.test.setView(20, 10, 1));
+  await still(page);
+  const far = await view(page);
+  expect(far.zoom, 'zoom 1, however tall the window is').toBe(1);
+  expect(Math.abs(far.lat - 20) + Math.abs(far.lng - 10), `the center is ${far.lat}, ${far.lng}`).toBeLessThan(1e-6);
+
+  // And the poles are still where the map ends: a center past the projection's own limit is brought back to it.
+  await page.evaluate(() => MB.test.setView(89, 10, 3));
+  await still(page);
+  const pole = await view(page);
+  expect(pole.lat, `the center stops where the projection does (${pole.lat})`).toBeGreaterThan(85);
+  expect(pole.lat, 'and goes no further').toBeLessThan(85.06);
 });
 
 test('the status line follows the pointer, and names the MGRS square when that grid is on', async ({ page }) => {

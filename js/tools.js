@@ -21,6 +21,7 @@ window.MB = window.MB || {};
     picks(name) { return name === 'select' || name === 'move' || name === 'scale'; },
 
     set(name) {
+      if (MB.refusePending && MB.refusePending('tool', name)) return; // TEMPORARY (js/mapkit/pending.js): an unported tool says why; the tool in hand stays
       if (name === this.current && name !== 'select') name = 'select';
       MB.map.pm.disableDraw();
       MB.measure.stop();

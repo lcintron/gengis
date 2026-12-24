@@ -105,6 +105,7 @@ function loadMap(mapOptions, winExtra) {
     workerUrl: null,
     setWorkerUrl(u) { maplibregl.workerUrl = u; },
     Map: function (options) { engine = fakeEngine(container, options); return engine; },
+    LngLat: function (lng, lat) { return { lng, lat }; }, // what a camera rule hands back a place as
     addProtocol(scheme, handler) { maplibregl.protocols = Object.assign({}, maplibregl.protocols, { [scheme]: handler }); },
     removeProtocol(scheme) { delete maplibregl.protocols[scheme]; }
   };
@@ -198,21 +199,84 @@ test('a zoom outside the map\'s range is held to it, as a base map\'s own range 
 test('the + and - buttons step to the next whole level, wherever the wheel has left the map between two', () => {
   const { map, gl } = loadMap(VIEW);
   const asked = () => gl.told[gl.told.length - 1].zoom + 1; // (in the app's own numbers)
-  gl._zoom = 13.25; // the app's 14.25
+  // The map at rest at a zoom, as a wheel notch leaves it: the engine says so, and the buttons count from there
+  // (while it is still moving they count from where it is going - the case below).
+  const restAt = z => { gl._zoom = z; gl.fire('zoomend'); };
+  restAt(13.25); // the app's 14.25
   map.zoomIn();
   assert.equal(asked(), 15, 'in from 14.25 is 15, not 15.25');
-  gl._zoom = 13.25;
+  restAt(13.25);
   map.zoomOut();
   assert.equal(asked(), 14, 'and out is 14');
   // from a whole level it is the next one either way
-  gl._zoom = 13;
+  restAt(13);
   map.zoomIn();
   assert.equal(asked(), 15);
-  gl._zoom = 13;
+  restAt(13);
   map.zoomOut();
   assert.equal(asked(), 13);
   // an animated zoom, as the button has always been
   assert.equal(gl.told[gl.told.length - 1].how, 'easeTo');
+});
+
+test('two quick presses of + are two levels: the second counts from where the first one is going', () => {
+  const { map, gl } = loadMap(VIEW);
+  const asked = () => gl.told[gl.told.length - 1].zoom + 1; // (in the app's own numbers)
+  map.zoomIn();
+  assert.equal(asked(), 14, 'from 13, the first press asks for 14');
+  gl._zoom = 12.4; // the frame on screen, part of the way there: what the engine answers mid-animation
+  map.zoomIn();
+  assert.equal(asked(), 15, 'the second press counts from 14, not from the frame being drawn');
+  map.zoomOut();
+  assert.equal(asked(), 14, 'and back out from 15');
+  // the animation over, the next press counts from the map itself again
+  gl.fire('zoomend');
+  gl._zoom = 13.6; // app 14.6, where a wheel left it
+  map.zoomIn();
+  assert.equal(asked(), 15);
+  // a fit works its own zoom out: the buttons count from the map again after one
+  map.setZoom(18, { animate: false });
+  map.fitBounds([[40, -75], [41, -74]]);
+  gl._zoom = 10;
+  map.zoomIn();
+  assert.equal(asked(), 12, 'from the map, not from the zoom last asked for');
+});
+
+/* ---------------------------------------------------------------- how far out, and how far north */
+
+// The engine's own rule will not show the world smaller than the map is tall: it zooms back in and re-centers on the
+// equator, which took the view of a project saved from far out away from it ({ lat: 20, lng: 10, zoom: 1 } opened at
+// { lat: 0, zoom: 1.55 } and was saved that way). The kit hands the engine a rule of its own instead.
+test('the camera rule is the kit\'s own: as far out as the map\'s range allows, and no further north than Mercator', () => {
+  const { map, gl, kit } = loadMap(VIEW);
+  const constrain = gl.options.transformConstrain;
+  assert.equal(typeof constrain, 'function', 'the engine is given the kit\'s rule');
+  // as far out as the map's own range: zoom 1 stays zoom 1, whatever the map's height
+  assert.deepEqual(plain(constrain({ lng: 10, lat: 20 }, 0)), { center: { lng: 10, lat: 20 }, zoom: 0 },
+    'the whole world, where the project asked to look at it from');
+  assert.equal(constrain({ lng: 10, lat: 20 }, -1).zoom, -1, 'the app\'s zoom 0, the lowest its range allows');
+  assert.equal(constrain({ lng: 10, lat: 20 }, -5).zoom, -1, 'and no lower than that');
+  assert.equal(constrain({ lng: 10, lat: 20 }, 30).zoom, 18, 'nor deeper than the map\'s own deepest level');
+  // the range a base map sets is the range the rule holds to
+  map.setZoomRange(6, 14);
+  assert.equal(constrain({ lng: 10, lat: 20 }, 0).zoom, 5, 'the provider\'s own shallowest level');
+  assert.equal(constrain({ lng: 10, lat: 20 }, 20).zoom, 13, 'and its deepest');
+  // the poles: past the projection's own cutoff there is no map, so a center is brought back to it
+  assert.equal(plain(constrain({ lng: 10, lat: 89 }, 5)).center.lat, kit.MAX_LATITUDE);
+  assert.equal(plain(constrain({ lng: 10, lat: -89 }, 5)).center.lat, -kit.MAX_LATITUDE);
+  assert.equal(plain(constrain({ lng: 200, lat: 10 }, 5)).center.lng, 200,
+    'and the longitude is left alone: the world is drawn in copies');
+});
+
+test('a view from far out survives being set and read back, where the engine would have zoomed itself in', () => {
+  const { map, gl } = loadMap(VIEW);
+  // the engine applies the rule to every camera it is given, so the kit's rule is what the view becomes
+  const rule = gl.options.transformConstrain;
+  map.setView([20, 10], 1, { animate: false });
+  const told = gl.told[gl.told.length - 1];
+  const kept = plain(rule({ lng: told.center[0], lat: told.center[1] }, told.zoom));
+  assert.deepEqual(kept, { center: { lng: 10, lat: 20 }, zoom: 0 }, 'the place and the zoom the project holds');
+  assert.equal(map.getZoom(), 1, 'and the app reads its own zoom 1 back');
 });
 
 /* ---------------------------------------------------------------- places and pixels */

@@ -16,7 +16,9 @@
  *   - its worker is loaded from a file of ours by an absolute address, because the desktop app runs from file://;
  *   - the style starts empty; a base map adds one raster source and layer (js/mapkit/basemap.js);
  *   - zoomSnap 0.25, which is what makes a wheel notch a quarter level, as js/app.js has always done it;
- *   - credits are the kit's own control, not the engine's.
+ *   - credits are the kit's own control, not the engine's;
+ *   - the rule that holds the camera is the kit's own (_constrainCamera), so that the world may be looked at from as
+ *     far out as a project asks.
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -71,12 +73,17 @@ window.MB = window.MB || {};
       }
 
       const o = this.options;
+      // The zoom range in the engine's own numbers, kept here because the camera rule below is asked for it before
+      // the engine exists (the engine applies it while it is being built).
+      this._zoomLimits = { min: clampEngineZoom(toEngineZoom(o.minZoom)), max: clampEngineZoom(toEngineZoom(o.maxZoom)) };
+      this._zoomAim = null;
       this._gl = new window.maplibregl.Map({
         container,
         center: toLngLat(o.center),
         zoom: toEngineZoom(o.zoom),
-        minZoom: clampEngineZoom(toEngineZoom(o.minZoom)),
-        maxZoom: clampEngineZoom(toEngineZoom(o.maxZoom)),
+        minZoom: this._zoomLimits.min,
+        maxZoom: this._zoomLimits.max,
+        transformConstrain: (center, zoom) => this._constrainCamera(center, zoom), // the camera rule, ours (see below)
         style: { version: 8, sources: {}, layers: [] },
         attributionControl: false,       // the credits are the kit's own control (js/mapkit/control.js)
         zoomSnap: o.zoomSnap,            // a wheel notch is a quarter level
@@ -89,6 +96,9 @@ window.MB = window.MB || {};
       });
       this._gl.keyboard.disableRotation();
       this._gl.touchZoomRotate.disableRotation();
+      // An animation that has finished (or been taken over) is no longer going anywhere: the next + or - counts
+      // from the map itself again.
+      this._gl.on('zoomend', () => { this._zoomAim = null; });
 
       // A tile that will not load must never put its address anywhere: a provider's key can be in it. The engine's
       // own error channel is read and dropped here, counted and nothing more.
@@ -227,11 +237,13 @@ window.MB = window.MB || {};
     setView(center, zoom, options) {
       options = options || {};
       const to = { center: toLngLat(center) };
-      if (zoom !== undefined && zoom !== null) to.zoom = toEngineZoom(this._limitZoom(zoom));
+      const z = zoom === undefined || zoom === null ? null : this._limitZoom(zoom);
+      if (z !== null) to.zoom = toEngineZoom(z);
       // Instant unless an animation was asked for: the view is where it was put by the time this returns, which is
       // what the app, a project being opened and the tests all expect.
       if (options.animate === true) this._gl.easeTo(extend({ duration: 250 }, to));
       else this._gl.jumpTo(to);
+      this._zoomAim = z; // (after the move: starting one ends the one before it, which clears the aim)
       return this;
     },
     panTo(center, options) {
@@ -242,15 +254,18 @@ window.MB = window.MB || {};
     },
     setZoom(zoom, options) {
       options = options || {};
-      const z = toEngineZoom(this._limitZoom(zoom));
-      if (options.animate === false) this._gl.jumpTo({ zoom: z });
-      else this._gl.easeTo({ zoom: z, duration: 250 });
+      const z = this._limitZoom(zoom);
+      if (options.animate === false) this._gl.jumpTo({ zoom: toEngineZoom(z) });
+      else this._gl.easeTo({ zoom: toEngineZoom(z), duration: 250 });
+      this._zoomAim = z; // where the map is going (set after the move: see setView)
       return this;
     },
     // The + and - buttons step to the next whole level, wherever the wheel has left the map between two: a whole
-    // level shows its own tiles, unscaled.
-    zoomIn(delta, options) { return this.setZoom(Math.floor(this.getZoom() + 1e-6) + (delta || this.options.zoomDelta), options); },
-    zoomOut(delta, options) { return this.setZoom(Math.ceil(this.getZoom() - 1e-6) - (delta || this.options.zoomDelta), options); },
+    // level shows its own tiles, unscaled. They count from the zoom a running animation is going to, not from the
+    // frame being drawn, so two quick presses are two levels - as they were with the previous library.
+    _aimZoom() { return this._zoomAim === null ? this.getZoom() : this._zoomAim; },
+    zoomIn(delta, options) { return this.setZoom(Math.floor(this._aimZoom() + 1e-6) + (delta || this.options.zoomDelta), options); },
+    zoomOut(delta, options) { return this.setZoom(Math.ceil(this._aimZoom() - 1e-6) - (delta || this.options.zoomDelta), options); },
 
     fitBounds(bounds, options) {
       options = options || {};
@@ -261,6 +276,7 @@ window.MB = window.MB || {};
       const pad = options.padding || options.paddingTopLeft;
       if (pad) opts.padding = { left: pad[0], right: pad[0], top: pad[1], bottom: pad[1] };
       this._gl.fitBounds([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()]], opts);
+      this._zoomAim = null; // the engine works out this zoom itself: + and - count from the map again
       return this;
     },
     // The zoom that box would be looked at from, without going there.
@@ -274,6 +290,29 @@ window.MB = window.MB || {};
     },
     _limitZoom(zoom) { return Math.max(this.getMinZoom(), Math.min(this.getMaxZoom(), zoom)); },
 
+    // The engine's own camera rule, replaced (the engine's transformConstrain option, which it applies to every
+    // camera it is given - the first one included).
+    //
+    // MapLibre's rule will not show the world smaller than the map is tall: below about zoom 1.5 on a tall window it
+    // quietly zooms back in and re-centers on the equator, so a project saved looking at the whole world
+    // ({ lat: 20, lng: 10, zoom: 1 }) opened at { lat: 0, zoom: 1.55 } - and was saved that way, with the view the
+    // user had chosen gone. The previous library let the world sit small in the middle of the window, and a
+    // project's view must come back as it was saved, so the only limits kept are the two that mean something: the
+    // map's own zoom range, and the latitude Web Mercator ends at (the kit's own cutoff, js/mapkit/geo.js, which is
+    // inside the engine's).
+    //
+    // Nothing else of the engine's rule is lost today: the rest of it held the center inside maxBounds and inside a
+    // longitude range, and the app sets neither (no maximum bounds, and the world is drawn in copies). Whoever adds
+    // one puts that part back here.
+    _constrainCamera(center, zoom) {
+      const max = kit.MAX_LATITUDE;
+      const lat = Math.max(-max, Math.min(max, center.lat));
+      return {
+        center: lat === center.lat ? center : new window.maplibregl.LngLat(center.lng, lat),
+        zoom: Math.max(this._zoomLimits.min, Math.min(this._zoomLimits.max, +zoom))
+      };
+    },
+
     // The map's element has changed size (the side panel, a phone turned over, presenter mode). The engine watches
     // for that itself; this is for the moments the app knows about before any observer fires.
     invalidateSize() { this._gl.resize(); return this; },
@@ -281,8 +320,11 @@ window.MB = window.MB || {};
     // The deepest and shallowest level the map may go to: the base map's own range, as the previous library took it
     // from its tile layer.
     setZoomRange(minZoom, maxZoom) {
-      this._gl.setMinZoom(clampEngineZoom(toEngineZoom(minZoom)));
-      this._gl.setMaxZoom(clampEngineZoom(toEngineZoom(maxZoom)));
+      // The kit's own copy first: the camera rule above holds the camera to it, and the engine applies that rule
+      // while it is being told the new range.
+      this._zoomLimits = { min: clampEngineZoom(toEngineZoom(minZoom)), max: clampEngineZoom(toEngineZoom(maxZoom)) };
+      this._gl.setMinZoom(this._zoomLimits.min);
+      this._gl.setMaxZoom(this._zoomLimits.max);
       this.fire('zoomlevelschange');
       return this;
     },

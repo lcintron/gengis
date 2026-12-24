@@ -39,7 +39,7 @@ window.MB = window.MB || {};
     ['L.canvas, L.svg, L.TileLayer, L.tileLayer', 'inert stand-ins for the drawing and tile classes of the previous library (M2, M4)'],
     ['L.CRS.EPSG4326', 'a marker for the one projection a WMS base map may be addressed in; the real one comes with the WMS work (M2)'],
     ['MB.cloud switched off', 'cloud sync is off while anything is on this list: a build with gaps must never sync a project to an account released installs share'],
-    ['js/ui.js: pendingTitle', 'the tools and panels of the areas above, disabled with the reason']
+    ['js/ui.js: PENDING_UI', 'the tools and panels of the areas above, disabled with the reason, and the gate every other route to them is refused by (MB.pendingWhy, MB.refusePending: the letter keys, the map menu, the icon picker, a dropped file, ?poi=, MB.tools.set)']
   ];
 
   MB.pending = {
