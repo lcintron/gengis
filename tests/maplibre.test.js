@@ -66,12 +66,32 @@ test('the vendored files say which version they are, and which library', () => {
   assert.match(read('LICENSE'), /Neither the name of MapLibre GL JS/, 'BSD 3-Clause');
 });
 
-// Vendored, and nothing more than vendored: until the app draws with it, the page must not load it and the service
-// worker's shell must not keep it. (The shell lists exactly what the page loads; a file in one and not the other is
-// either a download the app never uses or a file the installed app cannot start without.)
-test('nothing loads the next map library yet', () => {
+// The app draws with it now. The page loads the script and the stylesheet, and the service worker's shell keeps all
+// three files - the worker among them, because the map cannot draw a tile without it and the installed app has no
+// network to fetch it from. (The shell lists exactly what the page loads; a file in one and not the other is either
+// a download the app never uses or a file the installed app cannot start without.)
+test('the page loads the map library, and the installed app keeps every file of it', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.equal(/maplibre/i.test(html), false, 'index.html does not load it');
-  assert.equal(/maplibre/i.test(sw), false, 'and the service worker does not keep it');
+  assert.ok(html.includes('<script src="vendor/maplibre/maplibre-gl-csp.js"></script>'), 'index.html loads the CSP build');
+  assert.ok(html.includes('<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">'), 'and its stylesheet');
+  assert.equal(/maplibre-gl\.js|maplibre-gl\.css["'][^>]*\bmodule/.test(html), false, 'and not the standard build');
+  for (const f of ['maplibre-gl-csp.js', 'maplibre-gl-csp-worker.js', 'maplibre-gl.css']) {
+    assert.ok(sw.includes(`'./vendor/maplibre/${f}'`), 'the service worker keeps ' + f);
+  }
+  // The worker is set from an absolute address built on the page's own base, because the desktop app runs from
+  // file://, where a relative one is resolved against the document and not against the script.
+  assert.match(fs.readFileSync(path.join(ROOT, 'js', 'mapkit', 'map.js'), 'utf8'),
+    /setWorkerUrl\(new URL\('vendor\/maplibre\/maplibre-gl-csp-worker\.js', document\.baseURI\)\.href\)/,
+    'and the engine is told where its worker is, absolutely');
+});
+
+// The CSP build is required: the standard one starts its worker from a blob:, which the page's own policy
+// (index.html, Content-Security-Policy) does not allow - and loosening that policy for the whole app is not a
+// trade worth making for one script.
+test('the page keeps the policy the CSP build exists for', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const csp = /content="([^"]*script-src[^"]*)"/.exec(html);
+  assert.ok(csp, 'the page sets a Content-Security-Policy');
+  assert.equal(/blob:/.test(csp[1]), false, 'with no blob: in it, which is what the CSP build is for');
 });

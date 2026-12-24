@@ -736,7 +736,7 @@ window.MB = window.MB || {};
     });
   };
 
-  // An image lying on the ground, which can be turned. Leaflet places the <img> on the (upright) bounds with a
+  // An image lying on the ground, which can be turned. The engine places the <img> on the (upright) bounds with a
   // transform of its own, every pan, zoom and resize: the rotation is appended to whatever it just set, about the
   // middle of that box (so the image keeps its place and only turns).
   MB.GroundImage = L.ImageOverlay.extend({
@@ -747,8 +747,10 @@ window.MB = window.MB || {};
       img.style.transformOrigin = '0 0';
       img.style.transform = (img.style.transform || '') + ` translate(${w / 2}px, ${h / 2}px) rotate(${a}deg) translate(${-w / 2}px, ${-h / 2}px)`;
     },
-    _reset() { L.ImageOverlay.prototype._reset.call(this); this._turn(); },
-    _animateZoom(e) { L.ImageOverlay.prototype._animateZoom.call(this, e); this._turn(); }
+    // Both are the engine's own moments, and nothing is drawn in this build (js/mapkit/pending.js, area "shapes"):
+    // the guard is so that an unported path can never throw instead of simply drawing nothing.
+    _reset() { const base = L.ImageOverlay.prototype._reset; if (base) base.call(this); this._turn(); },
+    _animateZoom(e) { const base = L.ImageOverlay.prototype._animateZoom; if (base) base.call(this, e); this._turn(); }
   });
 
   MB.buildSvgLayer = function (latlng, svg) {

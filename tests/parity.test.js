@@ -246,7 +246,7 @@ const FROZEN = path.join(ROOT, 'tests', 'parity', 'pending-at-switch.json');
 // The digest of tests/parity/pending-at-switch.json, printed by scripts/freeze-pending.js when it writes the file at
 // the switch commit. Empty while there is no frozen file, which is only ever true before the switch (the list is
 // empty then) and after the port is complete (both files are gone, and so is this section).
-const PENDING_AT_SWITCH = '';
+const PENDING_AT_SWITCH = 'b9bfb839a2940261bacdca1f4fd79e41d4dc68301e4b409b2e08ff637a0f8534';
 
 // The only skips the browser suites may hold, by file and by what the line says - never by line number, which
 // moves. Each is a case the suite writes itself out of on purpose, with the reason it does so; everything else that
@@ -255,8 +255,6 @@ const ALLOWED_SKIPS = [
   { file: 'tests/e2e/fixtures.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the fixture projects instead of checking them',
     line: /^test\.skip\(UPDATE, 'the fixtures are being written, not checked'\);$/ },
   { file: 'tests/e2e/tiles.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned tile addresses instead of checking them',
-    line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
-  { file: 'tests/e2e/wms-addresses.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned WMS addresses instead of checking them',
     line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
   { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
     line: /^(if \(AUDIT\) |else )test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
@@ -455,12 +453,34 @@ test('the pending list is a subset of the one frozen at the switch, and that fil
   }
   console.log(`pending: ${PENDING.ENTRIES.length} of the ${frozen.entries.length} cases frozen at the switch are ` +
     `still listed, in ${new Set(PENDING.ENTRIES.map(e => e[2])).size} areas`);
+});
 
-  /* The app's own half, when the switch commit brings it: js/mapkit/pending.js holds the areas the running app
-   * refuses, one per temporary stand-in. Tie the two here, in this test, once that file exists: read its area list
-   * (MB.pending.areas) the way styleCatalogs() below loads a module with a stub library, and assert that every area
-   * with an entry in tests/e2e/pending.js is still on the app's list, and that an area the app no longer names has
-   * no entries left. Both files are deleted together when the port is complete. */
+// The app's own half: js/mapkit/pending.js holds the areas the running app refuses, and js/ui.js switches their tools
+// and panels off by asking it. The two lists are one list seen from two sides, so an area with cases still parked
+// here must be one the app itself still refuses - otherwise a case is listed for an area the app says it can do,
+// which is a regression and not a gap. And the moment an area is ported its entries go with it, so an area the app
+// no longer names must have none left. Both files are deleted together when the port is complete.
+test('the areas the browser suite parks are the areas the running app refuses', () => {
+  if (!fs.existsSync(FROZEN) && !PENDING.ENTRIES.length) return; // before the switch, or after the port
+  const ctx = { window: {}, document: { createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {} }), getElementById: () => null } };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext('window.MB = { kit: { Class: { addInitHook() {} }, Map: { addInitHook() {} } } };', ctx);
+  // only the list and its stand-ins: the kit's own files are tested on their own (tests/mapkitpending.test.js)
+  const src = read('js/mapkit/pending.js').replace(/kit\.Map\.addInitHook[\s\S]*?\n/, '\n');
+  vm.runInContext(src, ctx, { filename: 'js/mapkit/pending.js' });
+  const app = ctx.window.MB.pending;
+  assert.ok(app && app.list, 'js/mapkit/pending.js says which areas the app refuses');
+  const appAreas = new Set(app.list());
+  const parked = new Set(PENDING.ENTRIES.map(e => e[2]));
+  for (const area of parked) {
+    assert.ok(appAreas.has(area), `tests/e2e/pending.js parks cases for "${area}", which js/mapkit/pending.js no ` +
+      'longer refuses: that area is ported, so its entries go with it');
+  }
+  for (const area of appAreas) {
+    assert.ok(PENDING.AREAS.includes(area), `js/mapkit/pending.js refuses "${area}", which is not one of the areas ` +
+      'fixed with the list (tests/e2e/pending.js): the two must name the same things');
+  }
 });
 
 /* ---------------------------------------------------------------- the fixture projects
@@ -499,8 +519,7 @@ const GENERATED = {
   'projects/schema1.expected.gengis': '2489dd2242e8e84ca5fac7a302633a0bf2816f38567739150d4e7003c26660ab',
   'tiles/urls.json': '3d39ef3b91073bed5d68134c82f057fa0a22c075b2e61aec58fb9277f4d4f43d',
   'tiles/wms-engine.json': 'f599ce9cf4b48dcc7c82cf54efb121455b0c17e2b25bc0b74d688230764c4bc6',
-  'tiles/atak-providers.json': '425064356f1959451249e6a05bd1aa1e08b88d857b9a949da00b547298870e52',
-  'tiles/templates.json': 'c0778c28c87478c4f72cf2f01eee7bd0b56b5918f7c4c84eacd55b32166e7b00'
+  'tiles/atak-providers.json': '425064356f1959451249e6a05bd1aa1e08b88d857b9a949da00b547298870e52'
 };
 
 // The files a generator writes, as they are on disk: every saved project (a .gengis beside its hand-written
@@ -581,26 +600,20 @@ test('the fixture projects use every object type, line style, fill pattern, mark
   }
 });
 
-/* ---------------------------------------------------------------- what the app hands the map library
- * Every base map is built by js/store.js from a template, a set of options and (for WMS) request parameters. What
- * it hands the library for each one is pinned in tests/fixtures/tiles/templates.json through a fake library that
- * records instead of drawing, so the whole of buildBaseLayer is covered without a browser. Turning a template into
- * one tile's address is the library's own work, and is pinned in the browser (tests/e2e/tiles.spec.js).
- *
- * templates.json is the current engine's shape, not a cross-engine oracle: its option names (keepBuffer,
- * updateInterval, zoomOffset, crossOrigin) and its kinds ("quadkey" and "blended" come from the two classes the app
- * builds with TileLayer.extend) are this library's own vocabulary. It is a regression pin for as long as the app
- * draws with this library, and it is deleted with it. What has to survive the move is urls.json: the addresses. */
+/* ---------------------------------------------------------------- the base maps, with no map library at all
+ * js/store.js and js/mapsources.js run in a sandbox of their own: they describe a base map as plain data and sift
+ * what an imported file may ask a WMS server for, and neither needs a map. */
 
 const TILES_DIR = path.join(ROOT, 'tests', 'fixtures', 'tiles');
 const tilesJson = f => JSON.parse(fs.readFileSync(path.join(TILES_DIR, f), 'utf8'));
 const PROVIDERS = tilesJson('providers.json').providers;
 
-// Leaflet 1.9.4's own option names: the options of Layer, GridLayer, TileLayer and TileLayer.WMS together
-// (vendor/leaflet/leaflet.js). Telling a WMS request parameter from an option of the layer - which an imported file
-// or a project must never be able to set - is asked of these names, and js/mapsources.js holds its own frozen copy
-// of them rather than reading them off the class, so that the question outlives the library. The test below reads
-// that copy against this one.
+// Leaflet 1.9.4's own option names: the options of Layer, GridLayer, TileLayer and TileLayer.WMS together. Telling a
+// WMS request parameter from an option of the layer - which an imported file or a project must never be able to set
+// - is asked of these names, and js/mapsources.js holds its own frozen copy of them rather than reading them off any
+// class, so that the question outlives the library. The test below reads that copy against this one. They are kept
+// here, written out, because the library they came from no longer runs: a provider's file still names them, and an
+// area a user downloaded was addressed through them.
 const WMS_OPTIONS = {
   pane: 'overlayPane', attribution: null, bubblingMouseEvents: true,
   tileSize: 256, opacity: 1, updateWhenIdle: false, updateWhenZooming: true, updateInterval: 200, zIndex: 1,
@@ -609,43 +622,10 @@ const WMS_OPTIONS = {
   zoomReverse: false, detectRetina: false, crossOrigin: false, referrerPolicy: false, crs: null, uppercase: false
 };
 
-// A map library that records what it is asked to make. The tile layers it hands back answer only what js/store.js
-// does to them (setParams on a WMS layer).
-function recordingLibrary() {
-  const layer = (kind, url, options) => ({ kind, url, options, params: null, setParams(p) { this.params = Object.assign({}, this.params || {}, p); return this; } });
-  const tileLayer = (url, options) => layer('xyz', url, options);
-  tileLayer.wms = (url, options) => layer('wms', url, options);
-  // The app's own tile layer classes (js/mapsources.js): quadkey addresses, and layers blended per tile.
-  function extend(proto) {
-    const kind = proto.createTile ? 'blended' : 'quadkey';
-    function Made(a, b, c) {
-      this.kind = kind;
-      if (kind === 'blended') { this.sublayers = a; this.alphas = b; this.options = c; this.url = a[0].url; }
-      else { this.url = a; this.options = b; }
-    }
-    Made.prototype = Object.assign({}, proto);
-    return Made;
-  }
-  // A box of ground: valid when its two corners are two finite numbers each, as the library itself demands (a
-  // provider's bounds are raw data and may hold anything at all).
-  const validCorners = raw => Array.isArray(raw) && raw.length === 2 &&
-    raw.every(c => Array.isArray(c) && c.length === 2 && c.every(v => typeof v === 'number' && isFinite(v)));
-  const L = {
-    tileLayer,
-    latLngBounds: raw => ({ isValid: () => validCorners(raw), __bounds: raw }),
-    CRS: { EPSG4326: '<the library\'s EPSG:4326>' },
-    Browser: { retina: false },
-    Util: { template: (s, data) => s.replace(/\{ *([\w_ -]+) *\}/g, (m, k) => data[k]) },
-    TileLayer: Object.assign(function () {}, { prototype: { initialize() {} }, extend, WMS: { prototype: { options: WMS_OPTIONS } } })
-  };
-  return L;
-}
-
-// js/store.js and js/mapsources.js with that library under them, and the fixture providers as the device's own.
-function storeWithRecordingLibrary() {
-  const L = recordingLibrary();
+// The two modules with the fixture providers as the device's own, and nothing of any map library under them.
+function storeWithNoLibrary() {
   const ctx = {
-    window: {}, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    window: {}, L: {}, console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: { createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }), getElementById: () => null, body: { appendChild() {} } }
   };
@@ -657,58 +637,22 @@ function storeWithRecordingLibrary() {
   return MB;
 }
 
-// What was handed over, as it goes into the fixture: no functions, and the library's bounds object as the corners
-// it was made from.
-function handedOver(l) {
-  assert.ok(l, 'a base map was built');
-  const options = {};
-  Object.keys(l.options).sort().forEach(k => {
-    const v = l.options[k];
-    if (typeof v === 'function') return;
-    options[k] = (v && typeof v === 'object' && '__bounds' in v) ? v.__bounds : v;
-  });
-  const out = { kind: l.kind, url: l.url, options };
-  if (l.params) out.params = l.params;
-  if (l.sublayers) { out.sublayers = l.sublayers; out.alphas = l.alphas; }
-  return JSON.parse(JSON.stringify(out));
-}
-
-test('every base map hands the map library (this one) the same address template, options and parameters as always', () => {
-  const MB = storeWithRecordingLibrary();
-  const build = key => handedOver(MB.buildBaseLayer(key));
-  const got = { builtin: {}, cartoOptions: {}, custom: {} };
-
-  // the built-in base maps, with no key entered and the label option left alone
-  for (const key of Object.keys(MB.basemaps)) got.builtin[key] = build(key);
-
-  // CARTO: each choice of its label option, and once with a key that has to be encoded
-  const carto = Object.keys(MB.basemaps).filter(k => MB.basemaps[k].keyGroup === 'carto');
-  const labels = MB.builtinKeyGroups.carto.options[0].choices.map(c => c[0]);
-  for (const key of carto) {
-    for (const opt of labels) { MB.settings.keys = { cartoLabels: opt }; got.cartoOptions[key + ' | ' + opt] = build(key); }
-    MB.settings.keys = { carto: 'a b&c', cartoLabels: 'all' };
-    got.cartoOptions[key + ' | all | with a key'] = build(key);
-  }
-  MB.settings.keys = {};
-
-  // and one custom provider per way an address can be built
-  for (const p of PROVIDERS) got.custom[p.id] = build('custom:' + p.id);
-
-  if (UPDATE) {
-    fs.writeFileSync(path.join(TILES_DIR, 'templates.json'), JSON.stringify(got, null, 2) + '\n');
-    return;
-  }
-  assert.deepEqual(got, tilesJson('templates.json'));
-});
-
-/* ---------------------------------------------------------------- the same base maps as plain data
- * MB.baseMapSpec (js/store.js) describes a base map without the library: the layer above is built from it, and the
- * offline areas and the next map library are to work a tile's address out of it. Two things make that worth
- * anything - the spec holds nothing of the library, and the layer really follows it - so both are held here. */
+/* ---------------------------------------------------------------- every base map as plain data
+ * MB.baseMapSpec (js/store.js) describes a base map with nothing of any map library in it: the map's own raster
+ * source is built from the spec and from nothing else (js/mapkit/basemap.js), every tile address is worked out from
+ * it (js/tiles.js), and the offline areas are downloaded and found again by those addresses. So the spec holding
+ * nothing but data is what everything else here rests on, and that is what is held below.
+ *
+ * Leaflet 1.9.4's own option names, the kinds "quadkey" and "blended" that came from its two subclassed tile layers,
+ * and what the app handed it per base map were pinned here in tests/fixtures/tiles/templates.json. Both went with
+ * the library (the commit that switched the engine): what survives the move is urls.json - the addresses - which
+ * tests/e2e/tiles.spec.js checks against the requests the page really makes and the test at the end of this file
+ * works out a second time from plain slippy-map arithmetic. That the source really follows the spec is held by
+ * tests/mapkitbasemap.test.js, and the option names js/mapsources.js has to know are pinned below. */
 
 // Every value of a spec is data: it is walked against its own JSON round trip, so a function, an undefined, a number
-// JSON cannot hold, or an object the library made (the recording library's bounds and its EPSG:4326, which hold a
-// method and a sentinel string) shows up either as a value that is not data or as a key the round trip lost.
+// JSON cannot hold, or an object some library made shows up either as a value that is not data or as a key the round
+// trip lost.
 function dataOnly(where, v, copy) {
   if (v === null || typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number') {
     if (typeof v === 'number') assert.ok(Number.isFinite(v), where + ': a number JSON can hold');
@@ -728,7 +672,7 @@ function dataOnly(where, v, copy) {
 }
 
 test('every base map is plain data as well (MB.baseMapSpec), with what a tile\'s address is made of', () => {
-  const MB = storeWithRecordingLibrary();
+  const MB = storeWithNoLibrary();
   const data = v => JSON.parse(JSON.stringify(v)); // (the module runs in a sandbox of its own: compared by its contents)
   const spec = key => {
     const s = MB.baseMapSpec(key);
@@ -776,11 +720,10 @@ test('every base map is plain data as well (MB.baseMapSpec), with what a tile\'s
   assert.equal(MB.baseMapSpec('custom:no-such-provider'), null);
   assert.equal(MB.baseMapSpec('nosuchbasemap'), null);
   assert.equal(MB.baseMapSpec(''), null);
-  assert.equal(MB.buildBaseLayer('nosuchbasemap'), null);
 });
 
 test('a coverage that is not two pairs of numbers is no coverage, and a name of Object\'s own is no base map', () => {
-  const MB = storeWithRecordingLibrary();
+  const MB = storeWithNoLibrary();
   const data = v => JSON.parse(JSON.stringify(v));
   // A provider's bounds are raw data: an imported file or a project file can carry anything at all, and the map
   // library reads a box of ground its own way - handed ['a','b'] it works its way into its own stack. Written here
@@ -800,23 +743,20 @@ test('a coverage that is not two pairs of numbers is no coverage, and a name of 
   MB.getProvider = id => local.find(p => p.id === id);
   for (const p of local.slice(0, -1)) { // all but the one real box below
     const spec = MB.baseMapSpec('custom:' + p.id);
-    assert.equal('bounds' in spec, false, p.id + ': no coverage at all, rather than one the library cannot read');
-    const layer = MB.buildBaseLayer('custom:' + p.id);
-    assert.ok(layer, p.id + ': the base map is still built');
-    assert.equal(layer.options.bounds, undefined, p.id + ': and the library is handed none');
+    assert.ok(spec, p.id + ': the base map is still described');
+    assert.equal('bounds' in spec, false, p.id + ': no coverage at all, rather than one nothing can read');
   }
   assert.deepEqual(data(MB.baseMapSpec('custom:real').bounds), [[40.4, -74.3], [41, -73.6]], 'two real corners are kept');
 
   // and a key that is a name every object has is not a base map: it used to answer with a spec that had no address
   for (const key of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
     assert.equal(MB.baseMapSpec(key), null, key + ': no spec');
-    assert.equal(MB.buildBaseLayer(key), null, key + ': and no layer');
   }
   assert.ok(MB.baseMapSpec('osm'), 'a base map the app really has is one all the same');
 });
 
 test('only a base map addressed by a template of its own is 512 px: a WMS or blended provider of that size is left as it is', () => {
-  const MB = storeWithRecordingLibrary();
+  const MB = storeWithNoLibrary();
   // Providers written here and not in the fixtures: the settings form lets a WMS source be given a tile size, and a
   // hand-made multi-layer source can carry one too. The 512 px grid (tileSize with zoomOffset: -1, one level
   // coarser) belongs to an address the app fills in itself; a WMS tile's box of ground and a blended source's
@@ -833,104 +773,14 @@ test('only a base map addressed by a template of its own is 512 px: a WMS or ble
     const s = MB.baseMapSpec('custom:' + id);
     assert.equal(s.options.tileSize, undefined, id + ': no tile size of its own');
     assert.equal(s.options.zoomOffset, undefined, id + ': and no level to shift, so its grid is the map\'s own');
-    assert.equal(MB.buildBaseLayer('custom:' + id).options.tileSize, undefined, id + ': the layer the app builds says the same');
   }
   const xyz = MB.baseMapSpec('custom:big-xyz');
   assert.equal(xyz.options.tileSize, 512, 'a plain address template does take it');
   assert.equal(xyz.options.zoomOffset, -1);
 });
 
-test('the base map the app builds is the one its spec describes, and nothing else', () => {
-  const MB = storeWithRecordingLibrary();
-  // the spec the app reads, edited on its way to buildBaseLayer: what the library is handed has to follow the edit,
-  // or the layer is being built from something other than the spec
-  const real = MB.baseMapSpec;
-  let edit = s => s;
-  MB.baseMapSpec = key => { const s = real(key); return s && edit(s); };
-  const built = (key, fn) => { edit = fn || (s => s); const l = MB.buildBaseLayer(key); edit = s => s; return l; };
-
-  const url = built('osm', s => Object.assign(s, { url: 'https://edited.example.com/{z}/{x}/{y}.png' }));
-  assert.equal(url.url, 'https://edited.example.com/{z}/{x}/{y}.png');
-  const opts = built('osm', s => { s.options.maxZoom = 7; s.options.tileSize = 512; return s; });
-  assert.equal(opts.options.maxZoom, 7);
-  assert.equal(opts.options.tileSize, 512);
-
-  // the kind picks the class, both ways round
-  assert.equal(built('custom:letters', s => Object.assign(s, { kind: 'quadkey' })).kind, 'quadkey');
-  assert.equal(built('custom:quad').kind, 'quadkey');
-  assert.equal(built('custom:quad', s => Object.assign(s, { kind: 'xyz' })).kind, 'xyz');
-  assert.equal(built('custom:blend', s => Object.assign(s, { kind: 'xyz' })).kind, 'xyz');
-
-  // the coverage area, as the library was given it (the recording library keeps the corners it was made from), for
-  // every kind of source and not only for the one fixture provider that has one
-  assert.deepEqual(built('custom:bounded').options.bounds.__bounds, [[40.4, -74.3], [41, -73.6]]);
-  assert.deepEqual(built('custom:bounded', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]]);
-  assert.equal('bounds' in built('custom:bounded', s => { delete s.bounds; return s; }).options, false);
-  assert.deepEqual(built('custom:letters', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]]);
-  assert.deepEqual(built('custom:wms111', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]], 'a WMS source too');
-  assert.deepEqual(built('custom:blend', s => Object.assign(s, { bounds: [[1, 2], [3, 4]] })).options.bounds.__bounds, [[1, 2], [3, 4]], 'and a blended one');
-  // corners that are no corners: a provider's bounds are raw data, and the box is only taken when the library made
-  // one of it (the layer is then asked for the whole world, as a provider with no coverage area is)
-  for (const bad of [['a', 'b'], [[1, 2], [3]], [[1, 2], ['x', 4]], [[1, 2], [3, NaN]]]) {
-    assert.equal('bounds' in built('custom:bounded', s => Object.assign(s, { bounds: bad })).options, false, 'bounds ' + JSON.stringify(bad) + ' is no box of ground');
-  }
-
-  // the options reach every kind of layer, not only the plain tiles: 512 px tiles among them
-  for (const key of ['custom:wms111', 'custom:blend', 'custom:quad']) {
-    const big = built(key, s => { s.options.tileSize = 512; s.options.zoomOffset = -1; return s; });
-    assert.equal(big.options.tileSize, 512, key + ': the tile size the spec names');
-    assert.equal(big.options.zoomOffset, -1, key + ': and the level its grid is on');
-  }
-
-  // WMS: the projection by name becomes the library's own, and the extra parameters are sent as parameters
-  assert.equal(built('custom:wms130geo').options.crs, '<the library\'s EPSG:4326>');
-  assert.equal('crs' in built('custom:wms130geo', s => Object.assign(s, { crs: '' })).options, false);
-  assert.deepEqual(built('custom:wmsfull', s => Object.assign(s, { params: { time: '1999-12-31' } })).params, { time: '1999-12-31' });
-  assert.equal(built('custom:wmsfull', s => { delete s.params; return s; }).params, null);
-
-  // a blended source: its sub-layers and their opacities, as the spec lists them
-  const blend = built('custom:blend', s => { s.sublayers = [{ url: 'https://one.example.com/{z}/{x}/{y}.png', subdomains: 'abc', minZoom: 0, maxZoom: 9 }]; s.alphas = [0.5]; return s; });
-  assert.equal(blend.kind, 'blended');
-  assert.deepEqual(blend.alphas, [0.5]);
-  assert.equal(blend.url, 'https://one.example.com/{z}/{x}/{y}.png');
-  // and a source that says it blends layers but lists none is plain tiles, never a blended layer with nothing in it
-  const nosubs = (id, sublayers) => Object.assign({ id, name: 'Says multi, lists nothing', type: 'multi', url: 'https://tiles.example.com/none/{z}/{x}/{y}.png', subdomains: 'abc', maxZoom: 19, tileSize: 256, key: '' }, sublayers ? { sublayers } : {});
-  MB.settings = Object.assign({}, MB.settings, { providers: PROVIDERS.concat([nosubs('empty', []), nosubs('nolist')]) });
-  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
-  for (const id of ['empty', 'nolist']) {
-    assert.equal(MB.baseMapSpec('custom:' + id).kind, 'xyz', id + ': plain tiles');
-    assert.equal(MB.baseMapSpec('custom:' + id).sublayers, undefined, id + ': and no sub-layers');
-    assert.equal(built('custom:' + id).kind, 'xyz', id + ': the layer too');
-  }
-
-  // no spec, no layer
-  assert.equal(MB.buildBaseLayer('custom:no-such-provider'), null);
-});
-
-// "and nothing else" said as a question the code cannot talk its way out of: every base map built while the spec
-// handed over is another base map's. If buildBaseLayer reads one thing of its own - a provider's URL, its tms, its
-// maxZoom, or what kind of source it is - the layer it makes is a mixture of the two, and the pair that differs in
-// that one thing shows it. The pin above can only catch what an edited value is used for; this catches a value
-// taken from somewhere else entirely.
-test('a base map built from another one\'s spec is that other base map, in every detail', () => {
-  const MB = storeWithRecordingLibrary();
-  const real = MB.baseMapSpec;
-  let instead = null;
-  MB.baseMapSpec = key => real(instead || key);
-  const keys = Object.keys(MB.basemaps).concat(PROVIDERS.map(p => 'custom:' + p.id));
-  const own = {};
-  for (const key of keys) { instead = null; own[key] = handedOver(MB.buildBaseLayer(key)); }
-  for (const asked of keys) {
-    for (const spec of keys) {
-      instead = spec;
-      assert.deepEqual(handedOver(MB.buildBaseLayer(asked)), own[spec],
-        `${asked} built from ${spec}'s spec must be ${spec} and nothing of ${asked}`);
-    }
-  }
-});
-
 test('a spec is a copy: nothing that reads one can write into the user\'s own providers', () => {
-  const MB = storeWithRecordingLibrary();
+  const MB = storeWithNoLibrary();
   const was = JSON.parse(JSON.stringify(PROVIDERS));
   const spec = MB.baseMapSpec('custom:bounded');
   spec.bounds[0][0] = 1; spec.bounds.push([9, 9]);
@@ -965,7 +815,7 @@ test('the tile-layer option names js/mapsources.js holds are the map library\'s 
 });
 
 test('a provider cannot set an option of the map library through its WMS parameters', () => {
-  const MB = storeWithRecordingLibrary();
+  const MB = storeWithNoLibrary();
   // the names Leaflet itself would take as options, and the ones WMS sends of its own: none of them may come from
   // a file (an "attribution" among them would put a project's own HTML into the credits)
   assert.equal(MB.mapSources.safeWmsParams({ attribution: '<img onerror=alert(1)>' }), null);

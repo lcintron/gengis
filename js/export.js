@@ -129,7 +129,7 @@ window.MB = window.MB || {};
       if (shown && shown._tiles) Object.values(shown._tiles).forEach(t => { if (t.loaded) L.DomUtil.setOpacity(t.el, 1); });
       status('Drawing the map…');
       const left = deeper && (sharp ? base : deeper).getContainer(); // the base map not in the picture
-      const skip = n => n === left || (n.classList && (n.classList.contains('leaflet-control-container') || n.classList.contains('leaflet-popup-pane') || n.classList.contains('mb-handle')));
+      const skip = n => n === left || (n.classList && (n.classList.contains('mb-control-container') || n.classList.contains('mb-popup-pane') || n.classList.contains('mb-handle')));
       const canvas = await timeout(window.htmlToImage.toCanvas(el, {
         pixelRatio: s, width: size.x, height: size.y, skipFonts: true, cacheBust: false,
         backgroundColor: getComputedStyle(el).backgroundColor || '#0b1118',

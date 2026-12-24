@@ -77,18 +77,18 @@ html[data-titlebar="mac"] #topbar { padding-left: 84px; }
 /* presenting (the top bar hidden): the map's corner controls below the window buttons (the logo clear of macOS's),
    and a strip along the top (left of them) to move the window by; in full screen there are no window buttons and
    nothing to move */
-html[data-titlebar="overlay"] body.presenting .leaflet-top.leaflet-right { top: env(titlebar-area-height, 51px); }
-html[data-titlebar="mac"] body.presenting .leaflet-top.leaflet-right { top: 40px; }
+html[data-titlebar="overlay"] body.presenting .mb-top.mb-right { top: env(titlebar-area-height, 51px); }
+html[data-titlebar="mac"] body.presenting .mb-top.mb-right { top: 40px; }
 html[data-titlebar="mac"] body.presenting .present-logo { left: 84px; }
 html[data-titlebar] body.presenting #presentDrag { display: block; position: fixed; left: 0; top: 0; z-index: 3000; -webkit-app-region: drag;
   height: env(titlebar-area-height, 51px); right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px))); }
 html[data-titlebar="mac"] body.presenting #presentDrag { height: 40px; right: 0; }
 html[data-titlebar]:fullscreen body.presenting #presentDrag, html.win-fullscreen body.presenting #presentDrag { display: none; }
-html[data-titlebar]:fullscreen body.presenting .leaflet-top.leaflet-right, html.win-fullscreen body.presenting .leaflet-top.leaflet-right { top: 0; }
+html[data-titlebar]:fullscreen body.presenting .mb-top.mb-right, html.win-fullscreen body.presenting .mb-top.mb-right { top: 0; }
 html[data-titlebar]:fullscreen body.presenting .present-logo, html.win-fullscreen body.presenting .present-logo { left: 12px; }
 /* the toolbar on the right puts the map's buttons top left, where the presenter logo is: they start below it, in a
    browser, a desktop window and full screen alike (the id outranks the title-bar rules above) */
-html.tb-right body.presenting #mapwrap .leaflet-top.leaflet-right { top: max(60px, env(titlebar-area-height, 0px)); }
+html.tb-right body.presenting #mapwrap .mb-top.mb-right { top: max(60px, env(titlebar-area-height, 0px)); }
 
 .btn {
   background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer;
@@ -211,6 +211,14 @@ svg.mi { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentC
 #main { display: flex; flex: 1 1 auto; min-height: 0; }
 #mapwrap { position: relative; flex: 1 1 auto; min-width: 0; z-index: 0; }
 #map { position: absolute; inset: 0; background: #0f1218; }
+/* No WebGL, no map: the one message that takes the map's place (js/app.js, noMapMessage). Centered, readable at any
+   width, and nothing of the map's furniture around it, because none of it was ever built. */
+#map.mb-no-map { display: flex; align-items: center; justify-content: center; padding: 24px; }
+.mb-no-map-box { max-width: 460px; text-align: center; color: var(--text); }
+.mb-no-map-box svg { width: 40px; height: 40px; color: var(--warn); }
+.mb-no-map-box h2 { margin: 10px 0 8px; font-size: 18px; }
+.mb-no-map-box p { margin: 0 0 8px; line-height: 1.5; }
+.mb-no-map-box .note { color: var(--text-dim); }
 #map.mb-crosshair, #map.mb-crosshair .leaflet-interactive { cursor: crosshair !important; }
 /* the Scale tool: a box around the selected object, a handle at each corner and side (scaletool.js) */
 .mb-scale-box { position: absolute; display: none; z-index: 650; pointer-events: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
@@ -262,7 +270,7 @@ body.presenting .mb-scale-box { display: none !important; }
 #toolbar button.has-menu::after { content: ''; position: absolute; right: 4px; bottom: 4px; border: 3px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .7; }
 /* drawing a preset shape: with the map's dragging off, Leaflet lets the browser scroll on a one-finger drag
    (touch-action: pan-x pan-y); the drag is the shape's, so the map takes every touch while the tool is on */
-.leaflet-container.mb-shape-draw { touch-action: none; }
+#map.mb-shape-draw { touch-action: none; }
 /* a toolbar button's flyout menu, beside the toolbar (shapes.js): the shapes grid and the rectangle's modes */
 .tool-flyout { position: absolute; z-index: 1100; padding: 6px;
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
@@ -290,15 +298,15 @@ body.presenting .mb-scale-box { display: none !important; }
 #toolbar.docked::-webkit-scrollbar-track { background: transparent; }
 #toolbar.docked { direction: rtl; } /* its scroll bar on the left, against the screen's edge */
 #toolbar.docked button, #toolbar.docked .sep { flex: 0 0 auto; direction: ltr; }
-#mapwrap.tb-docked:not(.tb-right) .leaflet-bottom.leaflet-left { left: var(--tb-w, 52px); } /* the coordinates and attribution beside the strip */
+#mapwrap.tb-docked:not(.tb-right) .mb-bottom.mb-left { left: var(--tb-w, 52px); } /* the coordinates and attribution beside the strip */
 /* the toolbar on the right (Settings → Interface): mirrored, and the map's own buttons move to the top left */
 #mapwrap.tb-right #toolbar { left: auto; right: 12px; transform-origin: top right; }
 #mapwrap.tb-right #toolbar.docked { right: 0; border-width: 0 0 0 1px; direction: ltr; } /* its scroll bar against the screen's edge */
-#mapwrap.tb-right.tb-docked .leaflet-bottom.leaflet-right { right: var(--tb-w, 52px); }
+#mapwrap.tb-right.tb-docked .mb-bottom.mb-right { right: var(--tb-w, 52px); }
 /* the right column moved in by the strip: the left column stops that much earlier as well (--dock-reserve, below) */
-#mapwrap.tb-right.tb-docked:not(.narrow) .leaflet-bottom.leaflet-left { --dock-reserve: calc(290px + var(--tb-w, 52px)); }
-#mapwrap.tb-right .leaflet-top.leaflet-right { right: auto; left: 0; }
-#mapwrap.tb-right .leaflet-top.leaflet-right .leaflet-control { float: left; clear: both; margin-right: 0; margin-left: 10px; }
+#mapwrap.tb-right.tb-docked:not(.narrow) .mb-bottom.mb-left { --dock-reserve: calc(290px + var(--tb-w, 52px)); }
+#mapwrap.tb-right .mb-top.mb-right { right: auto; left: 0; }
+#mapwrap.tb-right .mb-top.mb-right .mb-control { float: left; clear: both; margin-right: 0; margin-left: 10px; }
 
 /* the tool's instructions: centered at the top of the map (nothing follows the pointer) */
 .tool-hint {
@@ -372,17 +380,45 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-rect-center .rect-start-marker.visible::before { transform: rotate(45deg); }
 .mb-rect-center .rect-start-marker.visible::after { transform: rotate(-45deg); }
 
-.leaflet-container { font-family: var(--font); }
-.leaflet-top.leaflet-right { top: 0; }
-.leaflet-bar a { background: var(--bg-2); color: var(--text); border-bottom-color: var(--border); }
-.leaflet-bar a:hover { background: var(--bg-3); }
-/* Leaflet lights a focused button almost white (#f4f4f4): a click left it lit until the focus moved on. Focus keeps
-   the button's own color; the keyboard's focus gets a ring instead. */
-.leaflet-bar a:focus { background: var(--bg-2); }
-.leaflet-bar a:focus:hover { background: var(--bg-3); }
-.leaflet-bar a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#map { font-family: var(--font); }
+
+/* ---------- the map's furniture: four corners above everything the map draws (js/mapkit/control.js) ----------
+   The map library used to lay these out; the kit's own host does now, by the same rules, because what sits in the
+   corners is measured by js/ui.js (the room left for the toolbar) and js/grids.js (where a grid label may go). The
+   host covers the map and lets the pointer through; each control takes it back for itself. */
+.mb-control-container { position: absolute; inset: 0; z-index: 1000; pointer-events: none; }
+.mb-control-container > div { position: absolute; }
+.mb-control-container .mb-top { top: 0; }
+.mb-control-container .mb-bottom { bottom: 0; }
+.mb-control-container .mb-left { left: 0; }
+.mb-control-container .mb-right { right: 0; }
+.mb-control { position: relative; z-index: 800; pointer-events: auto; clear: both; }
+.mb-left .mb-control { float: left; margin-left: 10px; }
+.mb-right .mb-control { float: right; margin-right: 10px; }
+.mb-top .mb-control { margin-top: 10px; }
+.mb-bottom .mb-control { margin-bottom: 10px; }
+/* a bar of square buttons (the zoom buttons, my location, the presenter bar) */
+.mb-bar { border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,.65); overflow: hidden; }
+.mb-bar a {
+  display: block; width: 30px; height: 30px; line-height: 30px; text-align: center; text-decoration: none;
+  cursor: pointer; user-select: none; border-bottom: 1px solid var(--border);
+}
+.mb-bar a:last-child { border-bottom: 0; }
+.mb-zoomctl a { font: bold 20px/30px var(--font); }
+.mb-zoomctl a.mb-disabled { cursor: default; }
+/* the boxes the map draws its own things in (js/mapkit/map.js): one per pane, stacked by their own z-index */
+.mb-pane { position: absolute; left: 0; top: 0; }
+
+.mb-top.mb-right { top: 0; }
+.mb-bar a { background: var(--bg-2); color: var(--text); border-bottom-color: var(--border); }
+.mb-bar a:hover { background: var(--bg-3); }
+/* A focused button must not stay lit after a click: focus keeps the button's own color, and the keyboard's focus
+   gets a ring instead. */
+.mb-bar a:focus { background: var(--bg-2); }
+.mb-bar a:focus:hover { background: var(--bg-3); }
+.mb-bar a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* at the closest or farthest zoom: the button dimmed in the dark theme (Leaflet's own is a light grey block) */
-.leaflet-bar a.leaflet-disabled, .leaflet-bar a.leaflet-disabled:hover, .leaflet-bar a.leaflet-disabled:focus { background: var(--bg-2); color: var(--text-dim); opacity: .55; }
+.mb-bar a.mb-disabled, .mb-bar a.mb-disabled:hover, .mb-bar a.mb-disabled:focus { background: var(--bg-2); color: var(--text-dim); opacity: .55; }
 /* my location */
 .mb-locate a { display: flex; align-items: center; justify-content: center; }
 .mb-locate a svg { width: 18px; height: 18px; } /* (the pin's icon is the app's 16px one) */
@@ -397,31 +433,31 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-heading-rot svg { width: 100%; height: 100%; display: block; overflow: visible; }
 @keyframes mb-pulse { 50% { opacity: .3; } }
 /* the credits: one line, cut with an ellipsis rather than pushed past the map's edge (the column caps its width) */
-.leaflet-control-attribution { background: rgba(27,31,39,.8) !important; color: var(--text-dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.leaflet-control-attribution a { color: var(--accent); }
+.mb-credits { background: rgba(27,31,39,.8) !important; color: var(--text-dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-credits a { color: var(--accent); }
 
 /* ---------- the map's bottom corners: one column each (ui.js fitDock) ----------
    Every readout down there is a Leaflet control in a corner. The corners stack them in a column in a set order, so
    what shows depends on what is on, not on the order the controls happened to be added in, and nothing lands on top
    of anything else. The left column stops short of the right one (--dock-reserve) so its boxes can be capped at the
    room it has; on a narrow map (#mapwrap.narrow) the right column holds only the scale bar and the reserve goes. */
-.leaflet-bottom.leaflet-left { display: flex; flex-direction: column; align-items: flex-start; right: var(--dock-reserve, 290px); }
-.leaflet-bottom.leaflet-right { display: flex; flex-direction: column; align-items: flex-end; }
-.leaflet-bottom .leaflet-control { max-width: 100%; box-sizing: border-box; }
+.mb-bottom.mb-left { display: flex; flex-direction: column; align-items: flex-start; right: var(--dock-reserve, 290px); }
+.mb-bottom.mb-right { display: flex; flex-direction: column; align-items: flex-end; }
+.mb-bottom .mb-control { max-width: 100%; box-sizing: border-box; }
 /* top to bottom in either column: the zoom hint, the altitude legend, the clock, the coordinates, then the credits
    (left) or the scale bar (right) at the very bottom */
 .mb-zoom-hint { order: 1; }
 .mb-alt-legend { order: 2; }
 .mb-clock { order: 3; }
 .mb-status { order: 4; }
-.leaflet-control-attribution { order: 5; }
+.mb-credits { order: 5; }
 .mb-scale { order: 5; }
 /* a narrow map (ui.js fitDock): the altitude legend and the zoom hint dock in this column too (adsb.js), where there
    is width for them; the right column then holds the scale bar alone, and whatever shares the bottom row with it
    stops short of its end (--scale-room, which follows a toolbar strip docked on that side) */
-#mapwrap.narrow .leaflet-bottom.leaflet-left { --dock-reserve: 0px; --scale-room: 144px; } /* --scale-room: the scale bar's end of the bottom row */
-#mapwrap.narrow.tb-right.tb-docked .leaflet-bottom.leaflet-left { --scale-room: calc(144px + var(--tb-w, 52px)); } /* the strip moves the scale bar in (:266) */
-#mapwrap.narrow :is(.leaflet-control-attribution, .mb-status) { max-width: calc(100% - var(--scale-room, 144px)); }
+#mapwrap.narrow .mb-bottom.mb-left { --dock-reserve: 0px; --scale-room: 144px; } /* --scale-room: the scale bar's end of the bottom row */
+#mapwrap.narrow.tb-right.tb-docked .mb-bottom.mb-left { --scale-room: calc(144px + var(--tb-w, 52px)); } /* the strip moves the scale bar in (:266) */
+#mapwrap.narrow :is(.mb-credits, .mb-status) { max-width: calc(100% - var(--scale-room, 144px)); }
 /* presenting hides the coordinates (below), so the legend, the hint and the clock drop into the scale bar's row: they
    leave it the same room there */
 body.presenting #mapwrap.narrow :is(.mb-alt-legend, .mb-zoom-hint, .mb-clock) { max-width: calc(100% - var(--scale-room, 144px)); }
@@ -721,8 +757,8 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   .ink-color i { width: 17px; height: 17px; }
   .ink-note { font-size: 10px; }
   .ink-mouse { display: none; } /* one line: a phone has no mouse */
-  .leaflet-control-zoom { display: none; }
-  .leaflet-touch .mb-locate a, .mb-locate a, .leaflet-touch .mb-present-ctl a, .mb-present-ctl a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
+  .mb-zoomctl { display: none; }
+  .mb-locate a, .mb-present-ctl a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
   .mb-locate a svg, .mb-present-ctl a svg { width: 22px; height: 22px; }
   .mb-status { font-size: 10px; margin: 0 0 8px 8px !important; }
   .mb-clock { font-size: 10px; margin: 0 0 4px 8px !important; }
@@ -1498,15 +1534,15 @@ html.native-app { --topbar-h: calc(52px + env(safe-area-inset-top, 0px)); }
 html.native-app #topbar { padding-top: env(safe-area-inset-top, 0px); padding-left: calc(12px + env(safe-area-inset-left, 0px)); padding-right: calc(12px + env(safe-area-inset-right, 0px)); }
 html.native-app #toolbar { margin-left: env(safe-area-inset-left, 0px); }
 html.native-app #mapwrap.tb-right #toolbar { margin-left: 0; margin-right: env(safe-area-inset-right, 0px); }
-html.native-app .leaflet-bottom { margin-bottom: env(safe-area-inset-bottom, 0px); }
-html.native-app .leaflet-left { margin-left: env(safe-area-inset-left, 0px); }
-html.native-app .leaflet-right { margin-right: env(safe-area-inset-right, 0px); }
+html.native-app .mb-bottom { margin-bottom: env(safe-area-inset-bottom, 0px); }
+html.native-app .mb-left { margin-left: env(safe-area-inset-left, 0px); }
+html.native-app .mb-right { margin-right: env(safe-area-inset-right, 0px); }
 /* a narrow map: the left column runs the full width, so it keeps clear of a bar or cutout at the right as well */
-html.native-app #mapwrap.narrow .leaflet-bottom.leaflet-left { margin-right: env(safe-area-inset-right, 0px); }
+html.native-app #mapwrap.narrow .mb-bottom.mb-left { margin-right: env(safe-area-inset-right, 0px); }
 /* unless the side panel is docked beside the map (a phone's sheet lies over it instead): the map ends at the panel,
    which is the one keeping clear of that bar. Presenting, the panel is hidden (display: none) and the map has the
    window to itself again, so the margin stays. */
-@media (min-width: 641px) { html.native-app body:not(.presenting) #main:has(> #sidebar:not(.collapsed)) .leaflet-right { margin-right: 0; } }
+@media (min-width: 641px) { html.native-app body:not(.presenting) #main:has(> #sidebar:not(.collapsed)) .mb-right { margin-right: 0; } }
 html.native-app .trk-bar { --trk-inset: env(safe-area-inset-bottom, 0px); } /* above the gesture bar, as the coordinates it sits over are */
 
 /* ---------- cloud sync (cloudui.js) ---------- */

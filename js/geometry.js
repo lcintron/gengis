@@ -256,7 +256,7 @@ window.MB = window.MB || {};
 
   const SHAPE_TYPES = ['polygon', 'rectangle', 'circle', 'measure-area'];
   MB.isJoinableShape = l => SHAPE_TYPES.includes(l.mb.type);
-  const merc = L.Projection.SphericalMercator;
+  const merc = L.Projection && L.Projection.SphericalMercator; // (nothing joins shapes while the editing work is out: js/mapkit/pending.js)
   const closeRing = r => (r.length && (r[0][0] !== r[r.length - 1][0] || r[0][1] !== r[r.length - 1][1]) ? r.concat([r[0]]) : r);
   const ringXY = lls => closeRing(lls.map(p => { const q = merc.project(p); return [q.x, q.y]; }));
 

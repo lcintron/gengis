@@ -120,7 +120,16 @@ window.MB = window.MB || {};
     let html = `${MB.modalCloseHtml}<div class="cloud-head"><span class="cloud-head-ic">${ICON}</span><h2 id="cloudTitle">Cloud sync</h2>
         ${tip('Your named projects in your own cloud storage, on all your devices. They stay saved here too and work offline. No GenGIS server; API keys never leave this device.')}</div>
       ${c.lastError ? `<div class="cloud-error" role="alert">${I.error}<span>${esc(c.lastError)}</span>${iconBtn('data-act="dismiss"', MB.ICON.close, 'Dismiss')}</div>` : ''}`;
-    offered.forEach(pid => {
+    // TEMPORARY, with js/mapkit/pending.js. While the map is being rebuilt there are parts of a project this build
+    // cannot draw, so it must never send one to an account that released installs share - it would be written back
+    // by a build that could not read all of it. No account can even be connected until the port is complete.
+    const syncOff = !!(MB.pending && !MB.pending.syncAllowed());
+    if (syncOff) {
+      html += `<div class="cloud-error" role="status">${I.error}<span>Cloud sync is switched off in this build while
+        the map is being rebuilt, so a project cannot be written to an account your other devices share. Projects on
+        this device go on saving and opening as usual.</span></div>`;
+    }
+    (syncOff ? [] : offered).forEach(pid => {
       const p = MB.cloudProviders[pid], mine = accs.filter(a => a.provider === pid);
       if (!mine.length) {
         html += `<button type="button" class="cloud-connect" data-connect="${esc(pid)}" data-key="c-${esc(pid)}">${logo(pid) || ICON}<span><b>Connect ${esc(p.name)}</b><small>Personal or work account</small></span></button>`;

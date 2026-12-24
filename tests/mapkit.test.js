@@ -6,7 +6,8 @@
 // Here it is held to what it must be on its own, with no map library anywhere near it: the arithmetic is written out
 // a second time from the slippy-map and haversine formulas every tile server and every chart states, so that these
 // are the numbers and not a recording of whatever the code does. Whether it agrees with the library the app is
-// running on now is a question only a browser can put (MB.test.kitAgrees, tests/e2e/mapkit.spec.js).
+// running on now was a question only a browser could put, and it was put and answered before the switch
+// (MB.test.kitAgrees and tests/e2e/mapkit.spec.js, both deleted with the library they compared the kit against).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -38,28 +39,37 @@ const box = b => ({ sw: ll(b.getSouthWest()), ne: ll(b.getNorthEast()) });
 
 /* ---------------------------------------------------------------- the kit is loaded, and only once */
 
+const KIT_FILES = ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
+  'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/pending.js'];
+
 test('the page loads the kit, and the installed app keeps it', () => {
   const html = read('index.html'), sw = read('sw.js');
-  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js']) {
+  for (const f of KIT_FILES) {
     assert.ok(html.includes(`<script src="${f}"></script>`), 'index.html loads ' + f);
     assert.ok(sw.includes(`'./${f}'`), 'the service worker keeps ' + f);
   }
-  // Before the app's own modules, which is where the engine's own scripts are too: the kit is their vocabulary. And
-  // each file before the one that is built on it.
-  assert.ok(html.indexOf('js/mapkit/class.js') < html.indexOf('js/util.js'), 'the kit comes before the app');
-  assert.ok(html.indexOf('js/mapkit/class.js') < html.indexOf('js/mapkit/geo.js'), 'the classes before the values');
-  assert.ok(html.indexOf('js/mapkit/geo.js') < html.indexOf('js/mapkit/model.js'), 'and the values before the objects');
+  // Each file before the one that is built on it, and all of them before the app's own modules: the kit is the
+  // vocabulary those modules speak.
+  const order = KIT_FILES.map(f => html.indexOf(f));
+  for (let i = 1; i < order.length; i++) assert.ok(order[i - 1] < order[i], KIT_FILES[i - 1] + ' comes before ' + KIT_FILES[i]);
+  assert.ok(order[order.length - 1] < html.indexOf('js/util.js'), 'the kit comes before the app');
+  // The engine itself is loaded before the kit, because the map facade is built on it.
+  assert.ok(html.indexOf('vendor/maplibre/maplibre-gl-csp.js') < order[0], 'and the engine before the kit');
 });
 
-// The kit is groundwork: it is loaded, and nothing draws with it. The one place that may name it is the window the
-// tests look through (js/testhooks.js), which compares it with the library the map is running on.
-test('nothing in the app uses the kit yet', () => {
-  const files = fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js') && f !== 'testhooks.js');
+// The kit is what the app now runs on: the app says L, which is the kit (js/mapkit/pending.js makes the alias and
+// one commit at the end of the port renames it away). Nothing above js/mapkit/ reaches the engine itself.
+test('the app runs on the kit, and only the kit reaches the engine', () => {
+  assert.match(read('js/mapkit/pending.js'), /window\.L = kit;/, 'the app\'s L is the kit');
+  const files = fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js'));
   for (const f of files) {
-    assert.equal(/MB\s*\.\s*kit\b/.test(read('js/' + f)), false,
-      `js/${f} uses MB.kit; the kit is groundwork and nothing draws with it yet`);
+    assert.equal(/\bmaplibregl\b/.test(read('js/' + f)), false,
+      `js/${f} names the engine; only js/mapkit/ may (js/testhooks.js asks the facade, MB.map.engine())`);
   }
-  assert.match(read('js/testhooks.js'), /MB\.kit/, 'and the hooks do compare it with the library');
+  // Inside the kit, one file: the map facade. The base map and the pending stand-ins go through it.
+  const inKit = fs.readdirSync(path.join(ROOT, 'js', 'mapkit')).filter(f => f.endsWith('.js'))
+    .filter(f => /\bmaplibregl\b/.test(read('js/mapkit/' + f)));
+  assert.deepEqual(inKit, ['basemap.js', 'map.js'], 'the facade and the base map, and nothing else');
 });
 
 /* ---------------------------------------------------------------- classes */

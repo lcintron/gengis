@@ -1110,7 +1110,7 @@ window.MB = window.MB || {};
   // A Canvas renderer that also draws the two chart symbols Leaflet has no style for, inside a polygon's outline only
   // (clipped to it, so they never spill onto the neighbouring area): band: 'vignette', a band fading inward from the
   // outline, and band: 'comb', ticks along the inner side of the outline. Both in the style's color.
-  const ChartCanvas = L.Canvas.extend({
+  const ChartCanvas = L.Canvas && L.Canvas.extend({ // (nothing is drawn while the data work is out: js/mapkit/pending.js)
     _fillStroke(ctx, layer) {
       const o = layer.options;
       L.Canvas.prototype._fillStroke.call(this, ctx, layer);

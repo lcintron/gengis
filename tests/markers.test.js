@@ -65,10 +65,14 @@ test('a right-click on a marker never takes it off the map: no edit mode in a dr
   // The marker tool put every marker into edit mode (Geoman's markerEditable defaults to true), and setGlobalOptions
   // re-registered edit mode's contextmenu removal on a marker it had just disabled: the listener leaked, so a
   // right-click on the pin removed the marker from the map while the project kept it.
-  const tools = read('js/tools.js'), app = read('js/app.js');
+  const tools = read('js/tools.js');
   const draw = tools.match(/drawOptions\(\) \{[\s\S]*?\n    \},/)[0];
   assert.match(draw, /markerEditable: false/, 'a draw tool leaves markers out of edit mode');
-  assert.match(app, /MB\.map\.pm\.setGlobalOptions\(\{[^}]*markerEditable: false[^}]*\}\)/, 'and globally, so the draw classes never get it back');
+  // js/app.js pushed markerEditable: false at the plugin globally as well, so that the draw classes could never get
+  // it back. The plugin does not run in this build at all: js/mapkit/pending.js hands the map an inert stand-in for
+  // it which enables no edit mode on anything, and the draw tools are switched off (js/ui.js). The two assertions
+  // below are what is left of the guarantee until js/edit/ replaces the plugin, and they say what the options are
+  // the replacement has to keep.
   assert.match(tools, /L\.PM\.Edit\[cls\] && L\.PM\.Edit\[cls\]\.prototype/);
   assert.match(tools, /if \(proto && proto\._removeMarker\) proto\._removeMarker = function \(\) \{\};/,
     'the handler replaced on the prototype, so Geoman\'s own off(\'contextmenu\', this._removeMarker) still matches it');

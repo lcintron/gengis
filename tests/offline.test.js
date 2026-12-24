@@ -263,7 +263,7 @@ function offlineApp(device, opts) {
   MB.map = map;
   MB.offline.init();
   // the base map on screen, as MB.setBasemap leaves it (no drawing is needed for an address)
-  const use = key => { MB.state.basemap = key; MB.baseLayer = MB.buildBaseLayer(key); };
+  const use = key => { MB.state.basemap = key; };
   use('esriSat');
   const hold = () => { let release; held.on = new Promise(r => { release = r; }); return () => { held.on = null; release(); }; };
   return { MB, L, cache, view, fetched, signals, timers, logs, dom, use, providers, toasts, hold, device: dev, storage: ls, cached: () => cache.keysOf(CACHE) };
@@ -628,16 +628,31 @@ test('an odd provider definition is addressed the way the map itself would reque
     'no column before the first, no row past the last');
 });
 
-test('a blended source\'s sublayers are addressed as the map itself addresses them', () => {
+test('a blended source\'s sublayers are addressed one per layer that covers the level', () => {
   const app = offlineApp(), A = app.MB.tileAddress;
   const spec = A.spec('custom:blend');
-  spec.sublayers[1].subdomains = ' abc '; // written with spaces around it, as a hand-made definition can be
-  // the class that draws a blended tile, asked for the very same sublayer addresses (js/mapsources.js, subUrl)
-  const layer = new app.MB.BlendedTileLayer(spec.sublayers, spec.alphas, spec.options);
-  for (const [x, y, z] of [[301, 384, 10], [302, 385, 10], [1, 2, 3], [0, 0, 16]]) {
-    const theirs = spec.sublayers.filter(l => z >= l.minZoom && z <= l.maxZoom).map(l => layer.subUrl(l, x, y, z));
-    assert.deepEqual(plain(A.urlsAt(spec, x, y, z)), plain(theirs), `the sublayer addresses of ${x}/${y} at ${z}`);
+  // Written out, address for address: the base layer at every level, the overlay only at the levels it covers (10 to
+  // 16) and with its rows counted from the south (tms), and a server picked from its own two names by column + row.
+  const BASE = 'https://tiles.example.com/base', OVER = s => `https://${s}.tiles.example.com/overlay`;
+  const cases = [
+    [301, 384, 10, [`${BASE}/10/301/384.png`, `${OVER('o2')}/10/301/639.png`]],
+    [302, 385, 10, [`${BASE}/10/302/385.png`, `${OVER('o2')}/10/302/638.png`]],
+    [1, 2, 3, [`${BASE}/3/1/2.png`]],                       // under the overlay's own first level
+    [0, 0, 16, [`${BASE}/16/0/0.png`, `${OVER('o1')}/16/0/65535.png`]],
+    [5, 6, 17, [`${BASE}/17/5/6.png`]]                      // past the overlay's own last level
+  ];
+  for (const [x, y, z, want] of cases) {
+    assert.deepEqual(plain(A.urlsAt(spec, x, y, z)), want, `the sublayer addresses of ${x}/${y} at ${z}`);
   }
+  // A hand-made definition can write its servers with spaces around them. That is read as a list whose first and
+  // last name are empty, so two tiles in three are asked for without a subdomain - which is what the map library's
+  // own blended layer did as well, so an area already downloaded is still found under these addresses. Pinned as it
+  // is rather than as it ought to be: changing it would lose those areas.
+  spec.sublayers[1].subdomains = ' abc ';
+  assert.deepEqual(plain(A.urlsAt(spec, 301, 384, 10)),
+    [`${BASE}/10/301/384.png`, `${OVER('abc')}/10/301/639.png`], 'the middle name of the three');
+  assert.deepEqual(plain(A.urlsAt(spec, 302, 385, 10)),
+    [`${BASE}/10/302/385.png`, `${OVER('')}/10/302/638.png`], 'and an empty one, as it always was');
   // and a definition with no address of its own is still asked for its sublayers' (the map draws it)
   spec.url = '';
   assert.equal(A.can(spec), true, 'a blended source is addressed by its sublayers alone');

@@ -66,7 +66,7 @@
         onAdd() {
           const ctl = L.DomUtil.create('div', 'mb-locate-ctl');
           L.DomEvent.disableClickPropagation(ctl);
-          const bar = self.bar = L.DomUtil.create('div', 'leaflet-bar mb-locate', ctl);
+          const bar = self.bar = L.DomUtil.create('div', 'mb-bar mb-locate', ctl);
           const a = self.btn = L.DomUtil.create('a', '', bar);
           a.href = '#';
           a.setAttribute('role', 'button');
@@ -81,7 +81,7 @@
           b.hidden = true;
           L.DomEvent.on(b, 'click', e => { L.DomEvent.preventDefault(e); self.recenter(); });
           // the pin: a button of its own below the bar, apart from it (it adds to the map; the others move it)
-          const pinBar = self.pinBar = L.DomUtil.create('div', 'leaflet-bar mb-locate mb-locate-pinbar', ctl);
+          const pinBar = self.pinBar = L.DomUtil.create('div', 'mb-bar mb-locate mb-locate-pinbar', ctl);
           pinBar.hidden = true; // shown while the position is known
           const p = self.pinBtn = L.DomUtil.create('a', 'mb-locate-pin', pinBar);
           p.href = '#';

@@ -6,7 +6,8 @@
 // Here it is held to what it answers with no map and no library anywhere near it, including the shapes of answer the
 // app depends on: a shape's points as rings inside a list, a group's box as the boxes of what is in it, a circle's
 // box from its radius in meters. Whether those agree with the library the app is running on now is a question only a
-// browser can put (MB.test.kitAgrees, tests/e2e/mapkit.spec.js).
+// browser could put, and it was put and answered before the switch (MB.test.kitAgrees and
+// tests/e2e/mapkit.spec.js, both deleted with the library they compared the kit against).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -32,6 +33,30 @@ const box = b => ({ sw: ll(b.getSouthWest()), ne: ll(b.getNorthEast()) });
 // is compared by its contents and never by what it was made from: Array.from and the JSON round trip below bring a
 // value back into this file's own.)
 const deep = v => Array.isArray(v) ? Array.from(v, deep) : [v.lat, v.lng];
+
+/* A circle's box, worked out again from the library's own Circle._project with none of the kit's code in the way,
+ * in the pixels of whichever zoom is asked for. The answer is the same place at any zoom, so this is both how the
+ * kit's own box is checked and how "the same at every zoom" is stated. */
+function boxByTheFormula(place, mRadius, zoom) {
+  const DEG = Math.PI / 180, lat = place[0], lng = place[1];
+  const latR = (mRadius / 6371000) / DEG;
+  const top = K.project([lat + latR, lng], zoom), bottom = K.project([lat - latR, lng], zoom);
+  const mid = top.add(bottom).divideBy(2), lat2 = K.unproject(mid, zoom).lat;
+  let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(lat * DEG) * Math.sin(lat2 * DEG)) /
+    (Math.cos(lat * DEG) * Math.cos(lat2 * DEG))) / DEG;
+  if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * lat);
+  const radius = mid.x - K.project([lat2, lng - lngR], zoom).x;
+  const half = K.point(radius, (mid.y - top.y) || radius);
+  return K.latLngBounds(K.unproject(mid.subtract(half), zoom), K.unproject(mid.add(half), zoom));
+}
+// The same box, edge for edge. A margin of a billionth of a degree - a tenth of a millimeter, which is the margin
+// the library itself calls two places one place within - because the pixels of two zooms are not the same floats.
+const sameBox = (got, want, what) => {
+  for (const edge of ['getNorth', 'getSouth', 'getEast', 'getWest']) {
+    assert.ok(Math.abs(got[edge]() - want[edge]()) < 1e-9,
+      `${what}: ${edge} is ${got[edge]()}, not ${want[edge]()}`);
+  }
+};
 const plain = v => JSON.parse(JSON.stringify(v));
 
 /* ---------------------------------------------------------------- markers */
@@ -223,15 +248,22 @@ test('a circle of a size on the ground, and the box it covers', () => {
   assert.ok(past.getSouth() < clamp, 'and its bottom back down from there');
   near(past.getNorth(), K.unproject([0, -halfPx], 0).lat, 'as far up as it is wide');
   near(past.getSouth(), K.unproject([0, halfPx], 0).lat, 'and as far down');
-  // A circle of no size: a box of all but no size. Not exactly none - how far east and west it reaches comes from
-  // an arc cosine of a quotient that is exactly 1 there, and the last bits of a float are what comes back - but
-  // under a millimeter wherever it is asked, and always around its own middle.
+  /* A circle of no size: a box of all but no size, around its own middle. Not exactly none, and not a fixed amount
+   * either - how far east and west it reaches comes from an arc cosine of a quotient that is exactly 1 there, so
+   * what comes back is the last bits of a float amplified without bound, and how far that is depends on the engine.
+   * The language does not pin Math.exp, log, atan or sin at all: V8's became correctly rounded between Chromium 130
+   * and 159, and on such an engine this box spans 2.4e-6 of a degree at the place below where an older engine gives
+   * 7e-7. Both are right - the library gives the very same box on the very same engine (tests/e2e/mapkit.spec.js
+   * compares them at a radius of zero, bit for bit, on a correctly rounded one) - so what is asked here is the
+   * property and not one engine's number: it is the box the formula gives, it is small, and it is centered. */
   for (const where of [[10, 20], [0, 0], [-54.8019, -68.303], [60, 179.9], [-33.8688, 151.2093]]) {
     const b = K.circle(where, { radius: 0 }).getBounds();
     const span = Math.max(b.getNorth() - b.getSouth(), b.getEast() - b.getWest());
-    assert.ok(span >= 0 && span < 1e-8, `a circle of no size at ${where} spans ${span} degrees`);
-    assert.ok(Math.abs(b.getCenter().lat - where[0]) < 1e-8, 'around its own middle: lat');
-    assert.ok(Math.abs(b.getCenter().lng - where[1]) < 1e-8, 'around its own middle: lng');
+    sameBox(b, boxByTheFormula(where, 0, 0), `a circle of no size at ${where}`);
+    assert.ok(span >= 0 && span < 1e-5, `a circle of no size at ${where} spans ${span} degrees, over a meter`);
+    // (within the span itself, and the tenth of a millimeter a round trip through the projection costs)
+    assert.ok(Math.abs(b.getCenter().lat - where[0]) <= span + 1e-9, 'around its own middle: lat');
+    assert.ok(Math.abs(b.getCenter().lng - where[1]) <= span + 1e-9, 'around its own middle: lng');
   }
 });
 
@@ -239,26 +271,12 @@ test('a circle of a size on the ground, and the box it covers', () => {
 // agree only because the answer does not depend on which zoom's pixels those are. That is what this holds.
 test('a circle\'s box is the same place whichever zoom it is worked out in', () => {
   const at = [[40.7128, -74.006], [0, 0], [-33.8688, 151.2093], [84, 0], [-60, 179.99]];
-  const radii = [0.01, 1, 100, 1000, 50000, 1000000];
+  const radii = [0, 0.01, 1, 100, 1000, 50000, 1000000];
   for (const p of at) {
     for (const r of radii) {
       const b = K.circle(p, { radius: r }).getBounds();
       // the same arithmetic again, in the pixels of some other zooms
-      for (const z of [3, 14, 19, 22]) {
-        const DEG = Math.PI / 180, latR = (r / 6371000) / DEG;
-        const top = K.project([p[0] + latR, p[1]], z), bottom = K.project([p[0] - latR, p[1]], z);
-        const mid = top.add(bottom).divideBy(2), lat2 = K.unproject(mid, z).lat;
-        let lngR = Math.acos((Math.cos(latR * DEG) - Math.sin(p[0] * DEG) * Math.sin(lat2 * DEG)) /
-          (Math.cos(p[0] * DEG) * Math.cos(lat2 * DEG))) / DEG;
-        if (isNaN(lngR) || lngR === 0) lngR = latR / Math.cos(DEG * p[0]);
-        const radius = mid.x - K.project([lat2, p[1] - lngR], z).x;
-        const half = K.point(radius, (mid.y - top.y) || radius);
-        const other = K.latLngBounds(K.unproject(mid.subtract(half), z), K.unproject(mid.add(half), z));
-        for (const edge of ['getNorth', 'getSouth', 'getEast', 'getWest']) {
-          assert.ok(Math.abs(b[edge]() - other[edge]()) < 1e-8,
-            `${p} of ${r} m at zoom ${z}: ${edge} is ${other[edge]()}, not ${b[edge]()}`);
-        }
-      }
+      for (const z of [3, 14, 19, 22]) sameBox(b, boxByTheFormula(p, r, z), `${p} of ${r} m at zoom ${z}`);
     }
   }
 });
@@ -331,14 +349,15 @@ test('a group holds objects, hands them back, and lets them go', () => {
 // The contract, to the letter and no kinder: anything that is not a layer is thrown over, `beforeAdd` is called
 // where there is one, `onRemove` is called without asking whether there is one, and 'remove' is fired while the
 // layer still knows its map (a tip closes itself there). `ready` false holds a layer back, as a map that cannot
-// draw yet does, until `letReady()`.
+// draw yet does, until `letReady()` - and a layer taken off while it was only waiting is dropped in silence, with
+// the call it was queued for still made (what stops it is the hasLayer check inside _layerAdd, not the queue).
 function stubMap(opts) {
   const map = new (K.Evented.extend({}))();
   map._layers = {};
   map.log = [];
   map.ready = !(opts && opts.notReady);
-  const waiting = [];
-  map.letReady = () => { map.ready = true; while (waiting.length) { const l = waiting.shift(); l._layerAdd({ target: map }); } };
+  const queued = [];
+  map.letReady = () => { map.ready = true; while (queued.length) queued.shift()._layerAdd({ target: map }); };
   map.hasLayer = l => K.stamp(l) in map._layers;
   map.addLayer = function (layer) {
     if (!layer._layerAdd) throw new Error('The provided object is not a Layer.');
@@ -348,16 +367,15 @@ function stubMap(opts) {
     layer._mapToAdd = map;
     if (layer.beforeAdd) { layer.beforeAdd(map); map.log.push('beforeAdd'); }
     map.log.push('add');
-    if (map.ready) layer._layerAdd({ target: map }); else waiting.push(layer);
+    if (map.ready) layer._layerAdd({ target: map }); else queued.push(layer);
     return map;
   };
   map.removeLayer = function (layer) {
     const id = K.stamp(layer);
     if (!map._layers[id]) return map;
-    layer.onRemove(map);
+    if (map.ready) layer.onRemove(map);
     delete map._layers[id];
-    map.fire('layerremove', { layer });
-    layer.fire('remove');
+    if (map.ready) { map.fire('layerremove', { layer }); layer.fire('remove'); }
     layer._map = layer._mapToAdd = null;
     map.log.push('remove');
     return map;
@@ -1235,4 +1253,123 @@ test('a group asked about nothing, and about the number zero', () => {
   assert.equal(g.getLayer(0), undefined);
   // the numbers an object is given start at one, so zero can never be one of them
   assert.ok(g.getLayerId(K.marker([0, 0])) > 0);
+});
+
+/* ---------------------------------------------------------------- the handlers, said out loud
+ * Everything a tip or a bubble does once it is bound is done by handlers the object puts on itself. These are the
+ * corners of that: the handlers coming off again, the guard that lets them go back on, and what is said and to
+ * whom when one opens and closes. */
+
+test('the handlers a bubble puts on its object come off with it, and go back on when another is bound', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindPopup('p').openPopup();
+  m.unbindPopup();
+  assert.equal(m.getPopup(), null);
+  // nothing of the old bubble is still listening: moving the marker would ask a bubble that is no longer there
+  assert.doesNotThrow(() => m.setLatLng([3, 4]), 'moving it after the bubble is unbound');
+  assert.doesNotThrow(() => map.removeLayer(m), 'and taking it off the map');
+
+  // bound again, the handlers are back: it follows and it closes
+  m.addTo(map);
+  m.bindPopup('q').openPopup();
+  m.setLatLng([7, 8]);
+  assert.deepEqual(ll(m.getPopup().getLatLng()), { lat: 7, lng: 8 }, 'the new bubble follows');
+  assert.equal(m.isPopupOpen(), true);
+  map.removeLayer(m);
+  assert.equal(m.isPopupOpen(), false, 'and closes with its object');
+});
+
+test('a tip hears for its object while it is open, and not after it has closed', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindTooltip('x', { permanent: true });
+  const t = m.getTooltip(), heard = [];
+  m.on('click', () => heard.push('click'));
+  assert.equal(m.isTooltipOpen(), true);
+  t.fire('click', {}, true);
+  assert.deepEqual(heard, ['click'], 'a click on the tip is a click on the object it belongs to');
+  m.closeTooltip();
+  t.fire('click', {}, true);
+  assert.deepEqual(heard, ['click'], 'and no longer, once it is closed');
+  // open again and it hears again
+  m.openTooltip();
+  t.fire('click', {}, true);
+  assert.deepEqual(heard, ['click', 'click']);
+});
+
+test('opening and closing a tip is said on the map and on the object, and reaches the group holding it', () => {
+  const map = stubMap();
+  const m = K.marker([1, 2]), g = K.featureGroup([m]).addTo(map);
+  const said = [];
+  map.on('tooltipopen tooltipclose', e => said.push('map:' + e.type + ':' + (e.tooltip === m.getTooltip())));
+  m.on('tooltipopen tooltipclose', e => said.push('object:' + e.type));
+  g.on('tooltipopen tooltipclose', e => said.push('group:' + e.type + ':' + (e.layer === m)));
+  m.bindTooltip('x', { permanent: true });
+  assert.deepEqual(said, ['map:tooltipopen:true', 'object:tooltipopen', 'group:tooltipopen:true'],
+    'the map, the object, and the group the object is in');
+  said.length = 0;
+  m.closeTooltip();
+  assert.deepEqual(said, ['map:tooltipclose:true', 'object:tooltipclose', 'group:tooltipclose:true']);
+
+  // and a bubble the same way
+  const saidP = [];
+  map.on('popupopen popupclose', e => saidP.push('map:' + e.type));
+  g.on('popupopen popupclose', e => saidP.push('group:' + e.type + ':' + (e.layer === m)));
+  m.bindPopup('p').openPopup();
+  m.closePopup();
+  assert.deepEqual(saidP, ['map:popupopen', 'group:popupopen:true', 'map:popupclose', 'group:popupclose:true']);
+});
+
+test('a group\'s tip opens over whichever of its objects is on the map now', () => {
+  const map = stubMap();
+  const a = K.marker([1, 2]), b = K.marker([3, 4]);
+  const g = K.featureGroup([a, b]);
+  g.bindTooltip('g', { permanent: true });
+  g.addTo(map);
+  assert.deepEqual(ll(g.getTooltip().getLatLng()), { lat: 1, lng: 2 }, 'over the first one');
+  assert.equal(g.getTooltip()._source, a, 'and the tip belongs to that object for as long as it is shown');
+  // the group hidden, that object taken out, and the group shown again: the tip is over what is there now
+  map.removeLayer(g);
+  g.removeLayer(a);
+  g.addTo(map);
+  assert.deepEqual(ll(g.getTooltip().getLatLng()), { lat: 3, lng: 4 }, 'over the one that is left');
+  assert.equal(g.getTooltip()._source, b, 'and not still the one that went');
+});
+
+test('a layer taken off while the map could not draw it yet is dropped in silence', () => {
+  const map = stubMap({ notReady: true });
+  const m = K.marker([1, 2]).bindTooltip('x', { permanent: true });
+  const said = [];
+  m.on('add remove tooltipopen tooltipclose', e => said.push(e.type));
+  map.on('layeradd layerremove', e => said.push('map:' + e.type));
+  m.addTo(map);
+  assert.equal(map.hasLayer(m), true, 'the map has taken it');
+  map.removeLayer(m);
+  assert.deepEqual(said, [], 'nothing was said: it was never drawn, so there was nothing to undo');
+  assert.equal(m._map, null);
+  assert.equal(m.isTooltipOpen(), false, 'and no tip ever opened, so none is announced as closing');
+  // the call it was queued for is made all the same, and finds it is no longer the map's
+  map.letReady();
+  assert.equal(m._map, null, 'still not on the map');
+  assert.equal(map.hasLayer(m), false);
+  assert.deepEqual(said, [], 'and still nothing said');
+  // while a layer that stayed is told when the map can draw it
+  const kept = K.marker([5, 6]).bindTooltip('y', { permanent: true });
+  const map2 = stubMap({ notReady: true });
+  kept.addTo(map2);
+  map2.letReady();
+  assert.equal(kept._map, map2);
+  assert.equal(kept.isTooltipOpen(), true);
+});
+
+test('a tip is open because the map has it, not because it remembers one', () => {
+  const map = stubMap(), m = K.marker([1, 2]).addTo(map);
+  m.bindTooltip('x', { permanent: true });
+  const t = m.getTooltip();
+  assert.equal(t.isOpen(), true);
+  assert.equal(t._map, map);
+  // a map that drops a layer without telling it (which is all isOpen has to go on) leaves it closed
+  delete map._layers[K.stamp(t)];
+  assert.equal(t._map, map, 'the tip still remembers the map');
+  assert.equal(t.isOpen(), false, 'but it is not open, because the map does not have it');
+  assert.equal(m.isTooltipOpen(), false);
 });

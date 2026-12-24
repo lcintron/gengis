@@ -112,9 +112,9 @@ window.MB = window.MB || {};
       const sb = document.getElementById('sidebar'), side = sb && !sb.classList.contains('collapsed') ? cover(sb) : null;
       if (side) { if (side.x0 > size.x / 2) r = Math.min(r, side.x0); else b = Math.min(b, side.y0); } // beside the map, or a bottom sheet
       const c = map.getContainer();
-      const tr = cover(c.querySelector('.leaflet-top.leaflet-right')); // the map's buttons: right, or left with the toolbar right
+      const tr = cover(c.querySelector('.mb-top.mb-right')); // the map's buttons: right, or left with the toolbar right
       if (tr && tr.x1 - tr.x0 < size.x / 3) { if (tr.x0 > size.x / 2) r = Math.min(r, tr.x0); else l = Math.max(l, tr.x1); }
-      ['.leaflet-bottom.leaflet-left', '.leaflet-bottom.leaflet-right'].forEach(sel => { const k = cover(c.querySelector(sel)); if (k && k.y1 - k.y0 < size.y / 2) b = Math.min(b, k.y0); });
+      ['.mb-bottom.mb-left', '.mb-bottom.mb-right'].forEach(sel => { const k = cover(c.querySelector(sel)); if (k && k.y1 - k.y0 < size.y / 2) b = Math.min(b, k.y0); });
       // things over part of the map only (the tool hint, at the top while a tool is in use): no label on them
       const hint = cover(document.getElementById('toolHint'));
       return { l: l + 6, r: r - 6, t: t + 6, b: b - 6, avoid: hint ? [hint] : [] };

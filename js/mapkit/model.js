@@ -26,7 +26,10 @@
  *   - removeLayer(layer): calls layer.onRemove(map) - every layer here has one, so the map never has to ask - then
  *     drops it, fires 'layerremove' { layer } on the map and 'remove' on the layer, and only then leaves
  *     layer._map and layer._mapToAdd null. That order matters: a tip closes itself on its object's 'remove', and
- *     it can only do that while the object still knows its map.
+ *     it can only do that while the object still knows its map. A layer that was only ever waiting - taken off
+ *     again before the map could draw it - is dropped in silence instead: no onRemove and neither event, because
+ *     it was never added to anything. (The call to _layerAdd it is still queued for runs all the same, and the
+ *     hasLayer check at the top of _layerAdd is what stops it.)
  *   - hasLayer(layer): whether that layer is on the map now.
  *   - getPane(name): whatever the renderer draws into; a layer asks for the one its options name.
  * A tip and a bubble are layers of the map like any other, so opening one is the map taking it and closing one is
@@ -109,7 +112,7 @@ window.MB = window.MB || {};
      *   - 'add', for a permanent tip only (the object put on the map, or its group shown): it opens.
      * The rest of the library's set - mouseover, mouseout, click, keypress, mousemove for a sticky tip, and the
      * focus and blur of the object's own element - is hover, clicking and the keyboard, and comes with the facade.
-     * js/tooltipdelay.js patches that half.
+     * (MB.tooltipDelay, js/util.js, is the wait before a hover opens a tip.)
      */
     _initTooltipInteractions(remove) {
       if (!remove && this._tooltipHandlersAdded) return;

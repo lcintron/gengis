@@ -34,7 +34,7 @@ window.MB = window.MB || {};
       const Ctl = L.Control.extend({
         options: { position: 'topright' },
         onAdd() {
-          const bar = L.DomUtil.create('div', 'leaflet-bar leaflet-control mb-present-ctl');
+          const bar = L.DomUtil.create('div', 'mb-bar mb-present-ctl');
           const button = (act, html, title) => {
             const a = L.DomUtil.create('a', '', bar);
             a.href = '#'; a.setAttribute('role', 'button'); a.dataset.act = act; a.innerHTML = html;

@@ -33,12 +33,12 @@ window.MB = window.MB || {};
 
   MB.ui = {};
 
-  // Map tiles fade in (Leaflet's default) or appear the moment they are ready (Settings > Interface, to compare).
+  // Map tiles fade in (the default) or appear the moment they are ready (Settings > Interface, to compare).
+  const TILE_FADE_MS = 200;
   MB.applyTileFade = function () {
     if (!MB.map) return;
     const on = !(MB.settings && MB.settings.tileFade === false) && L.Browser.any3d;
-    MB.map._fadeAnimated = on;
-    MB.map.getContainer().classList.toggle('leaflet-fade-anim', on);
+    MB.map.setTileFade(on ? TILE_FADE_MS : 0);
   };
 
   /* ---------- sliders: a number box with - and + beside each ----------
@@ -111,7 +111,7 @@ window.MB = window.MB || {};
   MB.ui.showSlider = range => { if (range && range._mbShow) range._mbShow(); };
   function enhanceSliders(root) { (root.matches && root.matches('input[type="range"]') ? [root] : root.querySelectorAll ? root.querySelectorAll('input[type="range"]') : []).forEach(stepper); }
   new MutationObserver(list => list.forEach(r => r.addedNodes.forEach(n => {
-    if (n.nodeType === 1 && !(n.closest && n.closest('.leaflet-pane'))) enhanceSliders(n);
+    if (n.nodeType === 1 && !(n.closest && n.closest('.mb-pane'))) enhanceSliders(n);
   }))).observe(document.body, { childList: true, subtree: true });
   enhanceSliders(document.body);
 
@@ -462,7 +462,7 @@ window.MB = window.MB || {};
     tb.classList.remove('docked'); wrap.classList.remove('tb-docked'); tb.style.transform = '';
     // the bottom corner on the toolbar's own side holds the readouts (the coordinates, the clock, a legend, the
     // scale bar): room for whatever is there
-    const corner = $('.leaflet-bottom.leaflet-' + (wrap.classList.contains('tb-right') ? 'right' : 'left'), wrap);
+    const corner = $('.mb-bottom.mb-' + (wrap.classList.contains('tb-right') ? 'right' : 'left'), wrap);
     const below = Math.max(CORNER_ROOM, corner ? corner.offsetHeight + 12 : 0);
     const room = wrap.clientHeight - tb.offsetTop - below, need = tb.offsetHeight;
     if (need <= room) return;
@@ -479,7 +479,7 @@ window.MB = window.MB || {};
   // bar shortens so it fits beside the coordinates and the credits. The track-log bar is then lifted clear of the
   // taller of the two corners it crosses (--dock-h, read by its CSS).
   const NARROW_MAP = 560; // px of map width: below it the right column has room for the scale bar only
-  const BOTTOM_CORNERS = ['.leaflet-bottom.leaflet-left', '.leaflet-bottom.leaflet-right'];
+  const BOTTOM_CORNERS = ['.mb-bottom.mb-left', '.mb-bottom.mb-right'];
 
   // How much the time bar must clear: the corners under it, as they are now (a legend or the loading line showing, a
   // docked toolbar having moved one of them aside). Measured last in a fit pass, after the toolbar has taken its place.
@@ -2327,6 +2327,37 @@ window.MB = window.MB || {};
     });
   }
 
+  /* ================= what this build cannot do yet =================
+   * TEMPORARY, with js/mapkit/pending.js. The map engine is being replaced, and the parts of the app that draw on
+   * the map are not ported. Their tools and panels are switched off here, each with the reason on it, so that no
+   * control looks available and then does nothing: a build with gaps refuses out loud. Deleted with the lists. */
+
+  const PENDING_UI = [
+    ['edit', ['#toolbar [data-tool="move"]', '#toolbar [data-tool="scale"]']],
+    ['draw', ['#toolbar [data-tool="marker"]', '#toolbar [data-tool="line"]', '#toolbar [data-tool="polygon"]',
+      '#toolbar [data-tool="rectangle"]', '#toolbar [data-tool="circle"]', '#toolbar [data-tool="svg"]',
+      '#toolbar [data-tool="measure-distance"]', '#toolbar [data-tool="measure-area"]', '#iconBtn',
+      '.tabs button[data-tab="svg"]']],
+    ['text', ['#toolbar [data-tool="text"]']],
+    ['ink', ['#toolbar [data-tool="annotate"]']],
+    ['markers', ['.tabs button[data-tab="places"]']],
+    ['data', ['.tabs button[data-tab="data"]']],
+    ['export', ['[data-act="export"]']]
+  ];
+
+  function applyPending() {
+    if (!MB.pending) return;
+    for (const [area, selectors] of PENDING_UI) {
+      if (!MB.pending.has(area)) continue;
+      const why = MB.pending.why(area);
+      selectors.forEach(sel => $$(sel).forEach(el => {
+        el.disabled = true;
+        el.title = why;
+        el.setAttribute('aria-disabled', 'true');
+      }));
+    }
+  }
+
   /* ================= init ================= */
 
   MB.ui.init = function () {
@@ -2346,6 +2377,7 @@ window.MB = window.MB || {};
     MB.ui.renderSvgPanel();
     MB.ui.renderPlaces();
     MB.ui.renderSettings();
+    applyPending(); // after the menus and the panels are built: everything this build cannot do, switched off
 
     MB.on('layers', () => { MB.ui.renderLayersSoon(); if (MB.selected) MB.ui.renderProps(); });
     MB.on('features', () => MB.ui.renderLayersSoon());

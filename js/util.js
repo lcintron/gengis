@@ -193,6 +193,13 @@ window.MB = window.MB || {};
 
   MB.deepClone = o => JSON.parse(JSON.stringify(o));
 
+  // How long the pointer must rest on something before its hover tip opens (Settings > Interface). The waiting
+  // itself belongs to whatever draws the tips; this is the setting, which outlives each of them.
+  MB.tooltipDelay = function () {
+    const v = MB.settings && MB.settings.tooltipDelayMs;
+    return v == null ? 2000 : +v;
+  };
+
   MB.isLatLng = v => v && typeof v === 'object' && 'lat' in v && 'lng' in v;
 
   /* ---------- geodesic math ---------- */

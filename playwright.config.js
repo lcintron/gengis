@@ -54,7 +54,10 @@ module.exports = defineConfig({
   testDir: 'tests/e2e',
   timeout: 60000,
   fullyParallel: false,
-  workers: 1, // one page at a time: the tests share the server, and each has its own browser storage
+  // Six at a time. Each case opens a browser context of its own, with its own storage, and the server they share is
+  // a static one, so nothing of one run reaches another; six is what this machine finishes the suite in about a
+  // fifth of the time one does. The cases inside a spec file still run in order (fullyParallel is off).
+  workers: 6,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0, // a flake on the build machine is retried with a trace; here it is a failure
   reporter: 'list',

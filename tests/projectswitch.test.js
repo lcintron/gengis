@@ -894,7 +894,9 @@ test('source: a project opened from a file or from the cloud that fails while lo
   assert.equal((cs.match(guarded) || []).length, 2, 'the cloud open, and a cloud copy taken into the open project');
   // no other way in: every MB.loadProject outside project.js is guarded, or is undo and redo (store.js), which open
   // the project the map already holds
-  for (const f of fs.readdirSync(path.join(ROOT, 'js')).filter(x => x.endsWith('.js') && x !== 'project.js')) {
+  // every script the app has, the ones in folders of their own (js/mapkit) included
+  const scripts = fs.readdirSync(path.join(ROOT, 'js'), { recursive: true }).map(x => String(x).replace(/\\/g, '/'));
+  for (const f of scripts.filter(x => x.endsWith('.js') && x !== 'project.js')) {
     const calls = src(f).split('\n').filter(l => /MB\.loadProject\(/.test(l) && !/^\s*\/\//.test(l));
     calls.forEach(l => assert.ok(/try \{|keepHistory: true|^\s*MB\.loadProject\(rec\.data\);$|if \(rec && \(!mirrorOpened|^\s*MB\.loadProject\(p\);$/.test(l), f + ': ' + l.trim()));
   }

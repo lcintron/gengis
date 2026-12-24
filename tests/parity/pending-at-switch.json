@@ -1,0 +1,837 @@
+{
+  "_note": [
+    "The cases of the browser suite that did not pass at the commit which switched the map engine, with the area of",
+    "the app each is waiting for. Written once by scripts/freeze-pending.js and never edited again: tests/e2e/",
+    "pending.js must stay a subset of this list, so a case that passed at the switch can never be parked later.",
+    "tests/parity.test.js pins this file's digest. Deleted, with tests/e2e/pending.js, when the port is complete."
+  ],
+  "areas": [
+    "tiles",
+    "markers",
+    "shapes",
+    "edit",
+    "draw",
+    "text",
+    "ink",
+    "data",
+    "export"
+  ],
+  "entries": [
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a circle being drawn keeps the center it was given when a setting is changed",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "unticked from the keyboard with the pointer resting on a catch, the click that follows lands where the pointer is",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the Move tool snaps at the same distance as drawing: a pin let go 17 px from a line end stays there",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a marker picked with the Select tool follows the setting unticked while it is selected",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a text held by the Move tool follows the setting too, and its box keeps the words",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a circle's edge handle stops catching the moment the setting is unticked",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a finger drags out a rectangle with the setting off, and its corner lands under the finger",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the Line tool: clicks add points, a double-click finishes, Escape gives the line up",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "every tool has its key, and the same key again puts the tool away",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the tool hint above the map says how to use the tool in hand",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "\"Keep drawing tool active\" unticked while a tool is armed stops the drawing with that tool",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "\"Keep drawing tool active\" ticked while a tool is armed keeps drawing with it",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a double-click finishes a measurement instead of zooming, and zooms again with Select",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a line closed on its own first point is saved as a polygon, and says so",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the Polygon tool: clicks add vertices and a double-click closes the shape",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the rectangle draws in each of its three modes, and a turned one keeps its corners",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the Circle tool: two clicks give the radius dragged out, a typed radius places it with one",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a preset shape is dragged out as a box, keeps its proportions with Shift, and has a default size",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "an image from the library is placed by the next click, pinned or laid on the ground",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "with \"Continue drawing\" off the tool hands back to Select with the new object selected",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a point drawn near another shape snaps to its line end, its vertices and its edges",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "with snapping switched off in Settings, nothing snaps",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the setting takes hold while a tool is armed: off, the next line ignores the one before it; on again, it catches",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a selected line stops snapping the moment the setting is unticked, and its vertex lands where it is dropped",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "with snapping off, a marker dragged with the Move tool past a line end is dropped where it is let go",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "an undo elsewhere leaves the catch under the pointer where it was",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the object a catch was on being taken away takes the indicator with it",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "an undo that takes away the object under the pointer leaves nothing caught",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "undo and redo take the drawing back, never the editing settings: snapping stays off, its box stays unticked",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "undo and redo leave the units and the coordinate format as the user last set them",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a finger that drew a shape leaves no pointer behind: the setting toggled after it catches nothing",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a pen that drew a shape leaves no pointer behind either",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a tap leaves no pointer behind either: the setting toggled after it catches nothing",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a pen hovering over a catch is a pointer like a mouse",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a finger put down takes away what a mouse left resting on the map",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "a shape finished on a catch and the tool kept active: the indicator is back on the next move",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "ticked again from the keyboard with the pointer still on the catch, the indicator comes back and the click lands on it",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "ticked again with the Circle tool armed: nothing is caught at the center of the map and the center lands under the pointer",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "ticked again after the map moved under a still pointer: the click lands under the pointer",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "ticked again after the map was dragged: the catch under the pointer is the one on the map now",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "toggling the setting with no tool armed draws nothing, arms nothing and moves nothing",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the setting toggled with the pointer away from the map catches nothing where it last was",
+      "area": "draw"
+    },
+    {
+      "spec": "draw.spec.js",
+      "kind": "title",
+      "match": "the Marker tool places a marker where the map was clicked, each in its own palette color",
+      "area": "draw"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "an ordinary drag does not swallow the click that comes after it",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "the first click after a drag still draws where a tool is armed",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a midpoint dragged adds a vertex, and a right-click on one takes it away",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a right-click never takes a marker off the map, and under Select it opens the marker's menu",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "the Move tool drags a whole object, and a turned rectangle stays a rectangle",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "the Scale tool resizes from a handle, keeps the shape with Shift, works from the center with Alt, and Escape puts it back",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "the rotate knob turns the selection with a readout, Shift keeps it to 15 degree steps, and Properties sets the angle",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a circle takes its radius from the handle on its edge and from the Properties field",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "Delete removes the selection, Ctrl+D copies it, and the Undo and Redo buttons walk the steps",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a style is copied from one object and pasted onto another",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a locked object is picked and read, but not changed, moved or deleted",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a grouped layer is picked, moved, resized and deleted as one object",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "style changes made in Properties reach the object: a filled shape takes a click inside it, an unfilled one does not",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "lines and shapes are converted and joined from Properties",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "an image on the ground is moved by its handle, resized and turned",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a text is turned by the angle in Properties, and keeps it across a save and an open",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a click picks an object, Shift adds another, and an empty click or Escape lets them go",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a vertex is dragged to a new place, as one saved step",
+      "area": "edit"
+    },
+    {
+      "spec": "edit.spec.js",
+      "kind": "title",
+      "match": "a vertex let go on a catch leaves the object picked, wherever the pointer ended up",
+      "area": "edit"
+    },
+    {
+      "spec": "elevation.spec.js",
+      "kind": "title",
+      "match": "an exported picture carries the base map's credit and not the readout's",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "a PNG at 1x is the size of the map, with the shape's own fill on it and the map behind the zoom buttons",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "at 2x the picture is twice the map in each direction, and the shape is where it belongs in it",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "a PDF is a PDF, and carries the map as a picture of the map's own size",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "a JPEG is a JPEG, and a PDF takes the paper, the orientation and the margins it was given",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "the base map's credits are drawn into the corner of the picture",
+      "area": "export"
+    },
+    {
+      "spec": "export.spec.js",
+      "kind": "title",
+      "match": "a selected shape is exported as it looks unselected, and is still selected afterwards",
+      "area": "export"
+    },
+    {
+      "spec": "fixtures.spec.js",
+      "kind": "title",
+      "match": "settings: the project opens with its own base map, units and overlays",
+      "area": "shapes"
+    },
+    {
+      "spec": "hooks.spec.js",
+      "kind": "title",
+      "match": "the aircraft drawn on the map are counted",
+      "area": "data"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "a click on an object with attributes lists them, and Select picks the one underneath",
+      "area": "shapes"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "a popup comes into view where it opens and closes on a click on the map",
+      "area": "markers"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "a coordinate search goes to the point and a grid reference outlines its square",
+      "area": "shapes"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "an address search lists what the geocoder answered and opens the result with a pin",
+      "area": "markers"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "the address the app is opened at puts the map there: lat, lon and zoom, or a place to find",
+      "area": "markers"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "a right-click opens the menu of the object, of a multi-selection, or of the map",
+      "area": "shapes"
+    },
+    {
+      "spec": "identify.spec.js",
+      "kind": "title",
+      "match": "a text is written in from its own menu and from Properties",
+      "area": "text"
+    },
+    {
+      "spec": "ink.spec.js",
+      "kind": "title",
+      "match": "a hidden Annotations layer is shown again to be written on, and a locked one refuses with a notice",
+      "area": "ink"
+    },
+    {
+      "spec": "ink.spec.js",
+      "kind": "title",
+      "match": "Shift and a drag write a stroke into an Annotations layer of its own, as one step",
+      "area": "ink"
+    },
+    {
+      "spec": "ink.spec.js",
+      "kind": "title",
+      "match": "the pen and the highlighter write in the width and color chosen above the map",
+      "area": "ink"
+    },
+    {
+      "spec": "ink.spec.js",
+      "kind": "title",
+      "match": "the eraser cuts a stroke it crosses in two, as one step",
+      "area": "ink"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "an object shows the measurements that are ticked for it, and they follow an edit",
+      "area": "shapes"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "the distance tool labels the total and every segment; the area tool labels the area",
+      "area": "draw"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "a click on a name label picks the object it names",
+      "area": "markers"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "changing the units rewrites every label on the map",
+      "area": "markers"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "a text is drawn in the font, size, color, weight, alignment, backing and shadow it is given",
+      "area": "text"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "a text sized in pixels stays as it is on screen; one sized on the map grows with it",
+      "area": "text"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "an object shows its name on the map where, and as, Properties says",
+      "area": "markers"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "a name label set to scale with the map grows with it; one fixed in pixels does not",
+      "area": "markers"
+    },
+    {
+      "spec": "labels.spec.js",
+      "kind": "title",
+      "match": "the name of an object appears as a tip once the pointer has rested on it",
+      "area": "markers"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "a click where two shapes overlap picks the one in front, within a layer and across layers",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "an object with a zoom rule is off the map outside it, and shown again while it is selected",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "an object is moved to another layer, and a new project keeps the view",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "a click that changes nothing after an undo leaves the redo where it was",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "layers are added, renamed, duplicated and deleted from the panel, and what is drawn goes to the active one",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "a hidden layer (or a hidden object) is off the map, and a click where one was picks nothing",
+      "area": "shapes"
+    },
+    {
+      "spec": "layers.spec.js",
+      "kind": "title",
+      "match": "an object on a locked layer is picked and read, but not changed, moved or deleted",
+      "area": "shapes"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "aircraft from a receiver are drawn by type, turned by track, colored by altitude and labeled",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "an aircraft icon is carried on along its track between reports",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "a click on an aircraft opens details that follow it, and a drawing tool keeps the click",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "the altitude legend, the type filters and the ground toggle decide what is drawn",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "vessels from an AIS receiver are drawn, named and open their details",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "a feature service loads the features of the view, and a click lists what is at the point",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "an imported GeoJSON file is listed where it was clicked",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "the credits name the data sources that are on",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "a data service of the user's own is credited to the service it came from",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "a data service's own copyright text is credited as text, and never as markup",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "a credit that reads like a name every object has is still shown, and still goes",
+      "area": "data"
+    },
+    {
+      "spec": "live.spec.js",
+      "kind": "title",
+      "match": "undo and redo leave a data layer switched on, on the map and in the list",
+      "area": "data"
+    },
+    {
+      "spec": "mobile.spec.js",
+      "kind": "title",
+      "match": "the zoom buttons are out of the way on a phone, and the map's own buttons take a finger",
+      "area": "markers"
+    },
+    {
+      "spec": "mobile.spec.js",
+      "kind": "title",
+      "match": "a finger drags out a rectangle, and tapping twice still draws one",
+      "area": "draw"
+    },
+    {
+      "spec": "mobile.spec.js",
+      "kind": "title",
+      "match": "the toolbar moves to the other side of the map and takes the map's buttons with it",
+      "area": "markers"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "the lat/long grid draws its labels along the edges, or along the center lines",
+      "area": "shapes"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "the MGRS grid names grid zones from far out and squares close in",
+      "area": "shapes"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "isogonic lines are drawn with their declination, and a click tells it at the point",
+      "area": "data"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "a place name waits for the zoom it belongs to, and a kind switched off takes its own away",
+      "area": "markers"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "my location is drawn with its accuracy, is followed, is found again, and drops a pin",
+      "area": "markers"
+    },
+    {
+      "spec": "overlays.spec.js",
+      "kind": "title",
+      "match": "presenter mode puts the editing interface away, and an object still opens its popup",
+      "area": "shapes"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "a save while an emptied box still has the keyboard does not save the text blank",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "clicking inside a text just written in still leaves the blur rule to the app",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "undo and redo with a text selected and the keyboard in Properties keep history whole",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "choosing Text again before the pointer crosses the map leaves no cursor marker behind",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "the Text tool waits while its layer is hidden: the click says so and leaves nothing behind",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "placing a text and writing in it is one undo step; a box left empty leaves no trace",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "a text on a hidden layer still says what was typed after a reload",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "a text that is already empty is left alone when the user clicks away from it",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "a text written in and then emptied is removed cleanly: one undo brings its words back",
+      "area": "text"
+    },
+    {
+      "spec": "text.spec.js",
+      "kind": "title",
+      "match": "a save landing between a new text's first character and its commit saves nothing of the box",
+      "area": "text"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "every base map asks for the tile addresses it has always asked for",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "the addresses the page really requests are the pinned ones",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "an offline download of the view covers the addresses the map then asks for",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "an offline download of a 512 px provider covers the addresses that provider asks for",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "an offline download of a WMS base map covers the addresses the map asks for",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "a provider whose address names an option of the map library is downloaded as the map asks for it",
+      "area": "tiles"
+    },
+    {
+      "spec": "tiles.spec.js",
+      "kind": "title",
+      "match": "an imported ATAK map source becomes the provider it always did",
+      "area": "tiles"
+    }
+  ]
+}

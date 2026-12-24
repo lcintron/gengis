@@ -24,8 +24,8 @@ window.MB = window.MB || {};
     svgLibrary: {}        // id -> {id, name, dataUrl, aspect}
   };
 
-  MB.groups = {};         // layerId -> L.FeatureGroup
-  MB.featureLayers = {};  // featureId -> leaflet layer (with .mb metadata)
+  MB.groups = {};         // layerId -> L.featureGroup
+  MB.featureLayers = {};  // featureId -> the map object (with .mb metadata)
   MB.selected = null;
 
   /* ---------- event bus ---------- */
@@ -139,30 +139,41 @@ window.MB = window.MB || {};
     return { kind: 'xyz', url, options: { maxZoom: def.maxZoom, attribution: def.attribution, crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 } };
   };
 
-  // The layer itself, built from that spec and from nothing else, so the two can never drift apart.
-  MB.buildBaseLayer = function (key) {
-    const spec = MB.baseMapSpec(key);
-    if (!spec) return null;
-    const options = Object.assign({}, spec.options);
-    if (spec.bounds) { const b = L.latLngBounds(spec.bounds); if (b.isValid()) options.bounds = b; }
-    if (spec.kind === 'blended' && MB.BlendedTileLayer) return new MB.BlendedTileLayer(spec.sublayers, spec.alphas, options);
-    if (spec.kind === 'wms') {
-      if (spec.crs === 'EPSG:4326') options.crs = L.CRS.EPSG4326;
-      const layer = L.tileLayer.wms(spec.url, options);
-      if (spec.params) layer.setParams(spec.params, true); // request parameters only: never options of the layer (credits, CRS, tile size…)
-      return layer;
-    }
-    if (spec.kind === 'quadkey' && MB.QuadKeyTileLayer) return new MB.QuadKeyTileLayer(spec.url, options);
-    return L.tileLayer(spec.url, options);
+  const DEFAULT_BASEMAP = 'esriSat';
+
+  // Whether this build can draw that base map. A blended source is several pictures stacked per tile, which is still
+  // to come (js/mapkit/pending.js, area "tiles"); a base map with no address template at all can never be drawn.
+  // Either way half a base map is not the one the project asks for, so none is drawn in its place.
+  MB.canShowBaseMap = function (spec) {
+    if (!spec || !MB.tileAddress.can(spec)) return false;
+    return !(spec.kind === 'blended' && MB.pending && MB.pending.has('tiles'));
   };
 
+  // The base map the project asks for. It is the project's own, whether or not this build can draw it: a build with
+  // gaps must never quietly write a different base map into the file - a user who opens that project on a release
+  // would find the base map changed, and nothing would say why. So the key is kept and saved, the default imagery is
+  // shown in its place, and the app says so out loud.
   MB.setBasemap = function (key) {
-    let layer = MB.buildBaseLayer(key);
-    if (!layer) { key = 'esriSat'; layer = MB.buildBaseLayer(key); }
-    if (MB.baseLayer) MB.map.removeLayer(MB.baseLayer);
-    MB.baseLayer = layer;
-    MB.baseLayer.addTo(MB.map);
-    MB.baseLayer.bringToBack();
+    let spec = MB.baseMapSpec(key);
+    if (!spec) { key = DEFAULT_BASEMAP; spec = MB.baseMapSpec(key); } // no such base map on this device: the default
+    // The base map that is already on screen, asked for again (the menu, a project that names the one in use, a
+    // provider saved with nothing changed): nothing is rebuilt. Rebuilding would take the tiles off the map and ask
+    // for them all again for no reason. The comparison is of the base map as data, so a provider really edited -
+    // another address, another key, another zoom range - is a different base map and is built.
+    const onScreen = MB.baseLayer && MB.baseLayer.spec;
+    if (spec && MB.state.basemap === key && onScreen && JSON.stringify(onScreen) === JSON.stringify(spec)) {
+      MB.emit('basemap', key);
+      return;
+    }
+    let shown = spec;
+    if (!MB.canShowBaseMap(spec)) {
+      shown = MB.baseMapSpec(DEFAULT_BASEMAP);
+      const why = spec.kind === 'blended' && MB.pending && MB.pending.has('tiles')
+        ? MB.pending.why('tiles')
+        : 'This base map has no tile address to ask for';
+      MB.toast(why + '. The project keeps it; ' + MB.basemaps[DEFAULT_BASEMAP].name + ' is shown in its place.', 6000);
+    }
+    MB.baseLayer = MB.map.setBaseMap(shown);
     MB.state.basemap = key;
     MB.emit('basemap', key);
     MB.autosave();
@@ -268,56 +279,23 @@ window.MB = window.MB || {};
     MB.emit('layers');
   };
 
-  // Draw the layers bottom to top, and the objects of each in their order (MB.featureLayers, bottom-most first).
-  // Not the group's own bringToFront(): it restacks a group's objects in the order Leaflet created them, which put
-  // the newest object on top (and under the pointer) whatever its place in the list.
+  // The order the objects are drawn in: the layers bottom to top, and the objects of each in their own order
+  // (MB.featureLayers, bottom-most first). It is worked out here and kept as a list, which is what the renderer will
+  // draw from, object by object, when it lands (js/mapkit/pending.js, areas "shapes" and "markers").
   //
-  // Lines and shapes are <path>s inside an SVG renderer, while a ground image is an element of its own beside it in
-  // the overlay pane: a path can only be reordered among the paths of its renderer, and Leaflet's stylesheet puts
-  // every SVG (z-index 200) above every image overlay (z-index 1). So each run of paths between two images gets a
-  // renderer of its own, and the renderers and images get z-indexes in order. Markers (pins, text, pinned SVGs) are
-  // in the marker pane, above all of these, as before.
-  const pathRenderers = []; // one per run of paths, reused
-  function rendererFor(run) {
-    if (!pathRenderers[run]) pathRenderers[run] = L.svg({ pane: 'overlayPane' });
-    if (!MB.map.hasLayer(pathRenderers[run])) MB.map.addLayer(pathRenderers[run]);
-    return pathRenderers[run];
-  }
-  // Move a path to another renderer, keeping its element (selection class, editing state, events).
-  function moveToRenderer(f, r) {
-    if (f._renderer === r) return;
-    if (f._renderer) f._renderer._removePath(f);
-    f.options.renderer = r; // also where it goes when it is shown again
-    f._renderer = r;
-    r._layers[L.stamp(f)] = f;
-    r._addPath(f);
-    f._reset();
-  }
+  // Nothing in this build draws, so nothing is restacked. The list is still kept up to date on every change, because
+  // it is the order a project is read and written in and the order the layers panel shows.
+  MB.drawOrder = [];
   MB.applyZOrder = function () {
     const byLayer = {};
     Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; (byLayer[f.mb.layerId] = byLayer[f.mb.layerId] || []).push(f); });
-    const order = []; // what is drawn in the overlay pane, bottom to top
+    const order = []; // what is drawn, bottom to top
     MB.state.layers.forEach(l => {
       const g = MB.groups[l.id];
       if (!g || !MB.map.hasLayer(g)) return;
-      (byLayer[l.id] || []).forEach(f => { if (f.bringToFront && MB.map.hasLayer(f)) order.push(f); });
+      (byLayer[l.id] || []).forEach(f => { if (MB.map.hasLayer(f)) order.push(f); });
     });
-    const pane = MB.map.getPane('overlayPane');
-    let run = -1, inRun = false, z = 200;
-    order.forEach(f => {
-      if (f instanceof L.Path) {
-        if (!inRun) { run++; inRun = true; const c = rendererFor(run)._container; c.style.zIndex = z++; pane.appendChild(c); }
-        moveToRenderer(f, rendererFor(run));
-        f.bringToFront();
-      } else {
-        inRun = false;
-        if (f.setZIndex) f.setZIndex(z++); // an image overlay: its own element, between the runs of paths
-        f.bringToFront();
-      }
-    });
-    // Everything else drawn with the map's own renderer (drawing and measuring previews) stays on top.
-    const own = MB.map._renderer;
-    if (own && own._container && own._container.parentNode === pane) { own._container.style.zIndex = z; pane.appendChild(own._container); }
+    MB.drawOrder = order;
   };
   // Once the current task is done: an object just added (drawn, pasted, loaded) joins the order.
   let zPending = false;

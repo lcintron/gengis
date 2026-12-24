@@ -765,7 +765,7 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   assert.match(d, /classList\.add\('mb-shape-draw'\)/);
   assert.match(tools, /if \(name === 'rectangle' \|\| name === 'circle'\) MB\.drawDrag\.start\(\)/);
   assert.match(tools, /MB\.drawDrag\.stop\(\);/);
-  assert.match(read('css/app.css'), /\.leaflet-container\.mb-shape-draw \{ touch-action: none; \}/);
+  assert.match(read('css/app.css'), /#map\.mb-shape-draw \{ touch-action: none; \}/);
 });
 
 test('the vendored Geoman still has every private name the rectangle and circle tools build on', () => {

@@ -36,121 +36,55 @@
     });
   }
 
-  // The wheel zooms continuously, like a slippy map should: every notch moves a target a quarter level in or out
-  // (whatever the browser and the system report for it: a mouse notch is about 100 px of scroll and counts whole; a
-  // trackpad's small steps add up to a notch first, and a pause drops a part-notch), and the map glides towards
-  // the target frame by frame, keeping the point under the pointer still. Notches that arrive mid-glide extend the
-  // target instead of waiting for a stop. Only transforms move during the glide (Leaflet's own fly-to path: the tiles
-  // and shapes are scaled, nothing is reloaded or rebuilt); the tiles of the new level load, and everything that
-  // listens for the end of a zoom runs, once, when it settles on the target (a quarter level).
-  // The +/- buttons, the keyboard and a double-click keep Leaflet's animated whole-level zoom.
-  function wheelGlide(map) {
-    const h = map.scrollWheelZoom, NOTCH = 100, EASE = 0.28;
-    let acc = 0, forget = null, target = null, frame = 0, gliding = false, own = false, pivot = null, pivotLL = null;
-    const px = e => (e.deltaMode === 1 ? e.deltaY * NOTCH / 3 : e.deltaMode === 2 ? e.deltaY * 8 * NOTCH : e.deltaY);
-    // the centre that keeps pivotLL under the pivot point at zoom z
-    const centreFor = z => {
-      const half = map.getSize().divideBy(2);
-      return map.unproject(map.project(pivotLL, z).subtract(pivot.subtract(half)), z);
-    };
-    const settle = reached => { // at the target (reached), or cut short (a drag, a pinch, a button zoom): the end of one zoom
-      if (frame) cancelAnimationFrame(frame);
-      frame = 0;
-      if (!gliding) return;
-      gliding = false;
-      const z = reached && target != null ? target : map.getZoom();
-      target = null;
-      map._move(pivotLL ? centreFor(z) : map.getCenter(), z); // (no fly-to flag: the tiles of this level load now)
-      map._moveEnd(true);
-    };
-    const step = () => {
-      frame = 0;
-      const z = map.getZoom(), d = target - z;
-      const nz = Math.abs(d) < 0.003 ? target : z + d * EASE;
-      if (nz === target) { settle(true); return; }
-      map._move(centreFor(nz), nz, { flyTo: true });
-      frame = requestAnimationFrame(step);
-    };
-    h._performZoom = function () {
-      this._delta = 0; this._startTime = null;
-      const steps = Math.trunc(acc + Math.sign(acc) * 1e-6); // whole notches (ten tenths are one); a part-notch waits for more
-      acc -= steps;
-      if (!steps) return;
-      if (map._animatingZoom) { map.once('zoomend', () => { acc += steps; this._performZoom(); }); return; } // a button zoom first
-      const base = gliding ? target : MB.snapZoom(map.getZoom());
-      const t = map._limitZoom(base - steps * MB.ZOOM_STEP); // scrolling down zooms out
-      const half = map.getSize().divideBy(2);
-      const at = map.options.scrollWheelZoom === 'center' ? half : (this._lastMousePos || half); // kept on a point (my location)
-      // the map point under the pointer, taken once per glide (again only if the pointer moved): taken at every notch,
-      // the pixel rounding of each step would add up and the map would creep under a still pointer
-      if (!gliding || !pivot || !at.equals(pivot)) { pivot = at; pivotLL = map.containerPointToLatLng(pivot); }
-      if (!gliding) {
-        if (t === map.getZoom()) return;
-        map._stop();
-        own = true; map._moveStart(true, false); own = false;
-        gliding = true;
-      }
-      target = t;
-      if (!frame) frame = requestAnimationFrame(step);
-    };
-    // another zoom (a pinch, a button) or a move (a drag, the keyboard, a pan to a point) takes over: the glide ends
-    // first, so its end-of-zoom work does not run in the middle of the next move (a drag fires movestart, then dragstart)
-    map.on('zoomstart movestart', () => { if (gliding && !own) settle(false); });
-    const enabled = h.enabled();
-    if (enabled) h.disable(); // its listener was added with the original handler: re-added with this one
-    const onWheel = h._onWheelScroll;
-    h._onWheelScroll = function (e) {
-      const d = px(e);
-      acc += Math.abs(d) >= NOTCH / 2 ? Math.sign(d) * Math.max(1, Math.round(Math.abs(d) / NOTCH)) : d / NOTCH;
-      clearTimeout(forget); forget = setTimeout(() => { acc = 0; }, 400);
-      return onWheel.call(this, e);
-    };
-    if (enabled) h.enable();
-  }
-
-  // The + and - buttons step to the next whole level (the wheel may have left the map between two): whole levels
-  // show their own tiles, unscaled.
-  function wholeLevelButtons(map) {
-    const at = () => (map._animatingZoom ? map._animateToZoom : map.getZoom());
-    map.zoomIn = function (delta, options) { return this.setZoom(Math.floor(at() + 1e-6) + (delta || this.options.zoomDelta), options); };
-    map.zoomOut = function (delta, options) { return this.setZoom(Math.ceil(at() - 1e-6) - (delta || this.options.zoomDelta), options); };
+  // Without WebGL there is no map at all: the engine cannot start. The app says so in the map's own box rather than
+  // showing an empty one, and start-up goes no further - but the splash still comes down (init above), so the page
+  // is never left hidden behind it.
+  function noMapMessage(e) {
+    const map = document.getElementById('map');
+    if (!map) return;
+    map.classList.add('mb-no-map');
+    map.innerHTML = '<div class="mb-no-map-box" role="alert">' + MB.ICON.warn +
+      '<h2>This device cannot draw the map</h2>' +
+      '<p>GenGIS draws its map with WebGL, which this browser or this device does not offer. ' +
+      'Everything else needs it too, so there is nothing to show.</p>' +
+      '<p class="note">Try another browser, or switch hardware acceleration on in this one\'s settings.</p></div>';
+    console.warn('The map engine could not start', e);
   }
 
   function start() {
-    MB.map = L.map('map', {
-      center: [40.7128, -74.006], zoom: 13, zoomControl: false, attributionControl: false,
-      worldCopyJump: true, doubleClickZoom: true,
-      // The wheel and pinch settle on quarter levels (tiles exist at whole levels only: a quarter level shows the
-      // nearest whole one scaled, nothing more to load); a wheel notch is a quarter level (wheelGlide). The
-      // buttons, the keyboard and a double-click still step a whole level (zoomDelta).
-      zoomSnap: MB.ZOOM_STEP, zoomDelta: 1,
-      wheelDebounceTime: 10 // a notch extends the glide at once (wheelGlide): no need to wait for more
-    });
-    wheelGlide(MB.map);
-    wholeLevelButtons(MB.map);
-    const zoomControl = L.control.zoom({ position: 'topright' }).addTo(MB.map);
-    // The map data's credits only: Leaflet is credited with the other libraries (About, README, vendor/leaflet/LICENSE).
-    const creditsControl = L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
-    // What the end-to-end tests find the map and its controls by, so no test names the map library (js/testhooks.js).
-    MB.map.getContainer().dataset.mbEngine = 'leaflet';
-    const zoomButtons = zoomControl.getContainer().querySelectorAll('a');
-    ['zoom-in', 'zoom-out'].forEach((act, i) => { if (zoomButtons[i]) zoomButtons[i].setAttribute('data-mb-act', act); });
-    creditsControl.getContainer().setAttribute('data-mb', 'credits');
+    try {
+      MB.map = L.map('map', {
+        center: [40.7128, -74.006], zoom: 13,
+        // The wheel and the pinch settle on quarter levels (tiles exist at whole levels only: a quarter level shows
+        // the nearest whole one scaled, nothing more to load), so one wheel notch is a quarter level. The buttons,
+        // the keyboard and a double-click step a whole level (zoomDelta).
+        zoomSnap: MB.ZOOM_STEP, zoomDelta: 1,
+        worldCopyJump: true, doubleClickZoom: true
+      });
+    } catch (e) { noMapMessage(e); return; }
+    L.control.zoom({ position: 'topright' }).addTo(MB.map);
+    // The map data's credits only: the map library is credited with the other libraries (About, README, its own LICENSE).
+    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
+    // What the end-to-end tests find the map by, so no test names the map library (js/testhooks.js).
+    MB.map.getContainer().dataset.mbEngine = 'maplibre';
 
-    // markerEditable: Geoman would put every marker into edit mode while a draw tool is on, and edit mode removes a
-    // marker on a right-click (globally too, so pushing the global options to the draw classes never resets it).
-    MB.map.pm.setGlobalOptions({ pmIgnore: false, allowSelfIntersection: true, markerEditable: false });
+    // What this build has ported (js/mapkit/pending.js). An area that is not ported starts nothing at all, and
+    // js/ui.js disables its tools and panels with the reason: nothing half-works, and nothing writes data it could
+    // not read.
+    const ported = area => !MB.pending.has(area);
+
     if (MB.cloud) MB.cloud.takeRedirect(); // a cloud sign-in coming back: its code leaves the address before anything reads it
     MB.loadSettings();
     MB.applyTileFade();
-    MB.initTooltipDelay(MB.map);
     MB.setBasemap(MB.state.basemap); // the default until the autosaved project says otherwise
 
-    MB.measure.init();
+    if (ported('draw')) MB.measure.init();
     MB.tools.init();
-    MB.ink.init();
-    MB.scaler.init();
-    MB.geometry.init();
+    if (ported('ink')) MB.ink.init();
+    if (ported('edit')) {
+      MB.scaler.init();
+      MB.geometry.init();
+    }
 
     // restore previous session or start fresh
     if (!MB.loadAutosave()) {
@@ -161,39 +95,53 @@
     MB.map.on('moveend', () => MB.autosave('view'));
 
     MB.ui.init();
-    MB.shapes.init();
-    MB.icons.init();
+    if (ported('draw')) {
+      MB.shapes.init();
+      MB.icons.init();
+    }
     MB.projects.start() // the saved copy in the database, if newer; saving starts once it has settled
-      .then(() => MB.cloud && MB.cloud.init()).catch(e => console.warn('Cloud sync', e)); // then cloud sync (once the open project is settled)
+      // then cloud sync (once the open project is settled) - but never while anything is on the unported list: a
+      // build with gaps must not send a project to an account that released installs share (js/cloudui.js says so)
+      .then(() => MB.cloud && MB.pending.syncAllowed() && MB.cloud.init()).catch(e => console.warn('Cloud sync', e));
     if (MB.cloudUI) MB.cloudUI.init();
-    MB.data.init();
-    MB.imports.init(); // KML, GeoJSON and shapefiles kept on this device (after the data's panes)
-    MB.places.init();
-    MB.declination.init();
-    MB.grids.init();
-    MB.mgrs.init();
-    MB.adsb.init();
-    MB.ais.init();
-    MB.mavlink.init();
-    MB.locate.init();
+    if (ported('data')) {
+      MB.data.init();
+      MB.imports.init(); // KML, GeoJSON and shapefiles kept on this device (after the data's panes)
+      MB.declination.init();
+      MB.adsb.init();
+      MB.ais.init();
+      MB.mavlink.init();
+    }
+    if (ported('markers')) {
+      MB.places.init();
+      MB.locate.init();
+    }
+    if (ported('shapes')) {
+      MB.grids.init();
+      MB.mgrs.init();
+    }
+    // Offline areas and the elevation readout work through the app's own tile addresses (js/tiles.js) and the
+    // service worker, not through the engine, so they start as they always have.
     MB.offline.init();
     MB.elevation.init();
+    MB.on('offline', () => MB.offline.renderSection());
     MB.busy.init();
     MB.tilePrefetch.init();
-    MB.on('offline', () => MB.offline.renderSection());
-    MB.data.applyState();
-    MB.data.renderPanel();
-    MB.on('data', () => { MB.data.renderPanelSoon(); MB.data.renderOverlaysSoon(); });
-    MB.freqs.onReady(() => MB.data.restyle('airports')); // towered airports get their color once frequencies are known
+    if (ported('data')) {
+      MB.data.applyState();
+      MB.data.renderPanel();
+      MB.on('data', () => { MB.data.renderPanelSoon(); MB.data.renderOverlaysSoon(); });
+      MB.freqs.onReady(() => MB.data.restyle('airports')); // towered airports get their color once frequencies are known
+      MB.on('project', () => MB.data.applyState());
+    }
     MB.ui.renderSettings();
-    MB.on('project', () => MB.data.applyState());
     if (window.innerWidth < 640) document.getElementById('sidebar').classList.add('collapsed');
     MB.emit('units', MB.state.units);
     MB.emit('history');
     MB.tools.set('select');
 
     // name tooltips for named features
-    Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; if (f.mb.name) MB.ui.bindNameTip(f); });
+    if (ported('markers')) Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; if (f.mb.name) MB.ui.bindNameTip(f); });
 
     // URL parameters (?q=, ?lat=&lon=, ?center=, ?poi=), and in the desktop app gengis:// links opened while it runs
     MB.applyUrlParams();
