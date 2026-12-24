@@ -161,6 +161,29 @@ test('the double-click zoom comes back at once for a press of somebody else\'s, 
   assert.equal(d.held.doubleClickZoom, true, 'and the wait that was running puts nothing back twice');
 });
 
+test('a mark the layer refuses is still a mark: two of them in one place are no double-click either', async () => {
+  const c = loadInk();
+  c.MB.state.layers = [{ id: 'ink', name: 'Annotations', visible: true, locked: true }];
+  press(c.wrap, c.map, { pointerType: 'pen' });
+  assert.equal(c.ink.stroke, null, 'the locked layer takes nothing');
+  assert.equal(c.held.doubleClickZoom, false, 'and the map still cannot zoom from the one after it');
+  await sleep(c.ink.DBL_MS + 120);
+  assert.equal(c.held.doubleClickZoom, true, 'given back by the same wait as any other mark');
+});
+
+test('the click that ends a mark is swallowed once, and the tool that follows takes the next one', () => {
+  const c = loadInk();
+  press(c.wrap, c.map, { pointerType: 'pen' });
+  assert.ok(c.ink.stroke, 'a mark is being made');
+  c.ink.stop(); // another tool chosen from the keyboard, with the stylus still down
+  const swallowed = c.wrap.fire('click', event(c.map));
+  assert.equal(swallowed.stopped, true, 'the release\'s click is the given-up mark\'s, not the new tool\'s first point');
+  assert.equal(swallowed.prevented, true);
+  const next = c.wrap.fire('click', event(c.map));
+  assert.equal(next.stopped, false, 'and the next click is the new tool\'s own');
+  assert.equal(next.prevented, false);
+});
+
 test('a double-click zoom that was already off is never switched on by the annotation tool', async () => {
   const c = loadInk();
   c.MB.map.doubleClickZoom.disable(); // another tool, or a setting, had it off before the pen touched the glass

@@ -3,7 +3,7 @@
 // a stroke it crosses in two; and a hidden or locked Annotations layer is said so. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, at, dblclick, drag, tool, features, steps, near, still, view } = require('./support/app');
+const { guard, start, at, click, dblclick, drag, tool, features, steps, near, still, view } = require('./support/app');
 
 guard(test);
 
@@ -155,6 +155,47 @@ test('two quick marks in one place never zoom the map, and a plain double-click 
   await tool(page, 'select');
   await dblclick(page, { x: 320, y: 430 });
   await page.waitForFunction(z => MB.test.view().zoom === z + 2, zoom);
+});
+
+test('two quick marks a locked layer refuses leave the map where it was as well', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  await write(page, { x: 300, y: 300 }, { x: 420, y: 330 }); // one stroke, so there is an Annotations layer to lock
+  await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+  await row(page).locator('[data-act="lock"]').click();
+  await page.waitForFunction(() => MB.state.layers.some(l => l.name === 'Annotations' && l.locked));
+  // the stroke above has given the map its double-click zoom back: what follows stands on the refused marks alone
+  await page.waitForFunction(() => !MB.ink.zoomHeld);
+
+  const zoom = (await view(page)).zoom;
+  const q = await at(page, { x: 520, y: 400 });
+  await page.keyboard.down('Shift');
+  await page.mouse.dblclick(q.x, q.y);
+  await page.keyboard.up('Shift');
+  await expect(page.locator('#mb-toast.show')).toContainText('unlock it to annotate');
+  await still(page);
+  expect((await view(page)).zoom, 'a mark the layer refuses is still a mark of this tool\'s').toBe(zoom);
+  expect((await inks(page)).length, 'and nothing was written on the locked layer').toBe(1);
+});
+
+test('a tool chosen in the middle of a mark does not take the click that ends it', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  const q = await at(page, { x: 380, y: 300 });
+  await page.keyboard.down('Shift');
+  await page.mouse.move(q.x, q.y);
+  await page.mouse.down();
+  await page.mouse.move(q.x + 60, q.y + 20, { steps: 6 });
+  await page.keyboard.press('d'); // the measuring tool, with the button still down
+  await page.waitForFunction(() => MB.tools.current === 'measure-distance');
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+
+  expect(await page.evaluate(() => MB.measure.pts.length), 'the release is not the measurement\'s first point').toBe(0);
+  expect((await inks(page)).length, 'and the mark it interrupted is given up').toBe(0);
+  // and the measuring tool really is in hand: the next click is its first point
+  await click(page, { x: 300, y: 430 });
+  await page.waitForFunction(() => MB.measure.pts.length === 1);
 });
 
 test('a hidden Annotations layer is shown again to be written on, and a locked one refuses with a notice', async ({ page }) => {

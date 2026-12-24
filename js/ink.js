@@ -77,7 +77,15 @@ window.MB = window.MB || {};
       wrap.addEventListener('pointerdown', e => this.down(e), true);
       wrap.addEventListener('pointermove', e => this.move(e), true);
       ['pointerup', 'pointercancel'].forEach(t => wrap.addEventListener(t, e => this.up(e, t === 'pointercancel'), true));
-      wrap.addEventListener('click', e => { if (this.swallow && Date.now() < this.swallow && this.onMap(e)) { e.stopPropagation(); e.preventDefault(); } }, true); // the stroke's own click
+      // The click a mark leaves behind is the mark's, and nobody else's: it is swallowed, once. Clearing the mark
+      // here is what makes it one click and not every click for the next moment - and if no click ever follows (a
+      // mark the pointer left the map in), the moment runs out and nothing is left armed.
+      wrap.addEventListener('click', e => {
+        if (!this.swallow || Date.now() >= this.swallow || !this.onMap(e)) return;
+        this.swallow = 0;
+        e.stopPropagation();
+        e.preventDefault();
+      }, true);
       MB.map.on('zoomstart', () => this.cancel()); // a pinch while drawing: the stroke would land elsewhere
       // the eraser's ring: gone once the pen leaves (lifted out of range, or onto the panel), or the page is hidden
       wrap.addEventListener('pointerleave', e => { if (!this.stroke && (e.pointerType === 'pen' || e.pointerType === 'mouse') && (e.target === wrap || e.target === MB.map.getContainer())) this.hideCursor(); }, true); // (not each tile it crosses)
@@ -110,10 +118,16 @@ window.MB = window.MB || {};
       const end = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32)); // the stylus turned over: its eraser end
       if (e.button !== 0 && !end) return; // the barrel button (2): nothing
       e.preventDefault(); e.stopPropagation();
+      // Before the refusal below: a mark the layer refuses is still a mark this tool took, and two of them in one
+      // place are no more a double-click than two that wrote something.
+      this.holdZoom();
       const target = MB.state.layers.find(isInkLayer), erase = end || conf().tip === 'eraser';
       if (erase && target && !target.visible) MB.toast('The Annotations layer is hidden: show it to erase its strokes');
-      if (target && target.locked) { MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate')); return; }
-      this.holdZoom();
+      if (target && target.locked) {
+        MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate'));
+        this.freeZoomSoon();
+        return;
+      }
       this.hold(true);
       try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* gone already */ }
       if (erase) {
@@ -172,6 +186,10 @@ window.MB = window.MB || {};
       const s = this.stroke;
       this.hideCursor();
       if (!s) return;
+      // The button is still down - the tool was changed, or the map was pinched, in the middle of a mark - so the
+      // release is still to come and the browser will send its click. That click belongs to the mark that was given
+      // up, and never to the tool that has just come into hand (which would take it for its first point).
+      this.swallow = Date.now() + 400;
       this.freeZoomSoon();
       if (s.erase) { this.endErase(s); return; } // what it wiped stays wiped (and is one undo step)
       this.stroke = null;
