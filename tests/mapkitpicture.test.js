@@ -217,6 +217,26 @@ test('a screen of another density: drawn again at the new one, and what the tile
   assert.equal(s.plan([a]).got[0], two, 'back on the first screen: its picture is still there');
 });
 
+test('a density that changes and changes back within a frame leaves no soft picture under a sharp one\'s name', async () => {
+  const s = shop();
+  const a = s.label();
+  s.density(3);
+  const asked = s.plan([a]);
+  s.density(1);
+  await s.frame();           // measured at the density of now, which is not the one it was asked for at
+  await s.arrive();
+  assert.equal(asked.told(), 1, 'the pane is told to ask again');
+  assert.equal(s.engine.held.size, 0, 'and nothing was drawn');
+
+  for (const [density, scale] of [[1, 2], [3, 3]]) {
+    s.density(density);
+    s.plan([a]);
+    await s.frame();
+    await s.arrive();
+    assert.equal(s.plan([a]).got[0].pixelRatio, scale, 'as sharp as the screen');
+  }
+});
+
 test('every pane that waits for a picture is told when it is there, whichever of them asked first', async () => {
   const s = shop();
   const one = s.plan([s.label()], 'mb-places'), two = s.plan([s.label()], 'mb-data-markers');

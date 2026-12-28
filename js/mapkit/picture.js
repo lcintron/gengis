@@ -198,10 +198,11 @@ window.MB = window.MB || {};
     const built = [];
     for (const job of batch) {
       const marker = job.marker, map = marker._map;
-      // The marker went before its picture was made: the record is given up, so the next marker that wants this
-      // label asks for it afresh.
+      // The marker went before its picture was made, or looks another way than when it was asked for (a screen of
+      // another density, a class added): the record is given up, so the next marker that wants this label asks for it
+      // afresh. Drawn now, it would be kept under a name that is not its own.
       if (job.rec.id) continue;
-      if (!map) { forget(job.rec); continue; }
+      if (!map || job.rec.key !== keyOf(marker)) { forget(job.rec); continue; }
       const pane = map.getPane(marker.options.pane) || map.getPane('overlayPane');
       if (!pane) { forget(job.rec); continue; }
       const el = marker.options.icon.createIcon();
