@@ -316,12 +316,13 @@ window.MB = window.MB || {};
 
   MB.snap = {
     marker: null,
-    first: null, // the first vertex of the shape being drawn: snapping there closes it
     show(e) {
       const ll = e && e.snapLatLng;
       if (!ll) return;
-      let kind = 'edge';
-      try {
+      let kind = e.kind || 'edge';
+      // What was caught is said by whoever found it (js/edit/core.js). Worked out here only for a catch that comes
+      // without it.
+      if (!e.kind) try {
         const other = e.layerInteractedWith;
         const pts = other.getLatLngs ? flattenAll(other.getLatLngs()) : (other.getLatLng ? [other.getLatLng()] : []);
         let bi = -1, bd = Infinity;
@@ -330,7 +331,6 @@ window.MB = window.MB || {};
           kind = 'vertex';
           if (other instanceof L.Polyline && !(other instanceof L.Polygon) && (bi === 0 || bi === pts.length - 1)) kind = 'endpoint';
           if (!other.getLatLngs) kind = 'point';
-          if (this.first && other === this.first) kind = 'close'; // back on the first vertex: the click closes the shape
         }
       } catch (err) { /* ignore */ }
       const color = kind === 'edge' ? '#ffd166' : '#2ecc71';
@@ -344,71 +344,24 @@ window.MB = window.MB || {};
       if (!MB.map.hasLayer(this.marker)) this.marker.addTo(MB.map);
       this.marker.setTooltipContent(text);
     },
-    // The plugin announces a catch only when it is not the one it already holds (vendor/geoman: pm:snap is fired
-    // for a point that differs from the handler's _snapLatLng), and it keeps that memory through its own disable and
-    // enable - which is what finishing a shape with the tool kept active does. A catch remembered while this
-    // indicator is down would then be caught again in silence: nothing shown, and the click after it landing on the
-    // catch instead of under the pointer. The mark on its hint marker says the same thing to a click (js/shapes.js
-    // reads it too), and it is left standing when the object that was caught goes - an undo while the pointer rests
-    // on a catch. So both go wherever the indicator goes: a shape finished, an object let go, a pick dropped, the
-    // objects redrawn, the setting changed. Whatever is under the pointer is caught afresh on the next move, and
-    // announced, because nothing is remembered to compare it with.
+    // The catch the last search found goes wherever this indicator goes: a shape finished, an object let go, a pick
+    // dropped, the objects redrawn, the setting changed. Nothing is remembered between searches, so whatever is
+    // under the pointer is found and announced afresh on the next move - a catch left standing after the object it
+    // was on has gone (an undo while the pointer rests on one) could otherwise send the next click to it in silence.
     forget() {
-      const pm = MB.map && MB.map.pm;
-      if (!pm) return;
-      ((pm.Draw && pm.Draw.shapes) || []).forEach(s => {
-        const d = pm.Draw[s];
-        if (!d) return;
-        delete d._snapLatLng;
-        if (d._hintMarker) d._hintMarker._snapped = false;
-      });
-      // an object in hand catches with its own handler: a vertex dragged, a whole object moved
-      const held = [MB.selected].concat(MB.multi ? [...MB.multi] : []);
-      held.forEach(l => { if (l && l.pm) delete l.pm._snapLatLng; });
+      if (MB.edit && MB.edit.snap) MB.edit.snap.last = null;
     },
     hide() { this.forget(); if (this.marker && MB.map.hasLayer(this.marker)) MB.map.removeLayer(this.marker); }
   };
 
   MB.geometry = {
+    // The pane the snap indicator is drawn in: above everything that can be caught, and never in the way of the
+    // pointer. (What is caught, and the magnet that closes an outline, are decided where the catch is searched for:
+    // js/edit/core.js and js/edit/draw.js.)
     init() {
       const pane = MB.map.createPane('mb-snap');
       pane.style.zIndex = 660;
       pane.style.pointerEvents = 'none';
-      MB.map.on('pm:drawstart', e => {
-        const wl = e.workingLayer;
-        if (!wl || !wl.on) return;
-        wl.on('pm:snap', ev => MB.snap.show(ev));
-        wl.on('pm:unsnap', () => MB.snap.hide());
-        MB.tools._closeLine = false;
-        MB.snap.first = null;
-        if (e.shape !== 'Line' && e.shape !== 'Polygon') return;
-        // Clicking back on the first point closes the outline: pm:create then stores it as a polygon.
-        // (The drawing library finishes the line when its first vertex marker is clicked, without adding a point,
-        //  so remember that the finish came from the first vertex.)
-        let first = null; // the first vertex's marker, kept for the magnet and the snap ring
-        wl.on('pm:vertexadded', ev => {
-          const lls = wl.getLatLngs();
-          if (lls.length === 1 && ev.marker) {
-            first = ev.marker;
-            if (e.shape === 'Line' && ev.marker.on) ev.marker.on('mousedown', () => { if (wl.getLatLngs().length >= 3) MB.tools._closeLine = true; });
-          }
-          // From the third vertex on there is a shape to close: the first vertex pulls the pointer in, and the snap
-          // ring there says so. The line's first vertex is handed to the drawing library's own magnet, which is
-          // what the polygon's gets when it is made.
-          if (lls.length === 3 && first) {
-            MB.snap.first = first;
-            const d = e.shape === 'Line' && MB.map.pm.Draw.Line;
-            if (d && d._otherSnapLayers && d._cleanupSnapping) {
-              d._otherSnapLayers.push(first);
-              if (d.options.snappable) d._cleanupSnapping(); // the snap list is rebuilt with it (without snapping on, it is the only one)
-            }
-          }
-          if (e.shape === 'Line' && lls.length >= 4 && MB.pxDist(lls[0], lls[lls.length - 1]) <= MB.SNAP_PX) {
-            setTimeout(() => { try { MB.map.pm.Draw.Line._finishShape(); } catch (err) { /* ignore */ } }, 0);
-          }
-        });
-      });
-      MB.map.on('pm:drawend', () => { MB.snap.hide(); MB.snap.first = null; });
     }
   };
 })(window.MB);

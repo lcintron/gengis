@@ -2,7 +2,10 @@
  *
  * The engine is never told a provider's address. It is given gengis://t/<n>/{z}/{x}/{y}, where n is which base map
  * is on screen, and asks this file for every tile; this file asks MB.tileAddress (js/tiles.js) what that tile is
- * called and loads it as an <img crossorigin>. Two reasons, both load-bearing:
+ * called and loads it as an <img crossorigin>. A blended base map - several tile sources drawn over one another,
+ * each at its own alpha - is several pictures of that same tile, and they are composed here, behind that one
+ * address, so that the engine is handed one picture and no sublayer's address either. Two reasons, both
+ * load-bearing:
  *   - a provider's API key lives in its address. The address the engine holds, logs, reports in an error and shows
  *     in a developer tool is a number and three coordinates, and the real one exists only inside the <img>. A tile
  *     that fails is refused with a fixed message that names no address at all;
@@ -30,6 +33,24 @@ window.MB = window.MB || {};
   let generation = 0;
   const specs = new Map();
 
+  /* ---------------------------------------------------------------- what became of the tiles asked for
+   * The engine's own answer to "is this source loaded" is "nothing is in flight", and a tile that came back 404 is
+   * not in flight either. A picture of the map taken on that answer can be a map with holes in it, or - at a level
+   * the provider does not have, or with the device offline - no base map at all, saved without a word. So every
+   * tile this file is asked for is counted here, by which base map asked for it, and the app reads these counts as
+   * well (map.baseMapTally, js/export.js).
+   *
+   * A tile the engine gave up on while the map was moving is no failure: it is counted apart, because a view that
+   * is panned quickly cancels tiles by the dozen and none of them says anything about the provider.
+   */
+  const tallies = new Map();
+  function tally(gen) {
+    let t = tallies.get(gen);
+    if (!t) tallies.set(gen, t = { asked: 0, got: 0, failed: 0, canceled: 0, partial: 0, tries: 0 });
+    return t;
+  }
+  const genOf = url => { const m = /^gengis:\/\/t\/(\d+)\//.exec(String(url)); return m ? +m[1] : null; };
+
   // A tile as an <img crossorigin>, which is a request the browser calls an image - and only those are cached by
   // the service worker. Its address is built here and goes nowhere else.
   function loadImage(url, abort) {
@@ -40,29 +61,129 @@ window.MB = window.MB || {};
       // Never the address, and never the browser's own message about it: a key could be in either.
       img.onerror = () => reject(new Error('tile not loaded'));
       if (abort && abort.signal) {
-        abort.signal.addEventListener('abort', () => { img.src = ''; reject(new Error('tile request canceled')); });
+        abort.signal.addEventListener('abort', () => {
+          img.src = '';
+          const e = new Error('tile request canceled');
+          e.canceled = true; // the map moved on; nothing is wrong with the tile or the provider
+          reject(e);
+        });
       }
       img.src = url;
     });
   }
 
-  // gengis://t/<generation>/<z>/<x>/<y> -> the one address that base map asks for that tile by.
-  function addressOf(url) {
+  // gengis://t/<generation>/<z>/<x>/<y> -> the pictures that base map asks for that tile: one for most sources, and
+  // one per sublayer drawn at this level for a blended one, each with the alpha it is drawn at.
+  function picturesOf(url) {
     const m = /^gengis:\/\/t\/(\d+)\/(-?\d+)\/(-?\d+)\/(-?\d+)$/.exec(url);
     if (!m) return null;
     const spec = specs.get(+m[1]);
     if (!spec) return null;
-    const urls = MB.tileAddress.urlsAt(spec, +m[3], +m[4], +m[2]);
-    // One picture per tile. A blended base map answers with one address per sublayer and needs them drawn over one
-    // another, which is still to come (js/mapkit/pending.js, area "tiles").
-    return urls && urls.length === 1 ? urls[0] : null;
+    const z = +m[2], x = +m[3], y = +m[4];
+    if (spec.kind === 'blended') {
+      const parts = MB.tileAddress.blendAt(spec, x, y, z);
+      return parts.length ? parts : null; // (no sublayer reaches this level: this base map has no such tile)
+    }
+    const urls = MB.tileAddress.urlsAt(spec, x, y, z);
+    return urls && urls.length === 1 ? [{ url: urls[0], alpha: 1 }] : null;
+  }
+  // The one address a tile of a single-picture source is asked for by (what the tests read).
+  function addressOf(url) {
+    const parts = picturesOf(url);
+    return parts && parts.length === 1 && parts[0].alpha >= 1 ? parts[0].url : null;
+  }
+
+  /* Several pictures of the same ground over one another, each at the alpha its source gives it: what a blended
+   * base map is - a MOBAC <customMultiLayerMapSource>, and the ATAK files that carry one.
+   *
+   * It happens here, behind the one address the engine was given, for the two reasons a single tile is loaded here
+   * as well: no sublayer's address - key and all - ever reaches the engine, a log or an error message; and every
+   * picture is fetched as an <img>, which is the only kind of request the service worker caches, so an offline area
+   * and the rolling tile cache answer for a blended base map exactly as they do for any other.
+   * A sublayer that will not load is left out rather than taking the tile down with it, which is what the previous
+   * library's own per-tile blending did; a tile none of them loads for is no tile.
+   */
+  function blend(parts, abort, short) {
+    return Promise.all(parts.map(p => loadImage(p.url, abort).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
+      .then(loaded => {
+        const got = loaded.filter(g => g && g.img);
+        if (!got.length) {
+          if (loaded.some(g => g && g.canceled)) { const e = new Error('tile request canceled'); e.canceled = true; throw e; }
+          throw new Error('tile not loaded');
+        }
+        // A sublayer short of its picture: the tile is drawn with what there is, and the caller is told, because the
+        // engine keeps what it is handed and would show that gap until the base map was switched.
+        if (got.length < parts.length && typeof short === 'function') short();
+        const top = got[got.length - 1].img;
+        if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return { data: top };
+        let w = 0, h = 0;
+        for (const g of got) { w = Math.max(w, g.img.naturalWidth || g.img.width); h = Math.max(h, g.img.naturalHeight || g.img.height); }
+        if (!w || !h) return { data: top };
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return { data: top };
+        // Bottom first, each over the one before it. Every picture came from an <img crossorigin>, so the canvas
+        // stays readable and an export of the map is never tainted by a blended base map.
+        for (const g of got) { ctx.globalAlpha = g.alpha; ctx.drawImage(g.img, 0, 0, w, h); }
+        return createImageBitmap(canvas).then(data => { keepBitmap(data); return { data }; }, () => ({ data: top }));
+      });
+  }
+
+  /* An ImageBitmap holds its picture until it is closed. The engine uploads it to the graphics card and keeps a
+   * texture, not the bitmap, and nothing of the engine's closes it - so a long look at a blended base map would
+   * hold on to every tile it had ever drawn, tens of megabytes an hour. Each one is closed at the second idle after
+   * it was handed over: by then the engine has certainly drawn with it (a tile that arrives makes the map draw
+   * before it falls idle), and nothing of ours still points at it.
+   */
+  let freshBitmaps = [], usedBitmaps = [];
+  function keepBitmap(b) { if (b && typeof b.close === 'function') freshBitmaps.push(b); }
+  function closeDrawnBitmaps() {
+    for (const b of usedBitmaps) { try { b.close(); } catch (e) { /* already gone */ } }
+    usedBitmaps = freshBitmaps;
+    freshBitmaps = [];
   }
 
   function handler(params, abort) {
-    let url = null;
-    try { url = addressOf(params.url); } catch (e) { url = null; } // (a template the app cannot fill: no tile)
-    if (!url) return Promise.reject(new Error('tile not available'));
-    return loadImage(url, abort);
+    const gen = genOf(params.url);
+    const t = gen === null ? null : tally(gen);
+    let parts = null;
+    try { parts = picturesOf(params.url); } catch (e) { parts = null; } // (a template the app cannot fill: no tile)
+    if (!parts) {
+      if (t) { t.asked++; t.failed++; }
+      return Promise.reject(new Error('tile not available'));
+    }
+    if (t) t.asked++;
+    const short = () => { if (t) t.partial++; askForTheRestLater(gen); };
+    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort) : blend(parts, abort, short);
+    if (!t) return tile;
+    return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) t.canceled++; else t.failed++; throw e; });
+  }
+
+  /* A sublayer that was briefly down leaves its tiles one picture short, and the engine keeps what it was handed:
+   * without this the gap would stay until the base map was switched, where the previous library drew the sublayer
+   * again the next time the view came back. So the base map is asked for its tiles again a little later - twice,
+   * further apart each time, and never again, because a sublayer that is really gone must not turn into a stream
+   * of requests.
+   */
+  const RETRY_MS = [4000, 12000]; // (the tests shorten these through kit.baseMapProtocol.retryMs)
+  const bases = new Map(); // generation -> the base map on the map, while it is on it
+  function askForTheRestLater(gen) {
+    const base = bases.get(gen), t = tally(gen);
+    if (!base || base._retry || t.tries >= RETRY_MS.length) return;
+    base._retry = setTimeout(() => {
+      base._retry = null;
+      const map = base._map;
+      if (!map || map.baseMap() !== base || !t.partial) return; // switched away, or the sublayer came back by itself
+      t.tries++;
+      t.partial = 0;
+      const src = map.engine().getSource(base.id);
+      // The same addresses again: the engine takes that as "this source has changed" and asks for every tile of the
+      // view once more. The ones that came are answered from the browser's own cache; the one that did not gets
+      // another chance.
+      if (src && typeof src.setTiles === 'function') { try { src.setTiles([tileTemplate(base)]); } catch (e) { /* the source has gone */ } }
+    }, protocol.retryMs[t.tries]);
   }
 
   let added = false;
@@ -84,6 +205,7 @@ window.MB = window.MB || {};
       this._gen = ++generation;
       this.id = NAME(this._gen); // its own name on the engine's style
       specs.set(this._gen, spec);
+      bases.set(this._gen, this);
     },
     getAttribution() { return this.options.attribution || null; },
     // The level of this base map's own grid the map is asking for tiles at: the nearest whole zoom (tiles exist at
@@ -93,8 +215,17 @@ window.MB = window.MB || {};
     tileSize() { return this.options.tileSize || 256; },
     // The addresses of one tile of that grid.
     urlsAt(x, y, level) { return MB.tileAddress.urlsAt(this.spec, x, y, level === undefined ? this.tileLevel() : level); },
-    forget() { specs.delete(this._gen); }
+    forget() {
+      clearTimeout(this._retry);
+      this._retry = null;
+      specs.delete(this._gen);
+      bases.delete(this._gen);
+      tallies.delete(this._gen);
+    }
   });
+
+  // The one address the engine is given for every tile of this base map.
+  const tileTemplate = base => `${SCHEME}://t/${base._gen}/{z}/{x}/{y}`;
 
   // The whole of what a base map tells the engine: one raster source, one raster layer, and the map's zoom range.
   function describe(base) {
@@ -103,7 +234,7 @@ window.MB = window.MB || {};
     const level = z => MB.tileAddress.level(spec, z);
     const source = {
       type: 'raster',
-      tiles: [`${SCHEME}://t/${base._gen}/{z}/{x}/{y}`],
+      tiles: [tileTemplate(base)],
       tileSize: size,
       // The levels this provider has, on its own grid.
       minzoom: Math.max(0, level(o.minZoom === undefined ? 0 : o.minZoom)),
@@ -126,25 +257,36 @@ window.MB = window.MB || {};
   // app sets its base map during start-up. So what the engine is told waits for the style, and the base map itself
   // does not: by the time the style is up, the base map on screen is whichever one was asked for last, and the ones
   // asked for before it are never built at all.
-  function setBaseMap(map, spec, fadeMs) {
+  //
+  // `over` puts one on over the other instead: the base map that was there stays on the map, underneath, until the
+  // new one is taken off again (dropBaseMap). That is how a picture of the map is given a sharper base map without
+  // the map going black while its tiles come in - which is minutes of an empty map, behind the export dialog, on a
+  // slow line.
+  function setBaseMap(map, spec, opts) {
     const gl = map.engine();
+    const over = !!(opts && opts.over);
     register();
     const was = map._baseMap;
-    if (was && map.attributionControl) map.attributionControl.removeAttribution(was.getAttribution());
+    // Credits: one base map's go up as the other's come down. Laid over another, nothing changes - the one
+    // underneath is still on the map, and the two are the same provider.
+    if (!over && was && map.attributionControl) map.attributionControl.removeAttribution(was.getAttribution());
     const base = new BaseMap(map, spec);
+    if (over) base._under = was;
     map._baseMap = base;
-    if (map.attributionControl) map.attributionControl.addAttribution(base.getAttribution());
+    if (!over && map.attributionControl) map.attributionControl.addAttribution(base.getAttribution());
     map.whenStyleReady(() => {
       if (map._baseMap !== base) return; // another base map was asked for in the meantime: that one is the map's
       // The one that was there comes off first, and the new one goes on under a name of its own. A name is never
       // reused: handed the same name again in the same breath, the engine keeps the tiles it had loaded under it and
       // asks for nothing - so the map would go on showing the base map that had just been taken off.
-      for (const id of Object.keys(map._baseMapIds || {})) {
-        map.removeEngineLayer(id);
-        if (gl.getSource(id)) gl.removeSource(id);
-        delete map._baseMapIds[id];
+      if (!over) {
+        for (const id of Object.keys(map._baseMapIds || {})) {
+          map.removeEngineLayer(id);
+          if (gl.getSource(id)) gl.removeSource(id);
+          delete map._baseMapIds[id];
+        }
+        if (was) was.forget(); // (only now: until the layer goes, the tiles already in flight are still that base map's)
       }
-      if (was) was.forget(); // (only now: until the layer goes, the tiles already in flight are still that base map's)
       map._baseMapIds = map._baseMapIds || {};
       map._baseMapIds[base.id] = true;
       gl.addSource(base.id, describe(base));
@@ -166,13 +308,78 @@ window.MB = window.MB || {};
       gl.on('dataloading', e => {
         if (map._baseMap && e.sourceId === map._baseMap.id && e.dataType === 'source') map._baseMap.fire('loading');
       });
-      gl.on('idle', () => { if (map._baseMap) map._baseMap.fire('load'); });
+      gl.on('idle', () => {
+        if (map._baseMap) map._baseMap.fire('load');
+        closeDrawnBitmaps(); // the tiles the engine has finished drawing with (see keepBitmap)
+      });
     }
     return base;
   }
 
+  /* ---------------------------------------------------------------- a sharper base map, for a picture
+   * An export at two or four times the screen's pixels must carry a base map with that much real detail in it, not
+   * the tiles of the view blown up. The way to real detail is the same one the previous library took: ask the very
+   * same provider for a level deeper and draw those tiles at a quarter of the size, so the ground covered and the
+   * scale are unchanged and only the detail goes up. In the spec that is zoomOffset +k with tiles of 256 / 2^k, and
+   * because it is a spec it goes through MB.tileAddress like every other address - the tiles an export fetches are
+   * the tiles a download of the same view would store.
+   * Null where there is nothing to be had: a base map of one level only, a WMS source (whose request carries a box
+   * of ground and a pixel size, not a level), or an export at the screen's own density. */
+  function deeperSpec(spec, scale, zoom) {
+    if (!spec || scale <= 1 || spec.kind === 'wms') return null;
+    const o = spec.options || {};
+    const size = o.tileSize || 256;
+    const k = Math.min(Math.floor(Math.log(scale + 0.01) / Math.LN2), Math.floor(Math.log(size) / Math.LN2) - 6);
+    if (!(k >= 1)) return null;
+    const max = o.maxZoom === undefined ? 19 : o.maxZoom;
+    const level = MB.tileAddress.level(spec, Math.round(zoom));
+    if (level + k > MB.tileAddress.level(spec, max)) return null; // the provider has no such level
+    // A blended base map has a range per sublayer as well, and the deeper level must be inside every one of them
+    // that is drawn at this level: a sublayer that stops here would simply be missing from the picture, which is
+    // worse than a picture at the screen's own detail.
+    if (spec.kind === 'blended' && MB.tileAddress.blendAt(spec, 0, 0, level + k).length < MB.tileAddress.blendAt(spec, 0, 0, level).length) return null;
+    const options = Object.assign({}, o, { tileSize: size / Math.pow(2, k), zoomOffset: (o.zoomOffset || 0) + k });
+    return Object.assign({}, spec, { options });
+  }
+
   kit.Map.include({
-    setBaseMap(spec) { return setBaseMap(this, spec); },
+    setBaseMap(spec, opts) { return setBaseMap(this, spec, opts); },
+    // The one underneath, hidden: a base map lying over another is there so that the map is never blank while its
+    // tiles come in, and the moment it is drawn in full the one underneath must stop showing through it - a base
+    // map that is not fully opaque would otherwise be drawn twice, in the picture and on screen.
+    coverBaseMap(base) {
+      const under = base && base._under;
+      const gl = this.engine();
+      if (!under || !gl.getLayer(under.id)) return this;
+      if (!base._covered) {
+        base._covered = true;
+        // What it was drawn at: nothing at all where the style's own default stands, which is what it goes back to.
+        base._underOpacity = typeof gl.getPaintProperty === 'function' ? gl.getPaintProperty(under.id, 'raster-opacity') : undefined;
+      }
+      gl.setPaintProperty(under.id, 'raster-opacity', 0);
+      return this;
+    },
+    // A base map that was laid over another one, taken off again, leaving the one underneath exactly as it was:
+    // still loaded, still drawn, never asked for its tiles again. What a picture of the map does with the sharper
+    // base map it borrowed. Answers the one that is on the map now.
+    dropBaseMap(base) {
+      const under = base && base._under;
+      if (!base || !under || this._baseMap !== base) return this._baseMap || null;
+      const gl = this.engine();
+      this.removeEngineLayer(base.id);
+      if (gl.getSource(base.id)) gl.removeSource(base.id);
+      if (this._baseMapIds) delete this._baseMapIds[base.id];
+      if (base._covered && gl.getLayer(under.id)) gl.setPaintProperty(under.id, 'raster-opacity', base._underOpacity);
+      base.forget();
+      this._baseMap = under;
+      return under;
+    },
+    // The same base map a level deeper, for a picture at more than the screen's density (null: there is none to be
+    // had). What it answers is a spec, so the caller puts it on the map with setBaseMap like any other.
+    sharperBaseMap(scale) {
+      const base = this._baseMap;
+      return base ? deeperSpec(base.spec, scale, this.getZoom()) : null;
+    },
     baseMap() { return this._baseMap || null; },
     // Whether the base map is really on the map now: its own layer is there, which it is not until the style is up
     // (the tests wait on this before they ask the map for a tile address).
@@ -187,6 +394,23 @@ window.MB = window.MB || {};
     }
   });
 
+  // Whether the base map has every tile of the view: what a picture of the map waits for, so an export is never a
+  // half-loaded map. The engine answers for the source it is drawing from.
+  kit.Map.include({
+    baseMapLoaded() {
+      const base = this._baseMap;
+      try { return !!(base && this.engine().isSourceLoaded(base.id)); } catch (e) { return false; }
+    },
+    // What became of the tiles the base map on screen has asked for: { asked, got, failed, canceled, partial }.
+    // "Loaded" above is the engine's own answer and means only that nothing is in flight - a tile that came back
+    // 404 is not in flight either - so a picture of the map asks this as well (js/export.js).
+    baseMapTally() {
+      const base = this._baseMap;
+      const t = base && tallies.get(base._gen);
+      return { asked: t ? t.asked : 0, got: t ? t.got : 0, failed: t ? t.failed : 0, canceled: t ? t.canceled : 0, partial: t ? t.partial : 0 };
+    }
+  });
+
   kit.BaseMap = BaseMap;
-  kit.baseMapProtocol = { scheme: SCHEME, register, handler, addressOf, specs };
+  const protocol = kit.baseMapProtocol = { scheme: SCHEME, register, handler, addressOf, picturesOf, blend, deeperSpec, specs, tallies, retryMs: RETRY_MS };
 })(window.MB);

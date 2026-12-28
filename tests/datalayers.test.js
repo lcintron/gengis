@@ -45,7 +45,10 @@ function makeData(opts) {
   const L = {
     featureGroup: () => group(),
     latLngBounds: (a, b) => ({ a, b, contains: () => true, intersects: () => true }),
-    Canvas: { extend: () => function () {}, prototype: { _fillStroke() {} } },
+    // What a band symbol is made of: lines along an area's outline (the drawing itself is the map kit's).
+    polyline: (latlngs, options) => ({ latlngs, options }),
+    latLng: (lat, lng) => ({ lat, lng }),
+    canvas: options => ({ options }),
     Polygon: function () {}, Polyline: function () {}, Path: function () {}
   };
   // What each service answers at `<url>?f=json`: a body, or a function returning one (or a promise of one).
@@ -61,6 +64,7 @@ function makeData(opts) {
   const events = [];
   const MB = {
     escapeHtml: s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+    isLatLng: v => !!v && typeof v === 'object' && 'lat' in v && 'lng' in v,
     debounce: fn => fn,
     ICON: { trash: '<svg/>' }, zoomIcon: '', richValue: s => String(s),
     map, state: { dataLayers: opts.dataLayers ? JSON.parse(JSON.stringify(opts.dataLayers)) : {} },
@@ -694,4 +698,138 @@ test('data credits: the service metadata kept for a layer holds the copyright te
     assert.deepEqual(quiet.fetched, [], 'and not asked again while the check interval holds: ' + JSON.stringify(says));
     assert.deepEqual(quiet.shown(), [bdi('Launch pads')], 'credited by its name');
   }
+});
+
+
+/* ---------------------------------------------------------------- the two chart band symbols
+ * Class E airspace with a floor above the surface is charted as a vignette (a band fading inward from the outline)
+ * and special use airspace as a comb (ticks along the inside of it). The engine has no style for either, so each is
+ * drawn as lines of its own along the area's outline, offset inward by half their width so the whole of the symbol
+ * lies inside the area and two areas that touch never run into each other. What is checked here is what those lines
+ * are and which way inward is; how they look beside the drawing they replace is a picture (out/screens/bands-*.png).
+ */
+
+const ll = (lat, lng) => ({ lat, lng });
+// A square, counterclockwise with north up: south-west, south-east, north-east, north-west.
+const CCW = [ll(39.9, -100), ll(39.9, -99.9), ll(40, -99.9), ll(40, -100)];
+const CW = CCW.slice().reverse();
+const closed = r => r.concat([r[0]]);
+const area = (band, extra) => ({
+  options: Object.assign({ band, color: '#b23a7e', opacity: .9 }, extra || {}),
+  getLatLngs: () => [CCW]
+});
+
+/* Which way a band lies is not asked by repeating the rule the code uses - that is how a wrong rule passes. It is
+ * asked of the drawing: take the middle of an edge, step half a band's width to the side the offset would put the
+ * band on, and ask whether that point is inside the area the ring bounds. The answer comes from a ray cast written
+ * out here, with none of the app's code in it.
+ *
+ * Where a positive offset goes: the engine offsets to the right of the way a line is drawn on screen, and the
+ * screen has x east and y south. An edge running (dLng, dLat) is drawn running (dLng, -dLat), and the right of
+ * that, in screen terms, is (dLat, dLng) - which back on the ground is (dLat, -dLng). */
+const rightOf = (a, b) => { const dx = b.lng - a.lng, dy = b.lat - a.lat, n = Math.hypot(dx, dy) || 1; return { lng: dy / n, lat: -dx / n }; };
+// Is the place inside the ring? A ray cast, by the even-odd rule.
+function inRing(ring, p) {
+  let into = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if ((a.lat > p.lat) !== (b.lat > p.lat) && p.lng < (b.lng - a.lng) * (p.lat - a.lat) / (b.lat - a.lat) + a.lng) into = !into;
+  }
+  return into;
+}
+// A step of about a third of the shortest side, so it lands well inside a band's width and well inside the area.
+const STEP = 0.0008;
+
+function bandFallsInside(A, rings, holeOf) {
+  const out = [];
+  for (const { ring, hole, area } of rings) {
+    const sign = A.bands.inward(ring, hole);
+    const a = ring[0], b = ring[1], side = rightOf(a, b);
+    const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
+    const at = { lat: mid.lat + sign * STEP * side.lat, lng: mid.lng + sign * STEP * side.lng };
+    // inside the shape: inside its outline, and - where there is one - not inside the hole
+    const inside = inRing(area.outline, at) && !(area.hole && inRing(area.hole, at));
+    out.push(inside);
+  }
+  return out;
+}
+
+test('a band is laid on the side of a ring the area really is, whichever way the ring runs', () => {
+  const { A } = makeData();
+  const square = (s, w, n, e) => [ll(s, w), ll(s, e), ll(n, e), ll(n, w)];   // counterclockwise over the ground
+  const outline = square(39.9, -100.1, 40.1, -99.9);
+  const hole = square(39.95, -100.05, 40.05, -99.95);
+  const area = { outline, hole };
+
+  for (const [name, ring, isHole] of [
+    ['an outline counterclockwise over the ground', outline, false],
+    ['the same outline clockwise', outline.slice().reverse(), false],
+    ['a hole counterclockwise', hole, true],
+    ['the same hole clockwise', hole.slice().reverse(), true]
+  ]) {
+    const [inside] = bandFallsInside(A, [{ ring: closed(ring), hole: isHole, area }], null);
+    assert.equal(inside, true, name + ': the band falls inside the area, not outside it');
+  }
+});
+
+test('a ring drawn across the date line is the ring it is, and its band falls inside it too', () => {
+  const { A } = makeData();
+  // a square straddling 180, counterclockwise over the ground, written the way a service hands one over
+  const ring = [ll(-0.01, 179.99), ll(-0.01, -179.99), ll(0.01, -179.99), ll(0.01, 179.99)];
+  // the same square with every longitude counted on past 180, so a ray cast can read it
+  const flat = ring.map(p => ll(p.lat, p.lng < 0 ? p.lng + 360 : p.lng));
+  const sign = A.bands.inward(closed(ring), false);
+  const a = flat[0], b = flat[1], side = rightOf(a, b);
+  const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
+  const at = { lat: mid.lat + sign * 0.004 * side.lat, lng: mid.lng + sign * 0.004 * side.lng };
+  assert.equal(inRing(flat, at), true, 'the band is inside the square, not north of it');
+  assert.equal(A.bands.inward(closed(ring.slice().reverse()), false), -sign, 'and the other way round for the other winding');
+});
+
+test('a chart band is lines inside the area\'s outline, in its color, and never in the way of a pointer', () => {
+  const { A } = makeData();
+  const lines = A.bands.of(area('vignette'));
+  assert.equal(lines.length, 3, 'the outline three widths over each other: darkest at the outline');
+  assert.deepEqual(Array.from(lines, l => l.options.weight), [13, 8, 3.5]);
+  assert.deepEqual(Array.from(lines, l => l.options.opacity), [.1, .13, .17]);
+  assert.deepEqual(Array.from(lines, l => Math.abs(l.options.lineOffset)), [6.5, 4, 1.75],
+    'each offset by half its own width, so the whole of it is on one side of the outline');
+  assert.equal(new Set(Array.from(lines, l => Math.sign(l.options.lineOffset))).size, 1, 'and all three the same side');
+  for (const l of lines) {
+    assert.equal(l.options.color, '#b23a7e', 'the area\'s own color');
+    assert.equal(l.options.fill, false, 'a band fills nothing');
+    assert.equal(l.options.interactive, false, 'and a click goes through it to the area under it');
+    assert.equal(l.options.pane, 'mb-data');
+    assert.equal(l.latlngs.length, 1, 'one line per ring: which way is inward is the ring\'s own answer');
+    // closed, and begun and ended halfway along the first side rather than at a corner
+    assert.equal(l.latlngs[0].length, CCW.length + 2);
+    assert.deepEqual(l.latlngs[0][0], l.latlngs[0][l.latlngs[0].length - 1], 'it ends where it started');
+    assert.deepEqual(l.latlngs[0][0], { lat: (CCW[0].lat + CCW[1].lat) / 2, lng: (CCW[0].lng + CCW[1].lng) / 2 });
+  }
+
+  const comb = A.bands.of(area('comb'));
+  assert.equal(comb.length, 1, 'a comb is one dashed line: each dash is a tick reaching in from the outline');
+  assert.equal(comb[0].options.weight, 7, 'as long as a tick, which is as long as it was drawn before');
+  assert.equal(Math.abs(comb[0].options.lineOffset), 3.5, 'offset by half of that, so all of it is on one side');
+  assert.equal(comb[0].options.dashArray, '1.5,6.5', 'as wide as a tick, one every 8 px');
+  assert.equal(comb[0].options.lineCap, 'butt', 'and square-ended, as a tick is');
+  assert.equal(comb[0].options.interactive, false);
+
+  assert.equal(A.bands.of(area(null)), null, 'an area whose style asks for no band gets none');
+  assert.equal(A.bands.of({ options: { band: 'vignette' } }), null, 'and nothing is made for an object with no outline');
+});
+
+test('every ring of an area carries the band, each offset into the area and not out of it', () => {
+  const { A } = makeData();
+  // a square hole, clockwise over the ground: the other way round from the outline that holds it
+  const hole = [ll(39.93, -99.98), ll(39.96, -99.98), ll(39.96, -99.95), ll(39.93, -99.95)];
+  const multi = { options: { band: 'comb', color: '#2c6bd1' }, getLatLngs: () => [[CCW, hole], [CW]] };
+  const lines = A.bands.of(multi);
+  assert.equal(lines.length, 3, 'the outline, its hole, and the second part');
+  assert.deepEqual(Array.from(lines, l => l.latlngs[0].length), [6, 6, 6], 'each closed, and begun off its corner');
+  const offsets = Array.from(lines, l => Math.sign(l.options.lineOffset));
+  assert.equal(offsets[0], offsets[1], 'the outline and its hole lie on the same ground: the area between them');
+  assert.equal(offsets[2], -offsets[0], 'the second part runs the other way, so its own inside is the other side');
+  // a ring of fewer than three points is no ring and draws nothing
+  assert.equal(A.bands.of({ options: { band: 'comb' }, getLatLngs: () => [[ll(1, 2), ll(3, 4)]] }), null);
 });

@@ -162,9 +162,10 @@ test('settings: the project opens with its own base map, units and overlays', as
   expect(await page.evaluate(() => MB.state.units)).toBe('nautical');
   expect(await page.evaluate(() => MB.state.coordFormat)).toBe('dms');
   expect(await page.evaluate(() => MB.state.gridLabels)).toBe('center');
-  // the grid is drawn on a canvas; its labels are the app's own elements, written in the project's own format
-  await expect(page.locator('.mb-grid-label span').first(), 'the lat/long grid is drawn, labels and all').toBeVisible();
-  await expect(page.locator('.mb-grid-label span').first(), 'in degrees, minutes and seconds').toHaveText(/\d+°\d+′/);
+  // the grid and its labels are drawn inside the map; the labels read what the project's own format asks for
+  await expect.poll(() => page.evaluate(() => MB.test.overlayLabels('grid').length),
+    { message: 'the lat/long grid is drawn, labels and all' }).toBeGreaterThan(0);
+  expect((await page.evaluate(() => MB.test.overlayLabels('grid')))[0].text, 'in degrees, minutes and seconds').toMatch(/\d+°\d+′/);
   // the base map it names is not one of the app's own: it came with the project
   expect(await page.evaluate(() => (MB.getProvider('fx-prov') || {}).url)).toContain('tiles.example.com');
 });

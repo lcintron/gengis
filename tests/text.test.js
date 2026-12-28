@@ -201,10 +201,15 @@ function app() {
     shapes: { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' }
   };
   MB.rectDraw = { pending: null };
+  MB.drawDrag = { g: null }; // (a finger's drag: nothing is being dragged out here)
   MB.noteAdded = () => false;
   MB.ui = {};
   MB.scaler = { follow() {}, place() {}, attach() {}, detach() {} };
   MB.snap = { show() {}, hide() {} };
+  // The editor (js/edit/): nothing is dragged here. Selecting a text is what opens its box for writing
+  // (js/edit/text.js), which the mock above stands in for.
+  MB.edit = { busy: () => false, snap: { last: null },
+    handles: { attach: l => { if (l.pm && l.pm.enable) l.pm.enable(); }, detach() {}, refresh() {} } };
   MB.data = null;
   MB.groupOf = () => null;
   MB.dropFromSelection = () => {};
@@ -214,11 +219,10 @@ function app() {
   MB.createLayer('Layer 1');
   MB.resetHistory();
   saves.length = 0; // (the first step of history schedules a save of its own)
-  // js/tools.js's own pm:create handler, the branch that makes an object out of what a draw tool drew (its `this` is
-  // MB.tools, as it is in the app: the handler is an arrow function inside init()).
-  const onCreate = read('js/tools.js').match(/MB\.map\.on\('pm:create', e => \{[\s\S]*?\n      \}\);/)[0];
+  // js/tools.js's own MB.tools.created: what makes an object of the project out of what a drawing tool drew.
+  const created = read('js/tools.js').match(/\n    created\(type, layer, info\) \{[\s\S]*?\n    \},/)[0];
   ctx.MB = MB;
-  vm.runInContext('(function () {\n' + onCreate + '\n}).call(MB.tools);', ctx, { filename: 'tools.js pm:create' });
+  vm.runInContext('Object.assign(MB.tools, {' + created + '});', ctx, { filename: 'js/tools.js (created)' });
 
   // The Text tool placing a box, in Geoman's own order: the marker goes into the layer group and its box is focused
   // before Geoman says the text exists, so the app never hears that first focus (vendor/geoman: _createMarker calls
@@ -228,7 +232,7 @@ function app() {
     MB.groups[MB.activeLayer().id].addLayer(layer);
     layer.pm.enable();
     layer.pm.focus();
-    MB.map.fire('pm:create', { shape: 'Text', layer });
+    MB.tools.created('text', layer);
     return layer;
   };
   return {
@@ -866,11 +870,10 @@ test('Geoman\'s text tool only re-arms itself while Text is the tool', () => {
   assert.equal(proto.rearmed, true);
 });
 
-test('only the app takes an empty text box off the map: Geoman\'s own removeIfEmpty is off', () => {
-  const draw = read('js/tools.js').match(/drawOptions\(\) \{[\s\S]*?\n    \},/)[0];
-  assert.match(draw, /textOptions: \{ focusAfterCreate: true, removeIfEmpty: false \}/,
-    'Geoman must not remove a text behind the project\'s back: the project would keep it, unseen and off the map');
-});
+/* (Nothing but the app takes an empty text box off the map. That used to be said to the drawing plugin as an option
+ * of its text tool; there is no plugin to tell now, and what holds it is the app's own rule for a box that is left -
+ * "a text placed, written in and then emptied is removed", "a text box given up empty leaves no trace" and the other
+ * draft cases above, which drive js/features.js itself.) */
 
 /* ---------------------------------------------------------------- the vendored Geoman these fixes read */
 

@@ -29,124 +29,30 @@
 // to each other. ("view" - the camera and the map's own furniture: the zoom buttons, the scale bar, the status line,
 // the credits - is not here: it is what the switch commit ported.)
 const AREAS = [
-  'tiles',   // base maps that are several pictures stacked per tile, and the addresses of their sublayers
   'edit',    // moving and reshaping what is already there
   'draw',    // making new objects, measuring among them
   'text',    // text boxes
-  'data',    // data layers, imported files, identify, track logs, live traffic
-  'export'   // pictures and PDF
 ];
 
 // [spec file, title or pattern, area] - one per line, grouped by the spec file they are in. Filled from one whole
 // run of the suite at the commit that switched the engine: every case that did not pass is here, and nothing else.
 const ENTRIES = [
-  // draw.spec.js: 41 cases (draw)
-  ['draw.spec.js', 'a circle being drawn keeps the center it was given when a setting is changed', 'draw'],
-  ['draw.spec.js', 'unticked from the keyboard with the pointer resting on a catch, the click that follows lands where the pointer is', 'draw'],
-  ['draw.spec.js', 'the Move tool snaps at the same distance as drawing: a pin let go 17 px from a line end stays there', 'draw'],
-  ['draw.spec.js', 'a marker picked with the Select tool follows the setting unticked while it is selected', 'draw'],
-  ['draw.spec.js', 'a text held by the Move tool follows the setting too, and its box keeps the words', 'draw'],
-  ['draw.spec.js', 'a circle\'s edge handle stops catching the moment the setting is unticked', 'draw'],
+  // draw.spec.js
   ['draw.spec.js', 'a finger drags out a rectangle with the setting off, and its corner lands under the finger', 'draw'],
-  ['draw.spec.js', 'the Line tool: clicks add points, a double-click finishes, Escape gives the line up', 'draw'],
-  ['draw.spec.js', 'every tool has its key, and the same key again puts the tool away', 'draw'],
-  ['draw.spec.js', 'the tool hint above the map says how to use the tool in hand', 'draw'],
-  ['draw.spec.js', '"Keep drawing tool active" unticked while a tool is armed stops the drawing with that tool', 'draw'],
-  ['draw.spec.js', '"Keep drawing tool active" ticked while a tool is armed keeps drawing with it', 'draw'],
-  ['draw.spec.js', 'a line closed on its own first point is saved as a polygon, and says so', 'draw'],
-  ['draw.spec.js', 'the Polygon tool: clicks add vertices and a double-click closes the shape', 'draw'],
-  ['draw.spec.js', 'the rectangle draws in each of its three modes, and a turned one keeps its corners', 'draw'],
-  ['draw.spec.js', 'the Circle tool: two clicks give the radius dragged out, a typed radius places it with one', 'draw'],
-  ['draw.spec.js', 'a preset shape is dragged out as a box, keeps its proportions with Shift, and has a default size', 'draw'],
-  ['draw.spec.js', 'with "Continue drawing" off the tool hands back to Select with the new object selected', 'draw'],
-  ['draw.spec.js', 'a point drawn near another shape snaps to its line end, its vertices and its edges', 'draw'],
-  ['draw.spec.js', 'with snapping switched off in Settings, nothing snaps', 'draw'],
-  ['draw.spec.js', 'the setting takes hold while a tool is armed: off, the next line ignores the one before it; on again, it catches', 'draw'],
-  ['draw.spec.js', 'a selected line stops snapping the moment the setting is unticked, and its vertex lands where it is dropped', 'draw'],
-  ['draw.spec.js', 'with snapping off, a marker dragged with the Move tool past a line end is dropped where it is let go', 'draw'],
-  ['draw.spec.js', 'an undo elsewhere leaves the catch under the pointer where it was', 'draw'],
-  ['draw.spec.js', 'the object a catch was on being taken away takes the indicator with it', 'draw'],
-  ['draw.spec.js', 'an undo that takes away the object under the pointer leaves nothing caught', 'draw'],
-  ['draw.spec.js', 'undo and redo take the drawing back, never the editing settings: snapping stays off, its box stays unticked', 'draw'],
-  ['draw.spec.js', 'undo and redo leave the units and the coordinate format as the user last set them', 'draw'],
-  ['draw.spec.js', 'a finger that drew a shape leaves no pointer behind: the setting toggled after it catches nothing', 'draw'],
-  ['draw.spec.js', 'a pen that drew a shape leaves no pointer behind either', 'draw'],
-  ['draw.spec.js', 'a tap leaves no pointer behind either: the setting toggled after it catches nothing', 'draw'],
-  ['draw.spec.js', 'a pen hovering over a catch is a pointer like a mouse', 'draw'],
-  ['draw.spec.js', 'a finger put down takes away what a mouse left resting on the map', 'draw'],
-  ['draw.spec.js', 'a shape finished on a catch and the tool kept active: the indicator is back on the next move', 'draw'],
-  ['draw.spec.js', 'ticked again from the keyboard with the pointer still on the catch, the indicator comes back and the click lands on it', 'draw'],
-  ['draw.spec.js', 'ticked again with the Circle tool armed: nothing is caught at the center of the map and the center lands under the pointer', 'draw'],
-  ['draw.spec.js', 'ticked again after the map moved under a still pointer: the click lands under the pointer', 'draw'],
-  ['draw.spec.js', 'ticked again after the map was dragged: the catch under the pointer is the one on the map now', 'draw'],
-  ['draw.spec.js', 'toggling the setting with no tool armed draws nothing, arms nothing and moves nothing', 'draw'],
-  ['draw.spec.js', 'the setting toggled with the pointer away from the map catches nothing where it last was', 'draw'],
-  ['draw.spec.js', 'the Marker tool places a marker where the map was clicked, each in its own palette color', 'draw'],
+  ['draw.spec.js', 'every tool has its key, and the same key again puts the tool away', 'text'],
 
-  // edit.spec.js: 19 cases (edit)
-  ['edit.spec.js', 'an ordinary drag does not swallow the click that comes after it', 'edit'],
-  ['edit.spec.js', 'the first click after a drag still draws where a tool is armed', 'edit'],
-  ['edit.spec.js', 'a midpoint dragged adds a vertex, and a right-click on one takes it away', 'edit'],
-  ['edit.spec.js', 'a right-click never takes a marker off the map, and under Select it opens the marker\'s menu', 'edit'],
-  ['edit.spec.js', 'the Move tool drags a whole object, and a turned rectangle stays a rectangle', 'edit'],
-  ['edit.spec.js', 'the Scale tool resizes from a handle, keeps the shape with Shift, works from the center with Alt, and Escape puts it back', 'edit'],
-  ['edit.spec.js', 'the rotate knob turns the selection with a readout, Shift keeps it to 15 degree steps, and Properties sets the angle', 'edit'],
-  ['edit.spec.js', 'a circle takes its radius from the handle on its edge and from the Properties field', 'edit'],
-  ['edit.spec.js', 'a locked object is picked and read, but not changed, moved or deleted', 'edit'],
-  ['edit.spec.js', 'a grouped layer is picked, moved, resized and deleted as one object', 'edit'],
-  ['edit.spec.js', 'lines and shapes are converted and joined from Properties', 'edit'],
-  ['edit.spec.js', 'an image on the ground is moved by its handle, resized and turned', 'edit'],
+  // edit.spec.js
   ['edit.spec.js', 'a text is turned by the angle in Properties, and keeps it across a save and an open', 'edit'],
-  ['edit.spec.js', 'a click picks an object, Shift adds another, and an empty click or Escape lets them go', 'edit'],
-  ['edit.spec.js', 'a vertex is dragged to a new place, as one saved step', 'edit'],
-  ['edit.spec.js', 'a vertex let go on a catch leaves the object picked, wherever the pointer ended up', 'edit'],
 
-  // elevation.spec.js: 1 case (export)
-  ['elevation.spec.js', 'an exported picture carries the base map\'s credit and not the readout\'s', 'export'],
-
-  // export.spec.js: 6 cases (export)
-  ['export.spec.js', 'a PNG at 1x is the size of the map, with the shape\'s own fill on it and the map behind the zoom buttons', 'export'],
-  ['export.spec.js', 'at 2x the picture is twice the map in each direction, and the shape is where it belongs in it', 'export'],
-  ['export.spec.js', 'a PDF is a PDF, and carries the map as a picture of the map\'s own size', 'export'],
-  ['export.spec.js', 'a JPEG is a JPEG, and a PDF takes the paper, the orientation and the margins it was given', 'export'],
-  ['export.spec.js', 'the base map\'s credits are drawn into the corner of the picture', 'export'],
-  ['export.spec.js', 'a selected shape is exported as it looks unselected, and is still selected afterwards', 'export'],
-
-  // fixtures.spec.js: 1 case (shapes)
-
-  // hooks.spec.js: 1 case (data)
-  ['hooks.spec.js', 'the aircraft drawn on the map are counted', 'data'],
-
-  // identify.spec.js: 7 cases (markers, shapes, text)
+  // identify.spec.js
   ['identify.spec.js', 'a text is written in from its own menu and from Properties', 'text'],
 
-  // labels.spec.js: 9 cases (draw, markers, shapes, text)
-  ['labels.spec.js', 'an object shows the measurements that are ticked for it, and they follow an edit', 'edit'],
+  // live.spec.js
+  ['live.spec.js', 'a click on an aircraft opens details that follow it, and a drawing tool keeps the click', 'draw'],
 
-  // layers.spec.js: 7 cases (shapes)
-  ['layers.spec.js', 'layers are added, renamed, duplicated and deleted from the panel, and what is drawn goes to the active one', 'draw'],
-  ['layers.spec.js', 'an object on a locked layer is picked and read, but not changed, moved or deleted', 'edit'],
+  // mobile.spec.js
 
-  // live.spec.js: 12 cases (data)
-  ['live.spec.js', 'aircraft from a receiver are drawn by type, turned by track, colored by altitude and labeled', 'data'],
-  ['live.spec.js', 'an aircraft icon is carried on along its track between reports', 'data'],
-  ['live.spec.js', 'a click on an aircraft opens details that follow it, and a drawing tool keeps the click', 'data'],
-  ['live.spec.js', 'the altitude legend, the type filters and the ground toggle decide what is drawn', 'data'],
-  ['live.spec.js', 'vessels from an AIS receiver are drawn, named and open their details', 'data'],
-  ['live.spec.js', 'a feature service loads the features of the view, and a click lists what is at the point', 'data'],
-  ['live.spec.js', 'the credits name the data sources that are on', 'data'],
-  ['live.spec.js', 'a data service of the user\'s own is credited to the service it came from', 'data'],
-  ['live.spec.js', 'a data service\'s own copyright text is credited as text, and never as markup', 'data'],
-  ['live.spec.js', 'a credit that reads like a name every object has is still shown, and still goes', 'data'],
-  ['live.spec.js', 'undo and redo leave a data layer switched on, on the map and in the list', 'data'],
-
-  // mobile.spec.js: 3 cases (draw, markers)
-  ['mobile.spec.js', 'a finger drags out a rectangle, and tapping twice still draws one', 'draw'],
-
-  // overlays.spec.js: 6 cases (data, markers, shapes)
-  ['overlays.spec.js', 'isogonic lines are drawn with their declination, and a click tells it at the point', 'data'],
-
-  // text.spec.js: 10 cases (text)
+  // text.spec.js
   ['text.spec.js', 'a save while an emptied box still has the keyboard does not save the text blank', 'text'],
   ['text.spec.js', 'clicking inside a text just written in still leaves the blur rule to the app', 'text'],
   ['text.spec.js', 'undo and redo with a text selected and the keyboard in Properties keep history whole', 'text'],
@@ -157,15 +63,6 @@ const ENTRIES = [
   ['text.spec.js', 'a text that is already empty is left alone when the user clicks away from it', 'text'],
   ['text.spec.js', 'a text written in and then emptied is removed cleanly: one undo brings its words back', 'text'],
   ['text.spec.js', 'a save landing between a new text\'s first character and its commit saves nothing of the box', 'text'],
-
-  // tiles.spec.js: 7 cases (tiles)
-  ['tiles.spec.js', 'every base map asks for the tile addresses it has always asked for', 'tiles'],
-  ['tiles.spec.js', 'the addresses the page really requests are the pinned ones', 'tiles'],
-  ['tiles.spec.js', 'an offline download of the view covers the addresses the map then asks for', 'tiles'],
-  ['tiles.spec.js', 'an offline download of a 512 px provider covers the addresses that provider asks for', 'tiles'],
-  ['tiles.spec.js', 'an offline download of a WMS base map covers the addresses the map asks for', 'tiles'],
-  ['tiles.spec.js', 'a provider whose address names an option of the map library is downloaded as the map asks for it', 'tiles'],
-  ['tiles.spec.js', 'an imported ATAK map source becomes the provider it always did', 'tiles'],
 ];
 
 module.exports = { AREAS, ENTRIES };

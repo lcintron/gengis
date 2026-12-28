@@ -68,20 +68,15 @@ window.MB = window.MB || {};
   }
   const loadImage = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('image')); i.src = src; });
 
-  // The base map a zoom level or two deeper (smaller tiles, same scale), for an export above 1x: null when it cannot
-  // be (a WMS map, or no deeper level).
-  function deeperBase(scale) {
-    const base = MB.baseLayer;
-    if (!base || !(base instanceof L.TileLayer) || base instanceof L.TileLayer.WMS || scale <= 1) return null;
-    if (base.getTileUrl !== L.TileLayer.prototype.getTileUrl || base.createTile !== L.TileLayer.prototype.createTile) return null; // quadkey or blended (mapsources.js)
-    const o = base.options, size = o.tileSize || 256, zoom = Math.round(MB.map.getZoom());
-    const max = o.maxNativeZoom || o.maxZoom || 19;
-    let k = Math.min(Math.floor(Math.log2(scale + 0.01)), max - (zoom + (o.zoomOffset || 0)));
-    if (!(k >= 1)) return null;
-    return L.tileLayer(base._url, Object.assign({}, o, { tileSize: size / 2 ** k, zoomOffset: (o.zoomOffset || 0) + k, keepBuffer: 0, pane: 'tilePane' }));
-  }
-  function whenLoaded(layer, ms) {
-    return new Promise(res => { let done = false; const end = () => { if (!done) { done = true; res(); } }; layer.once('load', end); setTimeout(end, ms); });
+  // The map with every tile of the view in it, or as near as it gets in the time given: a picture must never be a
+  // half-drawn map. Answers whether it really arrived.
+  async function whenTilesIn(ms) {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      if (MB.map.baseMapLoaded()) return true;
+      await sleep(80);
+    }
+    return MB.map.baseMapLoaded();
   }
   // The base map's credits, as plain text (they may be links). The elevation credit is left out: it belongs to the
   // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit.
@@ -104,52 +99,124 @@ window.MB = window.MB || {};
     };
   }
 
-  // The map as a canvas, and whether the sharper base map made it in.
+  /* The map as a canvas, and whether the sharper base map made it in.
+   *
+   * Two pictures, one over the other. The map itself - the base map, and the lines, shapes, circles and pictures on
+   * the ground - is drawn by the engine, so it is the engine's own frame, asked for at the resolution wanted
+   * (MB.map.frame). Everything the app draws as HTML - pins, icons, texts, name labels, measurements - is the page,
+   * so it is captured from the page by html-to-image at that same resolution, with the engine's canvas left out of
+   * it: those pixels are already in the frame, and a canvas serialized into a picture of the page would come out
+   * blank anyway.
+   * For a picture above the screen's own density the base map is put on a level deeper for the length of the
+   * capture (js/mapkit/basemap.js, sharperBaseMap), so its detail is real and not four pixels where there was one.
+   * The one on screen goes back whatever happens.
+   */
+  // The base map the app holds, changed. Said out loud, because what follows the base map on screen - the busy pill
+  // above all (js/busy.js) - listens to the one the app holds and not to the map, and would go on listening to a
+  // base map that had been taken off and never say a word again.
+  function holdBaseMap(base) {
+    MB.baseLayer = base;
+    MB.emit('basemap', MB.state.basemap);
+    return base;
+  }
+
+  // The map itself and the page over it, drawn once, at the size given. Both are read from the same map in the same
+  // breath; whether that map stayed the same size for the length of it is the caller's to check (see render).
+  async function capture(c, size, status) {
+    const map = MB.map, el = map.getContainer(), s = c.scale;
+    status('Drawing the map…');
+    // Everything waiting for the next frame, drawn now: the selection was let go of above, and its glow comes off
+    // the map on the frame after that - which is the frame about to be read.
+    if (map.drawNow) map.drawNow();
+    // The engine's own picture first, then the page over it.
+    const frame = await timeout(map.frame(s), 60000, 'Drawing the map took too long. Try a lower resolution.');
+    // What was really drawn: a graphics driver that will not give a picture this large draws a smaller one, and the
+    // page over it is then drawn to match rather than the whole thing stretched to the size that was asked for.
+    const real = Math.min(s, frame.width > 0 && size.x > 0 ? frame.width / size.x : s);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(size.x * real);
+    canvas.height = Math.round(size.y * real);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = getComputedStyle(el).backgroundColor || '#0b1118';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+    // What the app draws as HTML, over it. The engine's canvas is left out: its pixels are the frame above, and a
+    // live WebGL canvas drawn into a picture of the page is blank. The map's own furniture is left out as ever.
+    const skip = n => n.tagName === 'CANVAS' ||
+      (n.classList && (n.classList.contains('mb-control-container') || n.classList.contains('mb-popup-pane') || n.classList.contains('mb-handle')));
+    const over = await timeout(window.htmlToImage.toCanvas(el, {
+      pixelRatio: real, width: size.x, height: size.y, skipFonts: true, cacheBust: false,
+      backgroundColor: 'transparent',
+      filter: n => !skip(n),
+      imagePlaceholder: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+    }), 90000, 'Drawing the map took too long. Try a lower resolution.');
+    ctx.drawImage(over, 0, 0, canvas.width, canvas.height);
+    if (c.logo) { // as presentation mode shows it: top left
+      try { const logo = await loadImage('icons/logo-on-dark.svg'); const h = 40 * real, w = h * (logo.naturalWidth / logo.naturalHeight || 1); ctx.drawImage(logo, 12 * real, 12 * real, w, h); } catch (e) { /* no logo */ }
+    }
+    const text = credits();
+    if (text) { // bottom right, small, on a dark band
+      ctx.font = `${10.5 * real}px system-ui, sans-serif`;
+      const pad = 4 * real, tw = Math.min(ctx.measureText(text).width, canvas.width - 2 * pad), th = 15 * real;
+      ctx.fillStyle = 'rgba(11,17,24,.6)'; ctx.fillRect(canvas.width - tw - 2 * pad, canvas.height - th, tw + 2 * pad, th);
+      ctx.fillStyle = '#e6ebf2'; ctx.textBaseline = 'middle'; ctx.fillText(text, canvas.width - tw - pad, canvas.height - th / 2, tw);
+    }
+    return { canvas, scale: real };
+  }
+
   async function render(c, status) {
-    const map = MB.map, el = map.getContainer(), size = map.getSize(), s = c.scale;
+    const map = MB.map, s = c.scale;
     status('Preparing…');
     await loadScript('vendor/html-to-image/html-to-image.js', () => !!window.htmlToImage);
     map.closePopup();
     const restore = keepSelection();
-    // The sharper base map loads behind the one on screen (which stays: nothing changes for the eye) and replaces it
-    // in the picture only when all its tiles came (offline, a slow or a shallow server: the map as it is).
-    const deeper = deeperBase(s), base = MB.baseLayer;
+    const deeper = map.sharperBaseMap(s);
+    let borrowed = null;   // the sharper base map, while it is lying over the one on screen
     let sharp = false;
     try {
       if (deeper) {
         status('Loading sharper map tiles…');
-        let failed = 0;
-        deeper.on('tileerror', () => failed++); // (Leaflet counts a failed tile as loaded)
-        deeper.addTo(map); deeper.bringToBack();
-        await whenLoaded(deeper, 20000);
-        const tiles = Object.values(deeper._tiles);
-        sharp = !failed && tiles.length > 0 && tiles.every(t => t.loaded);
+        // Over the one on screen, not in its place: the map the user is looking at stays on screen while the deeper
+        // tiles come in, instead of going black for as long as that takes - which on a slow line is the whole wait.
+        borrowed = holdBaseMap(map.setBaseMap(deeper, { over: true }));
+        // Every one of its tiles really arrived. The engine calls a source loaded the moment nothing is in flight,
+        // and a tile that came back 404 is not in flight either - so past the provider's deepest level, or with the
+        // device offline, this was a picture with no base map in it at all, saved without a word.
+        const in20 = await whenTilesIn(20000);
+        const tally = map.baseMapTally();
+        sharp = in20 && tally.got > 0 && !tally.failed;
+        // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
+        // base map and nothing of the one it was laid over.
+        if (sharp) map.coverBaseMap(borrowed);
+        if (!sharp) {
+          // The screen's own level for the whole picture, rather than a map with holes in it.
+          status('Loading map tiles…');
+          holdBaseMap(map.dropBaseMap(borrowed));
+          borrowed = null;
+          await whenTilesIn(5000);
+        }
+      } else {
+        await whenTilesIn(5000); // the map as it is, with its tiles in it
       }
-      const shown = sharp ? deeper : base; // its loaded tiles past Leaflet's fade-in
-      if (shown && shown._tiles) Object.values(shown._tiles).forEach(t => { if (t.loaded) L.DomUtil.setOpacity(t.el, 1); });
-      status('Drawing the map…');
-      const left = deeper && (sharp ? base : deeper).getContainer(); // the base map not in the picture
-      const skip = n => n === left || (n.classList && (n.classList.contains('mb-control-container') || n.classList.contains('mb-popup-pane') || n.classList.contains('mb-handle')));
-      const canvas = await timeout(window.htmlToImage.toCanvas(el, {
-        pixelRatio: s, width: size.x, height: size.y, skipFonts: true, cacheBust: false,
-        backgroundColor: getComputedStyle(el).backgroundColor || '#0b1118',
-        filter: n => !skip(n),
-        imagePlaceholder: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
-      }), 90000, 'Drawing the map took too long. Try a lower resolution.');
-      const ctx = canvas.getContext('2d');
-      if (c.logo) { // as presentation mode shows it: top left
-        try { const logo = await loadImage('icons/logo-on-dark.svg'); const h = 40 * s, w = h * (logo.naturalWidth / logo.naturalHeight || 1); ctx.drawImage(logo, 12 * s, 12 * s, w, h); } catch (e) { /* no logo */ }
+      /* One size for the whole picture.
+       *
+       * The engine's frame and the page over it are read one after the other, seconds apart on a large export, and
+       * a window resized in between leaves the two drawn for different maps - shapes half a screen away from their
+       * own labels. So the size is taken before the picture and checked after it, and the picture is made again if
+       * it moved. Twice is enough: a window that is still being dragged is told so rather than saved wrong.
+       */
+      for (let tries = 0; tries < 2; tries++) {
+        const size = map.getSize();
+        const made = await capture(c, size, status);
+        const now = map.getSize();
+        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp });
+        status('The window changed size: drawing the map again…');
       }
-      const text = credits();
-      if (text) { // bottom right, small, on a dark band
-        ctx.font = `${10.5 * s}px system-ui, sans-serif`;
-        const pad = 4 * s, tw = Math.min(ctx.measureText(text).width, canvas.width - 2 * pad), th = 15 * s;
-        ctx.fillStyle = 'rgba(11,17,24,.6)'; ctx.fillRect(canvas.width - tw - 2 * pad, canvas.height - th, tw + 2 * pad, th);
-        ctx.fillStyle = '#e6ebf2'; ctx.textBaseline = 'middle'; ctx.fillText(text, canvas.width - tw - pad, canvas.height - th / 2, tw);
-      }
-      return { canvas, blurry: !!deeper && !sharp };
+      throw new Error('The window kept changing size while the picture was being made. Try again.');
     } finally {
-      if (deeper) map.removeLayer(deeper);
+      // The base map the user is looking at, back as it was, whatever happened - and only where it was borrowed
+      // from in the first place: put back twice, the map asks for every tile of the view a second time.
+      if (borrowed) holdBaseMap(map.dropBaseMap(borrowed));
       restore();
     }
   }
@@ -161,7 +228,13 @@ window.MB = window.MB || {};
   MB.exportMap = {
     dlg: null, busy: false,
 
-    maxScale() { const z = MB.map.getSize(); return [4, 3, 2, 1].find(s => z.x * z.y * s * s <= MAX_PIXELS) || 1; },
+    // The resolutions this device will really draw: by the pixels of the whole picture, and by the largest picture
+    // the graphics driver gives out - a backing store past that is refused, and the export would come out blank.
+    maxScale() {
+      const z = MB.map.getSize();
+      const side = MB.map.maxFramePixels ? MB.map.maxFramePixels() : 4096;
+      return [4, 3, 2, 1].find(s => z.x * z.y * s * s <= MAX_PIXELS && z.x * s <= side && z.y * s <= side) || 1;
+    },
 
     build() {
       const dlg = this.dlg = document.createElement('div');
@@ -227,7 +300,7 @@ window.MB = window.MB || {};
       this.busy = true;
       this.dlg.querySelectorAll('button, input, select').forEach(x => { x.dataset.wasDisabled = x.disabled ? '1' : ''; x.disabled = true; });
       try {
-        const { canvas, blurry } = await render(c, t => this.status(t));
+        const { canvas, blurry, scale, size } = await render(c, t => this.status(t));
         this.status(c.format === 'pdf' ? 'Writing the PDF…' : 'Writing the image…');
         let blob;
         if (c.format === 'png') blob = await toBlob(canvas, 'image/png');
@@ -235,13 +308,15 @@ window.MB = window.MB || {};
           const jpeg = await toBlob(canvas, 'image/jpeg', c.quality);
           if (c.format === 'jpeg') blob = jpeg;
           else {
-            const z = MB.map.getSize(), lay = pageLayout(z.x, z.y, c);
+            const lay = pageLayout(size.x, size.y, c);   // the map as it was when the picture was made
             blob = buildPdf(new Uint8Array(await jpeg.arrayBuffer()), canvas.width, canvas.height, lay.page, lay.box, MB.state.projectName || 'Map');
           }
         }
         const out = fileName(c.format === 'jpeg' ? 'jpg' : c.format);
         if (!(await MB.download(out, blob))) { this.status(''); return; } // the app's share sheet: cancelled, or it failed (said there)
-        this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` + (blurry ? ' · the sharper map tiles did not load: the map is at screen detail' : ''));
+        this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` +
+          (blurry ? ' · the sharper map tiles did not load: the map is at screen detail' : '') +
+          (scale < c.scale - 0.01 ? ` · this device drew it at ${Math.round(scale * 10) / 10}×` : ''));
         MB.toast('Exported ' + out);
       } catch (e) {
         console.error(e);

@@ -268,9 +268,11 @@ body.presenting .mb-scale-box { display: none !important; }
 /* a button with a menu of choices (Polygon, Rectangle): a small mark in its corner */
 #toolbar button.has-menu { position: relative; }
 #toolbar button.has-menu::after { content: ''; position: absolute; right: 4px; bottom: 4px; border: 3px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .7; }
-/* drawing a preset shape: with the map's dragging off, Leaflet lets the browser scroll on a one-finger drag
-   (touch-action: pan-x pan-y); the drag is the shape's, so the map takes every touch while the tool is on */
-#map.mb-shape-draw { touch-action: none; }
+/* drawing a preset shape, or moving an object: with the map's dragging off, the browser is otherwise free to scroll
+   on a one-finger drag (touch-action: pan-x pan-y), and the drag is the shape's or the object's - so the map takes
+   every touch while one of these tools is on. (touch-action is fixed when a touch starts: switching the map's own
+   dragging off mid-gesture cannot take it back.) */
+#map.mb-shape-draw, #map.mb-move { touch-action: none; }
 /* a toolbar button's flyout menu, beside the toolbar (shapes.js): the shapes grid and the rectangle's modes */
 .tool-flyout { position: absolute; z-index: 1100; padding: 6px;
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
@@ -379,6 +381,10 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 }
 .mb-rect-center .rect-start-marker.visible::before { transform: rotate(45deg); }
 .mb-rect-center .rect-start-marker.visible::after { transform: rotate(-45deg); }
+/* where the next click would place a point, while a drawing tool is armed (js/edit/draw.js): it follows the pointer
+   and is never in the way of one (its pane takes no pointer events either) */
+.mb-draw-cursor { box-sizing: border-box; border-radius: 50%; pointer-events: none;
+  background: #fff; border: 2px solid rgba(0, 0, 0, .6); box-shadow: 0 0 2px rgba(0, 0, 0, .5); }
 
 #map { font-family: var(--font); }
 
@@ -412,6 +418,11 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
    objects drawn by the engine are not elements, so the cursor cannot come from one. */
 #map.mb-over-object .maplibregl-canvas-container,
 #map.mb-over-object .maplibregl-canvas-container.maplibregl-interactive { cursor: pointer; }
+/* Something drawn on the page that lies on the ground - an aircraft's heading, a vessel's, a text's box - and so
+   must turn back as the map turns (js/mapkit/map.js writes --mb-bearing on the map once per frame of a turn). This
+   is the separate `rotate` property, not a transform, so the inline transform each of those modules writes is left
+   exactly as it is: north-up the element is identical to what it has always been. */
+.mb-ground-angle { rotate: calc(var(--mb-bearing, 0deg) * -1); }
 
 /* ---------- what the map shows as HTML (js/mapkit/html.js) ----------
    A pane is a box of no size at the map's top-left corner, and everything in it is placed from there by a transform
@@ -454,6 +465,11 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-popup-tip-container { width: 40px; height: 20px; position: absolute; left: 50%; margin-top: -1px; margin-left: -20px; overflow: hidden; pointer-events: none; }
 .mb-popup-tip { width: 17px; height: 17px; padding: 1px; margin: -10px auto 0; pointer-events: auto; transform: rotate(45deg); }
 .mb-popup-content-wrapper, .mb-popup-tip { background: #fff; color: #333; box-shadow: 0 3px 14px rgba(0,0,0,.4); }
+/* What a bubble says can be selected and copied, as it always could. The engine's own stylesheet sets user-select:
+   none on the box it draws in, which is where the panes are, so everything in them inherits it; a bubble is the one
+   thing in there made of words a reader has a use for. (The press is the bubble's own - kit.DomEvent's
+   disableClickPropagation keeps it from the engine - so selecting in one never pans the map.) */
+.mb-popup-box { user-select: text; -webkit-user-select: text; }
 .mb-popup-close-button {
   position: absolute; top: 0; right: 0; width: 24px; height: 24px; border: 0; text-align: center;
   font: 16px/24px var(--font); color: var(--text-dim); text-decoration: none; background: transparent;
@@ -569,6 +585,30 @@ path.mb-selected { filter: drop-shadow(0 0 3px rgba(29,179,169,.95)); }
 .mb-handle span {
   display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.4);
   cursor: move;
+}
+/* the handles on the object being edited (js/edit/handles.js): a vertex, the point between two of them, a circle's
+   radius knob, and the knob that moves a picture on the ground. A finger drags one without the map moving, so each
+   takes every touch of its own - and so does the object a drag moves under the Select tool (a marker, a text, a
+   pinned picture: js/scaletool.js). Under the Move tool the whole map does (:275). */
+.mb-edit-h, .mb-handle, #map .mb-marker-icon.mb-selected { touch-action: none; }
+/* A vertex is a white dot ringed in the accent color, as every vertex of this app has been; the point between two
+   of them is the same dot, smaller and dimmer, so the points the object really has stand out from the ones a drag
+   would make; a circle's knobs are squares. (Nothing here casts a shadow or carries a second color: an outline of
+   two thousand points has four thousand of these, and each thing drawn on one is drawn four thousand times - a
+   shadow alone cost 9 ms of every frame of a pan.) */
+.mb-edit-h {
+  box-sizing: border-box; border-radius: 50%; background: #fff; border: 1px solid var(--accent);
+  cursor: pointer;
+}
+/* (the box each one takes is its icon's own size, set on the element: js/edit/handles.js) */
+.mb-edit-h.mb-midpoint { opacity: .7; }
+.mb-edit-h.mb-midpoint:hover { opacity: 1; }
+.mb-edit-h:is(.mb-center, .mb-radius) { border-radius: 3px; }
+.mb-edit-h.mb-center { cursor: move; }
+/* A finger is wider than the dot it is aiming at: on a coarse pointer a handle keeps its size and grows an
+   invisible 32 px of reach around it, as the picture handle's own knob does (:571). */
+@media (pointer: coarse) {
+  .mb-edit-h::after { content: ''; position: absolute; left: 50%; top: 50%; width: 32px; height: 32px; margin: -16px 0 0 -16px; }
 }
 
 .pm-text-marker .pm-textarea {
@@ -862,6 +902,10 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 
 /* ---------- move tool ---------- */
 #map.mb-move .mb-interactive, #map.mb-move .mb-svg-pin, #map.mb-move .pm-text-marker { cursor: move !important; }
+/* a line, shape, circle or picture the map draws itself: it is no element, so the cursor comes from the map, which
+   says when the pointer is over one (js/mapkit/draw.js) */
+#map.mb-move.mb-over-object .maplibregl-canvas-container,
+#map.mb-move.mb-over-object .maplibregl-canvas-container.maplibregl-interactive { cursor: move; }
 
 /* ---------- text format controls ---------- */
 .tog-group { display: inline-flex; gap: 4px; }

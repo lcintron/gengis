@@ -31,13 +31,22 @@ window.MB = window.MB || {};
   /* ---------- event bus ---------- */
   const listeners = {};
   MB.on = function (ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); };
+  // Most listeners are set up once and stay; a gesture's are its own and go with it (js/edit/core.js).
+  MB.off = function (ev, fn) {
+    const list = listeners[ev];
+    if (!list) return;
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  };
   // 'layers' and 'features' only say "show the layers / objects again": inside MB.batch (a project loaded, an undo,
   // an import) they are held and sent once at its end, not once per object.
   const HOLDABLE = ['layers', 'features'], held = new Set();
   let batching = 0;
   MB.emit = function (ev, data) {
     if (batching && data === undefined && HOLDABLE.includes(ev)) { held.add(ev); return; }
-    (listeners[ev] || []).forEach(fn => { try { fn(data); } catch (e) { console.error(e); } });
+    // a copy: a listener that takes itself off while it runs (a gesture ending on an undo) must not make the next
+    // one be skipped
+    (listeners[ev] || []).slice().forEach(fn => { try { fn(data); } catch (e) { console.error(e); } });
   };
   MB.batch = function (fn) {
     batching++;
@@ -141,12 +150,18 @@ window.MB = window.MB || {};
 
   const DEFAULT_BASEMAP = 'esriSat';
 
-  // Whether this build can draw that base map. A blended source is several pictures stacked per tile, which is still
-  // to come (js/mapkit/pending.js, area "tiles"); a base map with no address template at all can never be drawn.
-  // Either way half a base map is not the one the project asks for, so none is drawn in its place.
+  // Whether the map can draw that base map at all: only a base map it can work an address out for, which is one
+  // with an address template, or a blended source with sublayers that have one. There is no half a base map: a
+  // spec that answers no is refused out loud and the default is shown in its place.
   MB.canShowBaseMap = function (spec) {
-    if (!spec || !MB.tileAddress.can(spec)) return false;
-    return !(spec.kind === 'blended' && MB.pending && MB.pending.has('tiles'));
+    return !!spec && !!MB.tileAddress.can(spec);
+  };
+  // The base map really on screen now: the project's own where it can be drawn, the default where it cannot. What
+  // an offline download must fetch - a download of a base map the map is not showing would store tiles of one
+  // place while the user is looking at another.
+  MB.shownBasemap = function () {
+    const key = MB.state.basemap;
+    return MB.canShowBaseMap(MB.baseMapSpec(key)) ? key : DEFAULT_BASEMAP;
   };
 
   // The base map the project asks for. It is the project's own, whether or not this build can draw it: a build with
@@ -168,10 +183,8 @@ window.MB = window.MB || {};
     let shown = spec;
     if (!MB.canShowBaseMap(spec)) {
       shown = MB.baseMapSpec(DEFAULT_BASEMAP);
-      const why = spec.kind === 'blended' && MB.pending && MB.pending.has('tiles')
-        ? MB.pending.why('tiles')
-        : 'This base map has no tile address to ask for';
-      MB.toast(why + '. The project keeps it; ' + MB.basemaps[DEFAULT_BASEMAP].name + ' is shown in its place.', 6000);
+      MB.toast('This base map has no tile address to ask for. The project keeps it; ' +
+        MB.basemaps[DEFAULT_BASEMAP].name + ' is shown in its place.', 6000);
     }
     MB.baseLayer = MB.map.setBaseMap(shown);
     MB.state.basemap = key;

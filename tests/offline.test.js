@@ -643,7 +643,18 @@ test('a blended source\'s sublayers are addressed one per layer that covers the 
   ];
   for (const [x, y, z, want] of cases) {
     assert.deepEqual(plain(A.urlsAt(spec, x, y, z)), want, `the sublayer addresses of ${x}/${y} at ${z}`);
+    // the same addresses, each with the alpha its sublayer is drawn at: what the map composes a tile from
+    // (js/mapkit/basemap.js). The fixture gives the base layer 1 and the overlay 0.45.
+    assert.deepEqual(plain(A.blendAt(spec, x, y, z)),
+      want.map((url, i) => ({ url, alpha: [1, 0.45][i] })), `the pictures of ${x}/${y} at ${z}`);
   }
+  // Nothing else is blended: a source of one picture answers with none of these, so the map knows to ask for it
+  // the plain way.
+  assert.deepEqual(plain(A.blendAt(A.spec('custom:letters'), 1, 2, 3)), []);
+  // An alpha a definition never gave, or gave as nonsense, is 1 - the sublayer is drawn as it is.
+  const odd = JSON.parse(JSON.stringify(spec));
+  odd.alphas = [null, 'x'];
+  assert.deepEqual(plain(A.blendAt(odd, 301, 384, 10)).map(p => p.alpha), [1, 1]);
   // A hand-made definition can write its servers with spaces around them. That is read as a list whose first and
   // last name are empty, so two tiles in three are asked for without a subdomain - which is what the map library's
   // own blended layer did as well, so an area already downloaded is still found under these addresses. Pinned as it
@@ -859,11 +870,34 @@ const provider = extra => Object.assign({ name: extra.id, type: 'xyz', subdomain
 const tick = () => new Promise(r => setTimeout(r));
 const WEST = [[40.6, -74.1], [40.75, -73.95]], EAST = [[40.65, -74.0], [40.8, -73.85]];
 
-test('a base map whose addresses cannot be worked out refuses a download in plain words', async () => {
+/* A base map the app cannot work an address out for is not the one on screen either: the map shows the default in
+ * its place and says so (js/store.js, MB.setBasemap). A download follows what is on screen, so that is what it
+ * stores and what it is recorded under - storing the other one would fill the cache with pictures of a map the
+ * user was never shown, and leave the view they were looking at with nothing. */
+test('a download is of the base map really on screen, not of one the app could not draw', async () => {
   const app = offlineApp();
   app.use('constructor'); // a key that is a name of Object's own: a spec with no address template
-  await assert.rejects(() => app.MB.offline.download({ name: 'x', bounds: WEST, zMin: 10, zMax: 10 }),
-    /This base map cannot be saved for offline use/);
+  assert.equal(app.MB.canShowBaseMap(app.MB.baseMapSpec('constructor')), false, 'that base map cannot be drawn');
+  const shown = app.MB.shownBasemap();
+  assert.notEqual(shown, 'constructor', 'so the map is showing another one');
+
+  await app.MB.offline.download({ name: 'x', bounds: WEST, zMin: 10, zMax: 10 });
+  const areas = plain(app.MB.offline.areas);
+  assert.equal(areas.length, 1, 'the area was downloaded');
+  assert.equal(areas[0].basemap, shown, 'and is recorded under the base map that was on screen');
+  assert.ok(app.fetched.length > 0, 'its tiles were fetched');
+  assert.equal(app.MB.offline.job, null, 'and no download is left running');
+});
+
+test('a download with no addresses to ask for at all refuses in plain words', async () => {
+  const app = offlineApp();
+  // every base map off the table: nothing can be addressed, so there is nothing to store
+  const can = app.MB.tileAddress.can;
+  app.MB.tileAddress.can = () => false;
+  try {
+    await assert.rejects(() => app.MB.offline.download({ name: 'x', bounds: WEST, zMin: 10, zMax: 10 }),
+      /This base map cannot be saved for offline use/);
+  } finally { app.MB.tileAddress.can = can; }
   assert.deepEqual(plain(app.MB.offline.areas), [], 'and nothing is listed');
   assert.equal(app.MB.offline.job, null, 'and no download is left running');
 });

@@ -177,6 +177,27 @@ window.MB = window.MB || {};
       return { z: g, x0: clamp(lng2x(box[0][1])), x1: clamp(lng2x(box[1][1])), y0: clamp(lat2y(box[1][0])), y1: clamp(lat2y(box[0][0])) };
     },
 
+    // What a blended source is made of at column x, row y of level g: the address of each of its sublayers that is
+    // drawn at this level, bottom first, with the alpha that sublayer is drawn at (<layersAlpha>, 1 where it names
+    // none). The blending itself belongs to whatever draws the map (js/mapkit/basemap.js composes them behind the
+    // one address the engine is given); this is only where the pictures are and how much of each is seen.
+    blendAt(s, x, y, g) {
+      if (!s || s.kind !== 'blended') return [];
+      const q = MB.mapSources ? MB.mapSources.quadkey(x, y, g) : '';
+      const out = [];
+      (s.sublayers || []).forEach((l, i) => {
+        if (!covers(l, g)) return;
+        const a = s.alphas && s.alphas[i];
+        out.push({
+          url: fill(l.url, { x, y: l.tms ? Math.pow(2, g) - 1 - y : y, z: g, s: pick(subParts(l.subdomains), x, y), q, r: '', key: '' }),
+          // Only a number is an alpha. A definition that names none, or names nonsense - a null out of a project
+          // file, a word - draws the sublayer as it is, which is what the previous library did with it.
+          alpha: typeof a === 'number' && isFinite(a) ? Math.max(0, Math.min(1, a)) : 1
+        });
+      });
+      return out;
+    },
+
     // Every address column x, row y of level g is asked for by: a blended source asks once per sublayer that covers
     // that level (as js/mapsources.js blends them), any other source once.
     urlsAt(s, x, y, g) {
@@ -193,10 +214,7 @@ window.MB = window.MB || {};
           '&bbox=' + wmsBox(s, x, y, g - (s.options.zoomOffset || 0), geo, v13)];
       }
       const q = MB.mapSources ? MB.mapSources.quadkey(x, y, g) : ''; // Bing's quadkey addresses ({q})
-      if (s.kind === 'blended') {
-        return s.sublayers.filter(l => covers(l, g))
-          .map(l => fill(l.url, { x, y: l.tms ? Math.pow(2, g) - 1 - y : y, z: g, s: pick(subParts(l.subdomains), x, y), q, r: '', key: '' }));
-      }
+      if (s.kind === 'blended') return this.blendAt(s, x, y, g).map(p => p.url);
       // "@2x" on any high-density screen (the map requests those tiles there, so an area must hold the same ones).
       // A spec that says which density it was stored at is taken at its word: an area downloaded on one screen is
       // found again on another (js/offline.js, areaSpec).

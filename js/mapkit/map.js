@@ -8,9 +8,10 @@
  *   - nothing above it has to change when the engine does, and
  *   - the two conversions that are easy to get wrong - the axis order and the zoom offset - happen once each.
  *
- * The camera is locked flat and north-up (no rotation, no tilt), but every screen position already goes through one
- * place (_screen below) and the facade already answers getBearing, getPitch, screenAngle and viewBounds, so that
- * lifting the lock later is one change here and not thirty above.
+ * The camera orbits the flat map: it can be turned and tilted, never rolled, and the map is never a globe. Every
+ * screen position goes through one place (_screen below), which asks the engine the moment the map is off north or
+ * off flat, so the thirty-odd places above that measure in pixels did not have to change. Flat and north-up, every
+ * one of them answers the same pixel it always did.
  *
  * What the engine is told:
  *   - its worker is loaded from a file of ours by an absolute address, because the desktop app runs from file://;
@@ -35,6 +36,45 @@ window.MB = window.MB || {};
   // A place, each way round.
   const toLngLat = ll => { const p = latLng(ll); return [p.lng, p.lat]; };
 
+  // How far the map may be tilted. 60 degrees is the engine's own default maximum, and at 60 the horizon is still
+  // off the top of the screen: there is no sky in the picture and no pointer position that is not on the ground,
+  // so fromScreen always has an answer. Raising it past the horizon would need a guard there.
+  const MAX_PITCH = 60;
+  const DEG = Math.PI / 180;
+  // A screen vector turned by so many degrees clockwise on screen (y counts downwards, which is why this is the
+  // usual matrix with the sign of the angle flipped where it shows).
+  function turn(p, deg) {
+    if (!deg) return point(p.x, p.y);
+    const a = deg * DEG, cos = Math.cos(a), sin = Math.sin(a);
+    return point(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+  }
+
+  /* The largest picture this device will really draw, in pixels each way.
+   *
+   * The engine holds its own canvas to 4096 px whatever the device can do (its maxCanvasSize option), so a picture
+   * asked for at three times the pixels of a wide window came back smaller than asked for and was stretched to fit.
+   * The real limit is the graphics driver's, and this reads it from a context of its own - before any map exists,
+   * because the engine is told the number when it is built. If the driver then will not give what it promised, the
+   * engine lowers the number itself on its first resize, which is why it is safe to ask for the whole of it.
+   */
+  let deviceFrame = null;
+  const FRAME_CAP = 16384;   // and no further: a side past this is a picture no browser will write out anyway
+  function framePixels(doc) {
+    if (deviceFrame !== null) return deviceFrame;
+    deviceFrame = 4096;
+    try {
+      const canvas = doc && doc.createElement ? doc.createElement('canvas') : null;
+      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      if (gl) {
+        const n = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE));
+        if (n > 0) deviceFrame = Math.max(4096, Math.min(n, FRAME_CAP));
+        const lose = gl.getExtension && gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext(); // the context was for this one question: it is not left holding a slot
+      }
+    } catch (e) { /* no WebGL here: the engine's own 4096 stands */ }
+    return deviceFrame;
+  }
+
   // The engine's lowest and highest zoom, as it will take them.
   const ENGINE_MIN = -2, ENGINE_MAX = 24;
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
@@ -42,11 +82,16 @@ window.MB = window.MB || {};
   // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
   // kit asks the map's own drag about: whether a press has already moved the view, so that the click ending a drag
   // is not taken for a click on what was under it.
+  //
+  // One name of the app's can stand for several of the engine's: dragging is pan and turn and tilt together, so
+  // that everything which freezes dragging for the length of an edit (js/edit/, js/scaletool.js, js/ink.js,
+  // js/tools.js) freezes the camera with it, and no freeze list had to learn two new names.
   function handler(get, isMoving) {
+    const all = () => { const h = [].concat(get()); return h.filter(Boolean); };
     return {
-      enable() { const h = get(); if (h) h.enable(); return this; },
-      disable() { const h = get(); if (h) h.disable(); return this; },
-      enabled() { const h = get(); return !!(h && h.isEnabled()); },
+      enable() { for (const h of all()) h.enable(); return this; },
+      disable() { for (const h of all()) h.disable(); return this; },
+      enabled() { return all().some(h => h.isEnabled()); },
       moved: isMoving || (() => false),
       moving: isMoving || (() => false)
     };
@@ -97,13 +142,31 @@ window.MB = window.MB || {};
         zoomSnap: o.zoomSnap,            // a wheel notch is a quarter level
         fadeDuration: o.fadeDuration,
         renderWorldCopies: true,
-        // The camera is flat and north-up, and stays there until the rotation work (M10).
-        dragRotate: false, pitchWithRotate: false, rollEnabled: false, touchPitch: false, maxPitch: 0,
+        // The camera orbits the flat map: Ctrl+drag and right-drag turn and tilt it, two fingers twist and tilt it,
+        // Shift+arrows turn and tilt it. Never rolled, and never past the horizon (MAX_PITCH).
+        rollEnabled: false, maxPitch: MAX_PITCH,
         refreshExpiredTiles: false,      // a tile is refreshed by the service worker's own rules, not by the engine
+        // As large a picture as this device will draw, rather than the engine's own 4096: a picture asked for at
+        // three or four times the screen's pixels must be drawn at that size, not drawn smaller and stretched.
+        maxCanvasSize: [framePixels(container.ownerDocument), framePixels(container.ownerDocument)],
         validateStyle: false
       });
-      this._gl.keyboard.disableRotation();
-      this._gl.touchZoomRotate.disableRotation();
+
+      // The camera, written on the container for the page to read: one CSS variable, set once per frame while the
+      // map turns, which is what turns everything drawn on the page that lies on the ground (.mb-ground-angle in
+      // css/app.css). The inline transform each of those elements already carries is left alone.
+      this._bearingWritten = null;
+      this._writeBearing();
+      this._gl.on('rotate', () => this._writeBearing());
+      this._gl.on('move', () => this._writeBearing());
+      // Whether the press that is ending turned or tilted the map. The engine starts its rotate only once the
+      // pointer has passed the click tolerance, so this is exactly "the camera was dragged, not clicked".
+      this._cameraDragged = false;
+      this._gl.on('mousedown', () => { this._cameraDragged = false; });
+      this._gl.on('touchstart', () => { this._cameraDragged = false; });
+      this._gl.on('rotatestart', () => { this._cameraDragged = true; });
+      this._gl.on('pitchstart', () => { this._cameraDragged = true; });
+
       // An animation that has finished (or been taken over) is no longer going anywhere: the next + or - counts
       // from the map itself again.
       this._gl.on('zoomend', () => { this._zoomAim = null; });
@@ -124,6 +187,7 @@ window.MB = window.MB || {};
       });
 
       this._size = this._readSize();
+      this._silent = 0;                // above zero while the map is resized for a picture (see _readFrame)
       this._pointerHooks = [];
       this._layerStack = [];           // the engine's own layers, bottom to top, as this file put them there
       this._layerSlot = {};            // and which slot each of them is in
@@ -133,8 +197,10 @@ window.MB = window.MB || {};
       this._relaySize();
       this._relayEvents();
 
-      // The handlers, by the names the app switches them by.
-      this.dragging = handler(() => this._gl.dragPan, () => !!(this._gl.isMoving() && this._gl.dragPan && this._gl.dragPan.isActive && this._gl.dragPan.isActive()));
+      // The handlers, by the names the app switches them by. Dragging is every way a press can move the camera -
+      // pan, turn and tilt - so freezing it for the length of an edit really does hold the view still.
+      this.dragging = handler(() => [this._gl.dragPan, this._gl.dragRotate, this._gl.touchPitch],
+        () => !!(this._gl.isMoving() && this._gl.dragPan && this._gl.dragPan.isActive && this._gl.dragPan.isActive()));
       this.doubleClickZoom = handler(() => this._gl.doubleClickZoom);
       this.boxZoom = handler(() => this._gl.boxZoom);
       this.scrollWheelZoom = handler(() => this._gl.scrollZoom);
@@ -150,6 +216,90 @@ window.MB = window.MB || {};
     /* ---------------------------------------------------------------- what it is made of */
 
     getContainer() { return this._container; },
+
+    /* ---------------------------------------------------------------- the map's own picture
+     * One frame of the map as pixels, at whatever density is asked for: what an export is made of (js/export.js).
+     * The frame is read inside the engine's own 'render' event, which is the one moment the drawing buffer still
+     * holds what was just drawn - the engine is started without preserveDrawingBuffer, because keeping every frame
+     * around costs memory on every frame of every pan for the sake of the few that are ever read.
+     * The density is put back whatever happens: a map left at an export's density would go on drawing four times
+     * the pixels for the rest of the session. */
+    frame(pixelRatio, waitMs) {
+      return this.whenDrawn(waitMs === undefined ? 10000 : waitMs).then(() => this._readFrame(pixelRatio));
+    },
+    /* Everything the map was asked to draw, drawn. A source given new data parses it away from the page and goes on
+     * drawing what it had until that comes back, so a frame read in the same breath as a change is a frame of the
+     * map as it was - which is how a selection let go of a moment before came out glowing in a picture. */
+    whenDrawn(ms) {
+      const gl = this._gl;
+      if (typeof gl.loaded !== 'function' || gl.loaded()) return Promise.resolve();
+      return new Promise(resolve => {
+        const done = () => { clearTimeout(timer); gl.off('idle', done); resolve(); };
+        const timer = setTimeout(done, ms > 0 ? ms : 0); // a tile that never comes must not hold a picture for ever
+        gl.on('idle', done);
+      });
+    },
+    _readFrame(pixelRatio) {
+      const gl = this._gl;
+      const was = typeof gl.getPixelRatio === 'function' ? gl.getPixelRatio() : null;
+      const want = pixelRatio > 0 ? pixelRatio : was;
+      // The density is forced for the length of one frame and then let go of again. Changing it resizes the engine,
+      // which the app would otherwise hear as the map moving - autosave, the data layers, every "the view changed"
+      // round, twice per picture, for a map that has not moved at all. So both resizes are kept quiet.
+      let forced = false;
+      this._silent++;
+      const back = () => {
+        if (forced) this._putPixelRatioBack();
+        this._silent--;
+      };
+      return new Promise((resolve, reject) => {
+        let done = false;
+        const read = () => {
+          if (done) return;
+          done = true;
+          try {
+            const canvas = gl.getCanvas();
+            const out = kit.DomUtil.create('canvas');
+            out.width = canvas.width;
+            out.height = canvas.height;
+            out.getContext('2d').drawImage(canvas, 0, 0);
+            resolve(out);
+          } catch (e) { reject(e); }
+        };
+        try {
+          gl.once('render', read);
+          if (want !== was && typeof gl.setPixelRatio === 'function') { forced = true; gl.setPixelRatio(want); }
+          gl.triggerRepaint();
+        } catch (e) { done = true; reject(e); }
+      }).then(
+        canvas => { back(); return canvas; },
+        e => { back(); throw e; }
+      );
+    },
+    /* The map follows the screen's own density again.
+     *
+     * Not by setting it back to the number it was answering with: the engine has one setting for "this density,
+     * whatever the screen does" and no way to ask whether one was ever given, so handing it that number leaves the
+     * setting in place - and the map would go on drawing for the density of the screen it was exported on, through
+     * a move to another monitor or a change of browser zoom. Giving it nothing is what takes the setting away, and
+     * this file is the only thing that ever gives it one.
+     */
+    _putPixelRatioBack() {
+      const gl = this._gl;
+      if (typeof gl.setPixelRatio === 'function') { try { gl.setPixelRatio(undefined); } catch (e) { /* gone */ } }
+    },
+    // The largest picture this device will draw, in pixels each way: a backing store past it is refused by the
+    // graphics driver, so a resolution that would ask for one is never offered (js/export.js). The engine is built
+    // to the same number (maxCanvasSize above), so what is offered is what is really drawn.
+    maxFramePixels() {
+      try {
+        const canvas = this._gl.getCanvas();
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+        const n = gl && Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE));
+        return n > 0 ? Math.max(4096, Math.min(n, FRAME_CAP)) : framePixels(this._container.ownerDocument);
+      } catch (e) { return framePixels(this._container.ownerDocument); }
+    },
+
 
     // What is drawn on the map hears a pointer event before the map does: a marker above the map
     // (js/mapkit/html.js), then the objects the engine draws (js/mapkit/draw.js). A hook answers true when the event
@@ -187,6 +337,10 @@ window.MB = window.MB || {};
       delete this._layerSlot[id];
       return this;
     },
+    // The engine's own layers, bottom to top, as this file put them there. A test reads the order of what is drawn
+    // from this rather than from the page, because what the engine draws is no part of the page (js/testhooks.js).
+    engineLayers() { return this._layerStack.slice(); },
+
     // Whether the base map really is underneath everything the map draws. Only the stack can answer it, and a test
     // asks it rather than naming a layer of the engine's (js/testhooks.js).
     baseMapUnderneath() {
@@ -240,18 +394,62 @@ window.MB = window.MB || {};
     getMaxZoom() { return toAppZoom(this._gl.getMaxZoom()); },
     getSize() { return point(this._size.x, this._size.y); },
 
+    // The upright box around what is on screen: the four corners of the map's own element, which flat and north-up
+    // are the two it has always been (the other two add nothing), and turned or tilted are four different places.
     getBounds() {
       const s = this._size;
-      return latLngBounds(this.containerPointToLatLng([0, s.y]), this.containerPointToLatLng([s.x, 0]));
+      const b = latLngBounds(this.containerPointToLatLng([0, s.y]), this.containerPointToLatLng([s.x, 0]));
+      b.extend(this.containerPointToLatLng([0, 0]));
+      b.extend(this.containerPointToLatLng([s.x, s.y]));
+      return b;
     },
-    // The same box, capped: with the camera flat and north-up it is the view itself, and when the camera can be
-    // turned or tilted it will be the smallest upright box the view fits in, never more than the whole world.
-    viewBounds() { return this.getBounds(); },
+    // The same box, capped to what a flat north-up view twice as wide and twice as tall would show. Tilted, the far
+    // edge of the view is a long way off and the box around it can be most of the world - and everything that asks
+    // "what should I load" would then ask for all of it. This is the one capped answer: the box is never more than
+    // four screens of ground, and never more than the whole world.
+    viewBounds() {
+      const b = this.getBounds();
+      const z = this.getZoom(), s = this.getSize();
+      const c = kit.project(this._rawCenter(), z);
+      const nw = kit.unproject(c.subtract(point(s.x, s.y)), z);
+      const se = kit.unproject(c.add(point(s.x, s.y)), z);
+      // Zoomed out far enough that two screens hold more than the world, the cap has nothing left to cap sideways.
+      const wide = se.lng - nw.lng >= 360;
+      return latLngBounds(
+        latLng(Math.max(b.getSouth(), se.lat), wide ? b.getWest() : Math.max(b.getWest(), nw.lng)),
+        latLng(Math.min(b.getNorth(), nw.lat), wide ? b.getEast() : Math.min(b.getEast(), se.lng)));
+    },
 
-    // Flat and north-up today, and the three questions the rotation work will answer differently.
+    // Where the camera is looking from: the compass direction at the top of the screen, and how far it is tilted
+    // off straight down.
     getBearing() { return this._gl.getBearing(); },
     getPitch() { return this._gl.getPitch(); },
+    camera() { return { bearing: this._gl.getBearing(), pitch: this._gl.getPitch() }; },
+    // The angle the page must turn something by for it to lie on the ground the way the map does (the map turns
+    // clockwise, so the ground turns back).
     screenAngle() { const bearing = this._gl.getBearing(); return bearing === 0 ? 0 : -bearing; },
+    // Turning and tilting it, as a move of its own: instant unless an animation was asked for, like setView.
+    setCamera(camera, options) {
+      camera = camera || {};
+      options = options || {};
+      const to = {};
+      if (camera.bearing !== undefined && camera.bearing !== null) to.bearing = +camera.bearing;
+      if (camera.pitch !== undefined && camera.pitch !== null) to.pitch = Math.max(0, Math.min(MAX_PITCH, +camera.pitch));
+      if (options.animate === true) this._gl.easeTo(extend({ duration: 400 }, to));
+      else this._gl.jumpTo(to);
+      this._writeBearing();
+      return this;
+    },
+    // Whether the press that is ending moved the camera. What tells a right-drag that turned the map from a plain
+    // right-click that must open a menu.
+    cameraDragged() { return this._cameraDragged; },
+    maxPitch() { return MAX_PITCH; },
+    _writeBearing() {
+      const deg = Math.round(this._gl.getBearing() * 10) / 10;
+      if (deg === this._bearingWritten) return;
+      this._bearingWritten = deg;
+      this._container.style.setProperty('--mb-bearing', deg + 'deg');
+    },
 
     isMoving() { return !!(this._gl.isMoving() || this._gl.isZooming() || this._gl.isRotating()); },
 
@@ -275,8 +473,52 @@ window.MB = window.MB || {};
     },
     _screen(ll) { return kit.project(ll, this.getZoom())._subtract(this.getPixelOrigin()); },
 
-    latLngToLayerPoint(ll) { return kit.project(ll, this.getZoom())._round()._subtract(this.getPixelOrigin()); },
-    layerPointToLatLng(p) { return kit.unproject(point(p).add(this.getPixelOrigin()), this.getZoom()); },
+    // Where a place is on screen, and the place a pixel of the screen is: the one pair everything that edits by hand
+    // uses (js/edit/). Neither of the two older answers will do for a drag - project/unproject above are pixels of
+    // the whole world at a zoom and not of the screen at all, and latLngToContainerPoint rounds to whole pixels,
+    // which at a middling zoom is several meters of ground per step. These are unrounded and they are each other's
+    // inverse. Turned or tilted the ground is no longer a plane on screen, so the engine answers instead.
+    toScreen(ll) {
+      if (this.getBearing() || this.getPitch()) {
+        const p = this._gl.project(toLngLat(ll));
+        return point(p.x, p.y);
+      }
+      return this._screen(latLng(ll));
+    },
+    fromScreen(p) {
+      const q = point(p);
+      if (this.getBearing() || this.getPitch()) {
+        const ll = this._gl.unproject([q.x, q.y]);
+        return latLng(ll.lat, ll.lng);
+      }
+      return kit.unproject(q.add(this.getPixelOrigin()), this.getZoom());
+    },
+
+    // The screen as it would be with the camera at the same bearing and center but flat: the ground as a plane,
+    // in pixels, turned the way the map is turned. An edit that is a similarity of the ground - scaling a shape,
+    // turning it, dragging a box corner - is done in these, because on a tilted screen the same edit in screen
+    // pixels is not a similarity at all. Flat they are toScreen and fromScreen themselves, pixel for pixel.
+    toPlane(ll) {
+      const half = this.getSize().divideBy(2);
+      return turn(this._screen(latLng(ll)).subtract(half), -this.getBearing()).add(half);
+    },
+    fromPlane(p) {
+      const half = this.getSize().divideBy(2);
+      const flat = turn(point(p).subtract(half), this.getBearing()).add(half);
+      return kit.unproject(flat.add(this.getPixelOrigin()), this.getZoom());
+    },
+
+    // The older pair, which round to whole pixels: a grid line, a label's box, the status line. Turned or tilted
+    // they go the same way toScreen does, so a click's latlng is the ground under the pointer and not where that
+    // pixel would have been on a north-up map.
+    latLngToLayerPoint(ll) {
+      if (this.getBearing() || this.getPitch()) return this.toScreen(ll)._round();
+      return kit.project(ll, this.getZoom())._round()._subtract(this.getPixelOrigin());
+    },
+    layerPointToLatLng(p) {
+      if (this.getBearing() || this.getPitch()) return this.fromScreen(p);
+      return kit.unproject(point(p).add(this.getPixelOrigin()), this.getZoom());
+    },
     // Nothing is slid under the map between frames (the engine redraws instead), so a layer pixel and a container
     // pixel are the same pixel.
     containerPointToLayerPoint(p) { return point(p); },
@@ -340,7 +582,10 @@ window.MB = window.MB || {};
       options = options || {};
       const b = latLngBounds(bounds);
       if (!b || !b.isValid()) return this;
-      const opts = { duration: options.animate === false ? 0 : 250 };
+      // The bearing has to be said: asked for a box without one, the engine works out the camera for a north-up
+      // view and turns the map back to north on the way there. (Tilted, the zoom it picks is the one an untilted
+      // view would need - a little too far in at the top of the screen. Step 3 of the camera work.)
+      const opts = { duration: options.animate === false ? 0 : 250, bearing: this.getBearing() };
       if (options.maxZoom !== undefined) opts.maxZoom = toEngineZoom(options.maxZoom);
       const pad = options.padding || options.paddingTopLeft;
       if (pad) opts.padding = { left: pad[0], right: pad[0], top: pad[1], bottom: pad[1] };
@@ -352,8 +597,9 @@ window.MB = window.MB || {};
     getBoundsZoom(bounds, inside, padding) {
       const b = latLngBounds(bounds);
       if (!b || !b.isValid()) return this.getZoom();
-      const cam = this._gl.cameraForBounds([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()]],
-        padding ? { padding: { left: padding[0], right: padding[0], top: padding[1], bottom: padding[1] } } : undefined);
+      const opts = { bearing: this.getBearing() };   // the same box fills a differently shaped screen when turned
+      if (padding) opts.padding = { left: padding[0], right: padding[0], top: padding[1], bottom: padding[1] };
+      const cam = this._gl.cameraForBounds([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()]], opts);
       if (!cam || typeof cam.zoom !== 'number') return this.getZoom();
       return this._limitZoom(inside ? Math.ceil(toAppZoom(cam.zoom)) : Math.floor(toAppZoom(cam.zoom) / this.options.zoomSnap) * this.options.zoomSnap);
     },
@@ -470,7 +716,10 @@ window.MB = window.MB || {};
       return { x: el.clientWidth || this._container.clientWidth, y: el.clientHeight || this._container.clientHeight };
     },
     _relaySize() {
-      this._gl.on('resize', () => { this._size = this._readSize(); this.fire('resize', { newSize: this.getSize() }); });
+      this._gl.on('resize', () => {
+        this._size = this._readSize();
+        if (!this._silent) this.fire('resize', { newSize: this.getSize() });
+      });
     },
 
     // A pointer event as the app reads one. The place is worked out by this file's own projection rather than taken
@@ -499,8 +748,12 @@ window.MB = window.MB || {};
           this.fire(type, ev);
         });
       }
-      const plain = ['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend', 'dragstart', 'drag', 'dragend', 'load', 'idle'];
-      for (const type of plain) this._gl.on(type, () => this.fire(type));
+      const plain = ['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend', 'dragstart', 'drag', 'dragend',
+        'rotatestart', 'rotate', 'rotateend', 'pitchstart', 'pitch', 'pitchend', 'load', 'idle'];
+      // A move the app never made is not a move it hears about: reading a picture of the map at another density
+      // resizes the engine twice, and a resize is a movestart and a moveend to it (see _readFrame).
+      const quiet = new Set(['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend']);
+      for (const type of plain) this._gl.on(type, () => { if (!(this._silent && quiet.has(type))) this.fire(type); });
       // The previous library redrew everything on a 'viewreset'; the engine's own redraw is the end of a zoom.
       this._gl.on('zoomend', () => this.fire('viewreset'));
     }

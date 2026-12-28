@@ -20,16 +20,22 @@ window.MB = window.MB || {};
   // is scaled, as its size in px (markerSize).
   MB.canScale = layer => !!layer && !!layer.mb && (layer.mb.type !== 'marker' || iconMarker(layer));
 
-  // Screen pixels, unrounded (Leaflet's latLngToContainerPoint rounds to whole pixels: every scaling would move the
-  // vertices onto the pixel grid, by up to half a pixel's worth of ground when zoomed out).
-  const cp = ll => MB.map.project(ll).subtract(MB.map.getPixelOrigin()).subtract(MB.map.containerPointToLayerPoint([0, 0]));
-  const ll = p => MB.map.containerPointToLatLng(p);
+  // Screen pixels, unrounded, and back again (js/mapkit/map.js): the rounded answers put every vertex on the pixel
+  // grid, which when zoomed out is half a pixel's worth of ground per scaling.
+  const cp = ll => MB.map.toScreen(ll);
+  const ll = p => MB.map.fromScreen(p);
   const mapNested = (a, fn) => Array.isArray(a) ? a.map(x => mapNested(x, fn)) : fn(a);
   // The map's own pointer and keyboard handlers, off while a selection is dragged (a drag works in screen pixels at
   // the zoom it started at).
   const HANDLERS = ['dragging', 'scrollWheelZoom', 'doubleClickZoom', 'touchZoom', 'boxZoom', 'keyboard'];
   const handlersOff = () => { const off = HANDLERS.filter(k => MB.map[k] && MB.map[k].enabled()); off.forEach(k => MB.map[k].disable()); return off; };
   const handlersOn = off => (off || []).forEach(k => MB.map[k].enable());
+
+  // A picture on the ground is moved by a handle of its own (js/features.js): it stays on its picture when the
+  // picture is moved or resized by something else.
+  function followHandle(layer) {
+    if (layer._mbHandle && layer.getBounds) layer._mbHandle.setLatLng(layer.getBounds().getCenter());
+  }
 
   // What an element covers on screen, in container pixels (a turned one's box is bigger than the element itself).
   function elRect(el) {
@@ -39,15 +45,17 @@ window.MB = window.MB || {};
 
   // An object's box on screen (container pixels): its geometry's bounds, or what a point object shows.
   function rectOf(layer) {
-    if (layer instanceof L.Circle && layer._radius != null) {
-      const c = cp(layer.getLatLng()), rx = layer._radius, ry = layer._radiusY || rx;
-      return { x0: c.x - rx, y0: c.y - ry, x1: c.x + rx, y1: c.y + ry };
+    if (layer instanceof L.Circle) {
+      // A circle is drawn round on screen, about its center, as wide as its east edge is far (js/mapkit/draw.js):
+      // the box around it is that radius each way.
+      const c = cp(layer.getLatLng()), r = Math.abs(cp(MB.destination(layer.getLatLng(), 90, layer.getRadius())).x - c.x);
+      return { x0: c.x - r, y0: c.y - r, x1: c.x + r, y1: c.y + r };
     }
     if (layer.getBounds && !(layer instanceof L.Marker)) {
-      // a turned ground image: its bounds are still upright, so what it covers is measured on screen
+      // a turned ground image: its bounds are still upright, so what it covers is where the map draws its corners
       const turned = layer.mb.type === 'svg' && layer.setBounds && MB.normAngle(layer.mb.svg && layer.mb.svg.rotation);
-      const img = turned && MB.map.hasLayer(layer) && layer.getElement && layer.getElement();
-      if (img) return elRect(img);
+      const px = turned && MB.map.hasLayer(layer) && layer.pxBounds && layer.pxBounds();
+      if (px && px.isValid()) return { x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y };
       const b = layer.getBounds();
       if (!b.isValid()) return null;
       const a = cp(b.getNorthWest()), c = cp(b.getSouthEast());
@@ -125,6 +133,7 @@ window.MB = window.MB || {};
       if (s !== 1) MB.refreshSvg(layer); // resized: its icon redrawn (a move only moves it)
     } else layer.setLatLngs(mapNested(sn.pts, p => ll(to(p))));
     MB.updateTooltip(layer);
+    followHandle(layer);
   }
 
   function restore(sn) {
@@ -142,6 +151,7 @@ window.MB = window.MB || {};
     else layer.setLatLngs(o.lls);
     if (sn.rot != null) MB.setRotation(layer, sn.rot); // as far turned as it was
     MB.updateTooltip(layer);
+    followHandle(layer);
   }
 
   // The angle an object itself is at, for a turn to be snapped to whole 15° (a text's or an image's own angle, a
@@ -152,11 +162,9 @@ window.MB = window.MB || {};
     if (t === 'rectangle' && layer.getLatLngs) return MB.ringAngle((layer.getLatLngs() || [])[0] || []);
     return null;
   }
-  // A rectangle whose corners were just turned: Geoman's own idea of its angle is stale, and is worked out again
-  // from the corners the next time it is edited.
-  function reangle(layer) {
-    if (layer.mb && layer.mb.type === 'rectangle' && layer.pm) delete layer.pm._angle;
-  }
+  // (A rectangle whose corners were just turned keeps no angle of its own: the one its corner handle is dragged by
+  // is read off the corners at the grab, MB.ringAngle - js/edit/handles.js.)
+
   // Where the pointer is, in container pixels.
   function pointerPx(e) {
     const m = MB.map.getContainer().getBoundingClientRect();
@@ -222,7 +230,7 @@ window.MB = window.MB || {};
     start(e, h) {
       if (this.drag) return; // a second finger on another handle: the drag under way keeps its listeners and the map's
       const targets = this.targets;
-      if (!targets.length || e.button !== 0 || this.frame) return;
+      if (!targets.length || !MB.edit.canStart(e) || this.frame) return; // (Ctrl or the right button is the camera's)
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
       const r = unionRect(targets);
@@ -238,7 +246,7 @@ window.MB = window.MB || {};
     startRotate(e) {
       if (this.drag) return; // likewise: the knob grabbed mid-drag changes nothing
       const targets = this.targets;
-      if (!targets.length || e.button !== 0 || this.frame) return;
+      if (!targets.length || !MB.edit.canStart(e) || this.frame) return;
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
       const r = unionRect(targets);
@@ -254,7 +262,8 @@ window.MB = window.MB || {};
 
     // What a drag of a handle or of the knob shares: the pointer captured, the map's own handlers off, and the
     // window listening for the pointer, for Shift and Alt (they act as soon as they are pressed, without moving)
-    // and for Esc (which puts the selection back).
+    // and for Esc (which puts the selection back). A pointer that is lost and a window that loses the keyboard put
+    // the selection back as well: a drag nobody ended is not a drag the user finished.
     listen(e) {
       try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* the pointer is gone already: the window listeners still follow it */ }
       this.handlersOff = handlersOff();
@@ -262,6 +271,7 @@ window.MB = window.MB || {};
       const apply = ev => (this.drag.rot ? this.applyRotate(ev) : this.apply(ev));
       this._move = ev => { if (ev.pointerId === this.drag.pointer) { this.drag.last = ev; apply(ev); } };
       this._up = ev => { if (ev.pointerId === this.drag.pointer) this.end(); };
+      this._lost = ev => { if (!ev || ev.pointerId === undefined || ev.pointerId === this.drag.pointer) this.cancel(); };
       this._key = ev => {
         if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this.cancel(); return; }
         if (ev.key === 'Shift' || ev.key === 'Alt') {
@@ -273,7 +283,8 @@ window.MB = window.MB || {};
       };
       window.addEventListener('pointermove', this._move);
       window.addEventListener('pointerup', this._up);
-      window.addEventListener('pointercancel', this._up);
+      window.addEventListener('pointercancel', this._lost);
+      window.addEventListener('blur', this._lost);
       window.addEventListener('keydown', this._key, true);
       window.addEventListener('keyup', this._key, true);
     },
@@ -351,7 +362,6 @@ window.MB = window.MB || {};
       const sn = snapshot(layer);
       transform(sn, p => { const q = MB.rotateXY(p.x, p.y, cx, cy, a); return L.point(q[0], q[1]); }, 1);
       if (sn.rot != null) MB.setRotation(layer, sn.rot + a);
-      reangle(layer);
       MB.updateTooltip(layer);
       this.follow(layer);
     },
@@ -362,19 +372,14 @@ window.MB = window.MB || {};
       if (!d || !d.moved || !this.targets.length) return;
       // turned back to where it started (Shift snapping does that): put back exactly as it was, nothing to save
       if (d.rot && !MB.normAngle(d.angle)) { d.snaps.forEach(restore); this.place(); return; }
-      if (d.rot) this.targets.forEach(reangle);
       this.targets.forEach(l => MB.emit('featurechange', l));
       MB.commit((d.rot ? 'rotate' : 'scale') + (this.targets.length > 1 ? ' group' : ''));
     },
 
-    // Esc while dragging: the selection as it was.
+    // Esc, a lost pointer, a window that lost the keyboard, a zoom: the selection as it was.
     cancel() {
       if (!this.drag) return;
-      const rot = this.drag.rot;
-      if (this.drag.moved) {
-        this.drag.snaps.forEach(restore);
-        if (rot) this.targets.forEach(reangle);
-      }
+      if (this.drag.moved) this.drag.snaps.forEach(restore);
       this.stopDrag();
       this.place();
     },
@@ -383,7 +388,8 @@ window.MB = window.MB || {};
       if (!this.drag) return;
       window.removeEventListener('pointermove', this._move);
       window.removeEventListener('pointerup', this._up);
-      window.removeEventListener('pointercancel', this._up);
+      window.removeEventListener('pointercancel', this._lost);
+      window.removeEventListener('blur', this._lost);
       window.removeEventListener('keydown', this._key, true);
       window.removeEventListener('keyup', this._key, true);
       handlersOn(this.handlersOff);
@@ -394,56 +400,92 @@ window.MB = window.MB || {};
     }
   };
 
-  /* ---------- a group moved as one (the Move tool) ----------
-   * With a layer's group selected, pressing on any of its objects and dragging moves all of them together (Geoman
-   * moves one object at a time). Esc while dragging puts them back. */
+  /* ---------- an object, or a whole group, moved (the Move tool) ----------
+   * Pressing on what is selected and dragging moves it: a layer's group moves as one, and under the Select tool a
+   * marker or a pinned picture is dragged this way too (which is how both have always been dragged - they are what
+   * a click picks and a drag moves in one gesture). Everything the drag needs is MB.edit.gesture: the pointer, the
+   * map's handlers, Escape, a lost pointer, a second finger, and an undo during the drag.
+   *
+   * A single marker or text catches what it is dropped near; a line, a shape or a circle never does, whole-object
+   * drags having worked that way since the drawing plugin. */
   MB.groupDrag = {
     drag: null,
     init() {
-      // capture: before Leaflet starts panning the map from the same press
+      // capture: before the engine starts panning the map with the same press
       MB.map.getContainer().addEventListener('pointerdown', e => this.down(e), true);
-      // an undo or redo during the drag rebuilt its objects: the drag ends there (nothing to put back or save)
-      MB.on('history', () => { if (this.drag && this.drag.snaps.some(sn => MB.featureLayers[sn.layer.mb.id] !== sn.layer)) this.done('drop'); });
     },
-    down(e) {
-      if (e.button !== 0 || MB.tools.current !== 'move' || this.drag) return;
+
+    // What this press would move: a group's objects, or the one selected object, and only while they can be moved.
+    targets() {
+      const move = MB.tools.current === 'move';
       const gid = MB.selectedGroup && MB.selectedGroup();
-      if (!gid) return;
-      const m = MB.map.getContainer().getBoundingClientRect(), p = L.point(e.clientX - m.left, e.clientY - m.top);
-      if (!MB.data.objectsAt(MB.map.containerPointToLatLng(p), p).some(f => MB.multi.has(f))) return; // not on the group: the map pans
-      const members = Array.from(MB.multi);
-      if (members.some(l => MB.isFeatureLocked(l))) { MB.toast('The layer is locked'); return; }
-      e.preventDefault(); e.stopPropagation();
-      this.drag = { start: p, snaps: members.map(snapshot), pointer: e.pointerId, moved: false };
-      this.off = handlersOff();
-      const move = ev => {
-        if (ev.pointerId !== this.drag.pointer) return;
-        const q = L.point(ev.clientX - m.left, ev.clientY - m.top), d = q.subtract(this.drag.start);
-        if (!this.drag.moved && Math.abs(d.x) + Math.abs(d.y) < 3) return; // a click, not a drag
-        this.drag.moved = true;
-        this.drag.snaps.forEach(sn => transform(sn, pt => pt.add(d), 1));
-        MB.scaler.place();
-      };
-      // how = 'cancel' (Esc: put back), 'drop' (the objects were rebuilt: leave them), or nothing (save the move)
-      const done = this.done = how => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-        window.removeEventListener('pointercancel', up);
-        window.removeEventListener('keydown', key, true);
-        handlersOn(this.off);
-        const dr = this.drag;
-        this.drag = null; this.done = null;
-        if (!dr.moved || how === 'drop') return;
-        if (how === 'cancel') { dr.snaps.forEach(restore); return; }
-        dr.snaps.forEach(sn => MB.emit('featurechange', sn.layer));
-        MB.commit('move group');
-      };
-      const up = ev => { if (ev.pointerId === this.drag.pointer) done(); };
-      const key = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); done('cancel'); } };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
-      window.addEventListener('pointercancel', up);
-      window.addEventListener('keydown', key, true);
+      // A group moves as one with the Move tool and with nothing else: under Select a press anywhere on it pans the
+      // map, which with a grouped layer filling the view is the only way to look around it.
+      if (gid) return move ? Array.from(MB.multi) : [];
+      const sel = MB.selected;
+      if (!sel || MB.multi.size || MB.isFeatureLocked(sel) || !MB.map.hasLayer(sel)) return [];
+      // Under Select a marker and a pinned picture are picked and dragged in one gesture, as both always were.
+      // Everything else moves with the Move tool only: a line or a shape is being edited point by point there
+      // (js/edit/handles.js), and a text is being written in - the press inside its box is a caret.
+      if (!move) {
+        const t = sel.mb.type;
+        const pinned = t === 'svg' && !sel.setBounds;
+        if (MB.tools.current !== 'select' || !(t === 'marker' || pinned)) return [];
+      }
+      return [sel];
+    },
+
+    // Whether the press really landed on this object: an object drawn as HTML answers with its element, one the map
+    // draws with its own hit test (js/mapkit/draw.js). Anywhere else the map pans, as it always did.
+    on(layer, e, p) {
+      const el = layer.getElement && layer.getElement();
+      if (el) return !!(e.target && (e.target === el || (el.contains && el.contains(e.target))));
+      return !!(layer.containsPoint && layer.containsPoint(p));
+    },
+
+    down(e) {
+      if (this.drag || !MB.edit.canStart(e) || MB.edit.busy()) return;
+      if (MB.tools.current !== 'move' && MB.tools.current !== 'select') return;
+      const targets = this.targets();
+      if (!targets.length) return;
+      const p = pointerPx(e);
+      if (!targets.some(l => this.on(l, e, p))) return; // not on it: the map pans
+      if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast('The layer is locked'); return; }
+
+      const dr = { start: p, snaps: targets.map(snapshot) };
+      const one = dr.snaps.length === 1 ? dr.snaps[0] : null;
+      // a marker or a text is one point, so it is what the drag can drop onto a catch
+      const magnet = one && (one.layer.mb.type === 'marker' || one.layer.mb.type === 'text') ? one : null;
+      MB.edit.gesture(e, {
+        holds: () => dr.snaps.map(sn => sn.layer), // what an undo or a delete under the drag would take away
+        start: () => { this.drag = dr; },
+        move: (q, ev) => {
+          const d = q.subtract(dr.start);
+          dr.snaps.forEach(sn => transform(sn, pt => pt.add(d), 1));
+          if (magnet) {
+            const r = MB.edit.snap.track(magnet.pos.add(d), { exclude: [magnet.layer], alt: !!(ev && ev.altKey) });
+            magnet.layer.setLatLng(r.latlng);
+            MB.updateTooltip(magnet.layer);
+          }
+          MB.scaler.place();
+        },
+        end: () => {
+          this.drag = null;
+          MB.snap.hide();
+          // a rectangle that was already a little skewed (an import, an older project) is squared up where it lands,
+          // so that moving it never leaves it looking like a parallelogram
+          dr.snaps.forEach(sn => MB.resquare(sn.layer));
+          dr.snaps.forEach(sn => MB.emit('featurechange', sn.layer));
+          MB.commit(dr.snaps.length > 1 ? 'move group' : 'move');
+        },
+        // given up: back where they were. After an undo or a redo there is nothing to put back - the objects the
+        // snapshot holds are not the ones on the map any more.
+        cancel: why => {
+          this.drag = null;
+          MB.snap.hide();
+          if (why !== 'history') { dr.snaps.forEach(restore); MB.scaler.place(); }
+        }
+      });
     }
   };
 })(window.MB);

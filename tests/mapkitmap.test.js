@@ -35,6 +35,7 @@ function fakeEngine(container, options) {
     _zoom: options.zoom,
     _min: options.minZoom, _max: options.maxZoom,
     _moving: false, _zooming: false, _rotating: false,
+    _bearing: 0, _pitch: 0,
     _styleLoaded: true,
     _canvasContainer: container.ownerDocument.createElement('div'),
     _canvas: container.ownerDocument.createElement('canvas'),
@@ -51,8 +52,8 @@ function fakeEngine(container, options) {
     getMaxZoom: () => gl._max,
     setMinZoom(z) { gl._min = z; },
     setMaxZoom(z) { gl._max = z; },
-    getBearing: () => 0,
-    getPitch: () => 0,
+    getBearing: () => gl._bearing,
+    getPitch: () => gl._pitch,
     isMoving: () => gl._moving,
     isZooming: () => gl._zooming,
     isRotating: () => gl._rotating,
@@ -60,18 +61,48 @@ function fakeEngine(container, options) {
     getContainer: () => container,
     getCanvasContainer: () => gl._canvasContainer,
     getCanvas: () => gl._canvas,
-    resize() { gl.told.push({ resize: true }); gl.fire('resize'); },
+    resize() { gl.told.push({ resize: true }); gl.fire('movestart'); gl.fire('resize'); gl.fire('moveend'); },
+    // What a picture of the map is read from: the density it is drawn at, whether everything it was asked to draw
+    // is drawn, and the frame itself. The density works as the engine's own does: a number forced on it, or the
+    // screen's own when it has been given none - and giving it none is the only way to take one away.
+    _override: undefined, _dpr: 1, _loaded: true,
+    getPixelRatio: () => (gl._override === undefined ? gl._dpr : gl._override),
+    setPixelRatio(r) { gl._override = r; gl.told.push({ pixelRatio: r }); gl.resize(); },
+    loaded: () => gl._loaded,
+    triggerRepaint() { gl.told.push({ repaint: true }); gl.fire('render'); },
     remove() { gl.told.push({ remove: true }); },
-    triggerRepaint() {},
 
     jumpTo(to) { gl.told.push(Object.assign({ how: 'jumpTo' }, to)); gl._apply(to); },
     easeTo(to) { gl.told.push(Object.assign({ how: 'easeTo' }, to)); gl._apply(to); },
     flyTo(to) { gl.told.push(Object.assign({ how: 'flyTo' }, to)); gl._apply(to); },
     fitBounds(b, opts) { gl.told.push({ how: 'fitBounds', bounds: b, opts }); },
-    cameraForBounds: (b) => ({ zoom: gl._fitZoom === undefined ? 9 : gl._fitZoom, center: [0, 0], bounds: b }),
+    cameraForBounds: (b, opts) => { gl.told.push({ how: 'cameraForBounds', bounds: b, opts }); return { zoom: gl._fitZoom === undefined ? 9 : gl._fitZoom, center: [0, 0], bounds: b }; },
     _apply(to) {
       if (to.center) gl._center = { lng: to.center[0], lat: to.center[1] };
       if (to.zoom !== undefined) gl._zoom = Math.max(gl._min, Math.min(gl._max, to.zoom));
+      if (to.bearing !== undefined) gl._bearing = to.bearing;
+      if (to.pitch !== undefined) gl._pitch = to.pitch;
+    },
+
+    // Turned, the facade stops doing the arithmetic itself and asks the engine instead. This answers as a real
+    // engine does at pitch 0: the flat picture, turned clockwise about the middle of the screen by the bearing.
+    // Tilted it only squashes the picture towards the middle row - enough to tell a tilted answer from a flat one,
+    // nowhere near the engine's own perspective, which is what the browser tests are for.
+    project(ll) {
+      const z = gl._zoom + 1, half = { x: container.clientWidth / 2, y: container.clientHeight / 2 };
+      const d = { x: worldX(ll[0], z) - worldX(gl._center.lng, z), y: worldY(ll[1], z) - worldY(gl._center.lat, z) };
+      const a = -gl._bearing * Math.PI / 180, lean = Math.cos(gl._pitch * Math.PI / 180);
+      return { x: d.x * Math.cos(a) - d.y * Math.sin(a) + half.x, y: (d.x * Math.sin(a) + d.y * Math.cos(a)) * lean + half.y };
+    },
+    unproject(p) {
+      const z = gl._zoom + 1, half = { x: container.clientWidth / 2, y: container.clientHeight / 2 };
+      const a = gl._bearing * Math.PI / 180, lean = Math.cos(gl._pitch * Math.PI / 180);
+      const d = { x: p[0] - half.x, y: (p[1] - half.y) / lean };
+      const f = { x: d.x * Math.cos(a) - d.y * Math.sin(a), y: d.x * Math.sin(a) + d.y * Math.cos(a) };
+      const x = worldX(gl._center.lng, z) + f.x, y = worldY(gl._center.lat, z) + f.y;
+      const lng = x / WORLD(z) * 360 - 180;
+      const lat = (Math.atan(Math.exp((1 - 2 * y / WORLD(z)) * Math.PI)) - Math.PI / 4) * 360 / Math.PI;
+      return { lng, lat };
     },
 
     addSource(id, src) { gl.sources[id] = src; },
@@ -83,10 +114,9 @@ function fakeEngine(container, options) {
     setPaintProperty(id, k, v) { gl.paint[id] = Object.assign({}, gl.paint[id], { [k]: v }); },
 
     keyboard: handler('keyboard'), scrollZoom: handler('scrollZoom'), dragPan: handler('dragPan'),
-    doubleClickZoom: handler('doubleClickZoom'), boxZoom: handler('boxZoom'), touchZoomRotate: handler('touchZoomRotate')
+    doubleClickZoom: handler('doubleClickZoom'), boxZoom: handler('boxZoom'), touchZoomRotate: handler('touchZoomRotate'),
+    dragRotate: handler('dragRotate'), touchPitch: handler('touchPitch')
   };
-  gl.keyboard.disableRotation = () => { gl.keyboardRotation = false; };
-  gl.touchZoomRotate.disableRotation = () => { gl.touchRotation = false; };
   function handler() {
     let on = true;
     return { enable() { on = true; }, disable() { on = false; }, isEnabled: () => on };
@@ -97,6 +127,18 @@ function fakeEngine(container, options) {
 // The kit as the page loads it, with that fake engine under it.
 function loadMap(mapOptions, winExtra) {
   const doc = makeDocument(['map']);
+  // A canvas, as far as a picture of the map uses one: what was drawn onto it, and nothing else.
+  const madeCanvases = [];
+  const plainCreate = doc.createElement.bind(doc);
+  doc.createElement = tag => {
+    const el = plainCreate(tag);
+    if (tag === 'canvas') {
+      el.drawn = [];
+      el.getContext = () => ({ drawImage: src => el.drawn.push(src) });
+      madeCanvases.push(el);
+    }
+    return el;
+  };
   const container = doc.getElementById('map');
   container.clientWidth = 1280;
   container.clientHeight = 800;
@@ -110,7 +152,7 @@ function loadMap(mapOptions, winExtra) {
     removeProtocol(scheme) { delete maplibregl.protocols[scheme]; }
   };
   const win = makeWindow(doc, Object.assign({ maplibregl }, winExtra));
-  const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Promise, Error, URL, Image: function () {} }, win);
+  const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Promise, Error, URL, Image: function () {}, setTimeout, clearTimeout }, win);
   vm.createContext(ctx);
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js', 'js/mapkit/map.js']) {
     vm.runInContext(read(f), ctx, { filename: f });
@@ -122,7 +164,7 @@ function loadMap(mapOptions, winExtra) {
   engine.getCanvasContainer().clientHeight = container.clientHeight;
   map.invalidateSize();
   engine.fire('load'); // the engine announcing that its style is parsed
-  return { kit, map, gl: engine, doc, container, maplibregl };
+  return { kit, map, gl: engine, doc, container, maplibregl, madeCanvases };
 }
 
 const VIEW = { center: [40.7128, -74.006], zoom: 13, minZoom: 0, maxZoom: 19 };
@@ -132,7 +174,7 @@ const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= (tol === undefine
 
 /* ---------------------------------------------------------------- what the engine is told to be */
 
-test('the engine is started flat, north-up, with the kit\'s own credits and a quarter-level wheel', () => {
+test('the engine is started north-up, with the kit\'s own credits and a quarter-level wheel', () => {
   const { gl, maplibregl } = loadMap(VIEW);
   const o = gl.options;
   assert.deepEqual(plain(o.center), [-74.006, 40.7128], 'the place, longitude first');
@@ -142,12 +184,11 @@ test('the engine is started flat, north-up, with the kit\'s own credits and a qu
   assert.equal(o.attributionControl, false, 'the credits are the kit\'s own control');
   assert.equal(o.zoomSnap, 0.25, 'a wheel notch is a quarter level');
   assert.equal(o.renderWorldCopies, true);
-  // the camera lock: no turning and no tilt until the rotation work
-  assert.equal(o.dragRotate, false);
-  assert.equal(o.touchPitch, false);
-  assert.equal(o.maxPitch, 0);
-  assert.equal(gl.keyboardRotation, false, 'the keyboard cannot turn it either');
-  assert.equal(gl.touchRotation, false, 'nor a two-finger twist');
+  // the camera orbits: turn and tilt are the engine's own gestures, never a roll and never past the horizon
+  assert.equal(o.dragRotate, undefined, 'Ctrl+drag and right-drag turn and tilt (the engine\'s default)');
+  assert.equal(o.touchPitch, undefined, 'and two fingers tilt');
+  assert.equal(o.rollEnabled, false, 'the horizon stays level');
+  assert.equal(o.maxPitch, 60);
   assert.deepEqual(plain(o.style), { version: 8, sources: {}, layers: [] }, 'an empty style: a base map adds the one source');
   // the worker is loaded from a file of ours by an absolute address, because the desktop app runs from file://
   assert.equal(maplibregl.workerUrl, 'http://localhost/vendor/maplibre/maplibre-gl-csp-worker.js');
@@ -317,6 +358,48 @@ test('project and unproject fill in the map\'s own zoom when none is given', () 
   near(back.lng, -74.006, 1e-9);
   // and a zoom given is the zoom used
   assert.deepEqual([map.project([40.7128, -74.006], 5).x], [kit.project([40.7128, -74.006], 5).x]);
+});
+
+test('toScreen and fromScreen are unrounded and each other\'s inverse: what an edit by hand works in', () => {
+  const { map } = loadMap(VIEW);
+  const size = map.getSize();
+  // Not the two older answers: project is a pixel of the whole world (far larger than the screen), and
+  // latLngToContainerPoint rounds to whole pixels, which at this zoom is meters of ground per step.
+  const ll = [40.71345678, -74.00612345];
+  const p = map.toScreen(ll);
+  near(p.x, worldX(ll[1], 13) - (worldX(-74.006, 13) - size.x / 2), 1, 'across');
+  near(p.y, worldY(ll[0], 13) - (worldY(40.7128, 13) - size.y / 2), 1, 'down');
+  assert.equal(p.x === Math.round(p.x) && p.y === Math.round(p.y), false, 'unrounded');
+  // the round trip, to the place it started from
+  const back = map.fromScreen(p);
+  near(back.lat, ll[0], 1e-9, 'the same place again');
+  near(back.lng, ll[1], 1e-9);
+  // and a pixel and back, to the pixel it started from
+  const q = map.fromScreen([333.25, 211.75]);
+  const again = map.toScreen(q);
+  near(again.x, 333.25, 1e-9);
+  near(again.y, 211.75, 1e-9);
+  assert.equal(map.toScreen(ll).distanceTo(map.toScreen(ll)), 0, 'and it is a point, with the point arithmetic on it');
+});
+
+test('turned or tilted, the engine is asked where a place is on screen', () => {
+  const { map, gl } = loadMap(VIEW);
+  // The ground is no longer a plane on screen once the camera can turn (the rotation work, M10), and only the
+  // engine can answer then. The fake one answers with numbers of its own, so it is plain who was asked.
+  gl.project = ([lng, lat]) => ({ x: 1000 + lng, y: 2000 + lat });
+  gl.unproject = ([x, y]) => ({ lng: x - 1000, lat: y - 2000 });
+  const flat = map.toScreen([40.7128, -74.006]);
+  assert.equal(flat.x < 900, true, 'north-up: the kit\'s own projection, not the engine');
+
+  gl.getBearing = () => 30;
+  const turned = map.toScreen([40.7128, -74.006]);
+  assert.deepEqual([turned.x, turned.y], [1000 - 74.006, 2000 + 40.7128], 'turned: the engine, longitude first');
+  const place = map.fromScreen([1200, 2100]);
+  assert.deepEqual([place.lat, place.lng], [100, 200], 'and back through the engine');
+
+  gl.getBearing = () => 0;
+  gl.getPitch = () => 20;
+  assert.deepEqual([map.toScreen([40.7128, -74.006]).x], [turned.x], 'tilted: the engine too');
 });
 
 test('the view\'s own box of ground is the corners of the map, and nothing wider', () => {
@@ -572,14 +655,145 @@ test('the zoom a box would be looked at from is the app\'s own number, and a qua
   assert.equal(map.getBoundsZoom([[40.4, -74.3], [41, -73.6]], true), 11, 'inside the box: the next level up');
 });
 
-/* ---------------------------------------------------------------- rotation, ready and locked */
+/* ---------------------------------------------------------------- turning and tilting it */
 
-test('the camera answers the three questions the rotation work will answer differently', () => {
+test('the camera answers where it is looking from, and north-up it is looking from nowhere', () => {
   const { map } = loadMap(VIEW);
   assert.equal(map.getBearing(), 0, 'north-up');
   assert.equal(map.getPitch(), 0, 'and flat');
   assert.equal(map.screenAngle(), 0, 'so nothing drawn on it is turned');
-  assert.equal(typeof map.viewBounds, 'function');
+  assert.deepEqual(plain(map.camera()), { bearing: 0, pitch: 0 });
+});
+
+test('the camera is turned and tilted as a move of its own, and never past the horizon', () => {
+  const { map, gl } = loadMap(VIEW);
+  map.setCamera({ bearing: 73, pitch: 40 });
+  assert.equal(gl.told[gl.told.length - 1].how, 'jumpTo', 'there the moment it is set, like setView');
+  assert.deepEqual(plain(map.camera()), { bearing: 73, pitch: 40 });
+  assert.equal(map.screenAngle(), -73, 'the ground turns back by as much as the map turned');
+
+  map.setCamera({ pitch: 85 });
+  assert.equal(map.getPitch(), map.maxPitch(), 'tilted no further than the horizon');
+  assert.equal(map.getBearing(), 73, 'and what was not asked for is left alone');
+
+  map.setCamera({ bearing: 0, pitch: 0 }, { animate: true });
+  const last = gl.told[gl.told.length - 1];
+  assert.equal(last.how, 'easeTo', 'an animation when one is asked for');
+  assert.deepEqual([last.bearing, last.pitch], [0, 0]);
+});
+
+test('the bearing is on the map\'s own element, for what the page draws on the ground to turn by', () => {
+  const { map, container } = loadMap(VIEW);
+  assert.equal(container.style['--mb-bearing'], '0deg', 'north-up to begin with');
+  map.setCamera({ bearing: 73.26 });
+  assert.equal(container.style['--mb-bearing'], '73.3deg', 'to a tenth of a degree, which is finer than a pixel');
+  map._gl._bearing = 10;
+  map._gl.fire('rotate');
+  assert.equal(container.style['--mb-bearing'], '10deg', 'written again on every frame of a turn');
+});
+
+test('a press that turned the map is not a press that clicked it', () => {
+  const { map, gl } = loadMap(VIEW);
+  assert.equal(map.cameraDragged(), false);
+  gl.fire('mousedown', { point: { x: 10, y: 10 }, originalEvent: {} });
+  gl.fire('rotatestart');
+  assert.equal(map.cameraDragged(), true, 'the right-drag that turned it: no menu on the way up');
+  gl.fire('mousedown', { point: { x: 10, y: 10 }, originalEvent: {} });
+  assert.equal(map.cameraDragged(), false, 'the next press starts clean');
+  gl.fire('pitchstart');
+  assert.equal(map.cameraDragged(), true, 'a tilt counts too');
+});
+
+test('freezing the drag for the length of an edit holds the whole camera still', () => {
+  const { map, gl } = loadMap(VIEW);
+  map.dragging.disable();
+  assert.deepEqual([gl.dragPan.isEnabled(), gl.dragRotate.isEnabled(), gl.touchPitch.isEnabled()], [false, false, false],
+    'pan, turn and tilt: no freeze list had to learn two new names');
+  assert.equal(map.dragging.enabled(), false);
+  map.dragging.enable();
+  assert.deepEqual([gl.dragPan.isEnabled(), gl.dragRotate.isEnabled(), gl.touchPitch.isEnabled()], [true, true, true],
+    'and all three come back');
+  assert.equal(map.dragging.enabled(), true);
+});
+
+test('turned, every pixel answer is the engine\'s own, and flat every one of them is unchanged', () => {
+  const { map } = loadMap(VIEW);
+  const place = [40.72, -74.0];
+  const flat = {
+    screen: map.toScreen(place), layer: map.latLngToLayerPoint(place), container: map.latLngToContainerPoint(place),
+    plane: map.toPlane(place)
+  };
+  near(flat.layer.x, Math.round(flat.screen.x), 0, 'flat: the rounded pixel of the kit\'s own projection');
+  near(flat.plane.x, flat.screen.x, 1e-9, 'flat: the plane is the screen itself');
+  near(flat.plane.y, flat.screen.y, 1e-9);
+  assert.deepEqual([flat.container.x, flat.container.y], [flat.layer.x, flat.layer.y]);
+
+  map.setCamera({ bearing: 73 });
+  const turned = {
+    screen: map.toScreen(place), layer: map.latLngToLayerPoint(place), container: map.latLngToContainerPoint(place)
+  };
+  assert.equal(Math.abs(turned.screen.x - flat.screen.x) > 1, true, 'the place is somewhere else on a turned screen');
+  assert.deepEqual([turned.layer.x, turned.layer.y], [Math.round(turned.screen.x), Math.round(turned.screen.y)],
+    'turned: the rounded answer is the engine\'s own, not flat arithmetic');
+  assert.deepEqual([turned.container.x, turned.container.y], [turned.layer.x, turned.layer.y]);
+  const back = map.containerPointToLatLng([turned.screen.x, turned.screen.y]);
+  near(back.lat, place[0], 1e-6, 'and a pixel is the ground under it again');
+  near(back.lng, place[1], 1e-6);
+  // a click's latlng, which is read through the same pair
+  const seen = [];
+  map.on('click', e => seen.push(e));
+  map._gl.fire('click', { point: { x: turned.screen.x, y: turned.screen.y }, originalEvent: {} });
+  near(seen[0].latlng.lat, place[0], 1e-6, 'a click lands on the ground under the pointer');
+});
+
+test('the plane of the ground is the screen with the tilt taken out, and a place survives the round trip', () => {
+  const { map } = loadMap(VIEW);
+  const place = [40.72, -74.0];
+
+  map.setCamera({ bearing: 73 });
+  const p = map.toPlane(place);
+  const screen = map.toScreen(place);
+  near(p.x, screen.x, 1, 'turned but flat, the plane is the screen itself - the same turn, the same way round');
+  near(p.y, screen.y, 1);
+
+  map.setCamera({ pitch: 40 });
+  const tilted = map.toPlane(place);
+  near(tilted.x, p.x, 1e-9, 'the tilt moves the screen, never the plane');
+  near(tilted.y, p.y, 1e-9);
+  assert.equal(Math.abs(map.toScreen(place).y - screen.y) > 1, true, 'the screen did move');
+  const back = map.fromPlane(tilted);
+  near(back.lat, place[0], 1e-9, 'there and back again');
+  near(back.lng, place[1], 1e-9);
+});
+
+test('the box around a turned view is all four corners, and tilted it is capped', () => {
+  const { map } = loadMap(VIEW);
+  const flat = map.getBounds();
+  map.setCamera({ bearing: 45 });
+  const turned = map.getBounds();
+  assert.equal(turned.getNorth() > flat.getNorth(), true, 'turned 45 degrees, the corners reach further than the edges did');
+  assert.equal(turned.getWest() < flat.getWest(), true);
+  assert.equal(turned.contains(map.getCenter()), true);
+
+  // the cap: the view may say the horizon is a continent away, but nothing is asked to load more than four screens
+  map.setCamera({ bearing: 0, pitch: 60 });
+  const far = { south: -60, west: -140, north: 70, east: 10 };
+  map._gl.unproject = ([x, y]) => ({ lng: x < 100 ? far.west : far.east, lat: y < 100 ? far.north : far.south });
+  const capped = map.viewBounds(), seen = map.getBounds();
+  assert.equal(seen.getNorth() > capped.getNorth(), true, 'the box around the view is far larger than the cap');
+  assert.equal(capped.contains(map.getCenter()), true, 'and the cap still holds the middle of the screen');
+  assert.equal(capped.getNorth() < 41.5 && capped.getNorth() > 40.7, true, 'about one screen of ground beyond the top edge');
+});
+
+test('a box is fitted to the screen as it is turned, and not by turning the map back to north', () => {
+  const { map, gl } = loadMap(VIEW);
+  map.setCamera({ bearing: 73 });
+  map.fitBounds([[40.7, -74.1], [40.8, -73.9]]);
+  const fit = gl.told.filter(t => t.how === 'fitBounds').pop();
+  assert.equal(fit.opts.bearing, 73, 'told the bearing: asked without one the engine turns the map back to north');
+  map.getBoundsZoom([[40.7, -74.1], [40.8, -73.9]]);
+  const asked = gl.told.filter(t => t.how === 'cameraForBounds').pop();
+  assert.equal(asked.opts.bearing, 73, 'and the zoom that box needs is the zoom it needs on a turned screen');
 });
 
 test('whether the map is still on its way somewhere is one question, however it is moving', () => {
@@ -615,4 +829,102 @@ test('with the zoom offset taken out, the facade and the engine disagree about e
   assert.equal(engine.options.zoom, 13, 'the engine is handed the app\'s own number now');
   assert.equal(map.getZoom(), 13, 'and reads it back unchanged');
   assert.notEqual(engine.options.zoom, 12, 'which is exactly what the offset is there to prevent');
+});
+
+/* ---------------------------------------------------------------- the map's own picture
+ * An export is the engine's own frame (js/export.js). The frame is read at the density asked for, and only once
+ * everything the map was asked to draw is drawn - a source given new data goes on drawing what it had until that
+ * comes back, which is how a selection let go of a moment before once came out glowing in a picture. */
+
+test('a picture of the map is read at the density asked for, and the map is left at its own', async () => {
+  const { map, gl, madeCanvases } = loadMap(VIEW);
+  gl._canvas.width = 1280;
+  gl._canvas.height = 800;
+  const made = madeCanvases;
+  made.length = 0;
+
+  const canvas = await map.frame(2);
+  assert.equal(gl.getPixelRatio(), 1, 'the map is back at the density it draws at');
+  const asked = gl.told.filter(t => 'pixelRatio' in t).map(t => t.pixelRatio);
+  assert.deepEqual(asked, [2, undefined], 'it was raised for the picture and then let go of');
+  assert.equal(made.length, 1, 'one picture was made');
+  assert.equal(canvas, made[0]);
+  assert.deepEqual(canvas.drawn, [gl._canvas], 'and the map\'s own canvas was drawn onto it');
+  assert.deepEqual([canvas.width, canvas.height], [1280, 800], 'at the size the engine drew');
+});
+
+test('a picture waits for everything the map was asked to draw', async () => {
+  const { map, gl } = loadMap(VIEW);
+  gl._loaded = false;                         // a source still parsing what it was just given
+  let done = false;
+  const picture = map.frame(1, 5000).then(() => { done = true; });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(done, false, 'nothing is read while the map is still drawing');
+  assert.equal(gl.told.filter(t => t.repaint).length, 0, 'and nothing is even asked for');
+  gl._loaded = true;
+  gl.fire('idle');
+  await picture;
+  assert.equal(done, true, 'once it is drawn, the picture is taken');
+});
+
+test('a tile that never comes does not hold a picture for ever', async () => {
+  const { map, gl } = loadMap(VIEW);
+  gl._loaded = false;
+  const t = Date.now();
+  await map.frame(1, 30);                     // the wait it is given, and no longer
+  assert.ok(Date.now() - t < 2000, 'the picture was taken anyway');
+  assert.equal(gl.getPixelRatio(), 1, 'and the map is as it was');
+});
+
+test('the density is put back even when the picture cannot be read', async () => {
+  const { map, gl } = loadMap(VIEW);
+  gl.getCanvas = () => { throw new Error('the drawing buffer is gone'); };
+  await assert.rejects(() => map.frame(3), /drawing buffer/);
+  assert.equal(gl.getPixelRatio(), 1, 'the map is not left drawing an export\'s worth of pixels');
+  assert.equal(gl._override, undefined, 'and not left with a density forced on it either');
+});
+
+test('a picture at another density leaves the map following the screen again', () => {
+  const { map, gl } = loadMap(VIEW);
+  assert.equal(gl._override, undefined, 'nothing is forced on a map nobody has exported from');
+  return map.frame(2).then(() => {
+    assert.equal(gl._override, undefined,
+      'and nothing is forced on it afterwards: a density handed back as a number would stick, and the map would ' +
+      'go on drawing for the screen it was exported on');
+    gl._dpr = 2;                                  // another monitor, or the browser zoomed
+    assert.equal(gl.getPixelRatio(), 2, 'the map follows the screen again');
+  });
+});
+
+test('the app hears nothing of the map being resized for a picture', async () => {
+  const { map, gl } = loadMap(VIEW);
+  const heard = [];
+  for (const type of ['movestart', 'move', 'moveend', 'zoomend', 'resize']) map.on(type, () => heard.push(type));
+  await map.frame(2);
+  assert.deepEqual(heard, [], 'the map has not moved, so nothing above the kit is told that it has');
+  // and the app is told about a resize that really is one
+  gl.fire('resize');
+  assert.deepEqual(heard, ['resize']);
+});
+
+test('the engine is built to draw as large a picture as the device will', () => {
+  const { gl } = loadMap(VIEW);
+  const side = gl.options.maxCanvasSize;
+  assert.equal(Array.isArray(side), true, 'the engine is given a limit of its own');
+  assert.deepEqual(plain(side), [4096, 4096], 'a device that says nothing: the smallest every device has');
+  assert.equal(side[0] >= 4096, true, 'and never less than the engine\'s own default');
+});
+
+test('the largest picture the device will draw is what the graphics driver says', () => {
+  const { map, gl } = loadMap(VIEW);
+  const says = (buffer, texture) => name => (name === 'webgl2' ? null : {
+    MAX_RENDERBUFFER_SIZE: 34024, MAX_TEXTURE_SIZE: 3379,
+    getParameter: p => (p === 34024 ? buffer : texture)
+  });
+  gl._canvas.getContext = says(8192, 8192);
+  assert.equal(map.maxFramePixels(), 8192);
+  gl._canvas.getContext = says(16384, 8192);
+  assert.equal(map.maxFramePixels(), 8192, 'the smaller of the two: a picture has to be both');
+  gl._canvas.getContext = () => null;         // a device that will not say: the smallest every device has
+  assert.equal(map.maxFramePixels(), 4096);
 });

@@ -38,6 +38,20 @@ window.MB = window.MB || {};
     const r = el.getBoundingClientRect(), m = MB.map.getContainer().getBoundingClientRect();
     return { x: r.left - m.left + r.width / 2, y: r.top - m.top + r.height / 2 };
   }
+  // One label or icon, as a test reads it: what it says, what the stylesheet styles it by, where it is, and which
+  // of the two ways the map draws it.
+  function labelOf(marker) {
+    const drawn = MB.map.drawnMarker(marker);
+    if (!drawn) return null;
+    const io = marker.options.icon.options;
+    const text = String(io.html || '').replace(/<[^>]*>/g, '').trim();
+    const ll = marker.getLatLng();
+    return {
+      text, classes: (io.className || '') + (marker._extraClass ? ' ' + marker._extraClass : ''),
+      at: cp(ll), box: drawn.box, shown: drawn.shown, by: drawn.by
+    };
+  }
+
   // An area of the app the map port has not reached yet: the hook refuses, and says which area, so that no spec can
   // pass on an answer that was never given. Never a neutral value - no empty list, no zero, no null.
   // TEMPORARY, with js/mapkit/pending.js.
@@ -79,7 +93,14 @@ window.MB = window.MB || {};
 
     // How many aircraft the live feed has drawn on the map (js/adsb.js): one icon each, placed by the map. Asked
     // here and not by a selector, because another engine may not draw them as elements of the page at all.
-    aircraft() { return notPorted('data'); },
+    aircraft() {
+      // Only the ones really on screen: an icon the map has hidden for being outside the view is in the page but
+      // is not drawn (js/mapkit/html.js).
+      const els = MB.map.getContainer().querySelectorAll('.mb-ac');
+      let n = 0;
+      els.forEach(el => { if (el.style.visibility !== 'hidden') n++; });
+      return n;
+    },
 
     // Where the map is looking, and putting it somewhere exactly (no animation: the view is there when this returns).
     // The zoom is the app's own zoom number - the one project files, zoom rules and the status line use, where a whole
@@ -89,6 +110,24 @@ window.MB = window.MB || {};
     // Whether the map is still on its way somewhere (a zoom animation, the glide a drag leaves behind). A zoom asked
     // for in this frame only starts on the next one, so a test waits a frame or two before reading this.
     moving() { return MB.map.isMoving(); },
+
+    // Where the camera is looking from, and turning or tilting it exactly (no animation, like setView above).
+    camera() { const c = MB.map.camera(); return { bearing: Math.round(c.bearing * 10) / 10, pitch: Math.round(c.pitch * 10) / 10 }; },
+    setCamera(bearing, pitch) { MB.map.setCamera({ bearing, pitch }); },
+    // Whether the press that is ending turned or tilted the map, which is what tells a right-drag that turned it
+    // from a right-click that must open a menu.
+    cameraDragged() { return MB.map.cameraDragged(); },
+    // The bearing as the page reads it: the one variable everything drawn on the page that lies on the ground turns
+    // back by (.mb-ground-angle in css/app.css).
+    shownBearing() { return MB.map.getContainer().style.getPropertyValue('--mb-bearing'); },
+    // A pixel of the screen on both of the camera work's systems: the ground under it drawn back onto the screen,
+    // and onto the plane of the ground (the screen with the tilt taken out). Flat the two are the same pixel at any
+    // bearing; tilted only the screen one moves.
+    planeAndScreen(x, y) {
+      const ll = MB.map.fromScreen([x, y]);
+      const a = MB.map.toPlane(ll), b = MB.map.toScreen(ll);
+      return { plane: { x: a.x, y: a.y }, screen: { x: b.x, y: b.y } };
+    },
 
     // How large the map holds itself to be, in pixels. Only the map knows: told nothing of a resize (the side panel
     // opening, a phone turned sideways) it goes on drawing for the size it had, while its element is another one.
@@ -121,14 +160,75 @@ window.MB = window.MB || {};
 
     // The place names the map has drawn: each with its name, whether it is really on screen, and the pixel of its
     // place. They belong to no project, so nothing else can see them.
-    placeNames() {
-      if (!MB.places || !MB.places.markers) return [];
+    placeNames() { return MB.test.overlayLabels('places').map(l => ({ name: l.text, shown: l.shown, at: l.at, by: l.by })); },
+
+    /* The labels and icons of the panes that are drawn under the user's own objects. Each says what it reads, the
+     * classes the stylesheet styles it by, where its place is, the box it covers, whether anything of it is on
+     * screen, and which of the two ways it is drawn ('engine' or 'html'). Asked here and not by a selector,
+     * because what the engine draws is not an element of the page at all. */
+    overlayLabels(kind) {
+      const groups = {
+        grid: [MB.grids && MB.grids.group, MB.mgrs && MB.mgrs.group],
+        declination: [MB.declination && MB.declination.group],
+        places: null
+      };
+      let markers = [];
+      if (kind === 'places') markers = MB.places && MB.places.markers ? Array.from(MB.places.markers.values()) : [];
+      else {
+        for (const g of (groups[kind] || [])) {
+          if (g && MB.map.hasLayer(g)) g.eachLayer(l => { if (l.getLatLng && l.options.icon) markers.push(l); });
+        }
+      }
+      return markers.map(labelOf).filter(Boolean);
+    },
+
+    /* The lines a grid handed the map: how many parts there are, and how many of them are a part the map was
+     * already given. The map draws every copy of the world itself, so a part sent twice is a line drawn over
+     * itself - darker than it should be, and twice the work. */
+    overlayLineParts(kind) {
+      const group = kind === 'mgrs' ? (MB.mgrs && MB.mgrs.group) : (MB.grids && MB.grids.group);
+      const seen = new Set();
+      let parts = 0, repeats = 0;
+      if (group && MB.map.hasLayer(group)) {
+        group.eachLayer(l => {
+          if (!l.getLatLngs) return;
+          for (const run of l.getLatLngs()) {
+            const key = run.map(p => p.lat.toFixed(4) + ',' + p.lng.toFixed(4)).join(' ');
+            parts++;
+            if (seen.has(key)) repeats++; else seen.add(key);
+          }
+        });
+      }
+      return { parts, repeats };
+    },
+
+    // The icons a data layer or an imported file has drawn, the same way.
+    dataIcons() {
       const out = [];
-      MB.places.markers.forEach(m => {
-        const el = m.getElement();
-        out.push({ name: el ? String(el.textContent || '').trim() : '', shown: !!(el && el.style.visibility !== 'hidden'), at: cp(m.getLatLng()) });
-      });
+      const sets = (MB.data ? MB.data.catalog().filter(d => d.group) : []).concat(MB.imports ? MB.imports.sets() : []);
+      for (const ds of sets) {
+        if (!ds.group || !MB.map.hasLayer(ds.group)) continue;
+        ds.group.eachLayer(l => { if (l.getLatLng && l.options.icon) { const one = labelOf(l); if (one) out.push(one); } });
+      }
       return out;
+    },
+
+    // Whether that pane's own layers really are below the first of another pane's: what "under the user's objects"
+    // means, read off the engine's own stack and not off the page.
+    paneUnder(pane, other) {
+      const stack = MB.map.engineLayers();
+      const first = name => stack.findIndex(id => id.indexOf('mb-d-' + name + '-') === 0);
+      const a = first(pane), b = first(other);
+      if (a < 0 || b < 0) return null;
+      return a < b;
+    },
+
+    // How many of a pane's labels the engine is really drawing at this moment (it answers for what is on screen).
+    symbolsRendered(pane) {
+      const gl = MB.map.engine();
+      const ids = MB.map.engineLayers().filter(id => id.indexOf('mb-d-' + pane + '-') === 0 && /-sym$/.test(id));
+      if (!ids.length) return 0;
+      return gl.queryRenderedFeatures({ layers: ids }).length;
     },
 
     // How far the object is turned, in degrees: its own angle where it has one (a text, an image, an icon marker),
@@ -146,7 +246,14 @@ window.MB = window.MB || {};
     // text on a hidden layer: its box is not there), and an icon marker still drawn as a placeholder dot because the
     // icon set has not loaded - the drawing that would carry its turn does not exist yet.
     shownAngle(id) {
-      const l = at(id), el = drawnEl(l);
+      const l = at(id);
+      // A picture laid on the ground is no element of the page: the map lays it on four corners it works out from
+      // the angle the object holds, so what is drawn is the angle its top edge is drawn at.
+      if (l && l.mb.type === 'svg' && l.mb.svg && l.mb.svg.mode === 'ground') {
+        const c = L.draw.groundCorners(l);
+        return c ? MB.normAngle(MB.edgeAngleXY(MB.map.toScreen(c[0]), MB.map.toScreen(c[1])) - 90) : null;
+      }
+      const el = drawnEl(l);
       if (!el || !el.isConnected || !el.getClientRects().length) return null;
       const m = l.mb;
       if (m.type === 'marker' && MB.markerShape(m.style) === 'icon' && !MB.iconInner(m.style.markerIcon)) return null;
@@ -254,6 +361,47 @@ window.MB = window.MB || {};
       return { x: p.x, y: p.y, z: level }; // z: the level the address names (512 px: one less)
     },
 
+    // What the engine was really told to fetch the base map with, as text: a spec reads it to see that no provider
+    // address and no API key is in it - the engine is only ever given an address of the app's own, and a blended
+    // base map's sublayers are composed behind that (js/mapkit/basemap.js).
+    baseMapTold() {
+      const style = MB.map.engine().getStyle(), out = [];
+      for (const id of Object.keys(style.sources)) if (id.startsWith('mb-basemap')) out.push(JSON.stringify(style.sources[id]));
+      return out;
+    },
+    // Whether there is a sharper base map to be had for a picture at this many times the screen's pixels, as the
+    // base map answers it: null where a level deeper would be past the provider, or would lose a sublayer of a
+    // blended map that is drawn at this level.
+    sharperBaseMap(scale) { const spec = MB.map.sharperBaseMap(scale); return spec ? { tileSize: spec.options.tileSize, zoomOffset: spec.options.zoomOffset } : null; },
+    // What became of the tiles the base map on screen asked for: asked, got, failed, canceled, partial.
+    baseMapTally() { return MB.map.baseMapTally(); },
+    // Whether a density is being forced on the map: a picture is read at one for a frame, and the map has to follow
+    // the screen it is on again afterwards.
+    densityForced() { return MB.map.engine()._overridePixelRatio !== undefined; },
+
+    // The color the map has drawn at a point, [r, g, b], once it has drawn a frame. The map's own picture, which is
+    // the only way to ask what a base map really looks like on it.
+    mapPixel(x, y) {
+      const gl = MB.map.engine();
+      return new Promise(done => {
+        gl.once('render', () => {
+          const c = gl.getCanvas(), copy = document.createElement('canvas');
+          copy.width = c.width;
+          copy.height = c.height;
+          const ctx = copy.getContext('2d');
+          ctx.drawImage(c, 0, 0);
+          const scale = c.width / MB.map.getSize().x;
+          const d = ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data;
+          done([d[0], d[1], d[2]]);
+        });
+        gl.triggerRepaint();
+      });
+    },
+
+    // The largest picture this device's graphics driver will draw, in pixels each way: what the resolutions an
+    // export offers are held to (js/export.js).
+    maxPicture() { return MB.map.maxFramePixels(); },
+
     // The addresses the base map asks for grid tile x, y of its own grid (MB.test.tileCover) at the level it is
     // asking at now - not the map's own zoom, which can sit between two levels. A blended source answers with one
     // address per sublayer that covers the level.
@@ -267,7 +415,7 @@ window.MB = window.MB || {};
     // screen must cover every address the map asks for.
     offlineUrls(zMin, zMax) {
       if (!MB.offline || !MB.tileAddress) return [];
-      const urls = MB.offline.areaUrls({ basemap: MB.state.basemap, bounds: MB.tileAddress.box(MB.map.getBounds()), zMin, zMax });
+      const urls = MB.offline.areaUrls({ basemap: MB.shownBasemap(), bounds: MB.tileAddress.box(MB.map.getBounds()), zMin, zMax });
       return urls ? Array.from(urls) : [];
     },
 

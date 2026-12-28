@@ -232,18 +232,22 @@ window.MB = window.MB || {};
       const prev = opts.id ? this.areas.find(a => a.id === opts.id) : null; // what a re-download replaces, read before it does
       const bounds = L.latLngBounds(opts.bounds); // (the data layers below are loaded by cells of ground)
       const box = MB.tileAddress.box(bounds);
-      const want = this.areaUrls({ basemap: MB.state.basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax });
+      // The base map really on screen, which is the project's own wherever the map can draw it. A base map the map
+      // cannot draw is not the one the user is looking at, and storing its tiles would fill the cache with pictures
+      // of a map that was never shown (js/store.js, MB.shownBasemap).
+      const basemap = MB.shownBasemap();
+      const want = this.areaUrls({ basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax });
       if (!want) throw new Error('This base map cannot be saved for offline use');
       const urls = Array.from(want);
       job.total = urls.length;
-      const addressing = this.addressing(MB.state.basemap);
+      const addressing = this.addressing(basemap);
       // No record is made of a download that was canceled or that stopped on an error, so what it had already
       // fetched belongs to no area: it goes, unless a listed area (this one, where it was a re-download) holds that
       // very address. This is still the running job while that happens.
-      const dropped = { basemap: MB.state.basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax };
+      const dropped = { basemap, bounds: box, zMin: opts.zMin, zMax: opts.zMax };
       if (addressing) dropped.spec = addressing;
       try {
-        return await this.fill(job, opts, onProgress, { urls, bounds, box, prev, addressing, dropped });
+        return await this.fill(job, opts, onProgress, { urls, bounds, box, prev, addressing, dropped, basemap });
       } catch (e) {
         try { await this.prune(dropped, this.areas); } catch (e2) { console.warn('Offline areas: download that stopped', why(e2)); }
         throw e;
@@ -251,7 +255,7 @@ window.MB = window.MB || {};
     },
 
     async fill(job, opts, onProgress, at) {
-      const { urls, bounds, box, prev, addressing, dropped } = at;
+      const { urls, bounds, box, prev, addressing, dropped, basemap } = at;
       const cache = await caches.open(CACHE);
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
       let i = 0;
@@ -304,7 +308,7 @@ window.MB = window.MB || {};
       }
       const area = {
         id: opts.id || MB.uid(), name: opts.name || 'Area ' + (this.areas.length + 1), bounds: box,
-        zMin: opts.zMin, zMax: opts.zMax, basemap: MB.state.basemap, basemapName: currentBasemapName(), tiles: job.done, failed: job.failed, bytes: job.bytes,
+        zMin: opts.zMin, zMax: opts.zMax, basemap, basemapName: currentBasemapName(), tiles: job.done, failed: job.failed, bytes: job.bytes,
         dataCells: job.dataCells, created: Date.now(), addr: ADDR
       };
       if (addressing) area.spec = addressing; // how to find these very tiles again, whatever becomes of the provider
@@ -539,7 +543,7 @@ window.MB = window.MB || {};
 
     openDialog(existing) {
       const bounds = MB.map.getBounds();
-      const bm = MB.state.basemap, cap = this.capFor(bm);
+      const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
       const zNow = Math.round(MB.map.getZoom());
       const A = MB.tileAddress, spec = A.spec(bm), box = A.box(bounds);
@@ -710,7 +714,7 @@ window.MB = window.MB || {};
   }
 
   function currentBasemapName() {
-    const k = MB.state.basemap;
+    const k = MB.shownBasemap();
     if (MB.basemaps[k]) return MB.basemaps[k].name;
     const p = k.startsWith('custom:') && MB.getProvider(k.slice(7));
     return p ? p.name : k;

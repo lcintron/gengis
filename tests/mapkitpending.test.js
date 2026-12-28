@@ -125,7 +125,7 @@ test('the tools and panels of an unported area are switched off, with the reason
   const tools = [...html.matchAll(/<button data-tool="([\w-]+)"/g)].map(m => m[1]);
   const off = new Set([...table.matchAll(/\[data-tool="([\w-]+)"\]/g)].map(m => m[1]));
   const left = tools.filter(t => !off.has(t));
-  assert.deepEqual(left, ['select', 'svg', 'annotate', 'measure-distance', 'measure-area'],
+  assert.deepEqual(left, ['select', 'move', 'scale', 'marker', 'line', 'polygon', 'rectangle', 'circle', 'svg', 'annotate', 'measure-distance', 'measure-area'],
     'the tools this build offers, in the toolbar\'s own order: ' + left.join(', '));
   // and the switching-off really happens, after the menus and the panels are built
   assert.match(ui, /function applyPending\(\) \{[\s\S]*?el\.disabled = true;\s*\n\s*el\.title = why;/,

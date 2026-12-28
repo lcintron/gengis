@@ -1450,7 +1450,8 @@ window.MB = window.MB || {};
       const val = iu.fromMeters(f.getRadius());
       r.innerHTML = `<div class="row"><label>Radius</label><input type="number" id="propRadius" min="0.0001" step="any" value="${+val.toFixed(iu.label === 'NM' ? 3 : 2)}"><span class="unit">${iu.label}</span></div>`;
       panel.appendChild(r);
-      $('#propRadius', panel).addEventListener('change', e => { const v = iu.toMeters(+e.target.value); if (v > 0) { f.setRadius(v); MB.updateTooltip(f); MB.ui.renderMeasureBox(); MB.commit('radius'); } });
+      // (and the knob on its edge moves to the edge it has now, as the angle field above puts the corners out again)
+      $('#propRadius', panel).addEventListener('change', e => { const v = iu.toMeters(+e.target.value); if (v > 0) { f.setRadius(v); MB.updateTooltip(f); MB.ui.renderMeasureBox(); MB.refreshEdit(f); MB.commit('radius'); } });
     }
     panel.appendChild(attrForm(f)); // last: the object's data, after how it looks
 
@@ -2342,12 +2343,7 @@ window.MB = window.MB || {};
    * control looks available and then does nothing: a build with gaps refuses out loud. Deleted with the lists. */
 
   const PENDING_UI = [
-    ['edit', ['#toolbar [data-tool="move"]', '#toolbar [data-tool="scale"]']],
-    ['draw', ['#toolbar [data-tool="marker"]', '#toolbar [data-tool="line"]', '#toolbar [data-tool="polygon"]',
-      '#shapeBtn', '#toolbar [data-tool="rectangle"]', '#toolbar [data-tool="circle"]']],
-    ['text', ['#toolbar [data-tool="text"]']],
-    ['data', ['.tabs button[data-tab="data"]']],
-    ['export', ['[data-act="export"]']]
+    ['text', ['#toolbar [data-tool="text"]']]
   ];
 
   function applyPending() {

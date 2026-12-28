@@ -158,24 +158,34 @@ window.MB = window.MB || {};
       this.squarePx = 100000 / mpp; // a 100 km square on screen: labelled when there is room
       const labels = [], lines = { gzd: [], sq: [], fine: [] };
       const W = view.getWest(), E = view.getEast();
-      // each copy of the world the view shows: work in -180..180 and draw shifted
-      for (let k = Math.floor((W + 180) / 360); k <= Math.floor((E + 180) / 360); k++) {
+      /* Each copy of the world the view shows, worked out in -180..180. A line is kept at the longitude it has
+       * there and is handed over once, however many copies show it: the map draws every copy of what it is given
+       * by itself, so one line per copy would be drawn over itself and come out darker than it should. (A label
+       * keeps its own copy's longitude, because where a label is allowed to sit is worked out on screen; the map
+       * drops the repeats of those itself.) */
+      const first = Math.floor((W + 180) / 360), last = Math.floor((E + 180) / 360);
+      const seen = new Set();
+      // Only a view that shows more than one copy can repeat a line, and that is where the keys are worth making.
+      const line = first === last ? () => true
+        : part => { const key = part.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(' '); if (seen.has(key)) return false; seen.add(key); return true; };
+      for (let k = first; k <= last; k++) {
         const off = k * 360, w = Math.max(-180, W - off), e = Math.min(180, E - off);
         if (w >= e) continue;
         for (let bi = bandIndex(S); bi >= 0 && bi <= bandIndex(N - 1e-9); bi++) {
           const [b0, b1] = bandRange(bi), s = Math.max(S, b0), n = Math.min(N, b1);
           // the band's lower edge
-          if (b0 >= S && b0 <= N) lines.gzd.push([[b0, w + off], [b0, e + off]]);
+          if (b0 >= S && b0 <= N) { const part = [[b0, w], [b0, e]]; if (line(part)) lines.gzd.push(part); }
           for (const [zone, z0, z1] of zonesOf(bi)) {
             if (z1 <= w || z0 >= e) continue;
-            if (z0 > w || (z0 === -180 && W - off < -180)) lines.gzd.push([[s, z0 + off], [n, z0 + off]]); // the 180° line too, where the view spans it
+            // the 180° line too, where the view spans it
+            if (z0 > w || (z0 === -180 && W - off < -180)) { const part = [[s, z0], [n, z0]]; if (line(part)) lines.gzd.push(part); }
             const cell = { zone, bi, s, n, w: Math.max(w, z0), e: Math.min(e, z1), off };
             const px = map.latLngToContainerPoint([b1, z1 + off]).x - map.latLngToContainerPoint([b0, z0 + off]).x;
             if ((!step || this.squarePx < 90) && px > 28) labels.push({ at: [(Math.max(b0, S) + Math.min(b1, N)) / 2, (cell.w + cell.e) / 2 + off], text: zone + BANDS[bi], cls: 'gzd' });
-            if (step) this.cellLines(cell, step, lines, labels);
+            if (step) this.cellLines(cell, step, lines, labels, line);
           }
         }
-        if (N >= 84) lines.gzd.push([[84, w + off], [84, e + off]]);
+        if (N >= 84) { const part = [[84, w], [84, e]]; if (line(part)) lines.gzd.push(part); }
       }
       const add = (list, color, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-mgrs', color, weight, opacity, interactive: false, pmIgnore: true }).addTo(this.group); };
       add(lines.fine, FINE, 1, 0.55);
@@ -185,7 +195,7 @@ window.MB = window.MB || {};
     },
 
     // The UTM lines of one zone-band cell in view: eastings and northings every `step`, cut at the cell's edges.
-    cellLines(cell, step, lines, labels) {
+    cellLines(cell, step, lines, labels, line) {
       const map = MB.map, { zone, s, n, w, e, off } = cell;
       const inside = p => p.lat >= s - 1e-9 && p.lat <= n + 1e-9 && p.lon >= w - 1e-9 && p.lon <= e + 1e-9;
       // the cell's extent in UTM, from points around its edge
@@ -219,16 +229,19 @@ window.MB = window.MB || {};
           if (p && MB.grids.fits(p, text, kind, spots)) { labels.push({ at: map.containerPointToLatLng(p), text, cls: kind }); return; }
         }
       };
+      // Each run is drawn in the one copy of the world it belongs to and only once (see the loop over copies in
+      // render); a label stays at the longitude the view shows it at, because where it may sit is worked out on screen.
+      const draw = runs => { const once = runs.map(r => r.map(p => [p[0], p[1] - off])).filter(line); return once; };
       for (let v = Math.ceil(e0 / step) * step; v <= e1; v += step) {
         const runs = trace(v, true, n0, n1);
         if (!runs.length) continue;
-        (v % 100000 === 0 ? lines.sq : lines.fine).push(...runs);
+        (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
         if (step < 100000) label(runs, 'y', digits(v), 'v');
       }
       for (let v = Math.ceil(n0 / step) * step; v <= n1; v += step) {
         const runs = trace(v, false, e0, e1);
         if (!runs.length) continue;
-        (v % 100000 === 0 ? lines.sq : lines.fine).push(...runs);
+        (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
         if (step < 100000) label(runs, 'x', digits(v + (v < 0 ? 10000000 : 0)), 'h');
       }
       // the 100 km squares' letters, at their centers

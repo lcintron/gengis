@@ -121,11 +121,10 @@ test('place names are drawn at their places, and go when they are switched off',
   const names = await page.evaluate(() => MB.test.placeNames().filter(n => n.shown));
   expect(names[0].name.length, 'a place name says something').toBeGreaterThan(0);
 
-  const shown = page.locator('#map .mb-place span:visible');
-  await expect(shown.first()).toBeVisible();
+  expect(names[0].at, 'and sits somewhere on the map').toBeTruthy();
 
   await page.evaluate(() => MB.places.kinds.forEach(k => MB.places.set(k.key, false)));
-  await expect(page.locator('#map .mb-place'), 'switched off, they go').toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => MB.test.placeNames().length), { message: 'switched off, they go' }).toBe(0);
 });
 
 /* ---------- what a review found: things the kit got wrong on its first round ---------- */

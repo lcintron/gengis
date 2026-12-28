@@ -70,7 +70,9 @@ window.MB = window.MB || {};
   }
 
   kit.Map.include({
-    // Set up on the first thing that has to be drawn, so a map that shows nothing costs nothing.
+    /* The map listens for pointers from the moment it exists, not from the first thing it draws as HTML: what a
+     * press finds is not only the objects drawn as elements - a shape or a label the engine draws is found through
+     * this too (_somethingAt), and a map that draws nothing as an element still has to answer a press. */
     _htmlStart() {
       if (this._htmlOn) return;
       this._htmlOn = true;
@@ -152,9 +154,10 @@ window.MB = window.MB || {};
     // object and something inside it.
     _findEventTargets(e, type) {
       const targets = [], hover = type === 'mouseout' || type === 'mouseover';
+      const known = this._targets || {};
       let el = e.target || e.srcElement, dragging = false;
       while (el) {
-        const target = this._targets[stamp(el)];
+        const target = known[stamp(el)];
         if (target && (type === 'click' || type === 'preclick') && this._draggableMoved(target)) { dragging = true; break; }
         if (target && target.listens(type, true)) {
           if (hover && !outsideTarget(el, e)) break;
@@ -334,11 +337,21 @@ window.MB = window.MB || {};
   /* ---------------------------------------------------------------- markers */
 
   kit.Marker.include({
-    onAdd() {
+    /* A marker in a pane below the user's own objects, and simple enough to be one picture, is drawn by the engine
+     * instead of by the page (js/mapkit/draw.js, js/mapkit/picture.js): an element is always over a canvas, however
+     * low its pane, and a place name or an airport belongs under the shapes a user has drawn. It has no element at
+     * all then - getElement answers null - and everything below asks the renderer instead. */
+    onAdd(map) {
+      if (map.drawing && map.drawing().takes(this)) {
+        this._sunk = true;
+        map.drawing().add(this);
+        return;
+      }
       this._initIcon();
       this._map._htmlAdd(this);
     },
     onRemove(map) {
+      if (this._sunk) { map.drawing().drop(this); this._sunk = false; this._drawBox = null; return; }
       if (this.dragging && this.dragging.enabled()) { this.options.draggable = true; this.dragging.removeHooks(); }
       delete this.dragging;
       // A slide it was in the middle of ends with it: otherwise every aircraft that goes stays in the map's set of
@@ -349,16 +362,36 @@ window.MB = window.MB || {};
       this._removeIcon();
       this._removeShadow();
     },
-    getElement() { return this._icon; },
+    getElement() { return this._sunk ? null : this._icon; },
     // Drawn again where it is now (the app calls this after moving one itself).
-    update() { if (this._map) this._map._placeOne(this); return this; },
+    update() { if (this._sunk) this._touchDrawing(); else if (this._map) this._map._placeOne(this); return this; },
+    // The pane this marker is drawn in is drawn again on the next frame.
+    _touchDrawing() { if (this._map && this._map.drawing) this._map.drawing().touch(this._drawPane || this.options.pane || 'markerPane'); },
+
+    /* A class the app puts on a marker to say something about it (js/datalayers.js: the one a click picked out).
+     * On an element it is a class; on a marker the engine draws it is part of what the picture is made from, so
+     * the picture is made again with it. Either way the stylesheet stays the one place that says what it looks
+     * like. */
+    toggleClass(name, on) {
+      const want = on === undefined ? this._extraClass !== name : !!on;
+      const had = this._extraClass === name;
+      if (want === had) return this;
+      this._extraClass = want ? name : null;
+      if (this._sunk) this._touchDrawing();
+      else if (this._icon) { if (want) DomUtil.addClass(this._icon, name); else DomUtil.removeClass(this._icon, name); }
+      return this;
+    },
 
     _initIcon() {
       const o = this.options;
-      // A text is a marker whose element is only the box its words are in: no icon of its own, and no box of a size
-      // of its own either, because where the words sit around the point is the text's own anchoring (js/features.js).
+      // A text is a marker whose element is only the box its words are in: it has no icon of its own, and where the
+      // words sit around the point is the text's own anchoring (js/features.js).
       if (o.textMarker && o.icon instanceof kit.Icon.Default) {
-        o.icon = new kit.DivIcon({ className: 'pm-text-marker', iconSize: null, html: '' });
+        // The box the words sit in is the text's own (js/edit/text.js sizes it, and css/app.css centers it on the
+        // place): what this element is, is only the 12 px box a plain div icon has always been, which is what the
+        // words are placed around. Sized differently - or not at all - every text in an existing project is drawn
+        // a few pixels off where it was drawn before.
+        o.icon = new kit.DivIcon({ className: 'pm-text-marker', html: '' });
       }
       const icon = o.icon.createIcon(this._icon);
       let fresh = false;
@@ -413,11 +446,17 @@ window.MB = window.MB || {};
 
     setIcon(icon) {
       this.options.icon = icon;
-      if (this._map) { this._initIcon(); this._map._placeOne(this); }
+      if (this._sunk) this._touchDrawing();
+      else if (this._map) { this._initIcon(); this._map._placeOne(this); }
       if (this._popup) this.bindPopup(this._popup, this._popup.options);
       return this;
     },
-    setOpacity(opacity) { this.options.opacity = opacity; if (this._map) this._updateOpacity(); return this; },
+    setOpacity(opacity) {
+      this.options.opacity = opacity;
+      if (this._sunk) this._touchDrawing();
+      else if (this._map) this._updateOpacity();
+      return this;
+    },
     _updateOpacity() {
       const o = this.options.opacity;
       if (this._icon) DomUtil.setOpacity(this._icon, o);
@@ -432,7 +471,8 @@ window.MB = window.MB || {};
       const to = latLng(latlng);
       this._startGlide(oldLatLng, to);
       this._latlng = to;
-      if (this._map) this._map._placeOne(this);
+      if (this._sunk) this._touchDrawing();
+      else if (this._map) this._map._placeOne(this);
       return this.fire('move', { oldLatLng, latlng: this._latlng });
     },
 
@@ -656,17 +696,25 @@ window.MB = window.MB || {};
     marker.pm.textArea = ta;
     marker.pm.setText(marker.options.text || '');
   }
-  // The box is as large as the words in it, and no larger. The content alone is sized: with box-sizing content-box
-  // the padding is added around what is set here, and the browser's own measurements already hold it - both
-  // paddings in the height, only the left one in the width (and rounded down, hence the pixel).
+  // The box is as large as the words in it, and never smaller than the box every text has always had. The size is
+  // asked of the browser with the box taken down to a pixel, and then:
+  //   - it is never under 21 px tall or 16 px wide. The previous drawing plugin held every text to those two, so a
+  //     text of 10 or 14 px - which is most of them - has a box of 21 px to this day. Sizing one to its words
+  //     instead moves them: the box is placed around the text's own point (js/features.js anchors it, by default
+  //     through its middle), so a box 4 px shorter draws its words 2 px lower, in every project ever made.
+  //   - the content alone is sized: with box-sizing content-box the padding is added around what is set here, and
+  //     the browser's own measurements already hold it - both paddings in the height, only the left one in the
+  //     width (and rounded down, hence the pixel). The two floors are read before that, as they were there.
+  const LEAST_H = 21, LEAST_W = 16;
   function sizeTextArea(ta) {
-    ta.style.height = '0px';
-    ta.style.width = '0px';
+    ta.style.height = '1px';
+    ta.style.width = '1px';
     const cs = window.getComputedStyle(ta);
     const px = v => parseFloat(v) || 0;
     const content = cs.boxSizing === 'content-box';
-    const w = ta.scrollWidth - (content ? px(cs.paddingLeft) : 0) + 1;
-    const h = ta.scrollHeight - (content ? px(cs.paddingTop) + px(cs.paddingBottom) : 0);
+    const sw = Math.max(ta.scrollWidth, LEAST_W), sh = Math.max(ta.scrollHeight, LEAST_H);
+    const w = sw - (content ? px(cs.paddingLeft) : 0) + 1;
+    const h = sh - (content ? px(cs.paddingTop) + px(cs.paddingBottom) : 0);
     ta.style.width = Math.max(1, w) + 'px';
     ta.style.height = Math.max(1, h) + 'px';
   }
@@ -696,6 +744,17 @@ window.MB = window.MB || {};
       }
     },
     getElement() { return this._container; },
+
+    /* Moved, and nothing else. A bubble that follows what it belongs to - an aircraft reporting its position every
+     * second or two - is moved many times over while it is read, and anything more than moving it would take the
+     * keyboard out of a button in it and lose whatever the reader had selected. What it says is touched by
+     * setContent alone (see _updateContent). */
+    setLatLng(latlng) {
+      this._latlng = latLng(latlng);
+      if (this._map) { this._map._placeOne(this); this._adjustPan(); }
+      return this;
+    },
+
     // The content and the box again, and then where it goes: hidden while it is measured, so a reader never sees it
     // in the wrong place for a frame.
     update() {
@@ -707,12 +766,20 @@ window.MB = window.MB || {};
       this._container.style.visibility = '';
       this._adjustPan();
     },
+    /* What it says, put into the box - and left alone when it is already what the box says. The app hands a bubble
+     * an element of its own and then writes into that element as more is learnt (js/datalayers.js, js/adsb.js) and
+     * asks for the box to be measured again: taking that very element out and putting it back would blur a button
+     * the reader had reached and drop a selection, for no change at all. */
     _updateContent() {
       if (!this._content) return;
       const node = this._contentNode;
       const content = typeof this._content === 'function' ? this._content(this._source || this) : this._content;
-      if (typeof content === 'string') node.innerHTML = content;
-      else { DomUtil.empty(node); node.appendChild(content); }
+      const same = content === this._shownContent && node.firstChild;
+      if (!same) {
+        if (typeof content === 'string') node.innerHTML = content;
+        else { DomUtil.empty(node); node.appendChild(content); }
+        this._shownContent = content;
+      }
       this.fire('contentupdate');
     },
     _updateLayout() {},
@@ -1011,6 +1078,7 @@ window.MB = window.MB || {};
 
   // A marker gets no mousemove of its own, so the map's is what tells a waiting tip that the pointer has moved on.
   kit.Map.addInitHook(function () {
+    this._htmlStart();
     this.on('mousemove', e => {
       waiting.forEach(layer => {
         if (layer._mbRestPoint && e.containerPoint.distanceTo(layer._mbRestPoint) > MOVE_TOLERANCE) {

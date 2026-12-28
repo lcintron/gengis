@@ -97,7 +97,7 @@ window.MB = window.MB || {};
     presets: PRESETS,
     get current() { return byId(MB.settings && MB.settings.shapePreset).id; },
     toolOf(id) { return id === 'polygon' ? 'polygon' : 'shape'; },
-    btn: null, palette: null, menu: null, preview: null, down: null,
+    btn: null, palette: null, menu: null, preview: null, down: null, held: null,
 
     init() {
       MB.rectDraw.init(); // the rectangle tool's three modes and their menu, before anything is drawn
@@ -165,21 +165,26 @@ window.MB = window.MB || {};
     },
 
     /* ----- drawing a preset by dragging a box ----- */
-    // A drag draws, so the map does not pan; a double-click is two shapes' clicks, so it does not zoom either.
+    // A drag draws, so the map does not pan; a double-click is two shapes' clicks, so it does not zoom either. Only
+    // what was really taken is given back, and only here: stop() runs on every change of tool, and handing the map
+    // back a zoom another tool had taken for itself is how a double-click meant for drawing ends up zooming.
     start() {
-      MB.map.dragging.disable(); MB.map.boxZoom.disable(); MB.map.doubleClickZoom.disable();
-      MB.map.getContainer().classList.add('mb-shape-draw'); // a finger's drag draws: not a scroll for the browser (app.css)
+      const m = MB.map;
+      this.held = ['dragging', 'boxZoom', 'doubleClickZoom'].filter(h => m[h] && m[h].enabled());
+      this.held.forEach(h => m[h].disable());
+      m.getContainer().classList.add('mb-shape-draw'); // a finger's drag draws: not a scroll for the browser (app.css)
     },
     stop() { // on any change of tool (start() follows for this one)
       this.cancel();
-      MB.map.dragging.enable(); MB.map.boxZoom.enable(); MB.map.doubleClickZoom.enable();
+      if (this.held) { this.held.forEach(h => MB.map[h].enable()); this.held = null; }
       MB.map.getContainer().classList.remove('mb-shape-draw');
     },
     active() { return MB.tools.current === 'shape'; },
 
     onDown(e) {
-      // Ctrl or Meta held turns the map: that press is the engine's, never a shape of ours (MB.edit.canStart).
-      if (!this.active() || e.button !== 0 || e.ctrlKey || e.metaKey || e.target.closest('.mb-control, #toolbar, #shapePalette, #rectPalette, .mb-popup')) return;
+      // MB.edit.canStart: the right button, Ctrl or Meta held and a second finger are the map's own press - that is
+      // how the camera is turned - and never a shape of ours.
+      if (!this.active() || !MB.edit.canStart(e) || e.target.closest('.mb-control, #toolbar, #shapePalette, #rectPalette, .mb-popup')) return;
       e.preventDefault();
       this.down = { p: MB.map.mouseEventToContainerPoint(e), id: e.pointerId };
       try { MB.map.getContainer().setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -241,8 +246,8 @@ window.MB = window.MB || {};
   /* ----- the rectangle tool's three modes -----
    * Center (the center, then a corner), Diagonal (two opposite corners, as it always was) and 3 Points (two clicks
    * for one side, a third for the depth: a rectangle at any angle). The mode is remembered on this device and chosen
-   * on the toolbar's Rectangle button (R cycles them); Geoman draws the rectangle either way, with its preview,
-   * snapping and readout.
+   * on the toolbar's Rectangle button (R cycles them); which one is in use is all the drawing asks for here, and the
+   * corners themselves are worked out where the rectangle is drawn (js/edit/draw.js).
    */
   const RECT_MODES = [
     {
@@ -259,12 +264,10 @@ window.MB = window.MB || {};
     }
   ];
   const byMode = id => RECT_MODES.find(m => m.id === id) || RECT_MODES[1];
-  const MIN_RECT_PX = 2; // less across than this: nothing is drawn (a stray click, not a rectangle)
 
   MB.rectDraw = {
     modes: RECT_MODES,
     btn: null, palette: null, menu: null,
-    pending: null, // the corners a three-point rectangle is to get (read in tools.js when it is created)
 
     get mode() {
       const m = MB.settings && MB.settings.rectMode;
@@ -272,7 +275,6 @@ window.MB = window.MB || {};
     },
 
     init() {
-      this.patch(); // the three modes, before anything is drawn
       this.apply();
       const btn = this.btn = document.getElementById('rectBtn');
       if (!btn) return;
@@ -316,7 +318,7 @@ window.MB = window.MB || {};
       MB.saveSettings();
       this.apply();
       this.renderButton();
-      if (MB.tools.current === 'rectangle') { MB.map.pm.disableDraw(); MB.tools.startDraw('rectangle'); } // a half-drawn one goes
+      if (MB.tools.current === 'rectangle') MB.tools.startDraw('rectangle'); // armed afresh: a half-drawn one goes
       MB.emit('tool', 'rectangle'); // the hint's instructions and the buttons
     },
 
@@ -331,83 +333,9 @@ window.MB = window.MB || {};
       this.setMode(this.next());
     },
 
-    // The center mode's first point is a center, not a corner: Geoman's start marker shows an X there (css/app.css).
+    // The center mode's first point is a center, not a corner: the dot there is drawn as an X (css/app.css).
     apply() {
       if (MB.map) MB.map.getContainer().classList.toggle('mb-rect-center', this.mode === 'center');
-    },
-
-    /* Geoman's rectangle draws from two opposite corners. The other two modes work out the corners themselves (in
-     * the map's own projection, so the rectangle is square on the map), then hand Geoman the diagonal of what they
-     * made: it creates, styles and fires the rectangle as it always does. */
-    patch() {
-      const P = L.PM && L.PM.Draw && L.PM.Draw.Rectangle && L.PM.Draw.Rectangle.prototype;
-      if (!P || P._mbRectModes || !P.enable || !P._syncRectangleSize || !P._finishShape) return;
-      P._mbRectModes = true;
-      const self = this;
-      // the map's projection at this zoom, and back: unrounded, so a corner does not land on the pixel grid
-      const px = ll => MB.map.project(ll, MB.map.getZoom());
-      const latlng = p => MB.map.unproject(L.point(p.x, p.y), MB.map.getZoom());
-      const enable = P.enable, sync = P._syncRectangleSize, finish = P._finishShape;
-      // Geoman's two corner markers: on the corners the pointer is not on
-      const styleAt = (draw, pts) => {
-        if (!draw.options.cursorMarker || !draw._styleMarkers) return;
-        pts.forEach((p, i) => { try { draw._styleMarkers[i].setLatLng(p); } catch (e) { /* ignore */ } });
-      };
-
-      P.enable = function (...a) {
-        delete this._mbBase; // a side left half drawn by the last turn of the tool
-        return enable.apply(this, a);
-      };
-
-      // The preview under the pointer.
-      P._syncRectangleSize = function () {
-        const mode = self.mode;
-        if (mode === 'corner' || this._mbFinishing) return sync.call(this);
-        const start = px(this._startMarker.getLatLng()), hint = px(this._hintMarker.getLatLng());
-        if (mode === 'center') {
-          const ring = MB.rectFromCenter(start, hint).map(latlng);
-          this._layer.setLatLngs(ring);
-          styleAt(this, [ring[1], ring[3]]);
-          return;
-        }
-        if (!this._mbBase) { this._layer.setLatLngs([this._startMarker.getLatLng(), this._hintMarker.getLatLng()]); return; } // the side being drawn
-        const ring = MB.rectFrom3(start, px(this._mbBase), hint);
-        if (!ring) return;
-        const corners = ring.map(latlng);
-        this._layer.setLatLngs(corners);
-        styleAt(this, [this._mbBase, corners[1]]);
-      };
-
-      // A click: the depth of a three-point rectangle, or the finished shape.
-      P._finishShape = function (e) {
-        const mode = self.mode;
-        if (mode === 'corner') return finish.call(this, e);
-        if (e && e.latlng && !this._hintMarker._snapped) this._hintMarker.setLatLng(e.latlng); // (as Geoman's own does)
-        const startLL = this._startMarker.getLatLng(), hintLL = this._hintMarker.getLatLng();
-        const start = px(startLL), hint = px(hintLL);
-        if (mode === 'three' && !this._mbBase) { // the second click ends the side; the rectangle takes a third
-          if (Math.abs(hint.x - start.x) < MIN_RECT_PX && Math.abs(hint.y - start.y) < MIN_RECT_PX) return;
-          this._mbBase = L.latLng(hintLL.lat, hintLL.lng);
-          this._syncRectangleSize();
-          return;
-        }
-        const ring = mode === 'center' ? MB.rectFromCenter(start, hint) : MB.rectFrom3(start, px(this._mbBase), hint);
-        if (!ring) return;
-        const side = p => Math.sqrt((p[1].x - p[0].x) ** 2 + (p[1].y - p[0].y) ** 2);
-        if (side([ring[0], ring[1]]) < MIN_RECT_PX || side([ring[0], ring[3]]) < MIN_RECT_PX) return; // too small to be meant
-        const corners = ring.map(latlng);
-        if (mode === 'three') self.pending = corners; // turned: tools.js gives the new rectangle these corners
-        this._mbFinishing = true;
-        try {
-          this._startMarker.setLatLng(corners[0]);
-          this._hintMarker.setLatLng(corners[2]); // the diagonal Geoman builds from
-          finish.call(this);
-        } finally {
-          delete this._mbFinishing;
-          delete this._mbBase;
-          self.pending = null;
-        }
-      };
     }
   };
 })(window.MB);

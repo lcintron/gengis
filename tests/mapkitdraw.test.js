@@ -101,8 +101,9 @@ function loadDraw(options) {
   const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Map, Promise, Error, URL,
     Image: function () {}, console: { warn: (...a) => said.push(String(a[0])), log() {}, error: (...a) => said.push(String(a[0])) } }, win);
   vm.createContext(ctx);
+  // html.js too: a marker asks the renderer whether it takes it over, and that answer is part of what is drawn.
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
-    'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/draw.js']) {
+    'js/mapkit/map.js', 'js/mapkit/html.js', 'js/mapkit/basemap.js', 'js/mapkit/draw.js']) {
     vm.runInContext(read(f), ctx, { filename: f });
   }
   // What a base map asks the app for, which is tile addresses and nothing else (js/tiles.js); the stack a base map
@@ -567,6 +568,42 @@ test('a picture on the ground is hit over the picture, and a turned one over whe
   img.redraw();
   assert.equal(kit.hitTest.at(img, pixelOf(map, 1, 6)), false, 'turned: still not out there');
   assert.equal(kit.hitTest.at(img, pixelOf(map, -2, 0)), true, 'but now below where the upright one ended');
+});
+
+/* One look over a pane works out where the view's corner is and where the copies of the world fall once, instead of
+ * asking the map again for every object it looks at. The answers must be the ones the long way round gives: these
+ * cases ask the same questions both ways, with the look and without it. */
+
+test('a look worked out once answers exactly as asking the map for every object does', () => {
+  const { kit, map } = loadDraw();
+  const dot = kit.circleMarker([0, 0], { radius: 8, weight: 0 }).addTo(map);
+  const line = kit.polyline([[0, -1], [0, 1]], { weight: 10 }).addTo(map);
+  const shape = kit.polygon([[0, 0], [0, 4], [4, 4], [4, 0]], { fill: true, weight: 2 }).addTo(map);
+  const look = kit.draw.lookAt(map);
+  assert.equal(look.flat, true, 'flat and north-up, a place is the kit\'s own arithmetic');
+
+  const at = pixelOf(map, 0, 0);
+  const points = [at, [at.x + 7, at.y], [at.x + 20, at.y], pixelOf(map, 0, 0.5), pixelOf(map, 2, 2), pixelOf(map, 9, 9)];
+  for (const layer of [dot, line, shape]) {
+    for (const p of points) {
+      assert.equal(kit.hitTest.at(layer, p, look), kit.hitTest.at(layer, p), 'the same answer at ' + JSON.stringify(p));
+    }
+  }
+  assert.equal(kit.hitTest.inside(shape, pixelOf(map, 2, 2), look), kit.hitTest.inside(shape, pixelOf(map, 2, 2)));
+  // and the box an object covers is the same box either way
+  const a = kit.hitTest.box(shape, look), b = kit.hitTest.box(shape);
+  assert.deepEqual([a.min.x, a.min.y, a.max.x, a.max.y], [b.min.x, b.min.y, b.max.x, b.max.y]);
+});
+
+test('a turned camera has no shortcut: the look carries none and every place goes through the engine', () => {
+  const { kit, map, gl } = loadDraw();
+  const dot = kit.circleMarker([0, 0], { radius: 8, weight: 0 }).addTo(map);
+  const at = pixelOf(map, 0, 0);
+  gl._bearing = 30;
+  const look = kit.draw.lookAt(map);
+  assert.equal(look.flat, false, 'nothing of the flat arithmetic is kept');
+  assert.equal(look.copies.length, 1, 'and the world is not repeated across the screen for it');
+  assert.equal(kit.hitTest.at(dot, at, look), kit.hitTest.at(dot, at), 'the engine answers, as it did before');
 });
 
 test('an object that takes no pointer is never what is under one', () => {
@@ -1142,4 +1179,136 @@ test('a pane of dots alone is one run, however they lie, and thousands of them c
   src = onlySource(gl);
   assert.equal(src.data.features.length, 2000);
   assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, Math.ceil(2000 / kit.draw.RUN_MAX));
+});
+
+/* ---------------------------------------------------------------- the labels of the low panes
+ * A marker in a pane below the user's own objects is drawn by the engine, as one symbol in its pane's own source,
+ * so that it lies under the shapes a user has drawn instead of over them (js/mapkit/picture.js makes the picture;
+ * here it is a stub, because what is being asked is what the renderer does with one). */
+
+// A picture shop that answers at once, with one picture per marker's markup.
+function stubPictures(MB, kit) {
+  const made = new Map();
+  kit.pictures = {
+    takes: marker => String((marker.options.icon && marker.options.icon.options.html) || '').indexOf('<span') === 0,
+    keyOf: marker => marker.options.icon.options.html,
+    need(marker) {
+      const key = this.keyOf(marker);
+      if (!made.has(key)) made.set(key, { id: 'pic-' + (made.size + 1), offset: [-10, -6], box: [-10, -6, 20, 12] });
+      return made.get(key);
+    },
+    recordOfMarker(marker) { return made.get(this.keyOf(marker)) || null; },
+    count: () => made.size
+  };
+  return made;
+}
+const lowPane = (map, name, z) => { const p = map.createPane(name); p.style.zIndex = z; return p; };
+
+test('a marker in a pane below the shapes is one symbol of that pane, in a run of its own over the rest of it', () => {
+  const { kit, map, gl, MB } = loadDraw();
+  stubPictures(MB, kit);
+  lowPane(map, 'mb-places', 365);
+  kit.polyline([[0, 0], [1, 1]], { pane: 'mb-places', weight: 2 }).addTo(map);
+  const label = kit.marker([2, 3], { pane: 'mb-places', icon: kit.divIcon({ className: 'mb-place', html: '<span>Trenton</span>' }) }).addTo(map);
+  map.drawNow();
+
+  assert.equal(label._sunk, true, 'the renderer took it over');
+  assert.equal(label.getElement(), null, 'it has no element of the page at all');
+  const src = onlySource(gl);
+  const sym = src.data.features.filter(f => f.properties.k === 'sym');
+  assert.equal(sym.length, 1, 'one symbol feature');
+  assert.deepEqual(plain(sym[0].geometry), { type: 'Point', coordinates: [3, 2] }, 'at its own place, longitude first');
+  assert.equal(sym[0].properties.img, 'pic-1', 'drawn with the picture it was given');
+  assert.deepEqual(plain(sym[0].properties.off), [-10, -6], 'offset so the picture sits where the element did');
+  assert.equal(sym[0].properties.op, 1);
+
+  const ids = Object.keys(gl.layers);
+  assert.ok(ids.some(id => id.endsWith('-sym')), 'and one symbol layer');
+  const line = ids.findIndex(id => /mb-places-\d+-l0$/.test(id)), symAt = ids.findIndex(id => id.endsWith('-sym'));
+  assert.ok(symAt > line, 'over the pane\'s own lines, where an element over the pane\'s canvas used to be');
+  const spec = gl.layers[ids[symAt]];
+  assert.equal(spec.type, 'symbol');
+  assert.equal(spec.layout['icon-allow-overlap'], true, 'the app decides what is worth showing, not the engine');
+  assert.equal(spec.layout['icon-ignore-placement'], true);
+  assert.equal(spec.layout['icon-rotation-alignment'], 'viewport', 'upright whatever the camera does');
+});
+
+test('the same label in two copies of the world is sent once: the engine draws the copies itself', () => {
+  const { kit, map, gl, MB } = loadDraw();
+  stubPictures(MB, kit);
+  lowPane(map, 'mb-grid', 364);
+  const icon = () => kit.divIcon({ className: 'mb-grid-label', html: '<span>14S</span>' });
+  kit.marker([10, 20], { pane: 'mb-grid', icon: icon() }).addTo(map);
+  kit.marker([10, 20 + 360], { pane: 'mb-grid', icon: icon() }).addTo(map);   // the copy to the east
+  kit.marker([10, 25], { pane: 'mb-grid', icon: icon() }).addTo(map);         // a different place
+  map.drawNow();
+  const sym = onlySource(gl).data.features.filter(f => f.properties.k === 'sym');
+  assert.equal(sym.length, 2, 'the two places, not the three labels');
+  assert.deepEqual(plain(sym.map(f => f.geometry.coordinates[0])).sort((a, b) => a - b), [20, 25]);
+});
+
+test('a marker in a pane over the shapes is left as an element of the page', () => {
+  const { kit, map, gl, MB } = loadDraw();
+  stubPictures(MB, kit);
+  const marker = kit.marker([0, 0], { icon: kit.divIcon({ className: 'mb-pin', html: '<span>x</span>' }) }).addTo(map);
+  map.drawNow();
+  assert.equal(marker._sunk, undefined, 'markerPane is over the user\'s objects: it stays where it was');
+  assert.equal(Object.keys(gl.layers).filter(id => id.endsWith('-sym')).length, 0, 'and nothing is drawn for it inside the map');
+});
+
+test('a label the engine draws is found under the pointer, and a shape over it wins', () => {
+  const { kit, map, MB } = loadDraw();
+  stubPictures(MB, kit);
+  lowPane(map, 'mb-data-markers', 366);
+  const icon = kit.marker([0, 0], { pane: 'mb-data-markers', icon: kit.divIcon({ className: 'mb-data-icon', html: '<span>a</span>' }) }).addTo(map);
+  map.drawNow();
+  const at = map.latLngToContainerPoint([0, 0]);
+  assert.equal(map.drawnAt([at.x, at.y]), icon, 'the icon is what is under its own place');
+  assert.equal(map.drawnAt([at.x + 40, at.y]), null, 'and nothing is, well clear of it');
+
+  const shape = kit.polygon([[-2, -2], [-2, 2], [2, 2], [2, -2]], { fill: true }).addTo(map);
+  map.drawNow();
+  assert.equal(map.drawnAt([at.x, at.y]), shape, 'a filled shape of the user\'s is over it');
+  const hollow = kit.polygon([[-2, -2], [-2, 2], [2, 2], [2, -2]], { fill: false, weight: 2 });
+  map.removeLayer(shape);
+  hollow.addTo(map);
+  map.drawNow();
+  assert.equal(map.drawnAt([at.x, at.y]), icon, 'and an unfilled one lets the pointer through to it');
+});
+
+test('a label the engine draws says so, and where it is', () => {
+  const { kit, map, gl, MB } = loadDraw();
+  stubPictures(MB, kit);
+  lowPane(map, 'mb-places', 365);
+  const label = kit.marker([0, 0], { pane: 'mb-places', icon: kit.divIcon({ className: 'mb-place', html: '<span>Trenton</span>' }) }).addTo(map);
+  map.drawNow();
+  gl.images['pic-1'] = { data: {}, opts: {} };   // the engine holding its picture
+  const drawn = map.drawnMarker(label);
+  assert.equal(drawn.by, 'engine');
+  const at = map.latLngToContainerPoint([0, 0]);
+  assert.deepEqual(plain(drawn.box), { x: at.x - 10, y: at.y - 6, width: 20, height: 12 });
+  assert.equal(drawn.shown, true, 'and it is on screen');
+});
+
+test('how see-through a pane is drawn is the map\'s now, not the pane element\'s', () => {
+  const { kit, map, gl } = loadDraw();
+  const pane = map.createPane('mb-data');
+  pane.style.zIndex = 363;
+  kit.polygon([[0, 0], [0, 1], [1, 1]], { pane: 'mb-data', fill: true, fillOpacity: 0.4, weight: 2 }).addTo(map);
+  map.drawNow();
+  const fill = () => Object.values(gl.layers).find(l => l.id.endsWith('-fill'));
+  const line = () => Object.values(gl.layers).find(l => /-l\d+$/.test(l.id));
+  assert.deepEqual(plain(fill().paint['fill-opacity']), ['get', 'fo'], 'each object asks for its own, to begin with');
+
+  map.setPaneOpacity('mb-data', 0.5);
+  assert.deepEqual(plain(fill().paint['fill-opacity']), ['*', ['get', 'fo'], 0.5], 'and the pane\'s over it');
+  assert.deepEqual(plain(line().paint['line-opacity']), ['*', ['get', 'o'], 0.5]);
+  assert.equal(map.drawing().paneOpacity('mb-data'), 0.5);
+
+  // a pane drawn again keeps it, and so does one that is only told after it was drawn
+  kit.polygon([[2, 2], [2, 3], [3, 3]], { pane: 'mb-data', fill: true }).addTo(map);
+  map.drawNow();
+  assert.deepEqual(plain(fill().paint['fill-opacity']), ['*', ['get', 'fo'], 0.5], 'drawn again, still dimmed');
+  map.setPaneOpacity('mb-data', 1);
+  assert.deepEqual(plain(fill().paint['fill-opacity']), ['get', 'fo'], 'and back to the objects\' own');
 });

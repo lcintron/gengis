@@ -13,6 +13,7 @@ window.MB = window.MB || {};
   'use strict';
 
   const esc = MB.escapeHtml;
+  const setHtml = (el, html) => { if (el && el.innerHTML !== html) el.innerHTML = html; };
   const MAX_AGE = 60;     // s: an aircraft whose last position is older than this is removed
   const DIM_AGE = 20;     // s: and faded after this
   const TIMEOUT = 8000;   // ms per request
@@ -691,6 +692,8 @@ window.MB = window.MB || {};
       this.renderLookup();
     },
 
+    // Written only where it has really changed: the details are drawn again with every report, and rewriting a part
+    // that says the same thing would take the keyboard out of a link the reader had reached and drop a selection.
     updatePopup() {
       const popup = this.popup;
       if (!popup) return;
@@ -718,13 +721,13 @@ window.MB = window.MB || {};
       row('Position', esc(MB.formatLatLng({ lat: a.lat, lng: a.lon })));
       const age = Math.max(0, Math.round((Date.now() - a.posTime) / 1000));
       row('Seen', `${age < 2 ? 'now' : age + ' s ago'} · ${esc(a.via)} · ${esc(e.srcs.map(id => id === 'dump1090' ? 'dump1090' : SOURCES.find(s => s.id === id).name).join(', '))}`);
-      node.querySelector('.mb-popup-title').innerHTML = `${esc(this.label(a))} <span class="dim">· ${esc(TYPES[a.kind].one)}${a.mil && a.kind !== 'mil' ? ', military' : ''}</span>`;
-      node.querySelector('.mb-datatable').innerHTML = rows.join('');
+      setHtml(node.querySelector('.mb-popup-title'), `${esc(this.label(a))} <span class="dim">· ${esc(TYPES[a.kind].one)}${a.mil && a.kind !== 'mil' ? ', military' : ''}</span>`);
+      setHtml(node.querySelector('.mb-datatable'), rows.join(''));
       const hexU = a.hex.toUpperCase();
       const links = [];
       if (a.flight) links.push(`<a href="https://www.flightaware.com/live/flight/${encodeURIComponent(a.flight)}" target="_blank" rel="noopener">FlightAware</a>`);
       if (!a.nonIcao) links.push(`<a href="https://globe.adsbexchange.com/?icao=${a.hex}" target="_blank" rel="noopener">ADS-B Exchange</a>`, `<a href="https://www.planespotters.net/hex/${hexU}" target="_blank" rel="noopener">Photos</a>`);
-      node.querySelector('.mb-ac-links').innerHTML = links.join(' · ');
+      setHtml(node.querySelector('.mb-ac-links'), links.join(' · '));
       popup.setLatLng(this.at(e, Date.now())); // at the icon (it moves on with each render, the icon in between)
     },
 

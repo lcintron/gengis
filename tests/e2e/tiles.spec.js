@@ -186,15 +186,29 @@ test('a provider asks for nothing outside its zoom range or its coverage area', 
 // another base map - is none of these tests' business and must not be able to make one of them pass or fail.
 const atLevel = (watch, at, path, level) => () => watch.since(at).filter(u => u.includes(`${path}/${level}/`));
 
-// What the map asks for with the view as it stands: the base map is put on again, so the requests counted are the
-// settled view's and not those of the view the map came from.
-async function askedForView(page, watch, key, path, level) {
-  const at = watch.mark();
+// What the map asks for at a view it has not been to: the base map is put on, the map is taken somewhere far from
+// wherever it was, and the requests counted are that view's. It is a fresh view and not the same one again because
+// the map asks for nothing it already holds - a base map set to the one already on screen is not rebuilt, and a
+// view it is already at is not reloaded - so counting the requests of a repeat would be counting nothing. The
+// addresses the download is then read against are that same view's (MB.test.offlineUrls takes the view as it is).
+const ELSEWHERE = [
+  { lat: -33.8688, lng: 151.2093, zoom: 12 },   // Sydney
+  { lat: 35.6762, lng: 139.6503, zoom: 12 },    // Tokyo
+  { lat: 64.1466, lng: -21.9426, zoom: 12 },    // Reykjavik
+  { lat: 18.4655, lng: -66.1057, zoom: 12 },    // San Juan
+  { lat: -54.8, lng: -68.3, zoom: 12 }          // Ushuaia
+];
+let elsewhere = 0;
+async function askedAtAView(page, watch, key, keep) {
   await page.evaluate(k => MB.setBasemap(k), key);
   await still(page);
-  const asked = atLevel(watch, at, path, level);
-  await expect.poll(() => asked().length, `the map asked for the view's tiles at level ${level}`).toBeGreaterThan(3);
-  return asked;
+  const spot = ELSEWHERE[elsewhere++ % ELSEWHERE.length];
+  const at = watch.mark();
+  await page.evaluate(s => MB.test.setView(s.lat, s.lng, s.zoom), spot);
+  await still(page);
+  const asked = () => Array.from(new Set(watch.since(at).filter(keep)));
+  await expect.poll(() => asked().length, `${key}: the map asked for the view's tiles`).toBeGreaterThan(3);
+  return { asked, spot };
 }
 // And what it asks for once it has zoomed one level in.
 async function askedOneLevelIn(page, watch, path, level) {
@@ -210,22 +224,34 @@ test('an offline download of the view covers the addresses the map then asks for
   await start(page, { tiles: true });
   await useFixtureProviders(page);
   const watch = watchRequests(page);
-  await tileAt(page, 'custom:letters', NY);
-  const asked = await askedForView(page, watch, 'custom:letters', '/plain', 12);
-  const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+  const { asked, spot } = await askedAtAView(page, watch, 'custom:letters', u => u.includes('/plain/12/'));
+  const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), spot.zoom);
   expect(stored.length, 'the download has tiles to store').toBeGreaterThan(3);
-  expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
+  expect(asked().filter(u => !stored.includes(u)), 'every address the map asked for was downloaded').toEqual([]);
 });
 
 test('an offline download of a 512 px provider covers the addresses that provider asks for', async ({ page }) => {
   await start(page, { tiles: true });
   await useFixtureProviders(page);
   const watch = watchRequests(page);
-  await tileAt(page, 'custom:big512', NY);
-  const asked = await askedForView(page, watch, 'custom:big512', '/hd', 11); // 512 px tiles: the view's level, less one
-  const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+  // 512 px tiles: the view's own level, less one
+  const { asked, spot } = await askedAtAView(page, watch, 'custom:big512', u => u.includes('/hd/11/'));
+  const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), spot.zoom);
   expect(stored.length, 'the download has tiles to store').toBeGreaterThan(3);
-  expect(stored, 'every address the map asked for was downloaded').toEqual(expect.arrayContaining(asked()));
+  expect(asked().filter(u => !stored.includes(u)), 'every address the map asked for was downloaded').toEqual([]);
+});
+
+test('an offline download of a blended base map covers every sublayer the map asks for', async ({ page }) => {
+  await start(page, { tiles: true });
+  await useFixtureProviders(page);
+  const watch = watchRequests(page);
+  const { asked, spot } = await askedAtAView(page, watch, 'custom:blend', u => /\/(base|overlay)\//.test(u));
+  // both of its sublayers are fetched, and each tile of the view is fetched once per sublayer
+  expect(asked().some(u => u.includes('/base/')), 'the lower sublayer').toBe(true);
+  expect(asked().some(u => u.includes('/overlay/')), 'and the one over it').toBe(true);
+  const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), spot.zoom);
+  expect(stored.length, 'the download has tiles to store').toBeGreaterThan(3);
+  expect(asked().filter(u => !stored.includes(u)), 'every address the map asked for was downloaded').toEqual([]);
 });
 
 test('an offline download one level deeper covers the addresses the map asks for when it zooms in', async ({ page }) => {
@@ -258,15 +284,11 @@ test('an offline download of a WMS base map covers the addresses the map asks fo
   await useFixtureProviders(page);
   const watch = watchRequests(page);
   for (const [key, layers, version] of [['custom:wms111', 'layers=test%3aroads', 'version=1.1.1'], ['custom:wms130geo', 'layers=test%3aplaces', 'version=1.3.0']]) {
-    await tileAt(page, key, NY);
-    const at = watch.mark();
-    await page.evaluate(k => MB.setBasemap(k), key); // again, so the requests counted are the settled view's
-    await still(page);
-    const asked = () => watch.since(at).filter(u => u.toLowerCase().includes(layers) && u.toLowerCase().includes(version));
-    await expect.poll(() => asked().length, `${key}: the map asked for the view's tiles`).toBeGreaterThan(3);
-    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+    const keep = u => u.toLowerCase().includes(layers) && u.toLowerCase().includes(version);
+    const { asked, spot } = await askedAtAView(page, watch, key, keep);
+    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), spot.zoom);
     expect(stored.length, `${key}: the download has tiles to store`).toBeGreaterThan(3);
-    expect(stored, `${key}: every address the map asked for was downloaded`).toEqual(expect.arrayContaining(asked()));
+    expect(asked().filter(u => !stored.includes(u)), `${key}: every address the map asked for was downloaded`).toEqual([]);
   }
 });
 
@@ -286,10 +308,10 @@ test('a provider whose address names an option of the map library is downloaded 
   for (const [key, path, level] of [['custom:opt256', '/opt/256/0/0', 12], ['custom:opt512', '/opt/512/-1', 11]]) {
     const here = await tileAt(page, key, NY);
     expect(here.urls[0], `${key}: the options are in the address`).toContain(`${path}/${level}/`);
-    const asked = await askedForView(page, watch, key, path, level);
-    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), NY.zoom);
+    const { asked, spot } = await askedAtAView(page, watch, key, u => u.includes(`${path}/${level}/`));
+    const stored = await page.evaluate(z => MB.test.offlineUrls(z, z), spot.zoom);
     expect(stored.length, `${key}: the download has tiles to store`).toBeGreaterThan(3);
-    expect(stored, `${key}: every address the map asked for was downloaded`).toEqual(expect.arrayContaining(asked()));
+    expect(asked().filter(u => !stored.includes(u)), `${key}: every address the map asked for was downloaded`).toEqual([]);
   }
 });
 

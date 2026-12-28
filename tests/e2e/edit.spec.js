@@ -100,11 +100,16 @@ test('a vertex let go on a catch leaves the object picked, wherever the pointer 
   // still working with - or pick up whatever lies where the pointer came to rest.
   await start(page);
   const line = await addFeature(page, { type: 'line', points: [{ x: 280, y: 250 }, { x: 400, y: 250 }] });
-  const other = await addFeature(page, { type: 'line', points: [{ x: 540, y: 210 }, { x: 540, y: 330 }] });
-  const target = (await vertices(page, other))[0]; // the end the vertex below is let go on
+  // A line end of its own for each round, because a catch is taken exactly: a vertex let go on the end it is
+  // already on changes nothing, and a change of nothing is no step to wait for.
+  const ends = [{ x: 540, y: 210 }, { x: 600, y: 300 }, { x: 520, y: 390 }];
+  const others = [];
+  for (const e of ends) others.push(await addFeature(page, { type: 'line', points: [e, { x: e.x + 40, y: e.y + 60 }] }));
 
-  // let go 4, 10 and 14 px short of it: the handle catches and jumps those pixels out from under the pointer
-  for (const off of [4, 10, 14]) {
+  // let go 4, 10 and 14 px short of one: the handle catches and jumps those pixels out from under the pointer
+  const offs = [4, 10, 14];
+  for (let i = 0; i < offs.length; i++) {
+    const off = offs[i], target = (await vertices(page, others[i]))[0];
     await tool(page, 'select');
     await pick(page, line);
     expect(await selected(page), off + ' px: the line is picked to begin with').toMatchObject({ id: line });
@@ -114,6 +119,7 @@ test('a vertex let go on a catch leaves the object picked, wherever the pointer 
     await page.waitForFunction(n => MB.history.undo.length > n, was);
     await still(page);
     expect(await selected(page), off + ' px: the line is still the one being worked on').toMatchObject({ id: line });
+    expect(near((await vertices(page, line))[1], target, 1), off + ' px: and it landed on the line end').toBe(true);
   }
 
   // a click on the map of its own, right after all that, still drops the selection

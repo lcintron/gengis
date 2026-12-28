@@ -6,11 +6,10 @@
 // than asking the map again: the view it starts from is known (start(): 40, -100 at zoom 14), so every expected
 // center here is arithmetic the engine has no say in.
 //
-// The grids, the isogonic lines and the place names are found by the app's own classes on the elements the map
-// positions (.mb-grid-label, .mb-decl-label, .mb-place-*) and by where those elements are on screen. That holds only
-// while the engine keeps them as elements of the page; should one of them become part of the engine's own drawing,
-// these checks need a hook in js/testhooks.js instead of a selector. The lines themselves are drawn on a canvas and
-// are checked by hand (tests/parity/checklist.md, OV-01 to OV-03).
+// The grids, the isogonic lines and the place names are drawn inside the map, under the user's own objects, so they
+// are no part of the page: MB.test.overlayLabels says what each of them reads, the classes the stylesheet styles it
+// by, where it is and whether it is on screen. The lines themselves are checked by hand (tests/parity/checklist.md,
+// OV-01 to OV-03).
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, at, click, tool, selected, addFeature, still, view } = require('./support/app');
@@ -172,60 +171,104 @@ test('the clock shows the time on the map once it is switched on', async ({ page
 
 test('the lat/long grid draws its labels along the edges, or along the center lines', async ({ page }) => {
   await start(page);
-  // (each label is a box the size of its point, with the words in a span: the span is what shows)
-  const labels = page.locator('#map .mb-grid-label.mb-grid-ll span');
-  await expect(labels, 'no grid to begin with').toHaveCount(0);
+  // The grid's labels are drawn inside the map, under the user's own objects, so they are no part of the page:
+  // MB.test.overlayLabels says what each of them reads, where it is and whether it is on screen.
+  const labels = async pick => (await page.evaluate(() => MB.test.overlayLabels('grid')))
+    .filter(l => l.classes.includes('mb-grid-ll') && (!pick || l.classes.includes(pick)));
+  expect(await labels(), 'no grid to begin with').toEqual([]);
 
   await settings(page);
   await page.locator('#gridSection [data-grid="latlon"]').click();
-  await expect(labels.first()).toBeVisible();
-  expect(await labels.count(), 'labels along both axes').toBeGreaterThan(1);
-  await expect(page.locator('#map .mb-grid-label.mb-grid-v span').first(), 'a line of longitude, naming its hemisphere').toHaveText(/°[EW]$/);
-  await expect(page.locator('#map .mb-grid-label.mb-grid-h span').first(), 'and one of latitude').toHaveText(/°[NS]$/);
-  await expect(page.locator('#map .mb-grid-label.mb-grid-mid'), 'along the edges').toHaveCount(0);
+  await expect.poll(async () => (await labels()).length, { message: 'labels along both axes' }).toBeGreaterThan(1);
+  expect((await labels('mb-grid-v'))[0].text, 'a line of longitude, naming its hemisphere').toMatch(/°[EW]$/);
+  expect((await labels('mb-grid-h'))[0].text, 'and one of latitude').toMatch(/°[NS]$/);
+  expect(await labels('mb-grid-mid'), 'along the edges').toEqual([]);
 
   // along the center lines instead: the labels of the lines of latitude move in from the left edge. Where they are
   // is measured over the labels that are there, so how many there are is asked first: none at all would leave
   // nothing to measure and "they moved in" would be true of an empty map.
   const map = await page.locator('#map').boundingBox();
-  const latLabels = (page, mid) => page.locator(`#map .mb-grid-label.mb-grid-h${mid ? '.mb-grid-mid' : ''} span`);
+  // (a label whose picture the map is still drawing has no box yet: the measurement waits for the drawn ones)
+  const latLabels = async mid => (await labels(mid ? 'mb-grid-mid' : 'mb-grid-h')).filter(l => l.classes.includes('mb-grid-h') && l.box);
   const leftmost = async mid => {
-    const lefts = await latLabels(page, mid).evaluateAll(els => els.map(e => e.getBoundingClientRect().left));
-    expect(lefts.length, 'there are labels of latitude to measure').toBeGreaterThan(0);
-    return Math.min(...lefts);
+    await expect.poll(async () => (await latLabels(mid)).length, { message: 'there are labels of latitude to measure' }).toBeGreaterThan(0);
+    return Math.min(...(await latLabels(mid)).map(l => l.box.x));
   };
   const edge = await leftmost(false);
   await page.locator('#gridSection [data-labels="center"]').click();
-  await expect(page.locator('#map .mb-grid-label.mb-grid-ll.mb-grid-mid span').first()).toBeVisible();
   expect(await leftmost(true), 'the latitude labels sit about the middle of the map now').toBeGreaterThan(edge + (map.width / 4));
 
   await page.locator('#gridSection [data-grid="none"]').click();
-  await expect(labels).toHaveCount(0);
+  await expect.poll(async () => (await labels()).length).toBe(0);
 });
 
 test('the MGRS grid names grid zones from far out and squares close in', async ({ page }) => {
   await start(page);
   await settings(page);
   await page.locator('#gridSection [data-grid="mgrs"]').click();
-  const gzd = page.locator('#map .mb-grid-label.mb-grid-gzd span');
-  const fine = page.locator('#map .mb-grid-label:is(.mb-grid-v, .mb-grid-h) span');
+  const of = async pick => (await page.evaluate(() => MB.test.overlayLabels('grid'))).filter(l => pick(l.classes));
+  const gzd = () => of(c => c.includes('mb-grid-gzd'));
+  const fine = () => of(c => c.includes('mb-grid-v') || c.includes('mb-grid-h'));
 
   // close in: the easting and northing lines of the square the map is in
-  await expect(fine.first()).toBeVisible();
-  await expect(gzd, 'no grid zone names this close in').toHaveCount(0);
+  await expect.poll(async () => (await fine()).length).toBeGreaterThan(0);
+  expect(await gzd(), 'no grid zone names this close in').toEqual([]);
 
   // far out: the grid zone designators, and no lines inside them
   await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 3); });
   await page.waitForFunction(() => MB.test.view().zoom === 3);
-  await expect(gzd.first(), 'a zone number and its band letter').toHaveText(/^\d{1,2}[C-X]$/);
-  expect(await gzd.count(), 'one per zone in view').toBeGreaterThan(1);
-  await expect(fine, 'and nothing finer').toHaveCount(0);
+  await expect.poll(async () => (await gzd()).length, { message: 'one per zone in view' }).toBeGreaterThan(1);
+  expect((await gzd())[0].text, 'a zone number and its band letter').toMatch(/^\d{1,2}[C-X]$/);
+  expect(await fine(), 'and nothing finer').toEqual([]);
+});
+
+test('what is drawn under the user\'s objects is drawn inside the map, below them', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => MB.test.setView(40.7128, -74.006, 9));
+  await still(page);
+  await expect.poll(() => page.evaluate(() => MB.test.placeNames().filter(n => n.shown).length),
+    { message: 'the map names the places in view' }).toBeGreaterThan(0);
+  const names = await page.evaluate(() => MB.test.placeNames());
+  expect(names.every(n => n.by === 'engine'), 'the map draws the names itself, not the page').toBe(true);
+  expect(await page.evaluate(() => document.querySelectorAll('#map .mb-place').length),
+    'so there is no element of the page for one').toBe(0);
+
+  // and they are under the user's own objects: a filled shape over a name covers it, and takes the click
+  const where = names.find(n => n.shown).at;
+  const span = 120;
+  const shape = await addFeature(page, { type: 'polygon', points: [
+    { x: where.x - span, y: where.y - span }, { x: where.x + span, y: where.y - span },
+    { x: where.x + span, y: where.y + span }, { x: where.x - span, y: where.y + span }],
+    style: { color: '#ffff00', weight: 3, opacity: 1, fill: true, fillColor: '#ff00ff', fillOpacity: 1, fillPattern: 'solid' } });
+  await still(page);
+  expect(await page.evaluate(() => MB.test.paneUnder('mb-places', 'overlayPane')),
+    'the names are drawn below the pane the user\'s objects are in').toBe(true);
+  expect(await page.evaluate(p => MB.test.pickAt(p.x, p.y), where), 'and a click there reaches the shape').toBe(shape);
+});
+
+test('a grid line that several copies of the world show is drawn once', async ({ page }) => {
+  await start(page);
+  await settings(page);
+  await page.locator('#gridSection [data-grid="mgrs"]').click();
+  // far enough out for the map to show the world more than once over: the map draws each copy of what it is given
+  // by itself, so a line sent once per copy would be drawn over itself
+  await page.evaluate(() => MB.test.setView(20, 0, 1));
+  await page.waitForFunction(() => MB.test.view().zoom === 1);
+  await expect.poll(() => page.evaluate(() => MB.test.overlayLineParts('mgrs').parts),
+    { message: 'the grid is drawn at this zoom' }).toBeGreaterThan(100);
+  const wide = await page.evaluate(() => MB.test.overlayLineParts('mgrs'));
+  expect(wide.repeats, 'no line is sent twice').toBe(0);
+
+  // and one copy of the world holds the same lines: nothing was dropped along with the repeats
+  await page.evaluate(() => MB.test.setView(20, 0, 2));
+  await page.waitForFunction(() => MB.test.view().zoom === 2);
+  await expect.poll(() => page.evaluate(() => MB.test.overlayLineParts('mgrs').parts)).toBe(wide.parts);
 });
 
 test('isogonic lines are drawn with their declination, and a click tells it at the point', async ({ page }) => {
   await start(page);
-  const lines = page.locator('#map .mb-decl-label span');
-  await expect(lines, 'off to begin with').toHaveCount(0);
+  const lines = () => page.evaluate(() => MB.test.overlayLabels('declination'));
+  expect(await lines(), 'off to begin with').toEqual([]);
 
   // far enough out for whole lines to cross the view: they are 5 degrees apart here, and the agonic line runs
   // through the middle of North America
@@ -233,7 +276,8 @@ test('isogonic lines are drawn with their declination, and a click tells it at t
   await page.waitForFunction(() => MB.test.view().zoom === 6);
   await dataTab(page);
   await page.locator('#declSource [data-act="decl-toggle"]').check();
-  await expect(lines.first(), 'each line says the declination along it').toHaveText(/^\d+(\.\d+)?°[EW]$/);
+  await expect.poll(async () => (await lines()).length).toBeGreaterThan(0);
+  expect((await lines())[0].text, 'each line says the declination along it').toMatch(/^\d+(\.\d+)?°[EW]$/);
 
   // a click on the map says the declination there (central North America: a few degrees east)
   await tool(page, 'select');
@@ -250,23 +294,24 @@ test('isogonic lines are drawn with their declination, and a click tells it at t
 test('a place name waits for the zoom it belongs to, and a kind switched off takes its own away', async ({ page }) => {
   await start(page);
   await page.waitForFunction(() => MB.places && MB.places.list); // the names are read after start-up
-  const cities = page.locator('#map :is(.mb-place-city, .mb-place-capital) span');
-  const countries = page.locator('#map .mb-place-country span');
+  const places = async pick => (await page.evaluate(() => MB.test.overlayLabels('places'))).filter(l => pick(l.classes));
+  const cities = () => places(c => c.includes('mb-place-city') || c.includes('mb-place-capital'));
+  const countries = () => places(c => c.includes('mb-place-country'));
   // (a country's name sits in the middle of the country: a view this small holds no such point)
-  await expect(countries, 'no country name on the map a street is drawn at').toHaveCount(0);
+  expect(await countries(), 'no country name on the map a street is drawn at').toEqual([]);
 
   // the kinds, switched off one at a time
   await page.evaluate(() => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, 5); });
   await page.waitForFunction(() => MB.test.view().zoom === 5);
-  await expect(cities.first(), 'towns and cities of the area').toBeVisible();
-  await expect(countries.first(), 'and the country they are in').toBeVisible();
-  const n = await cities.count();
+  await expect.poll(async () => (await cities()).length, { message: 'towns and cities of the area' }).toBeGreaterThan(0);
+  await expect.poll(async () => (await countries()).length, { message: 'and the country they are in' }).toBeGreaterThan(0);
+  const n = (await cities()).length;
 
   await settings(page);
   const kind = k => page.locator(`#overlaySection input[data-place="${k}"]`);
   await kind('cities').uncheck();
-  await expect(cities, 'the city names go').toHaveCount(0);
-  await expect(countries.first(), 'and the country names stay').toBeVisible();
+  await expect.poll(async () => (await cities()).length, { message: 'the city names go' }).toBe(0);
+  expect((await countries()).length, 'and the country names stay').toBeGreaterThan(0);
   expect(n, 'there were city names to take away').toBeGreaterThan(0);
 
   // A town the names hold back until a zoom of its own, with the map taken to it so that it is in view either way:
@@ -284,7 +329,7 @@ test('a place name waits for the zoom it belongs to, and a kind switched off tak
   expect(held, 'the names still hold Moroni').toBeTruthy();
   expect(Number.isInteger(held.min) && held.min >= 6 && held.min <= 9,
     `Moroni still waits for a whole zoom level between 6 and 9, not ${held.min}`).toBe(true);
-  const drawn = name => page.evaluate(n => Array.from(document.querySelectorAll('#map .mb-place span')).some(e => e.textContent === n), name);
+  const drawn = name => page.evaluate(n => MB.test.overlayLabels('places').some(l => l.text === n), name);
   const lookAt = async zoom => {
     await page.evaluate(([p, z]) => MB.test.setView(p.lat, p.lon, z), [held, zoom]);
     await page.waitForFunction(z => MB.test.view().zoom === z, zoom);

@@ -440,7 +440,10 @@ test('after an undo the tools and the Settings panel are told, so both show the 
   // the armed tool and the panel both read the live setting, so the kept value is what they show
   const tools = read('js/tools.js');
   assert.match(tools, /MB\.on\('features', \(\) => \{ this\.refreshDraw\(\);/);
-  assert.match(tools, /snappable: MB\.state\.snapping/, 'the refresh arms the tool with the setting as it stands');
+  // (nothing is armed with a copy of the setting any more: the tool in hand reads it on every search for a catch,
+  // js/edit/core.js - which is what tests/snapping.test.js holds it to)
+  assert.match(read('js/edit/core.js'), /if \(!MB\.state\.snapping \|\| opts\.alt\) return best;/,
+    'and what is caught is decided from the setting as it stands');
   const ui = read('js/ui.js');
   assert.match(ui, /MB\.on\('project', \(\) => \{ MB\.ui\.renderSettings\(\);/);
   assert.match(ui, /id="setSnap"\$\{s\.snapping \? ' checked' : ''\}/, 'and the checkbox is drawn from the live setting');

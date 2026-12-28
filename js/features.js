@@ -450,9 +450,10 @@ window.MB = window.MB || {};
     return { latlng: e.latlng, cp, x: r.left + cp.x, y: r.top + cp.y };
   }
 
-  // A turned rectangle just dragged with the Move tool: Geoman moves every corner by the same degrees, which is not
-  // the same distance in the projection, so the shape comes out slightly skewed. It is squared up again here (same
-  // center, turn and size), so a hundred drags do not pile the skew up into a parallelogram.
+  // A turned rectangle moved by a drag that moved every corner by the same degrees, which is not the same distance
+  // in the projection: the shape comes out slightly skewed. It is squared up again here (same center, turn and
+  // size), so a hundred drags do not pile the skew up into a parallelogram. (The Move tool's own drag moves every
+  // corner by the same pixels instead, which keeps a rectangle a rectangle - js/scaletool.js.)
   function resquare(layer) {
     if (!layer.mb || layer.mb.type !== 'rectangle' || !layer.getLatLngs) return;
     const ring = (layer.getLatLngs() || [])[0] || [];
@@ -460,8 +461,22 @@ window.MB = window.MB || {};
     const sq = MB.squareRect(ring);
     if (!sq) return;
     layer.setLatLngs(sq.map(p => L.latLng(p.lat, p.lng)));
-    if (layer.pm) layer.pm._setAngle(MB.ringAngle(sq)); // (a drag is the Move tool's: no edit handles out to re-place)
   }
+  MB.resquare = resquare; // (the Move tool's drag squares up what it let go of: js/scaletool.js)
+
+  // What a finished change to an object's geometry means for the rest of the app: its labels, the panels, and one
+  // undo step for the whole gesture that made it (never one per move). The label is what the step is called:
+  // 'edit' for a point moved or taken away, 'move' for a whole object. js/edit/ and the drags call these.
+  MB.featureEdited = function (layer, label) {
+    MB.updateTooltip(layer);
+    MB.emit('featurechange', layer);
+    MB.commitDebounced(label || 'edit');
+  };
+  // And while it is still being moved: its labels and the box around it follow, and nothing is saved.
+  MB.featureMoving = function (layer) {
+    MB.updateTooltip(layer);
+    MB.scaler.follow(layer);
+  };
 
   function bindFeatureEvents(layer) {
     if (layer._mbBound) return;
@@ -481,20 +496,22 @@ window.MB = window.MB || {};
       // and expanded). Nothing opens where there is no data and no object with attributes, nor with the Move tool (a
       // click there ends a drag).
       if (shift || t === 'move' || t === 'scale' || !MB.data || !MB.data.identify) return;
-      if (layer.pm && layer.pm.dragging && layer.pm.dragging()) return; // the click that ends a drag (Geoman's drag ends 10 ms after it)
+      // The click that ends a drag belongs to the drag and to nothing else: it must not open what is under the
+      // object it just dropped. The drag is over by the time that click arrives, so the mark it left is what says
+      // so (js/tools.js reads the same one for a click on the map, and the next press clears it).
+      if (MB.edit.busy() || MB.tools.afterDrag) return;
       const oe = e.originalEvent, { latlng, cp } = pointerAt(e);
       const own = MB.data.objectsAt(latlng, cp);
       const at = own.indexOf(layer); if (at > 0) own.splice(at, 1); if (at !== 0) own.unshift(layer); // the clicked one first (it is the one in front), wherever on it the click was
       MB.data.identify(latlng, cp, null, { own, open: layer });
       if (oe) oe._mbIdentified = true; // presenting, the click goes on to the map: its popup is already open
     });
-    layer.on('pm:snap', ev => MB.snap.show(ev));
-    layer.on('pm:unsnap pm:markerdragend pm:dragend', () => MB.snap.hide());
     // The browser sends the click that follows a drag to the map rather than to what the drag began on: the handle
     // or the object has moved away from under the pointer, the further the more the drag ended on a catch. Read as
     // a click on the map, it would drop the selection the user is still working with, or pick up whatever happens to
-    // lie where the pointer came to rest (js/tools.js: the first click after a drag is not one).
-    layer.on('pm:markerdragstart pm:dragstart dragstart', () => { MB.tools.afterDrag = true; });
+    // lie where the pointer came to rest (js/tools.js: the first click after a drag is not one). A drag that is
+    // MB.edit.gesture says this itself when it ends; a marker the map drags by itself says it here.
+    layer.on('dragstart', () => { MB.tools.afterDrag = true; });
     layer.on('contextmenu', e => {
       if (MB.presenter && MB.presenter.active) return;
       if (!MB.tools.picks(MB.tools.current)) return;
@@ -510,15 +527,8 @@ window.MB = window.MB || {};
       const info = { layer, latlng, x, y };
       MB.emit(MB.multi.size > 1 && MB.multi.has(layer) ? 'multi-contextmenu' : 'feature-contextmenu', info); // a group's object: the group's menu
     });
-    const changed = label => {
-      MB.updateTooltip(layer);
-      MB.emit('featurechange', layer);
-      MB.commitDebounced(label);
-    };
-    layer.on('pm:edit', () => changed('edit'));
-    layer.on('pm:dragend', () => { resquare(layer); changed('move'); });
-    layer.on('dragend', () => { resquare(layer); changed('move'); });
-    layer.on('drag pm:drag', () => { MB.updateTooltip(layer); MB.scaler.follow(layer); }); // its labels and box follow the drag
+    layer.on('dragend', () => { resquare(layer); MB.featureEdited(layer, 'move'); });
+    layer.on('drag', () => MB.featureMoving(layer));
     layer.on('pm:textchange', e => {
       // Only a box on the map says what a text holds: off the map Geoman's resize reports an empty box (it was never
       // filled), which must never wipe the text.
@@ -589,7 +599,7 @@ window.MB = window.MB || {};
       if (MB.markerShape(st) === 'icon' && !MB.iconData && MB.icons) MB.icons.need(); // drawn as a dot until the icon set is there
       const el = layer.getElement && layer.getElement();
       if (el && (MB.selected === layer || (MB.multi && MB.multi.has(layer)))) L.DomUtil.addClass(el, 'mb-selected');
-      if (el && layer.pm && layer.pm.layerDragEnabled && layer.pm.layerDragEnabled()) L.DomUtil.addClass(el, 'leaflet-pm-draggable'); // (a new icon element: its classes again, the move cursor too)
+      // (the move cursor is the tool's own, on the map itself: css/app.css, #map.mb-move)
       if (patch && ('markerShape' in patch || 'markerSize' in patch)) { // its name label and measurements sit around the new shape
         if (MB.ui && MB.ui.bindNameTip) MB.ui.bindNameTip(layer); else { MB.updateLabel(layer); MB.updateTooltip(layer); }
       }
@@ -802,21 +812,44 @@ window.MB = window.MB || {};
     return MB.addFeature(layer, { type: 'svg', svg, name: lib.name.replace(/\.(svg|png|jpe?g|webp|gif)$/i, ''), style: MB.deepClone(MB.currentStyle) });
   };
 
+  // A picture on the ground is drawn by the map itself, with no element of its own to grab, so it is moved by a
+  // handle: a small knob at its middle, dragged with MB.edit.gesture (Escape, a lost pointer and an undo mid-drag
+  // all end it there).
   function addGroundHandle(layer) {
     removeGroundHandle(layer);
-    const c = layer.getBounds().getCenter();
-    const h = L.marker(c, {
-      draggable: true, pmIgnore: true, zIndexOffset: 2000,
+    const h = L.marker(layer.getBounds().getCenter(), {
+      draggable: false, pmIgnore: true, zIndexOffset: 2000,
       icon: L.divIcon({ className: 'mb-handle', iconSize: [16, 16], iconAnchor: [8, 8], html: '<span></span>' })
     }).addTo(MB.map);
-    h.on('drag', () => {
-      const svg = layer.mb.svg, lib = MB.state.svgLibrary[svg.svgId];
-      layer.setBounds(MB.boundsAround(h.getLatLng(), svg.width, svg.width / (lib.aspect || 1)));
-      MB.updateLabel(layer);
-      MB.scaler.follow(layer);
-    });
-    h.on('dragstart', () => { MB.tools.afterDrag = true; }); // (see above: the click after a drag is not the map's)
-    h.on('dragend', () => { MB.emit('featurechange', layer); MB.commit('move'); });
+    const el = h.getElement();
+    if (el) {
+      el.addEventListener('pointerdown', e => {
+        if (MB.isFeatureLocked(layer)) return;
+        // where on the knob it was grabbed, so the picture follows the pointer and does not jump to it
+        const grab = MB.map.mouseEventToContainerPoint(e).subtract(MB.map.toScreen(h.getLatLng()));
+        let was = null;
+        MB.edit.gesture(e, {
+          holds: () => [layer],
+          start() { const b = layer.getBounds(); was = L.latLngBounds(b.getSouthWest(), b.getNorthEast()); },
+          move(p) {
+            const svg = layer.mb.svg, lib = MB.state.svgLibrary[svg.svgId] || { aspect: 1 };
+            const c = MB.map.fromScreen(p.subtract(grab));
+            layer.setBounds(MB.boundsAround(c, svg.width, svg.width / (lib.aspect || 1)));
+            h.setLatLng(c);
+            MB.updateLabel(layer);
+            MB.scaler.follow(layer);
+          },
+          end() { MB.emit('featurechange', layer); MB.commit('move'); },
+          cancel(why) {
+            if (why === 'history' || !was) return; // the objects were rebuilt: this picture is not the one on the map
+            layer.setBounds(was);
+            h.setLatLng(layer.getBounds().getCenter());
+            MB.updateLabel(layer);
+            MB.scaler.follow(layer);
+          }
+        });
+      });
+    }
     layer._mbHandle = h;
   }
   function removeGroundHandle(layer) {
@@ -825,20 +858,11 @@ window.MB = window.MB || {};
 
   /* ---------- selection ---------- */
 
-  // How Geoman edits an object: the options vertex editing is turned on with.
-  // preventMarkerRemoval: it keeps Geoman from taking a marker, text or circle off the map on a right-click while it
-  // is edited (behind the project's back: it stays in the project, unseen); the right-click is the object's menu. A
-  // line's or shape's vertex still goes on a right-click on it.
-  // The removal that slips past the option is marker-specific in this Geoman version, so a marker is held on the map
-  // by two more things (js/tools.js): markerEditable: false, so a draw tool never puts markers into edit mode, and
-  // Geoman's own removal handler neutralized - the option alone is not enough, because Geoman can re-register the
-  // handler on a layer it has just disabled.
-  const editOpts = layer => ({ allowSelfIntersection: true, draggable: true, snappable: MB.state.snapping, snapDistance: 15, preventMarkerRemoval: !layer.getLatLngs });
-  // Its edit handles put out again, where its points are now: for a change made behind Geoman's back (the rotation
-  // field in Properties). Nothing is selected afresh, so the panel and the keyboard focus stay as they are.
+  // Its handles put out again, where its points are now: for a change made behind their back (the rotation field in
+  // Properties, the snapping setting). Nothing is selected afresh, so the panel and the keyboard focus stay as they
+  // are - a text being written in keeps the caret.
   MB.refreshEdit = function (layer) {
-    if (!layer || !layer.pm || !layer.pm.enabled || !layer.pm.enabled()) return;
-    try { layer.pm.disable(); layer.pm.enable(editOpts(layer)); } catch (e) { console.warn(e); }
+    if (layer && MB.edit.handles && MB.edit.handles.refresh) MB.edit.handles.refresh(layer);
   };
 
   MB.selectFeature = function (layer) {
@@ -855,20 +879,12 @@ window.MB = window.MB || {};
       if (MB.tools.current === 'scale' && MB.isFeatureLocked(layer)) MB.toast('Object is locked: unlock it to resize');
     }
     else if (MB.tools.current === 'scale') MB.scaler.attach(layer); // a box with handles, no vertex editing or dragging
-    else if (t === 'svg') {
-      if (layer.dragging) layer.dragging.enable();
-      if (layer.setBounds) addGroundHandle(layer);
-    } else if (t === 'ink') {
-      try { if (moveOnly && layer.pm) layer.pm.enableLayerDrag(); } catch (e) { console.warn(e); } // a stroke: moved whole, never edited point by point
-    } else if (layer.pm) {
-      try {
-        // enableLayerDrag takes no options of its own, and a whole-object drag reads snapping off the object when it
-        // starts (a marker's does), so the setting is put on the object first - at the one tolerance the app snaps
-        // at (MB.SNAP_PX), not the plugin's wider default.
-        if (moveOnly) { layer.pm.setOptions({ snappable: MB.state.snapping, snapDistance: MB.SNAP_PX }); layer.pm.enableLayerDrag(); }
-        else layer.pm.enable(editOpts(layer));
-      } catch (e) { console.warn(e); }
-    }
+    // A picture on the ground has no element to grab: its own handle moves it (above). Everything else is dragged
+    // whole by the Move tool's drag (js/scaletool.js), which needs nothing per object.
+    else if (t === 'svg') { if (layer.setBounds) addGroundHandle(layer); }
+    // Select: the handles its points are edited by, or the box a text is written in (js/edit/). A stroke of ink has
+    // none - it is moved whole and never edited point by point.
+    else if (!moveOnly && t !== 'ink' && MB.edit.handles && MB.edit.handles.attach) MB.edit.handles.attach(layer);
     if (editable && moveOnly) MB.scaler.attach(layer, { frame: true }); // what is being moved: its box, as the Scale tool's without handles
     if (layer.setSelected) layer.setSelected(true); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
     const el = layer.getElement ? layer.getElement() : layer._path;
@@ -884,12 +900,8 @@ window.MB = window.MB || {};
     const l = MB.selected;
     if (!l) { if (hadMulti) MB.emit('selection', null); return; }
     MB.selected = null;
-    try { if (l.pm && l.pm.enabled && l.pm.enabled()) l.pm.disable(); } catch (e) { /* ignore */ }
-    try { if (l.pm && l.pm.layerDragEnabled && l.pm.layerDragEnabled()) l.pm.disableLayerDrag(); } catch (e) { /* ignore */ }
-    if (l.mb && l.mb.type === 'svg') {
-      if (l.dragging) l.dragging.disable();
-      removeGroundHandle(l);
-    }
+    if (MB.edit.handles && MB.edit.handles.detach) MB.edit.handles.detach();
+    if (l.mb && l.mb.type === 'svg') removeGroundHandle(l);
     if (l.setSelected) l.setSelected(false);
     const el = l.getElement ? l.getElement() : l._path;
     if (el) L.DomUtil.removeClass(el, 'mb-selected');

@@ -19,14 +19,19 @@ const box = vs => {
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   return { x0, x1, y0, y1, w: x1 - x0, h: y1 - y0 };
 };
+/* The gestures below are sent by hand, because Playwright's own input has no pen and no hovering finger. Each one
+ * sends its events to whatever is drawn at that point of the page, which is where a real pointer's events land:
+ * sent to #map instead they would start above everything that listens for them - events go up from where they
+ * land, never down - and the map would hear nothing at all.
+ */
 // A finger's tap as the browser really sends it: the pointer events of the touch, then the compatibility mouse
 // events a page is given once the touch is over (which carry no pointer type at all), then the click - itself a
 // pointer event that says it came from a finger.
 async function tap(page, p) {
   const box = await page.locator('#map').boundingBox();
   await page.evaluate(([b, a]) => {
-    const el = document.getElementById('map');
     const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true };
+    const el = document.elementFromPoint(where.clientX, where.clientY) || document.getElementById('map');
     const finger = (t, buttons) => el.dispatchEvent(new PointerEvent(t, Object.assign({}, where, { pointerId: 11, pointerType: 'touch', isPrimary: true, button: 0, buttons })));
     const asMouse = (t, buttons) => el.dispatchEvent(new MouseEvent(t, Object.assign({}, where, { button: 0, buttons })));
     finger('pointerdown', 1);
@@ -43,8 +48,8 @@ async function tap(page, p) {
 async function penHover(page, p) {
   const box = await page.locator('#map').boundingBox();
   await page.evaluate(([b, a]) => {
-    const el = document.getElementById('map');
     const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true, button: -1, buttons: 0 };
+    const el = document.elementFromPoint(where.clientX, where.clientY) || document.getElementById('map');
     el.dispatchEvent(new PointerEvent('pointermove', Object.assign({ pointerId: 3, pointerType: 'pen', isPrimary: true }, where)));
     el.dispatchEvent(new MouseEvent('mousemove', where));
   }, [{ x: box.x, y: box.y }, p]);
@@ -54,9 +59,9 @@ async function penHover(page, p) {
 async function fingerDown(page, p) {
   const box = await page.locator('#map').boundingBox();
   await page.evaluate(([b, a]) => {
-    const el = document.getElementById('map');
-    el.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1,
-      clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true }));
+    const where = { clientX: b.x + a.x, clientY: b.y + a.y, bubbles: true, cancelable: true, composed: true };
+    const el = document.elementFromPoint(where.clientX, where.clientY) || document.getElementById('map');
+    el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 12, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1 }, where)));
   }, [{ x: box.x, y: box.y }, p]);
 }
 
@@ -154,6 +159,157 @@ test('a line closed on its own first point is saved as a polygon, and says so', 
   expect(f.type).toBe('polygon');
   expect((await vertices(page, f.id)).length).toBe(3);
   await expect(page.locator('#mb-toast.show')).toContainText('saved as a polygon');
+});
+
+test('a click on a point already placed is that point\'s: it finishes a line, and a shape swallows it', async ({ page }) => {
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await click(page, { x: 420, y: 300 });
+  await click(page, { x: 423, y: 303 }); // slowly, back on the point just placed: the line ends there
+  await count(page, 1);
+  expect((await vertices(page, (await features(page))[0].id)).length, 'two points, and none of them placed twice').toBe(2);
+
+  // the two clicks of a double-click rarely land on the very same pixel, and a few pixels out is still that point
+  await click(page, { x: 300, y: 400 });
+  await click(page, { x: 440, y: 420 });
+  await click(page, { x: 443, y: 423 });
+  await count(page, 2);
+  expect((await vertices(page, (await features(page))[1].id)).length).toBe(2);
+
+  // a shape is not a line: a click on a point already placed adds nothing, and on its first point it closes
+  await tool(page, 'polygon');
+  await click(page, { x: 300, y: 500 });
+  await click(page, { x: 420, y: 500 });
+  await click(page, { x: 423, y: 503 });
+  await click(page, { x: 420, y: 580 });
+  await click(page, { x: 302, y: 502 }); // back on the first point
+  await count(page, 3);
+  expect((await vertices(page, (await features(page))[2].id)).length, 'the three it was given').toBe(3);
+});
+
+test('the double-click that finishes a shape never zooms the map, and the map has its zoom back after', async ({ page }) => {
+  await start(page);
+  const zoom = (await view(page)).zoom;
+  // "Keep drawing tool active" off: the shape finished hands the tool back to Select, on that very press
+  await page.evaluate(() => { MB.state.continueDrawing = false; });
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 420, y: 300 });
+  await count(page, 1);
+  await still(page);
+  expect(await current(page), 'the tool handed back').toBe('select');
+  expect((await view(page)).zoom, 'and the double-click that finished the line did not zoom').toBe(zoom);
+
+  // and with the tool kept in hand
+  await page.evaluate(() => { MB.state.continueDrawing = true; });
+  await tool(page, 'polygon');
+  await click(page, { x: 300, y: 400 });
+  await click(page, { x: 440, y: 400 });
+  await dblclick(page, { x: 440, y: 480 });
+  await count(page, 2);
+  await still(page);
+  expect((await view(page)).zoom).toBe(zoom);
+
+  // the map's own double-click zoom is back as soon as the tool is put away
+  await tool(page, 'select');
+  await dblclick(page, { x: 320, y: 300 });
+  await page.waitForFunction(z => MB.test.view().zoom === z + 1, zoom);
+});
+
+test('Shift and a click place a point, while Shift and a drag still zooms the map to a box', async ({ page }) => {
+  await start(page);
+  await tool(page, 'marker');
+  await page.keyboard.down('Shift');
+  await click(page, { x: 360, y: 280 });
+  await page.keyboard.up('Shift');
+  await count(page, 1);
+  expect(near(await center(page, (await features(page))[0].id), { x: 360, y: 280 }, 2), 'where the click was').toBe(true);
+
+  // the drag is the map's own, as it has always been
+  const zoom = (await view(page)).zoom;
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 300 });
+  await drag(page, { x: 380, y: 320 }, { x: 520, y: 430 }, { modifiers: ['Shift'] });
+  await still(page);
+  expect((await view(page)).zoom, 'zoomed into the box it drew').toBeGreaterThan(zoom);
+  expect((await features(page)).length, 'and nothing was placed by it').toBe(1);
+});
+
+test('Shift held through the double-click that finishes a line leaves nothing behind for the next one', async ({ page }) => {
+  await start(page);
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 400 });
+  await click(page, { x: 400, y: 400 });
+  const q = await at(page, { x: 500, y: 450 });
+  await page.keyboard.down('Shift');
+  await page.mouse.dblclick(q.x, q.y); // every click of it is swallowed by the engine's box zoom
+  await page.keyboard.up('Shift');
+  await count(page, 1);
+  expect((await vertices(page, (await features(page))[0].id)).length, 'the three points it was given').toBe(3);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => MB.edit.draw.state().pts.length), 'and nothing is left over').toBe(0);
+  await click(page, { x: 600, y: 300 });
+  expect(await page.evaluate(() => MB.edit.draw.state().pts.length), 'the next line starts with its own point alone').toBe(1);
+});
+
+test('Shift and a click on a marker place no point: that press is the marker\'s', async ({ page }) => {
+  await start(page);
+  const pin = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 } });
+  const head = await page.evaluate(i => MB.test.hitPoint(i), pin);
+  await tool(page, 'line');
+  await page.keyboard.down('Shift');
+  await click(page, head);
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => MB.edit.draw.state().pts.length), 'nothing of a line').toBe(0);
+  // and a plain click on it places none either, as it always did
+  await click(page, head);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => MB.edit.draw.state().pts.length)).toBe(0);
+});
+
+test('a tool chosen while the map is owed its double-click zoom takes that debt over', async ({ page }) => {
+  await start(page);
+  const zoom = (await view(page)).zoom;
+  await page.evaluate(() => { MB.state.continueDrawing = false; });
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 250 });
+  await dblclick(page, { x: 420, y: 300 }); // finished, the tool handed back: the zoom is owed for a moment
+  await count(page, 1);
+
+  // the measuring tool, chosen inside that moment, wants the same zoom off for itself
+  await tool(page, 'measure-distance');
+  await page.waitForTimeout(500);
+  await click(page, { x: 300, y: 500 });
+  await dblclick(page, { x: 450, y: 520 });
+  await count(page, 2);
+  await still(page);
+  expect((await view(page)).zoom, 'the double-click finished the measurement and left the map where it was').toBe(zoom);
+  await page.evaluate(() => { MB.state.continueDrawing = true; });
+});
+
+test('a circle is caught by its edge as well as by its middle', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'circle', at: { x: 430, y: 300 }, radius: 800 });
+  const edge = await page.evaluate(i => MB.test.hitPoint(i), id); // due east, on its edge
+  const tip = page.locator('.mb-snap-tip');
+  await tool(page, 'line');
+
+  await click(page, { x: 250, y: 500 });
+  await hover(page, { x: edge.x + 3, y: edge.y });
+  await expect(tip, 'the edge of a circle catches, as every other edge does').toBeVisible();
+  await click(page, { x: edge.x + 3, y: edge.y });
+  await dblclick(page, { x: 250, y: 560 });
+  await count(page, 2);
+  const v = (await vertices(page, (await features(page))[1].id))[1];
+  expect(near(v, edge, 2), 'and the point taken is the place on the edge').toBe(true);
+
+  // its middle catches too, and says so
+  const middle = await center(page, id);
+  await click(page, { x: 250, y: 420 });
+  await hover(page, { x: middle.x + 3, y: middle.y + 3 });
+  await expect(tip).toHaveText('point');
 });
 
 test('the Polygon tool: clicks add vertices and a double-click closes the shape', async ({ page }) => {

@@ -574,7 +574,13 @@ test('a text object is a box of its words, read-only until the editor lands', ()
   assert.equal(t.pm.getText(), 'Two\nlines', 'and the app reads it the way it always has');
   t.pm.setText('Other');
   assert.equal(ta.value, 'Other');
-  assert.equal(el.style.width, undefined, 'the box sizes itself: where the words sit around the place is the text\'s own');
+  // The element is the 12 px box a plain div icon has always been, placed around the text's own point; the words
+  // sit in the box inside it, which sizes itself (where they sit around the point is the text's own anchoring).
+  // Any other box here draws every text of an existing project a few pixels off where it was drawn before.
+  assert.equal(el.style.width, '12px');
+  assert.equal(el.style.marginLeft, '-6px');
+  assert.equal(el.style.marginTop, '-6px');
+  assert.ok(ta.style.width, 'and the words\' own box is sized to the words it holds');
 });
 
 test('a text hidden and shown again still says what it says, and still takes a new text', () => {
@@ -598,10 +604,33 @@ test('a text styled while it is outside the view is still sized by its words', (
   const ta = t.pm.textArea;
   assert.equal(t.getElement().style.visibility, 'hidden', 'it is hidden, not taken out of the page');
   ta.scrollWidth = 180;
-  ta.scrollHeight = 20;
+  ta.scrollHeight = 30;
   t.pm.setText('Hidden but measured');
   assert.equal(ta.style.width, '181px', 'the browser could still measure it');
-  assert.equal(ta.style.height, '20px');
+  assert.equal(ta.style.height, '30px');
+});
+
+test('the box a text is written in is never smaller than the box a text has always had', () => {
+  // The previous drawing plugin held every text's box to 21 px tall and 16 px wide, so a text of 10 or 14 px -
+  // which is most of them - has a box 21 px tall in every project ever made. The box is placed around the text's own
+  // point (js/features.js anchors it, by default through its middle), so sizing it to its words instead would draw
+  // those words two pixels off where they have always been.
+  const { kit, map } = load();
+  const t = kit.marker([40, -100], { textMarker: true, text: 'Hello' }).addTo(map);
+  const ta = t.pm.textArea;
+  ta.scrollWidth = 9; ta.scrollHeight = 13;      // what a 10 px font on one line really needs
+  t.pm.setText('Hello');
+  assert.deepEqual([ta.style.width, ta.style.height], ['17px', '21px'], 'the two floors, and the pixel the width takes');
+  ta.scrollWidth = 121; ta.scrollHeight = 30;    // a 24 px font: its words ask for more than the floors
+  t.pm.setText('Hello');
+  assert.deepEqual([ta.style.width, ta.style.height], ['122px', '30px']);
+  // With a background the padding is added around what is set here, and the browser's own measurements already hold
+  // it - both paddings in the height, only the left one in the width. The floors are read before that, as they were.
+  ta.style.boxSizing = 'content-box';
+  ta.style.paddingTop = '2px'; ta.style.paddingBottom = '2px'; ta.style.paddingLeft = '6px';
+  ta.scrollWidth = 76; ta.scrollHeight = 21;
+  t.pm.setText('Hello');
+  assert.deepEqual([ta.style.width, ta.style.height], ['71px', '17px'], 'which is the box of a 14 px text with a background');
 });
 
 test('an object taken off the map and put back outside the view is drawn again when the view reaches it', () => {
@@ -668,4 +697,108 @@ test('a double-click an object keeps for itself never reaches the engine, so the
   // one on nothing of the object's is the map's, and the engine's, as it always was
   const through = host.dispatch('dblclick', { target: host, clientX: 0, clientY: 0 });
   assert.equal(through.propagationStopped, false, 'a double-click on the map itself still zooms');
+});
+
+test('a bubble that is moved is only moved: what it says, and what a reader is doing in it, are left alone', () => {
+  const { kit, map, doc } = load();
+  const m = kit.marker([40, -100], { icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
+  // what the app hands a bubble: an element of its own, which it goes on writing into as more is learnt
+  const content = doc.createElement('div');
+  content.appendChild(doc.createElement('button'));
+  m.bindPopup(content).openPopup();
+  const popup = m.getPopup(), box = popup.getElement().querySelector('.mb-popup-content');
+  assert.equal(box.children[0], content, 'the element itself is in the box');
+
+  let taken = 0;
+  const was = box.removeChild;
+  box.removeChild = function (n) { if (n === content) taken++; return was.call(this, n); };
+
+  for (let i = 0; i < 5; i++) popup.setLatLng([40 + i * 0.001, -100]);
+  assert.equal(taken, 0, 'moving it never takes what it says out of it');
+  assert.equal(box.children[0], content, 'which is still the element the app wrote into');
+
+  // and asking for it to be drawn again, as the app does when more of the detail arrives, leaves it in place too
+  popup.update();
+  assert.equal(taken, 0);
+  // only being told to say something else replaces it
+  popup.setContent(doc.createElement('p'));
+  assert.equal(taken, 1, 'what it says is touched when, and only when, it is told to say something else');
+});
+
+test('a tip that follows its object is moved, not written again', () => {
+  const { kit, map, doc } = load();
+  const m = kit.marker([40, -100], { icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
+  const words = doc.createElement('span');
+  m.bindTooltip(words, { permanent: true });
+  const tip = m.getTooltip();
+  let taken = 0;
+  const box = tip.getElement(), was = box.removeChild;
+  box.removeChild = function (n) { if (n === words) taken++; return was.call(this, n); };
+  m.setLatLng([40.01, -100.01]);   // the tip follows the object it belongs to
+  m.setLatLng([40.02, -100.02]);
+  assert.equal(taken, 0, 'it is moved, and that is all');
+  assert.equal(box.children[0], words);
+});
+
+/* ---------------------------------------------------------------- a label the engine draws
+ * A marker in a pane below the user's own objects is handed to the renderer instead of being made an element
+ * (js/mapkit/draw.js decides and draws; what is checked here is what this file does about it). */
+
+// A renderer that takes everything, and writes down what it was told.
+function stubDrawing(map) {
+  const log = { added: [], dropped: [], touched: [] };
+  const drawing = {
+    takes: () => true,
+    add(l) { log.added.push(l); l._drawPane = l.options.pane || 'markerPane'; },
+    drop(l) { log.dropped.push(l); },
+    touch(name) { log.touched.push(name); }
+  };
+  map.drawing = () => drawing;
+  return log;
+}
+
+test('a marker the renderer takes has no element, and everything about it goes to the renderer', () => {
+  const { kit, map } = load();
+  const log = stubDrawing(map);
+  const m = kit.marker([40, -100], { pane: 'mb-places', icon: kit.divIcon({ className: 'mb-place', html: '<span>Trenton</span>' }) }).addTo(map);
+
+  assert.equal(m._sunk, true);
+  assert.equal(m.getElement(), null, 'there is no element of the page to be had');
+  assert.deepEqual(log.added, [m]);
+  assert.equal(map._htmlDrawn === undefined || !map._htmlDrawn.has(m), true, 'and it is not placed by this file at all');
+
+  log.touched.length = 0;
+  m.setLatLng([41, -100]);
+  m.setOpacity(0.5);
+  m.setIcon(kit.divIcon({ className: 'mb-place', html: '<span>Newark</span>' }));
+  m.update();
+  assert.deepEqual(log.touched, ['mb-places', 'mb-places', 'mb-places', 'mb-places'], 'each change asks for the pane to be drawn again');
+
+  m.remove();
+  assert.deepEqual(log.dropped, [m]);
+  assert.equal(m._sunk, false);
+});
+
+test('a class the app puts on a marker reaches both ways of drawing it', () => {
+  const { kit, map } = load();
+  // an element: the class goes on the element
+  const el = kit.marker([40, -100], { icon: kit.divIcon({ className: 'mb-data-icon', html: '<svg></svg>' }) }).addTo(map);
+  el.toggleClass('mb-data-hl', true);
+  assert.ok(el.getElement().classList.contains('mb-data-hl'));
+  el.toggleClass('mb-data-hl', false);
+  assert.equal(el.getElement().classList.contains('mb-data-hl'), false);
+  el.toggleClass('mb-data-hl');
+  assert.ok(el.getElement().classList.contains('mb-data-hl'), 'and with no answer given it is turned the other way');
+
+  // one the engine draws: the class is part of what its picture is made from, so the pane is drawn again
+  const log = stubDrawing(map);
+  const sunk = kit.marker([40, -100], { pane: 'mb-data-markers', icon: kit.divIcon({ className: 'mb-data-icon', html: '<svg></svg>' }) }).addTo(map);
+  log.touched.length = 0;
+  sunk.toggleClass('mb-data-hl', true);
+  assert.equal(sunk._extraClass, 'mb-data-hl');
+  assert.deepEqual(log.touched, ['mb-data-markers']);
+  sunk.toggleClass('mb-data-hl', true);
+  assert.deepEqual(log.touched, ['mb-data-markers'], 'and asking for what it already has changes nothing');
+  sunk.toggleClass('mb-data-hl', false);
+  assert.equal(sunk._extraClass, null);
 });

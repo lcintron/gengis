@@ -236,6 +236,10 @@ window.MB = window.MB || {};
       fo: num(o.fillOpacity, 0.2),
       r: num(o.radius, 10),
       dk: dash.key,
+      // How far the stroke is drawn beside the line rather than on it, in px: positive to the right of the way the
+      // line runs, as the engine measures it. The app's chart band symbols are drawn with it (js/datalayers.js);
+      // everything else leaves it at 0, and a run in which every object does costs nothing for it.
+      lo: num(o.lineOffset, 0),
       fp: pattern,
       pat: pattern ? 1 : 0
     };
@@ -250,6 +254,11 @@ window.MB = window.MB || {};
    * dash gets therefore belongs to the run and not to the object - two lines of different dashes are in different
    * layers, and the one whose dash appeared later is drawn over the other whatever the draw order says. That is
    * what a cut has to know, and getting it wrong drew a long-dashed line over a solid one above it. */
+
+  // The pane the user's own objects are drawn in: a marker in a pane below this is drawn by the engine.
+  const OVER_SHAPES = 400;
+  // A longitude in the one copy of the world a place is written in, so the same label in two copies is sent once.
+  const wrapLng = lng => { const x = (lng + 180) % 360; return (x < 0 ? x + 360 : x) - 180; };
 
   const SLOT_FILL = 0, SLOT_PATTERN = 1, SLOT_LINE = 2, SLOT_DOT = 1e6;
 
@@ -380,7 +389,8 @@ window.MB = window.MB || {};
    * One place to turn a place into a pixel on screen. Flat and north-up that is the kit's own projection, which is
    * the pixel the engine draws at and costs nothing per vertex; turned or tilted it is the engine's own. */
 
-  function screenOf(map, ll) {
+  function screenOf(map, ll, look) {
+    if (look && look.flat) return kit.project(ll, look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
       const p = map.engine().project([ll.lng, ll.lat]);
       return point(p.x, p.y);
@@ -388,13 +398,27 @@ window.MB = window.MB || {};
     return map.latLngToContainerPoint(ll);
   }
   // The same, for a place written the way GeoJSON writes one.
-  function screenOfLngLat(map, c) {
+  function screenOfLngLat(map, c, look) {
+    if (look && look.flat) return kit.project([c[1], c[0]], look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
       const p = map.engine().project(c);
       return point(p.x, p.y);
     }
     return map.latLngToContainerPoint([c[1], c[0]]);
   }
+
+  /* What one look over a pane needs to know, worked out once for the whole look instead of once per object: where
+   * the view's top-left corner is in the pixels of the world, and where the copies of the world fall. Flat and
+   * north-up that is all a place needs to become a pixel, and it is the same arithmetic the map itself does
+   * (js/mapkit/map.js, latLngToContainerPoint) - the same answer, without asking the map for its origin, its size
+   * and its zoom again for every object. A turned or tilted camera has no such shortcut: there the look carries
+   * nothing and every place goes through the engine, exactly as before. */
+  function lookAt(map) {
+    const touch = kit.Browser.touch ? TOUCH_PAD : 0;
+    if (map.getBearing() || map.getPitch()) return { flat: false, copies: ONE_COPY, touch };
+    return { flat: true, zoom: map.getZoom(), origin: map.getPixelOrigin(), copies: worldCopies(map), touch };
+  }
+  const copiesOf = (map, look) => (look ? look.copies : worldCopies(map));
 
   /* The world repeats across the screen: the map draws a copy of it every so many pixels (renderWorldCopies), so a
    * line a little west of the antimeridian is also drawn a whole world to the east of where its longitude puts it,
@@ -421,20 +445,22 @@ window.MB = window.MB || {};
 
   // How far from an object's own ink a pixel still counts as on it: half the stroke, whatever tolerance the object's
   // renderer was made with (js/datalayers.js asks for 3, js/tracklogs.js for 6), and a finger's width.
-  function clickPad(layer) {
+  // Whether the pointer is a coarse one is the page's answer, and asking for it is a style query: in a look it is
+  // asked once (lookAt) rather than once for every object looked at.
+  function clickPad(layer, look) {
     const o = layer.options;
     const r = o.renderer && o.renderer.options;
     const half = o.stroke === false ? 0 : num(o.weight, 3) / 2;
-    return half + ((r && num(r.tolerance, 0)) || 0) + (kit.Browser.touch ? TOUCH_PAD : 0);
+    return half + ((r && num(r.tolerance, 0)) || 0) + (look ? look.touch : (kit.Browser.touch ? TOUCH_PAD : 0));
   }
 
   // Every ring and every line of the object, in pixels on screen - from the very geometry the engine was given, so
   // that what a click is tested against and what is drawn can never be two different shapes.
-  function partsOf(layer, map) {
+  function partsOf(layer, map, look) {
     const g = geometryFor(layer);
     const out = [];
     if (!g) return out;
-    const push = coords => { const part = []; for (const c of coords) part.push(screenOfLngLat(map, c)); if (part.length) out.push(part); };
+    const push = coords => { const part = []; for (const c of coords) part.push(screenOfLngLat(map, c, look)); if (part.length) out.push(part); };
     if (g.type === 'Polygon') g.coordinates.forEach(push);
     else if (g.type === 'MultiPolygon') g.coordinates.forEach(rings => rings.forEach(push));
     else if (g.type === 'LineString') push(g.coordinates);
@@ -477,72 +503,104 @@ window.MB = window.MB || {};
     // The box the object covers on screen, as wide as the pointer's tolerance makes it. Null: nothing to hit.
     // All four corners of its box of ground go through the projection, not two: turn the camera and the box's
     // north-west corner is no longer the top left of anything.
-    box(layer) {
+    box(layer, look) {
       const map = layer._map;
       if (!map) return null;
+      // A marker the engine draws: the box the element would have had, around the place the marker is at.
+      if (layer._sunk) {
+        const b = layer._drawBox;
+        if (!b) return null;
+        const p = screenOf(map, layer.getLatLng(), look);
+        return new Bounds(point(p.x + b[0], p.y + b[1]), point(p.x + b[0] + b[2], p.y + b[1] + b[3]))
+          .pad(look ? look.touch : (kit.Browser.touch ? TOUCH_PAD : 0));
+      }
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
-        const p = screenOf(map, layer.getLatLng());
-        return new Bounds(p, p).pad(num(layer.options.radius, 10) + clickPad(layer));
+        const p = screenOf(map, layer.getLatLng(), look);
+        return new Bounds(p, p).pad(num(layer.options.radius, 10) + clickPad(layer, look));
       }
       if (layer instanceof ImageOverlay) {
         const corners = imageCorners(layer, map);
         if (!corners) return null;
         const b = new Bounds();
         for (const c of corners) b.extend(c);
-        return b.pad(clickPad(layer));
+        return b.pad(clickPad(layer, look));
       }
       const box = boxOf(layer);
       if (!box) return null;
       const b = new Bounds();
-      b.extend(screenOfLngLat(map, [box[0], box[3]]));
-      b.extend(screenOfLngLat(map, [box[2], box[3]]));
-      b.extend(screenOfLngLat(map, [box[2], box[1]]));
-      b.extend(screenOfLngLat(map, [box[0], box[1]]));
-      return b.pad(clickPad(layer));
+      b.extend(screenOfLngLat(map, [box[0], box[3]], look));
+      b.extend(screenOfLngLat(map, [box[2], box[3]], look));
+      b.extend(screenOfLngLat(map, [box[2], box[1]], look));
+      b.extend(screenOfLngLat(map, [box[0], box[1]], look));
+      return b.pad(clickPad(layer, look));
     },
 
     // Whether the pixel lands on the object as it is drawn now - in any of the copies of the world the view shows.
-    at(layer, p) {
+    at(layer, p, look) {
       const map = layer._map;
       if (!map) return false;
-      const box = this.box(layer);
-      if (!box) return false;
       const here = point(p);
-      for (const dx of worldCopies(map)) {
+      // A marker the engine draws is its own box: there is nothing finer to ask, as there was nothing finer than
+      // an element.
+      if (layer._sunk) {
+        const box = this.box(layer, look);
+        if (!box) return false;
+        for (const dx of copiesOf(map, look)) {
+          const q = dx ? point(here.x - dx, here.y) : here;
+          if (box.contains(q)) return true;
+        }
+        return false;
+      }
+      // A dot is a circle on screen wherever the view is: one projection answers both its box and its ink, and the
+      // box is two comparisons rather than an object. A pane of thousands of them is looked over this way.
+      if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
+        const c = screenOf(map, layer.getLatLng(), look);
+        const r = num(layer.options.radius, 10) + clickPad(layer, look);
+        for (const dx of copiesOf(map, look)) {
+          const ex = here.x - dx - c.x, ey = here.y - c.y;
+          if (ex < -r || ex > r || ey < -r || ey > r) continue;
+          if (ex * ex + ey * ey <= r * r) return true;
+        }
+        return false;
+      }
+      const box = this.box(layer, look);
+      if (!box) return false;
+      for (const dx of copiesOf(map, look)) {
         const q = dx ? point(here.x - dx, here.y) : here;
-        if (box.contains(q) && this._on(layer, map, q)) return true;
+        if (box.contains(q) && this._on(layer, map, q, look)) return true;
       }
       return false;
     },
 
     // Inside the filled area of a shape, whatever its fill: what js/datalayers.js asks of a tiled dataset, where a
     // tap near an edge must not also count as the neighbouring area's.
-    inside(layer, p) {
+    inside(layer, p, look) {
       const map = layer._map;
       if (!map) return false;
-      const box = this.box(layer);
+      const box = this.box(layer, look);
       if (!box) return false;
       const here = point(p);
-      for (const dx of worldCopies(map)) {
+      for (const dx of copiesOf(map, look)) {
         const q = dx ? point(here.x - dx, here.y) : here;
-        if (box.contains(q) && insideParts(partsOf(layer, map), q)) return true;
+        if (box.contains(q) && insideParts(partsOf(layer, map, look), q)) return true;
       }
       return false;
     },
 
     // The pixel against the object's own ink, with the copies of the world already taken out of the question.
-    _on(layer, map, p) {
+    _on(layer, map, p, look) {
+      if (layer._sunk) { const box = this.box(layer, look); return !!box && box.contains(p); }
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
-        return screenOf(map, layer.getLatLng()).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer);
+        return screenOf(map, layer.getLatLng(), look).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
       }
       if (layer instanceof ImageOverlay) return insideParts([imageCorners(layer, map)], p);
-      const parts = partsOf(layer, map);
+      const parts = partsOf(layer, map, look);
       if (!parts.length) return false;
       // A filled shape is hit anywhere inside it; an unfilled one, and a line, only near their own ink. (A ring
       // comes back closed, so walking its points walks its closing side too.)
       if (layer.options.fill && insideParts(parts, p)) return true;
       if (layer.options.stroke === false) return false;
-      const sq = clickPad(layer) * clickPad(layer);
+      const pad = clickPad(layer, look), sq = pad * pad;
       for (const part of parts) {
         for (let i = 1; i < part.length; i++) if (sqToSegment(p, part[i - 1], part[i]) <= sq) return true;
       }
@@ -685,6 +743,7 @@ window.MB = window.MB || {};
     this.dirty = new Set();        // the panes to look at on the next frame
     this.frame = 0;
     this.hover = null;
+    this.opacity = new Map();     // how see-through each pane is drawn (setPaneOpacity)
     this.hoverFrame = 0;
     this.pointerAt = null;         // the last pointer event, for working the hover out again after a move
     this.hlDirty = false;
@@ -834,8 +893,49 @@ window.MB = window.MB || {};
       return Array.from(this.panes.values()).sort((a, b) => (a.z - b.z) || (a.name < b.name ? -1 : 1));
     },
 
-    // Whether this object draws at all: it is on the map and it has geometry.
-    _drawable(layer) { return !!(layer._map && (layer instanceof ImageOverlay || geometryFor(layer))); },
+    // Whether this object draws at all: it is on the map and it has geometry, or it is a marker this draws itself.
+    _drawable(layer) {
+      if (!layer._map) return false;
+      if (layer._sunk) return true;
+      return !!(layer instanceof ImageOverlay || geometryFor(layer));
+    },
+
+    /* Whether this marker is one the engine draws rather than the page.
+     *
+     * Only in a pane below the user's own objects: that is the whole point of it. A label in a pane over them was
+     * already drawn over them as an element, and an element is what it stays (js/mapkit/html.js). The rest of the
+     * rule - what the marker is made of - is the picture's (js/mapkit/picture.js). */
+    takes(marker) {
+      if (!kit.pictures) return false;
+      const name = marker.options.pane || 'markerPane';
+      if (this._paneZ(name) >= OVER_SHAPES) return false;
+      return kit.pictures.takes(marker);
+    },
+
+    // Every pane drawn again from the beginning: the pictures have changed under them (a screen of another density).
+    touchAll() { this.panes.forEach(pane => { pane.sig = ''; this.touch(pane.name); }); },
+
+    /* How see-through a whole pane is drawn (js/datalayers.js: the data layers' own opacity slider).
+     *
+     * It used to be the pane element's opacity, and an element's opacity means nothing to what the engine draws:
+     * every layer of the pane carries it instead, over each object's own. Changing it sets the paint properties of
+     * the layers that are already there - no rebuild, so dragging the slider costs nothing. */
+    setPaneOpacity(name, value) {
+      const v = Math.max(0, Math.min(1, num(value, 1)));
+      if (this.opacity.get(name) === v) return this;
+      this.opacity.set(name, v);
+      const pane = this.panes.get(name);
+      if (!pane) return this;                       // nothing drawn there yet: it is read when something is
+      for (const run of pane.runs) {
+        for (const spec of (run.layers || [])) {
+          const made = this._layerSpec('mb-d-' + name, spec, v);
+          if (!made.paint) continue;
+          for (const key in made.paint) { if (this.gl.getLayer(made.id)) this.gl.setPaintProperty(made.id, key, made.paint[key]); }
+        }
+      }
+      return this;
+    },
+    paneOpacity(name) { const v = this.opacity.get(name); return v === undefined ? 1 : v; },
 
     // The pane's objects in the order they are drawn: the order the app asked for where it named them, the order
     // they were added otherwise. Kept until something is added, taken away or reordered, because a look at what is
@@ -863,7 +963,9 @@ window.MB = window.MB || {};
      * hundred and fifty times the indexing, the tiles and the memory, for the same objects. The runs then live in a
      * property each feature carries, and each layer draws the one run it is for. */
     _planOf(pane) {
-      const objs = this._objsOf(pane);
+      // The markers the engine draws are not part of the run planning: they are one run of their own, over the
+      // rest of the pane (see _symbols).
+      const objs = this._objsOf(pane).filter(l => !l._sunk);
       const items = objs.map((layer, i) => ({
         layer, index: i, parts: drawParts(layer),
         solo: layer instanceof ImageOverlay,
@@ -877,6 +979,7 @@ window.MB = window.MB || {};
       groups.forEach((group, n) => {
         if (group.items.length === 1 && group.items[0].solo) { runs.push(this._imageRun(pane, group.items[0].layer)); return; }
         let hasFill = false, hasPattern = false, hasDot = false;
+        let hasOffset = false;
         for (const item of group.items) {
           const geometry = geometryFor(item.layer);
           if (!geometry) continue;
@@ -885,6 +988,7 @@ window.MB = window.MB || {};
           features.push({ type: 'Feature', id: kit.stamp(item.layer), geometry, properties: props });
           runOf.set(kit.stamp(item.layer), n);
           if (props.k === 'dot') { hasDot = true; continue; }
+          if (props.lo) hasOffset = true;
           if (props.fl) { if (props.pat) { hasPattern = patterns = true; } else hasFill = true; }
         }
         // In the order the planner counted on: the plain fill, the patterned one, a line layer per dash in the
@@ -893,14 +997,56 @@ window.MB = window.MB || {};
         const layers = [];
         if (hasFill) layers.push({ id: id + '-fill', kind: 'fill', run: n });
         if (hasPattern) layers.push({ id: id + '-pat', kind: 'pat', run: n });
-        group.keys.forEach((key, at) => layers.push({ id: id + '-l' + at, kind: 'line', dash: key, run: n }));
+        group.keys.forEach((key, at) => layers.push({ id: id + '-l' + at, kind: 'line', dash: key, run: n, off: hasOffset }));
         if (hasDot) layers.push({ id: id + '-dot', kind: 'dot', run: n });
-        runs.push({ kind: 'geo', layers, sig: layers.map(l => l.kind + (l.dash || '')).join(',') });
+        runs.push({ kind: 'geo', layers, sig: layers.map(l => l.kind + (l.dash || '') + (l.off ? '+o' : '')).join(',') });
       });
+      // The markers the engine draws for this pane, as one last run over everything else in it - which is where
+      // they sat when they were elements over the pane's own canvas.
+      const sym = this._symbols(pane, features, runs.length);
+      if (sym) { runs.push(sym.run); sym.ids.forEach((n, id) => runOf.set(id, n)); }
       // Every pattern the pane asks for, registered with the engine, and each feature told what its tile is called
       // there. Done as the plan is made, so it holds whether the layers are built afresh or only the data replaced.
       if (patterns) this._needPatterns(features);
       return { runs, runOf, source: 'mb-d-' + pane.name, data: { type: 'FeatureCollection', features } };
+    },
+
+    /* The pane's markers, as point features of the one source the pane already has.
+     *
+     * Each carries the name of its picture, how far that picture's corner sits from the marker's place, and how
+     * see-through it is; the engine draws them with one symbol layer, above everything else of the pane. A marker
+     * whose picture is not ready yet is left out and the pane is drawn again when it arrives.
+     *
+     * The same label in two copies of the world is sent once: js/mgrs.js hands out one label per copy, and the
+     * engine draws every copy of what it is given by itself. */
+    _symbols(pane, features, n) {
+      const markers = this._objsOf(pane).filter(l => l._sunk);
+      if (!markers.length) return null;
+      const ids = new Map();
+      const seen = new Set();
+      let any = false;
+      for (let i = 0; i < markers.length; i++) {
+        const marker = markers[i];
+        const rec = kit.pictures.need(marker, pane.name, () => this.touch(pane.name));
+        if (!rec) continue;
+        const ll = marker.getLatLng();
+        if (!ll) continue;
+        const lng = wrapLng(ll.lng);
+        const key = rec.id + '\u0000' + lng.toFixed(6) + '\u0000' + ll.lat.toFixed(6);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        marker._drawBox = rec.box;
+        features.push({
+          type: 'Feature', id: kit.stamp(marker),
+          geometry: { type: 'Point', coordinates: [lng, ll.lat] },
+          properties: { k: 'sym', run: n, i, img: rec.id, off: rec.offset, op: num(marker.options.opacity, 1) }
+        });
+        ids.set(kit.stamp(marker), n);
+        any = true;
+      }
+      if (!any) return null;
+      const id = 'mb-d-' + pane.name + '-' + n;
+      return { run: { kind: 'geo', layers: [{ id: id + '-sym', kind: 'sym', run: n }], sig: 'sym' }, ids };
     },
 
     /* A picture on the ground: the engine's own image source, laid on the four corners it is drawn between.
@@ -1025,20 +1171,23 @@ window.MB = window.MB || {};
           }, 'draw', before);
           continue;
         }
-        for (const spec of run.layers) this.map.addEngineLayer(this._layerSpec(plan.source, spec), 'draw', before);
+        for (const spec of run.layers) this.map.addEngineLayer(this._layerSpec(plan.source, spec, this.paneOpacity(pane.name)), 'draw', before);
       }
     },
 
     // One layer: which of the pane's features it draws (its run, and the part of an object it is for), and how.
-    _layerSpec(source, spec) {
+    _layerSpec(source, spec, paneOpacity) {
       const base = { id: spec.id, source };
       const mine = rest => ['all', ['==', ['get', 'run'], spec.run]].concat(rest);
+      // How see-through the whole pane is, over whatever each object asks for of its own.
+      const op = paneOpacity === undefined ? 1 : paneOpacity;
+      const dim = expr => (op >= 1 ? expr : ['*', expr, op]);
       if (spec.kind === 'fill') {
         return Object.assign(base, {
           type: 'fill',
           filter: mine([['==', ['get', 'fl'], 1], ['==', ['get', 'pat'], 0]]),
           layout: { 'fill-sort-key': ['get', 'i'] },
-          paint: { 'fill-color': ['to-color', ['get', 'fc']], 'fill-opacity': ['get', 'fo'] }
+          paint: { 'fill-color': ['to-color', ['get', 'fc']], 'fill-opacity': dim(['get', 'fo']) }
         });
       }
       if (spec.kind === 'pat') {
@@ -1046,7 +1195,7 @@ window.MB = window.MB || {};
           type: 'fill',
           filter: mine([['==', ['get', 'pat'], 1]]),
           layout: { 'fill-sort-key': ['get', 'i'] },
-          paint: { 'fill-pattern': ['image', ['get', 'fpi']], 'fill-opacity': ['get', 'fo'] }
+          paint: { 'fill-pattern': ['image', ['get', 'fpi']], 'fill-opacity': dim(['get', 'fo']) }
         });
       }
       if (spec.kind === 'dot') {
@@ -1057,21 +1206,45 @@ window.MB = window.MB || {};
           paint: {
             'circle-radius': ['get', 'r'],
             'circle-color': ['to-color', ['get', 'fc']],
-            'circle-opacity': ['case', ['==', ['get', 'fl'], 1], ['get', 'fo'], 0],
+            'circle-opacity': dim(['case', ['==', ['get', 'fl'], 1], ['get', 'fo'], 0]),
             'circle-stroke-color': ['to-color', ['get', 'c']],
             'circle-stroke-width': ['case', ['==', ['get', 'st'], 1], ['get', 'w'], 0],
-            'circle-stroke-opacity': ['get', 'o']
+            'circle-stroke-opacity': dim(['get', 'o'])
           }
+        });
+      }
+      if (spec.kind === 'sym') {
+        return Object.assign(base, {
+          type: 'symbol',
+          filter: mine([['==', ['get', 'k'], 'sym']]),
+          layout: {
+            'icon-image': ['get', 'img'],
+            'icon-anchor': 'top-left',
+            'icon-offset': ['get', 'off'],
+            // The app decides for itself what is worth showing (js/places.js, js/grids.js, js/declination.js), so
+            // the engine shows everything it is given and never drops one for want of room.
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+            'icon-padding': 0,
+            'symbol-sort-key': ['get', 'i'],
+            'symbol-z-order': 'viewport-y',   // further south in front, as an element further down the page was
+            // upright whatever the camera does, as an element of the page is
+            'icon-rotation-alignment': 'viewport',
+            'icon-pitch-alignment': 'viewport'
+          },
+          paint: { 'icon-opacity': dim(['get', 'op']) }
         });
       }
       const dash = spec.dash.split('|');
       const array = dash[0] === '-' ? null : dash[0].split(',').map(Number);
       const paint = {
         'line-color': ['to-color', ['get', 'c']],
-        'line-opacity': ['get', 'o'],
+        'line-opacity': dim(['get', 'o']),
         'line-width': ['get', 'w']
       };
       if (array) paint['line-dasharray'] = array;
+      // Only where a run really holds an offset stroke: a layer that asks for none is one expression less to read.
+      if (spec.off) paint['line-offset'] = ['get', 'lo'];
       return Object.assign(base, {
         type: 'line',
         filter: mine([['==', ['get', 'st'], 1], ['==', ['get', 'dk'], spec.dash], ['!=', ['get', 'k'], 'dot']]),
@@ -1178,6 +1351,7 @@ window.MB = window.MB || {};
     // What is drawn at this pixel, top-most first. A pane that takes no pointer (the grids, the location dot) is
     // never an answer, as its elements never were.
     at(p, filter) {
+      const look = lookAt(this.map);
       const order = this._paneOrder();
       for (let i = order.length - 1; i >= 0; i--) {
         const pane = order[i];
@@ -1188,7 +1362,7 @@ window.MB = window.MB || {};
           const layer = objs[j];
           if (layer.options.interactive === false) continue;
           if (filter && !filter(layer)) continue;
-          if (hitTest.at(layer, p)) return layer;
+          if (hitTest.at(layer, p, look)) return layer;
         }
       }
       return null;
@@ -1214,7 +1388,14 @@ window.MB = window.MB || {};
       }
       const target = this.at(e.containerPoint);
       if (!target) return false;
-      target.fire(type, Object.assign({ layer: target }, e), true);
+      // A marker answers with its own place, not the pointer's, as one drawn as an element always did
+      // (js/mapkit/html.js): what the app does with the click is about the thing clicked, not about the pixel.
+      let data = e;
+      if (target._sunk && target.getLatLng) {
+        const at = this.map.latLngToContainerPoint(target.getLatLng());
+        data = Object.assign({}, e, { latlng: target.getLatLng(), containerPoint: at, layerPoint: at });
+      }
+      target.fire(type, Object.assign({ layer: target }, data), true);
       return !target.options.bubblingMouseEvents || !!(e.originalEvent && e.originalEvent._stopped);
     },
 
@@ -1311,8 +1492,30 @@ window.MB = window.MB || {};
     // What is drawn at this pixel, top-most first: the one question js/mapkit/html.js and js/datalayers.js put to
     // this file. A filter narrows it ("only the user's own objects").
     drawnAt(p, filter) { return this.drawing().at(point(p), filter); },
+    // How see-through a whole pane of drawn objects is (js/datalayers.js: the data opacity).
+    setPaneOpacity(name, value) { this.drawing().setPaneOpacity(name, value); return this; },
+
     // The order the app draws its own objects in (js/store.js, MB.drawOrder: bottom-most first).
     setDrawOrder(list) { this.drawing().setOrder(list); return this; },
+    /* What is really drawing this marker: the engine or the page, where its box is, and whether anything of it is
+     * on screen. What a test asks instead of looking for an element (js/testhooks.js). */
+    drawnMarker(marker) {
+      if (!marker || !marker._map) return null;
+      if (!marker._sunk) {
+        const el = marker.getElement && marker.getElement();
+        return { by: 'html', box: el ? elementBox(this, el) : null, shown: !!(el && el.style.visibility !== 'hidden') };
+      }
+      const b = marker._drawBox;
+      const at = marker.getLatLng && marker.getLatLng();
+      const p = at && this.latLngToContainerPoint(at);
+      const size = this.getSize();
+      const box = (b && p) ? { x: p.x + b[0], y: p.y + b[1], width: b[2], height: b[3] } : null;
+      const gl = this.engine();
+      const ready = !!(b && gl && gl.hasImage && kit.pictures && gl.hasImage(pictureIdOf(this, marker)));
+      const shown = !!(box && ready && box.x + box.width > 0 && box.y + box.height > 0 && box.x < size.x && box.y < size.y);
+      return { by: 'engine', box, shown };
+    },
+
     // What the engine is really drawing for a picture on the ground: the layer, the source that layer draws from,
     // where its corners are, how see-through it is, and where in the stack it sits. Null where it draws none.
     drawnPictureOf(layer) {
@@ -1348,11 +1551,22 @@ window.MB = window.MB || {};
     drawNow() { this.drawing().flush(); return this; }
   });
 
+  // The box an element of the page covers, in pixels of the map's own element.
+  function elementBox(map, el) {
+    const r = el.getBoundingClientRect(), m = map.getContainer().getBoundingClientRect();
+    return { x: r.left - m.left, y: r.top - m.top, width: r.width, height: r.height };
+  }
+  // What the engine calls this marker's picture, if it has one yet.
+  function pictureIdOf(map, marker) {
+    const rec = kit.pictures && kit.pictures.recordOfMarker(marker);
+    return rec ? rec.id : '';
+  }
+
   kit.Bounds = Bounds;
   kit.bounds = (a, b) => (a instanceof Bounds ? a : new Bounds(a, b));
   kit.hitTest = hitTest;
   // The pure parts, for the tests and for whoever reads them: object to GeoJSON, object to paint, and the cut.
-  kit.draw = { geometryOf, boxOf, propsOf, drawParts, slotsOf, planRuns, dashOf, circleRing, groundCorners, patternId,
+  kit.draw = { geometryOf, boxOf, propsOf, drawParts, slotsOf, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt,
     imageAddress, pictureStep, worldCopies, RUN_MAX, RUNS_MAX,
     SLOT_FILL, SLOT_PATTERN, SLOT_LINE, SLOT_DOT };
 })(window.MB);

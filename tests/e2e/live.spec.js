@@ -434,3 +434,67 @@ test('undo and redo leave a data layer switched on, on the map and in the list',
   expect(await page.evaluate(() => MB.serializeProject().dataSources.map(d => [d.name, d.enabled])), 'the project saved after an undo')
     .toEqual([['Launch pads', true]]);
 });
+
+test('details that follow an aircraft are moved, never written again: the keyboard stays where the reader put it', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page, { flying: true });
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
+  const heli = page.locator('#map .mb-ac.mb-ac-heli');
+  await expect(heli).toHaveCount(1);
+  await heli.click();
+  const popup = page.locator('.mb-ac-info');
+  await expect(popup).toBeVisible();
+
+  // a reader reaches a button in the details and selects some of the words in them
+  const before = await page.evaluate(() => {
+    const info = document.querySelector('.mb-ac-info'), host = info.parentNode;
+    window.popupTaken = 0;
+    window.popupWatch = new MutationObserver(ms => ms.forEach(m => m.removedNodes.forEach(n => { if (n === info) window.popupTaken++; })));
+    window.popupWatch.observe(host, { childList: true });
+    const btn = info.querySelector('a, button');
+    if (btn) btn.focus();
+    const words = info.querySelector('.mb-popup-title');
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return { hasButton: !!btn, focused: !!btn && document.activeElement === btn, selection: String(sel) };
+  });
+  expect(before.hasButton, 'the details hold a link to reach').toBe(true);
+  expect(before.focused).toBe(true);
+  expect(before.selection.length, 'and words a reader can select').toBeGreaterThan(0);
+
+  // the aircraft reports its new position again and again while that is so
+  await page.waitForTimeout(2500);
+  const after = await page.evaluate(() => {
+    const info = document.querySelector('.mb-ac-info');
+    return { taken: window.popupTaken, focused: document.activeElement === info.querySelector('a, button') };
+  });
+  expect(after.taken, 'what the details say was never taken out and put back').toBe(0);
+  expect(after.focused, 'so the link the reader reached still has the keyboard').toBe(true);
+  // (the lines that really change - where it is, how long ago it was heard - are written again, as they always
+  //  were, so a selection inside those is lost here exactly as it is in the build before this one)
+});
+
+test('what a bubble says can be selected, and selecting it never pans the map', async ({ page }) => {
+  await start(page);
+  await routeFeeds(page);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
+  const ground = one(page, 'GRND1');
+  await expect(ground).toHaveCount(1);
+  await ground.click();
+  const title = page.locator('.mb-ac-info .mb-popup-title');
+  await expect(title).toBeVisible();
+  expect(await title.evaluate(el => getComputedStyle(el).userSelect), 'the words are selectable').toBe('text');
+
+  const view = await page.evaluate(() => MB.test.view());
+  const box = await title.boundingBox();
+  await page.mouse.move(box.x + 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await still(page);
+  expect((await page.evaluate(() => String(getSelection()))).length, 'the drag selected the words').toBeGreaterThan(0);
+  expect(await page.evaluate(() => MB.test.view()), 'and the map stayed where it was').toEqual(view);
+});

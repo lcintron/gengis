@@ -22,12 +22,9 @@ window.MB = window.MB || {};
   // One line per area, in the words the interface uses on a switched-off control. The names are the ones the browser
   // suite's list uses (tests/e2e/pending.js), so the two lists can be read against each other.
   const AREAS = {
-    tiles: 'Blended base maps are not available in this build yet',
     edit: 'Moving and reshaping objects is not available in this build yet',
     draw: 'Drawing and measuring are not available in this build yet',
     text: 'Text boxes are not available in this build yet',
-    data: 'Data layers, imported files and live traffic are not available in this build yet',
-    export: 'Exporting a picture or a PDF is not available in this build yet'
   };
 
   // Every temporary piece this build rests on, and what takes it away. Nothing here survives the port.

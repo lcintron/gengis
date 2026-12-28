@@ -78,13 +78,17 @@
     MB.applyTileFade();
     MB.setBasemap(MB.state.basemap); // the default until the autosaved project says otherwise
 
+    // The editor (js/edit/): whichever of its parts are there. Each is whole or absent, never half (the area is on
+    // the unported list until the last of them lands).
+    ['handles', 'text', 'draw'].forEach(k => MB.edit[k] && MB.edit[k].init && MB.edit[k].init());
+
     MB.measure.init();
     MB.tools.init();
     MB.ink.init();
-    if (ported('edit')) {
-      MB.scaler.init();
-      MB.geometry.init();
-    }
+    // Moving, resizing and turning what is already there, and the snap indicator they show. (The area is still on
+    // the unported list for the rest of the editor - js/mapkit/pending.js - but each tool that is there is whole.)
+    MB.scaler.init();
+    MB.geometry.init();
 
     // restore previous session or start fresh
     if (!MB.loadAutosave()) {
@@ -95,8 +99,8 @@
     MB.map.on('moveend', () => MB.autosave('view'));
 
     MB.ui.init();
-    if (ported('draw')) MB.shapes.init();
-    MB.icons.init(); // the icon picker places a marker, which needs no drawing tool
+    MB.shapes.init();  // the preset shapes and the rectangle's modes, on the toolbar's two menu buttons
+    MB.icons.init();   // the icon picker places a marker, which needs no drawing tool
     MB.projects.start() // the saved copy in the database, if newer; saving starts once it has settled
       // then cloud sync (once the open project is settled) - but never while anything is on the unported list: a
       // build with gaps must not send a project to an account that released installs share (js/cloudui.js says so)

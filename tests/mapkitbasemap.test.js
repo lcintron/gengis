@@ -62,6 +62,7 @@ function loadApp(opts) {
         setMaxZoom(z) { engine.maxZoom = z; },
         getBearing: () => 0, getPitch: () => 0,
         isMoving: () => false, isZooming: () => false, isRotating: () => false, isStyleLoaded: () => true,
+        isSourceLoaded: () => true, // the engine's own answer: "nothing in flight", a tile that failed included
         getContainer: () => container,
         getCanvasContainer: () => container,
         getCanvas: () => doc.createElement('canvas'),
@@ -73,6 +74,7 @@ function loadApp(opts) {
         removeLayer(id) { delete engine.layers[id]; delete engine.paint[id]; },
         getLayer: id => engine.layers[id] || null,
         setPaintProperty(id, k, v) { engine.paint[id] = Object.assign({}, engine.paint[id], { [k]: v }); },
+        getPaintProperty: (id, k) => (engine.paint[id] || {})[k],
         keyboard: h(), scrollZoom: h(), dragPan: h(), doubleClickZoom: h(), boxZoom: h(), touchZoomRotate: h()
       };
       engine.keyboard.disableRotation = () => {};
@@ -82,12 +84,26 @@ function loadApp(opts) {
     }
   };
   const win = makeWindow(doc, { maplibregl, devicePixelRatio: opts.dpr || 1 });
+  // A canvas, as far as composing a blended tile uses one: what was drawn on it, in order, and at what alpha.
+  const drawn = [];
+  const makeCanvas = () => {
+    const c = { width: 0, height: 0, _ctx: null };
+    c.getContext = () => (c._ctx = c._ctx || {
+      globalAlpha: 1,
+      drawImage(img, x, y, w, h) { drawn.push({ src: img._src, alpha: c._ctx.globalAlpha, w, h }); }
+    });
+    return c;
+  };
+  const document = Object.assign({}, win.document, {
+    createElement: tag => (tag === 'canvas' ? makeCanvas() : win.document.createElement(tag))
+  });
   const ctx = Object.assign({
     Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Map, Set, Promise, Error, URL, RegExp,
     Image: FakeImage, console: { warn() {}, log() {}, error() {} },
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {}, AbortController,
-    requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: () => {}
-  }, win);
+    requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: () => {},
+    createImageBitmap: canvas => Promise.resolve({ blended: true, width: canvas.width, height: canvas.height })
+  }, win, { document });
   vm.createContext(ctx);
   const files = ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
     'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/pending.js', 'js/util.js', 'js/store.js',
@@ -101,7 +117,7 @@ function loadApp(opts) {
   const map = MB.map = MB.kit.map('map', { center: [40.7128, -74.006], zoom: 13, minZoom: 0, maxZoom: 19 });
   MB.kit.control.attribution({ prefix: false }).addTo(map);
   if (!opts.noStyleYet) engine.fire('load'); // the engine announcing that its style is parsed
-  return { MB, map, gl: engine, protocols, images, doc, ctx };
+  return { MB, map, gl: engine, protocols, images, drawn, doc, ctx };
 }
 
 // A base map gets a name of its own on the engine's style each time one is put on the map, so what the engine was
@@ -209,36 +225,74 @@ test('the base map on screen is swapped, not stacked: the one before it goes, cr
 // A build with gaps must never write a base map of its own into a project. The project keeps the one it asks for,
 // the default imagery is shown in its place, and the app says so - because a user who opened that project on a
 // release would otherwise find its base map quietly changed, with nothing to say why.
-test('a base map this build cannot draw is still the project\'s own, with the default imagery shown in its place', () => {
-  const { MB, gl } = loadApp();
+test('a base map with no address of any kind is still the project\'s own, with the default imagery in its place', () => {
+  const { MB } = loadApp();
   MB.setBasemap('osm');
-  MB.setBasemap('custom:blend'); // several pictures stacked per tile: js/mapkit/pending.js, area "tiles"
-  assert.equal(MB.state.basemap, 'custom:blend', 'the project keeps the base map it asks for');
-  const shown = MB.kit.baseMapProtocol.addressOf(srcOf(MB).tiles[0].replace('{z}', '12').replace('{x}', '1').replace('{y}', '2'));
-  assert.match(shown, /server\.arcgisonline\.com/, 'and the default imagery is what is drawn');
-  const said = (MB.said || []).join(' | ');
-  assert.match(said, /not available in this build/, 'the app says why: ' + said);
-  assert.match(said, /keeps it/, 'and that the project keeps its own');
-  assert.match(said, /Esri World Imagery/, 'and what is shown instead');
-
-  // a provider with no address at all can never be drawn, and is kept the same way
+  // a provider with no address at all can never be drawn: the project keeps it, the map shows the default
   MB.settings.providers = PROVIDERS.concat([{ id: 'blank', name: 'No address', type: 'xyz', url: '', key: '', maxZoom: 19, subdomains: 'abc', attribution: 'test' }]);
   MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
   MB.said = [];
   MB.setBasemap('custom:blank');
-  assert.equal(MB.state.basemap, 'custom:blank');
+  assert.equal(MB.state.basemap, 'custom:blank', 'the project keeps the base map it asks for');
   assert.ok(MB.map.baseMapOnMap(), 'there is still a map on screen');
-  assert.match((MB.said || []).join(' | '), /no tile address/);
+  const shown = MB.kit.baseMapProtocol.addressOf(srcOf(MB).tiles[0].replace('{z}', '12').replace('{x}', '1').replace('{y}', '2'));
+  assert.match(shown, /server\.arcgisonline\.com/, 'and the default imagery is what is drawn');
+  const said = (MB.said || []).join(' | ');
+  assert.match(said, /no tile address/, 'the app says why: ' + said);
+  assert.match(said, /keeps it/, 'and that the project keeps its own');
+  assert.match(said, /Esri World Imagery/, 'and what is shown instead');
+  // and that is the base map a download would store, because it is the one on screen
+  assert.equal(MB.shownBasemap(), 'esriSat');
 });
 
-test('a project whose base map this build cannot draw still comes up with a map on screen', () => {
+test('a project whose base map has no address still comes up with a map on screen', () => {
   const { MB, gl } = loadApp({ noStyleYet: true });
+  MB.settings.providers = PROVIDERS.concat([{ id: 'blank', name: 'No address', type: 'xyz', url: '', key: '', maxZoom: 19, subdomains: 'abc', attribution: 'test' }]);
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
   // as js/project.js does it while a project is opened, before the engine's style is up
-  MB.setBasemap('custom:blend');
+  MB.setBasemap('custom:blank');
   gl.fire('load');
-  assert.equal(MB.state.basemap, 'custom:blend');
+  assert.equal(MB.state.basemap, 'custom:blank');
   assert.ok(srcOf(MB), 'the map has a base map');
   assert.equal(MB.map.baseMapOnMap(), true);
+});
+
+/* A blended base map - several tile sources drawn over one another - is drawn like any other: the engine is given
+ * one address of the app's own and this file composes the sublayers behind it (tests/e2e/blended.spec.js watches
+ * that happen in a browser). */
+test('a blended base map is drawn, and the engine is told one address of our own for it', () => {
+  const { MB } = loadApp();
+  MB.said = [];
+  MB.setBasemap('custom:blend');
+  assert.equal(MB.state.basemap, 'custom:blend', 'it is the base map in use');
+  assert.deepEqual(MB.said, [], 'nothing is refused and nothing is said');
+  const src = srcOf(MB);
+  assert.ok(src, 'the map has a base map');
+  assert.match(src.tiles[0], /^gengis:\/\/t\/\d+\/\{z\}\/\{x\}\/\{y\}$/, 'addressed by a number of ours');
+  assert.equal(JSON.stringify(src).includes('tiles.example.com'), false, 'and by nothing of the provider');
+
+  // behind that address: one picture per sublayer that reaches this level, each with the alpha it is drawn at
+  const url = src.tiles[0].replace('{z}', '12').replace('{x}', '1').replace('{y}', '2');
+  const parts = MB.kit.baseMapProtocol.picturesOf(url);
+  assert.equal(parts.length, 2, 'both sublayers');
+  assert.match(parts[0].url, /\/base\//);
+  assert.equal(parts[0].alpha, 1);
+  assert.match(parts[1].url, /\/overlay\//);
+  assert.equal(parts[1].alpha, 0.45, 'at the alpha the source gives it');
+  // a single picture still has one address, so the rest of the app can go on asking for it
+  MB.setBasemap('osm');
+  const one = srcOf(MB).tiles[0].replace('{z}', '12').replace('{x}', '1').replace('{y}', '2');
+  assert.match(MB.kit.baseMapProtocol.addressOf(one), /tile\.openstreetmap\.org/);
+});
+
+test('a level no sublayer of a blended source reaches has no tile at all', () => {
+  const { MB } = loadApp();
+  MB.setBasemap('custom:blend');
+  const at = z => MB.kit.baseMapProtocol.picturesOf(srcOf(MB).tiles[0].replace('{z}', String(z)).replace('{x}', '1').replace('{y}', '2'));
+  // the fixture's sublayers are 0-18 and 10-16: below 10 only the lower one is drawn
+  assert.equal(at(12).length, 2);
+  assert.equal(at(5).length, 1, 'only the sublayer that reaches that level');
+  assert.match(at(5)[0].url, /\/base\//);
 });
 
 test('the base map already on screen, asked for again, is not rebuilt - and one really edited is', () => {
@@ -440,4 +494,266 @@ test('swapping base maps does not pile up listeners on the engine', () => {
   for (const key of ['esriSat', 'topo', 'osm', 'cartoLight']) MB.setBasemap(key);
   assert.deepEqual([gl.listening('idle'), gl.listening('dataloading')], after,
     'and four base maps later it is still listened for the same number of times, not once per base map');
+});
+
+/* ---------------------------------------------------------------- composing a blended tile
+ * The engine asks for one picture per tile. A blended base map is several, and they are fetched and drawn over one
+ * another here, behind the one address the engine was given - as <img crossorigin>, because only a request the
+ * browser calls an image is cached by the service worker, and because a provider's address must never leave this
+ * file. */
+
+// The tile the protocol would fetch, and the pictures it asks for on the way.
+function tileOf(app, key, z, x, y) {
+  app.MB.setBasemap(key);
+  const url = srcOf(app.MB).tiles[0].replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
+  app.images.length = 0;
+  app.drawn.length = 0;
+  return { answer: app.protocols.gengis({ url }, null), asked: app.images };
+}
+
+test('a blended tile is every sublayer, fetched as an image and drawn over the one before it', async () => {
+  const app = loadApp();
+  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+  assert.equal(asked.length, 2, 'one picture per sublayer that reaches this level');
+  assert.match(asked[0].src, /\/base\//);
+  assert.match(asked[1].src, /\/overlay\//);
+  for (const img of asked) assert.equal(img.crossOrigin, 'anonymous', 'asked for with CORS, so an export can read it');
+
+  asked.forEach((img, i) => { img.naturalWidth = 256; img.naturalHeight = 256; img.onload(); });
+  const got = await answer;
+  assert.equal(got.data.blended, true, 'the engine is handed one picture');
+  assert.deepEqual(app.drawn.map(d => [d.src.includes('/overlay/') ? 'over' : 'base', d.alpha]),
+    [['base', 1], ['over', 0.45]], 'bottom first, each at the alpha its source gives it');
+  assert.deepEqual([app.drawn[0].w, app.drawn[0].h], [256, 256], 'at the size of the largest of them');
+});
+
+test('a sublayer that will not load leaves the rest of the tile', async () => {
+  const app = loadApp();
+  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+  asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
+  asked[1].onerror();
+  const got = await answer;
+  assert.equal(got.data.blended, true, 'the tile is still drawn');
+  assert.deepEqual(app.drawn.map(d => d.src.includes('/overlay/') ? 'over' : 'base'), ['base'],
+    'from the sublayer that loaded, and from that alone');
+});
+
+test('a tile no sublayer loads for is no tile, and the refusal names no address', async () => {
+  const app = loadApp();
+  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+  for (const img of asked) img.onerror();
+  await assert.rejects(() => answer, e => {
+    assert.match(e.message, /tile not loaded/);
+    assert.equal(/tiles\.example\.com|http/.test(e.message), false, 'and says nothing of where it was asked for');
+    return true;
+  });
+});
+
+test('a tile a blended source has no sublayer for at all is refused, and never half drawn', async () => {
+  const app = loadApp();
+  // the fixture's sublayers are 0-18 and 10-16, so at level 19 neither of them draws
+  app.MB.setBasemap('custom:blend');
+  const url = srcOf(app.MB).tiles[0].replace('{z}', '19').replace('{x}', '1').replace('{y}', '2');
+  assert.equal(app.MB.kit.baseMapProtocol.picturesOf(url), null);
+  await assert.rejects(() => app.protocols.gengis({ url }, null), /tile not available/);
+});
+
+test('a base map of one picture is fetched straight through, with nothing composed', async () => {
+  const app = loadApp();
+  const { answer, asked } = tileOf(app, 'custom:letters', 12, 1200, 1538);
+  assert.equal(asked.length, 1);
+  asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
+  const got = await answer;
+  assert.equal(got.data, asked[0], 'the picture itself, as it always was');
+  assert.deepEqual(app.drawn, [], 'nothing was drawn onto anything');
+});
+
+/* ---------------------------------------------------------------- a sharper base map, for a picture
+ * A picture at more than the screen's density needs a base map with that much real detail in it. The detail comes
+ * from the provider's own next level, drawn at a quarter of the tile size: the ground covered and the scale are
+ * unchanged, and because it is a spec like any other, the tiles an export fetches are the tiles a download of the
+ * same view would store. */
+
+test('a picture above the screen\'s density asks the same provider for a level deeper', () => {
+  const app = loadApp();
+  app.MB.setBasemap('custom:letters');
+  app.MB.map.setView([40.7128, -74.006], 12, { animate: false });
+  assert.equal(app.MB.map.sharperBaseMap(1), null, 'at the screen\'s own density there is nothing sharper to get');
+
+  const twice = app.MB.map.sharperBaseMap(2);
+  assert.deepEqual({ tileSize: twice.options.tileSize, zoomOffset: twice.options.zoomOffset }, { tileSize: 128, zoomOffset: 1 },
+    'one level deeper, at a quarter of the tile');
+  assert.equal(twice.url, app.MB.baseMapSpec('custom:letters').url, 'the same provider, the same address');
+  // and the addresses it asks for are that level's, worked out by the app as every other address is
+  const A = app.MB.tileAddress;
+  assert.equal(A.level(twice, 12), 13);
+  assert.deepEqual(plain(A.urlsAt(twice, 1, 2, 13)), plain(A.urlsAt(app.MB.baseMapSpec('custom:letters'), 1, 2, 13)));
+
+  const four = app.MB.map.sharperBaseMap(4);
+  assert.deepEqual({ tileSize: four.options.tileSize, zoomOffset: four.options.zoomOffset }, { tileSize: 64, zoomOffset: 2 },
+    'and two levels deeper at four times');
+});
+
+test('there is nothing sharper where a provider has no deeper level, and none at all for WMS', () => {
+  const app = loadApp();
+  // the fixture's zoom range is 6-14: at 14 it has no level left to give
+  app.MB.setBasemap('custom:bounded');
+  app.MB.map.setView([40.7128, -74.006], 14, { animate: false });
+  assert.equal(app.MB.map.sharperBaseMap(2), null, 'the provider is already as deep as it goes');
+  app.MB.map.setView([40.7128, -74.006], 12, { animate: false });
+  assert.ok(app.MB.map.sharperBaseMap(2), 'two levels off its deepest, there is one to be had');
+
+  // A WMS server is asked for a picture of a box of ground at a size in pixels, not for a level, so there is no
+  // deeper level to ask for.
+  app.MB.setBasemap('custom:wms111');
+  assert.equal(app.MB.map.sharperBaseMap(2), null);
+});
+
+test('a base map already drawn at a deeper level is not taken deeper again past what the provider has', () => {
+  const app = loadApp();
+  app.MB.setBasemap('custom:big512'); // 512 px tiles: its grid is already one level coarser
+  app.MB.map.setView([40.7128, -74.006], 12, { animate: false });
+  const twice = app.MB.map.sharperBaseMap(2);
+  assert.deepEqual({ tileSize: twice.options.tileSize, zoomOffset: twice.options.zoomOffset }, { tileSize: 256, zoomOffset: 0 },
+    'a 512 px provider gives its detail by coming back to 256 px tiles');
+});
+
+/* ---------------------------------------------------------------- what became of the tiles asked for
+ * The engine's own "is this source loaded" means "nothing is in flight", and a tile that came back 404 is not in
+ * flight either - so a picture of the map taken on that answer alone can be a map with holes in it, or none at all.
+ * These are the counts the app reads instead (js/export.js). */
+
+test('a tile that never arrived is counted, and one the map moved on from is not', async () => {
+  const app = loadApp();
+  const { answer, asked } = tileOf(app, 'osm', 12, 1200, 1538);
+  assert.deepEqual(plain(app.MB.map.baseMapTally()), { asked: 1, got: 0, failed: 0, canceled: 0, partial: 0 },
+    'one asked for, nothing settled yet');
+  asked[0].onerror();
+  await assert.rejects(() => answer);
+  assert.equal(app.MB.map.baseMapTally().failed, 1, 'a tile that failed');
+  assert.equal(app.MB.map.baseMapLoaded(), true, 'while the engine still says the source is loaded: that is the bug');
+
+  // a tile the engine gave up on while the map was moving says nothing about the provider
+  const ctrl = new AbortController();
+  const url = srcOf(app.MB).tiles[0].replace('{z}', '12').replace('{x}', '1').replace('{y}', '2');
+  const dropped = app.protocols.gengis({ url }, ctrl);
+  ctrl.abort();
+  await assert.rejects(() => dropped);
+  const t = app.MB.map.baseMapTally();
+  assert.deepEqual([t.failed, t.canceled], [1, 1], 'counted apart from a failure');
+});
+
+test('a tile that arrived is counted, and each base map counts its own', async () => {
+  const app = loadApp();
+  const first = tileOf(app, 'osm', 12, 1200, 1538);
+  first.asked[0].naturalWidth = 256; first.asked[0].naturalHeight = 256; first.asked[0].onload();
+  await first.answer;
+  assert.deepEqual(plain(app.MB.map.baseMapTally()), { asked: 1, got: 1, failed: 0, canceled: 0, partial: 0 });
+  app.MB.setBasemap('topo');
+  assert.deepEqual(plain(app.MB.map.baseMapTally()), { asked: 0, got: 0, failed: 0, canceled: 0, partial: 0 },
+    'a base map just put on the map has asked for nothing yet');
+});
+
+test('a blended tile short of one sublayer is drawn, counted, and asked for again - twice and no more', async () => {
+  const app = loadApp();
+  app.MB.kit.baseMapProtocol.retryMs = [20, 50]; // (4 and 12 seconds in the app)
+  const short = async () => {
+    const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+    asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
+    asked[1].onerror();
+    return answer;
+  };
+  const got = await short();
+  assert.equal(got.data.blended, true, 'what there is beats a hole in the map');
+  assert.equal(app.MB.map.baseMapTally().partial, 1, 'and the tile is known to be short of a picture');
+
+  // the engine keeps what it was handed, so the base map asks for its tiles again a little later
+  const src = srcOf(app.MB);
+  let reloads = 0;
+  src.setTiles = () => { reloads++; };
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(reloads, 1, 'asked again');
+  await short();
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(reloads, 2, 'and once more, further apart');
+  await short();
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(reloads, 2, 'a sublayer that is really gone is not asked for ever after');
+});
+
+test('a sublayer that came back by itself is not asked for again', async () => {
+  const app = loadApp();
+  app.MB.kit.baseMapProtocol.retryMs = [20, 50];
+  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+  asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
+  asked[1].onerror();
+  await answer;
+  const src = srcOf(app.MB);
+  let reloads = 0;
+  src.setTiles = () => { reloads++; };
+  app.MB.kit.baseMapProtocol.tallies.get(app.MB.baseLayer._gen).partial = 0; // the next tile came whole
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(reloads, 0);
+});
+
+test('a blended map is not taken deeper where a sublayer would drop out of the picture', () => {
+  const app = loadApp();
+  app.MB.setBasemap('custom:blend'); // its sublayers are 0-18 and 10-16
+  app.MB.map.setView([40.7128, -74.006], 12, { animate: false });
+  assert.ok(app.MB.map.sharperBaseMap(2), 'at 12 both sublayers reach 13');
+  app.MB.map.setView([40.7128, -74.006], 16, { animate: false });
+  assert.equal(app.MB.map.sharperBaseMap(2), null, 'at 16 the overlay has no 17: a sharper picture would lose it');
+  app.MB.map.setView([40.7128, -74.006], 17, { animate: false });
+  assert.ok(app.MB.map.sharperBaseMap(2), 'at 17 the overlay is already out of the picture, so nothing is lost');
+});
+
+test('the picture handed to the engine is let go of once it has been drawn with', async () => {
+  const app = loadApp();
+  const closed = [];
+  app.ctx.createImageBitmap = canvas => Promise.resolve({ blended: true, width: canvas.width, height: canvas.height, close() { closed.push(this); } });
+  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+  asked.forEach(img => { img.naturalWidth = 256; img.naturalHeight = 256; img.onload(); });
+  await answer;
+  assert.equal(closed.length, 0, 'not while the engine may still be drawing with it');
+  app.gl.fire('idle');
+  assert.equal(closed.length, 0, 'nor at the first idle, which can be the one it was drawn in');
+  app.gl.fire('idle');
+  assert.equal(closed.length, 1, 'let go of once the map has settled with it on screen');
+});
+
+test('a sharper base map is laid over the one on screen, and taken off again without disturbing it', () => {
+  const app = loadApp();
+  app.MB.setBasemap('osm');
+  const screen = app.MB.baseLayer;
+  const tiles = srcOf(app.MB).tiles[0];
+  assert.ok(app.MB.map.engine().getLayer(screen.id), 'the base map on screen');
+
+  const deeper = app.MB.map.setBaseMap(app.MB.map.sharperBaseMap(2), { over: true });
+  assert.ok(app.MB.map.engine().getLayer(screen.id), 'stays on the map while the sharper one loads: no black map');
+  assert.ok(app.MB.map.engine().getLayer(deeper.id), 'with the sharper one over it');
+  assert.equal(app.MB.map.baseMap(), deeper, 'and the sharper one is the map\'s now');
+  assert.equal(app.MB.kit.baseMapProtocol.specs.has(screen._gen), true, 'the one underneath is still asked for its tiles');
+
+  app.MB.map.coverBaseMap(deeper);
+  assert.equal(app.MB.map.engine().paint[deeper.id]['raster-opacity'], undefined, 'the sharper one is drawn as it is');
+  assert.equal(app.MB.map.engine().paint[screen.id]['raster-opacity'], 0,
+    'and once it is drawn in full the one underneath stops showing through it: a base map is never drawn twice');
+
+  const back = app.MB.map.dropBaseMap(deeper);
+  assert.equal(back, screen, 'the one underneath is the map\'s again');
+  assert.equal(app.MB.map.engine().getLayer(deeper.id), null, 'the sharper one is gone');
+  assert.ok(app.MB.map.engine().getLayer(screen.id), 'and the one on screen was never taken off');
+  assert.equal(app.MB.map.engine().paint[screen.id]['raster-opacity'], undefined, 'and is drawn again as it was');
+  assert.equal(srcOf(app.MB).tiles[0], tiles, 'so it was never asked for its tiles again');
+});
+
+test('the credits do not change while a sharper base map is laid over the one on screen', () => {
+  const app = loadApp();
+  app.MB.setBasemap('osm');
+  const credits = () => app.MB.map.attributionControl._container.textContent;
+  const before = credits();
+  const deeper = app.MB.map.setBaseMap(app.MB.map.sharperBaseMap(2), { over: true });
+  assert.equal(credits(), before, 'the same provider, still on the map: the line under it does not flicker');
+  app.MB.map.dropBaseMap(deeper);
+  assert.equal(credits(), before);
 });

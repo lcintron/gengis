@@ -11,7 +11,7 @@
 // business leaving anything there. (tests/e2e/elevation.spec.js stops the same click for the same reason.)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, addFeature, click, selected } = require('./support/app');
+const { guard, start, addFeature, click, selected, TILE_PNG } = require('./support/app');
 
 guard(test);
 
@@ -311,5 +311,147 @@ test('a selected shape is exported as it looks unselected, and is still selected
       return n;
     }, [plain.at, chosen.at]);
     expect(differing, 'the two pictures are the same picture').toBe(0);
+  } finally { await letSaveAgain(page); }
+});
+
+// Above the screen's own density the picture must carry real detail, not four pixels where there was one: the base
+// map is put on a level deeper for the length of the capture, so what goes into the picture is tiles that were
+// really fetched at that level - the very tiles an offline download of the same view one level in would store.
+test('at 2x the base map in the picture is a level deeper, and the map is as it was afterwards', async ({ page }) => {
+  await start(page, { tiles: true });
+  const asked = [];
+  page.on('request', r => { if (!/^https?:\/\/localhost(:\d+)?\//.test(r.url())) asked.push(r.url()); });
+  await page.evaluate(() => MB.setBasemap('osm'));
+  await page.evaluate(() => MB.test.setView(40.7128, -74.006, 12));
+  await page.waitForFunction(() => !MB.test.moving());
+  await expect.poll(() => asked.filter(u => /\/12\/\d+\/\d+\.png/.test(u)).length, 'the view\'s own tiles').toBeGreaterThan(3);
+
+  const was = await page.evaluate(() => { const t = MB.test.tileCover(40.7128, -74.006); return { t, urls: MB.test.tileUrls(t.x, t.y) }; });
+  expect(was.t.z, 'the map is drawing level 12').toBe(12);
+
+  await catchSaves(page);
+  try {
+    const at = asked.length;
+    await exportMap(page, 'png', 2);
+    const during = asked.slice(at);
+    expect(during.filter(u => /\/13\/\d+\/\d+\.png/.test(u)).length, 'a level deeper was fetched for the picture').toBeGreaterThan(3);
+  } finally { await letSaveAgain(page); }
+
+  // and the map the user is looking at is the one they were looking at
+  const now = await page.evaluate(() => { const t = MB.test.tileCover(40.7128, -74.006); return { t, urls: MB.test.tileUrls(t.x, t.y) }; });
+  expect(now, 'the map is back at its own level, asking for its own tiles').toEqual(was);
+  expect(await page.evaluate(() => MB.state.basemap), 'and is still the base map it was').toBe('osm');
+});
+
+// A picture is never bigger than the device will draw: past the graphics driver's own limit the backing store is
+// refused and the picture comes out blank, so a resolution that would ask for one is not offered at all.
+test('the resolutions offered are the ones this device can really draw', async ({ page }) => {
+  await start(page, { tiles: true });
+  const can = await page.evaluate(() => ({ side: MB.test.maxPicture(), size: MB.test.size(), max: MB.exportMap.maxScale() }));
+  expect(can.side, 'the device says how large a picture it will draw').toBeGreaterThan(1024);
+  expect(can.size.x * can.max, 'and nothing offered is past it').toBeLessThanOrEqual(can.side);
+  expect(can.size.y * can.max).toBeLessThanOrEqual(can.side);
+
+  await openExport(page, 'png', 1);
+  for (const s of [1, 2, 3, 4]) {
+    const button = page.locator(`#exportDialog [data-k="scale"][data-v="${s}"]`);
+    expect(await button.isDisabled(), `${s}x is offered only where it can be drawn`).toBe(s > can.max);
+  }
+  await page.locator('#exportDialog [data-act="close"]').first().click();
+});
+
+/* ---------- a picture is never half a map ---------- */
+
+// The engine calls a source loaded as soon as nothing is in flight, and a tile that came back 404 is not in flight
+// either. Past the provider's deepest level - or with the device offline - that made a picture with no base map in
+// it at all, saved without a word.
+test('a sharper base map that will not load gives a picture at screen detail, and says so', async ({ page }) => {
+  await start(page);
+  // the view's own level is answered; a level deeper is refused, as a provider past its levels does
+  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
+    const u = route.request().url();
+    const head = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+    if (!/\.(png|jpe?g|webp)(\?|$)/i.test(u)) return route.abort();
+    if (/\/13\/\d+\/\d+/.test(u)) return route.fulfill({ status: 404, headers: head, body: '' });
+    return route.fulfill({ status: 200, contentType: 'image/png', headers: head, body: TILE_PNG });
+  });
+  await page.evaluate(() => { MB.setBasemap('osm'); MB.test.setView(40.7128, -74.006, 12); });
+  await page.waitForFunction(() => !MB.test.moving());
+  await expect.poll(() => page.evaluate(() => MB.test.baseMapTally().got), 'the view\'s own tiles are in').toBeGreaterThan(3);
+
+  await catchSaves(page);
+  try {
+    const at = (await exportMap(page, 'png', 2)).at;
+    const status = await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
+    expect(status, 'the picture says the sharper tiles did not come').toContain('screen detail');
+    const [bare] = await pixelsOf(page, at, [{ x: BARE.x * 2, y: BARE.y * 2 }]);
+    expect(isColor(bare, MAP_TILE, 24), `the base map is in the picture, not a blank map (${JSON.stringify(rgb(bare))})`).toBe(true);
+  } finally { await letSaveAgain(page); }
+});
+
+// What follows the base map - the busy pill above all - listens to the one the app holds, and an export puts
+// another one in its place for the length of the picture.
+test('the map still says when it is loading tiles after an export', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.evaluate(() => { MB.setBasemap('osm'); MB.test.setView(40.7128, -74.006, 12); });
+  await page.waitForFunction(() => !MB.test.moving());
+  await catchSaves(page);
+  try { await exportMap(page, 'png', 2); } finally { await letSaveAgain(page); }
+
+  // somewhere new: its tiles have to be loaded, and the map has to say so
+  let seen = false;
+  const watch = setInterval(async () => {
+    try { if (await page.evaluate(() => { const e = document.querySelector('.mb-busy'); return !!e && !e.classList.contains('hidden') && /tiles/.test(e.textContent); })) seen = true; } catch (e) { /* gone */ }
+  }, 50);
+  await page.evaluate(() => MB.test.setView(-33.8688, 151.2093, 12));
+  await page.waitForTimeout(2000);
+  clearInterval(watch);
+  expect(seen, 'the pill shows for the base map on screen, which is not the one the picture borrowed').toBe(true);
+});
+
+// A picture is read by forcing the map to another density for one frame. Handing that density back afterwards as a
+// number leaves it forced, and the map stops following the screen it is on - another monitor, a browser zoom.
+test('the map follows the screen again after a picture has been taken of it', async ({ page }) => {
+  await start(page, { tiles: true });
+  expect(await page.evaluate(() => MB.test.densityForced()), 'nothing is forced on a map nobody has exported from').toBe(false);
+  await catchSaves(page);
+  try { await exportMap(page, 'png', 2); } finally { await letSaveAgain(page); }
+  expect(await page.evaluate(() => MB.test.densityForced()), 'and nothing is forced on it afterwards either').toBe(false);
+});
+
+// The engine's frame and the page over it are read one after the other. A window resized in between would leave the
+// two drawn for different maps - shapes half a screen from their own labels.
+test('a window resized while the picture is being drawn gives one whole picture, not two halves', async ({ page }) => {
+  await start(page, { tiles: true });
+  await addFeature(page, SHAPE);
+  await catchSaves(page);
+  try {
+    await openExport(page, 'png', 2);
+    const before = await page.evaluate(() => window.savedFiles.length);
+    await page.locator('#exportDialog [data-act="export"]').click();
+    await page.waitForFunction(() => /Drawing the map/.test((document.querySelector('.export-status') || {}).textContent || ''));
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.waitForFunction(n => window.savedFiles.length > n, before);
+
+    const now = await size(page);
+    const head = pngHeader(await headOf(page, before, 32));
+    expect([head.w, head.h], 'the picture is the map as it is now, at the resolution asked for').toEqual([now.x * 2, now.y * 2]);
+  } finally { await letSaveAgain(page); }
+});
+
+// Past the graphics driver's own limit the engine draws a smaller picture and the whole thing used to be stretched
+// to the size that was asked for. What is offered is what will really be drawn.
+test('a picture at the deepest resolution offered really has that many pixels in it', async ({ page }) => {
+  await start(page, { tiles: true });
+  const max = await page.evaluate(() => MB.exportMap.maxScale());
+  expect(max, 'this device draws more than the screen\'s own pixels').toBeGreaterThan(1);
+  await catchSaves(page);
+  try {
+    const at = (await exportMap(page, 'png', max)).at;
+    const z = await size(page);
+    const head = pngHeader(await headOf(page, at, 32));
+    expect([head.w, head.h], 'every pixel that was asked for').toEqual([z.x * max, z.y * max]);
+    const status = await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
+    expect(status, 'and nothing to apologise for').not.toContain('drew it at');
   } finally { await letSaveAgain(page); }
 });

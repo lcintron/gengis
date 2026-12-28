@@ -501,8 +501,15 @@ window.MB = window.MB || {};
       MB.emit('data');
     },
 
+    // How see-through the data layers are drawn. The map draws them itself now, so this is not the opacity of the
+    // pane's element any more - an element's opacity means nothing to what the engine draws - but the map's own,
+    // over whatever each object asks for (js/mapkit/draw.js).
     applyOpacity() {
-      ['mb-data', 'mb-data-markers'].forEach(name => { const pane = MB.map.getPane(name); if (pane) pane.style.opacity = this.settings.opacity; });
+      ['mb-data', 'mb-data-markers'].forEach(name => {
+        if (MB.map.setPaneOpacity) MB.map.setPaneOpacity(name, this.settings.opacity);
+        const pane = MB.map.getPane(name);
+        if (pane) pane.style.opacity = this.settings.opacity; // (whatever is still drawn as an element of the page)
+      });
     },
 
     saveSettings() {
@@ -918,8 +925,11 @@ window.MB = window.MB || {};
     if (ds.def.borders) { scheduleBorders(ds); return; } // drawn as shared edges, not as the polygons themselves
     const on = ds.group.hasLayer(e.layer);
     const want = e.refs > 0 && !(ds.def.subsets && ds.off.has(MB.data.subsetKey(ds, e.layer.feature && e.layer.feature.properties)));
-    if (want && !on) ds.group.addLayer(e.layer);
-    else if (!want && on) ds.group.removeLayer(e.layer);
+    const bands = e.layer._mbBands;
+    // The band symbol goes on before the area it belongs to, so the area's own outline is drawn over it, and off
+    // with it, so nothing of an area that is no longer shown is left behind.
+    if (want && !on) { if (bands) bands.forEach(b => ds.group.addLayer(b)); ds.group.addLayer(e.layer); }
+    else if (!want && on) { ds.group.removeLayer(e.layer); if (bands) bands.forEach(b => ds.group.removeLayer(b)); }
   }
   function showCell(ds, c) {
     if (c.shown) return;
@@ -1107,58 +1117,105 @@ window.MB = window.MB || {};
   let regIds = new WeakMap(), regNext = 0;
   MB.data.registryId = e => { let id = regIds.get(e); if (id == null) regIds.set(e, id = ++regNext); return id; };
 
-  // A Canvas renderer that also draws the two chart symbols Leaflet has no style for, inside a polygon's outline only
-  // (clipped to it, so they never spill onto the neighbouring area): band: 'vignette', a band fading inward from the
-  // outline, and band: 'comb', ticks along the inner side of the outline. Both in the style's color.
-  const ChartCanvas = L.Canvas && L.Canvas.extend({ // (nothing is drawn while the data work is out: js/mapkit/pending.js)
-    _fillStroke(ctx, layer) {
-      const o = layer.options;
-      L.Canvas.prototype._fillStroke.call(this, ctx, layer);
-      if (o.band && layer instanceof L.Polygon) {
-        ctx.save();
-        ctx.clip(o.fillRule || 'evenodd'); // the outline is still the current path: filling and stroking keep it
-        ctx.strokeStyle = o.color;
-        ctx.setLineDash([]);
-        if (o.band === 'comb') { // a tick every 8 px across the outline, 7 px each way: the half outside is clipped away
-          ctx.beginPath();
-          for (const part of layer._parts) {
-            if (part.length < 2) continue;
-            let distance = 0, nextTick = 4;
-            for (let i = 0; i < part.length; i++) {
-              const a = part[i], b = part[(i + 1) % part.length];
-              const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
-              while (length > 0 && nextTick < distance + length) {
-                const along = nextTick - distance, x = a.x + dx * along / length, y = a.y + dy * along / length;
-                const nx = -dy * 7 / length, ny = dx * 7 / length;
-                ctx.moveTo(x - nx, y - ny);
-                ctx.lineTo(x + nx, y + ny);
-                nextTick += 8;
-              }
-              distance += length;
-            }
-          }
-          ctx.lineCap = 'butt'; ctx.lineWidth = o.weight; ctx.globalAlpha = o.opacity; ctx.stroke();
-        } else {                 // the outline three widths over each other: darkest at the outline
-          ctx.lineJoin = 'round';
-          for (const [w, a] of [[26, .1], [16, .13], [7, .17]]) { ctx.lineWidth = w; ctx.globalAlpha = a; ctx.stroke(); }
-        }
-        ctx.restore();
+  /* ----- the two chart band symbols -----
+   * A chart draws Class E airspace with a floor above the surface as a vignette (a band fading inward from the
+   * outline) and special use airspace with a comb (ticks along the inside of the outline). The engine has no style
+   * for either, so each is drawn as lines of its own along the area's outline, in the area's color, and carried
+   * with the area (sync below adds and removes them together). None of them takes a pointer, so a click still
+   * finds the area under it, and none of them is a feature, so identify and restyle never see one.
+   *
+   * What is not the same as the drawing this replaces: that one clipped both symbols to the inside of the outline.
+   * These straddle it, so a band reaches about half its width outside the area and a comb's ticks stick out by
+   * half their length. Keeping them inside would mean offsetting each ring inward, which is a piece of geometry of
+   * its own; the look at chart scale is close, and where two areas meet the band is a little wider. */
+  const VIGNETTE = [[13, .1], [8, .13], [3.5, .17]];  // three widths over each other: darkest at the outline
+  const COMB_WEIGHT = 7;                             // a tick 7 px long, reaching in from the outline...
+  const COMB_DASH = '1.5,6.5';                       // ...1.5 px wide, every 8 px along it
+
+  // Every ring of a shape, closed, with whether it is a hole: the first ring of each part is its outline and the
+  // rest are the holes in it (which is how a shape holds its points, however deeply its parts are nested).
+  function closedRings(latlngs, out, inPart) {
+    out = out || [];
+    if (!latlngs || !latlngs.length) return out;
+    if (MB.isLatLng(latlngs[0])) {
+      if (latlngs.length > 2) out.push({ ring: latlngs.concat([latlngs[0]]), hole: !!inPart });
+      return out;
+    }
+    latlngs.forEach((part, i) => closedRings(part, out, inPart || (MB.isLatLng(part[0]) && i > 0)));
+    return out;
+  }
+
+  /* Which side of a ring the area it bounds is on, as the engine measures an offset: +1 for the right of the way
+   * the ring runs on screen, -1 for the left.
+   *
+   * The ring's own winding says it. A ring that runs counterclockwise over the ground - with north up - has the
+   * ground it bounds on its left, and the screen keeps that side: an edge running east is drawn running right, and
+   * what is north of it is drawn above it, which is the left of the way it runs. The engine offsets to the right,
+   * so for such a ring the inside is a negative offset. A hole runs the other way round the ground it leaves out,
+   * so for a hole the area of the shape is on the other side again.
+   *
+   * Longitudes are unwrapped as the ring is walked, so a ring drawn across the date line (where a longitude jumps
+   * by 360) is measured as the ring it is and not as one wrapped the long way round the world. */
+  function inwardSign(ring, hole) {
+    let twice = 0, lon = ring[0].lng;
+    for (let i = 0; i < ring.length - 1; i++) {
+      const a = unwrap(ring[i].lng, lon), b = unwrap(ring[i + 1].lng, a);
+      twice += (b - a) * (ring[i].lat + ring[i + 1].lat);
+      lon = b;
+    }
+    // (twice is -2x the signed area with north up: a ring that runs counterclockwise there makes it negative)
+    const ccw = twice < 0;
+    return (ccw ? -1 : 1) * (hole ? -1 : 1);
+  }
+  const unwrap = (lng, from) => lng - 360 * Math.round((lng - from) / 360);
+
+  // The same ring, begun and ended halfway along its first side instead of at a corner: where a line closes its
+  // two ends meet, and a corner is the one place where that join shows.
+  function seamOffCorner(ring) {
+    if (ring.length < 4) return ring;
+    const a = ring[0], b = ring[1];
+    const mid = L.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+    return [mid].concat(ring.slice(1), [mid]);
+  }
+
+  // The lines that draw an area's band symbol, or null when its style asks for none. Each is offset inward by half
+  // its own width, so the whole of it lies inside the outline and two areas that touch never run into each other.
+  function bandLayers(layer) {
+    const o = layer.options;
+    if (!o || !o.band || !layer.getLatLngs) return null;
+    const rings = closedRings(layer.getLatLngs());
+    if (!rings.length) return null;
+    const base = {
+      // A mitered join fills the outside of a turn, which an offset line would otherwise leave open as a wedge at
+      // every corner, and square ends meet flush where the ring closes instead of piling up into a blob.
+      pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: false,
+      fill: false, lineJoin: 'miter', lineCap: 'butt', color: o.color
+    };
+    const widths = o.band === 'comb'
+      ? [[COMB_WEIGHT, o.opacity == null ? .9 : o.opacity, { dashArray: COMB_DASH, lineCap: 'butt' }]]
+      : VIGNETTE.map(([weight, opacity]) => [weight, opacity, null]);
+    const out = [];
+    // One line per ring, because which way is inward is the ring's own answer.
+    for (const { ring, hole } of rings) {
+      const inward = inwardSign(ring, hole);
+      const line = seamOffCorner(ring);
+      for (const [weight, opacity, extra] of widths) {
+        out.push(L.polyline([line], Object.assign({}, base, extra, { weight, opacity, lineOffset: inward * weight / 2 })));
       }
     }
-  });
+    return out.length ? out : null;
+  }
 
   // What every data layer is drawn with. The map draws these itself now (js/mapkit/draw.js: one source and a handful
   // of layers for the whole dataset), so this is no longer a renderer of anything - only the tolerance is still
-  // read, by the hit test, which is why it is still handed to every object. The two chart band effects above wait
-  // for the data work (js/mapkit/pending.js, area "data").
+  // read, by the hit test, which is why it is still handed to every object.
   function dataRenderer() {
-    if (!MB.data.renderer) {
-      const options = { pane: 'mb-data', padding: 0.5, tolerance: 3 };
-      MB.data.renderer = ChartCanvas ? new ChartCanvas(options) : L.canvas(options);
-    }
+    if (!MB.data.renderer) MB.data.renderer = L.canvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
     return MB.data.renderer;
   }
   MB.data.dataRenderer = dataRenderer;
+  // The band symbols, for the tests and for whoever reads them (tests/datalayers.test.js).
+  MB.data.bands = { rings: closedRings, of: bandLayers, inward: inwardSign };
 
   /* ----- chart-style icons for point datasets ----- */
   function airportIcon(p) {
@@ -1195,6 +1252,7 @@ window.MB = window.MB || {};
       onEachFeature: (f, layer) => {
         const p = f.properties || {};
         layer.options.pmIgnore = true;
+        layer._mbBands = bandLayers(layer); // a vignette or a comb, drawn under the area and carried with it
         const lbl = def.label ? def.label(p) : firstText(p);
         if (lbl) layer.bindTooltip(esc(String(lbl)), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
         layer.on('click', e => {
@@ -1322,7 +1380,7 @@ window.MB = window.MB || {};
     (highlighted.layers || [highlighted.layer]).forEach(layer => {
       try {
         if (layer.setStyle && layer.feature) layer.setStyle(ds.def.style(layer.feature.properties || {}));
-        else if (layer.getElement && layer.getElement()) L.DomUtil.removeClass(layer.getElement(), 'mb-data-hl');
+        else if (layer.toggleClass) layer.toggleClass('mb-data-hl', false); // an icon: the map draws it again without it
       } catch (e) { /* ignore */ }
     });
     highlighted = null;
@@ -1340,7 +1398,7 @@ window.MB = window.MB || {};
     (h.layers || [h.layer]).forEach(layer => {
       try {
         if (layer.setStyle && layer.feature) { layer.setStyle({ weight: 4, color: '#ffd166', opacity: 1, fillOpacity: Math.min(0.5, (ds.def.style(layer.feature.properties || {}).fillOpacity || 0) + 0.25) }); if (layer.bringToFront) layer.bringToFront(); }
-        else if (layer.getElement && layer.getElement()) L.DomUtil.addClass(layer.getElement(), 'mb-data-hl');
+        else if (layer.toggleClass) layer.toggleClass('mb-data-hl', true);
       } catch (e) { /* ignore */ }
     });
     highlighted = h;
