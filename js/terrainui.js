@@ -22,6 +22,7 @@ window.MB = window.MB || {};
 
     init() {
       MB.on('project', () => { this.apply(); this.renderSection(); });
+      MB.on('selection', () => MB.map.lookBehind()); // (what is selected is never faint)
       window.addEventListener('online', () => MB.map.refreshRelief());
       this.apply();
     },

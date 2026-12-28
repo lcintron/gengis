@@ -87,7 +87,7 @@ window.MB = window.MB || {};
     // Place the names that belong at this zoom, most important first, skipping any that would overlap one placed.
     render() {
       if (!this.list || !MB.map) return;
-      const map = MB.map, cf = this.conf(), zoom = map.getZoom();
+      const map = MB.map, cf = this.conf(), zoom = MB.chosenZoom();
       const size = map.getSize(), bounds = map.viewBounds().pad(0.15);
       const cLng = map.getCenter().lng;
       const placed = [], keep = new Set();

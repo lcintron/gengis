@@ -213,7 +213,7 @@ window.MB = window.MB || {};
         { label: 'Copy coordinates', hint: MB.formatLatLng(ll, 5), action: () => copyText(MB.formatLatLng(ll, 6)) },
         ...((g => g ? [{ label: 'Copy MGRS', hint: g.text, action: () => copyText(g.text) }] : [])(MB.mgrs && MB.mgrs.forward(ll.lat, ll.lng, 5))),
         { label: 'Center map here', action: () => MB.map.panTo(ll) },
-        { label: 'Zoom in here', action: () => MB.map.setView(ll, Math.min(MB.map.getMaxZoom ? MB.map.getMaxZoom() : 19, MB.map.getZoom() + 2)) },
+        { label: 'Zoom in here', action: () => MB.map.setView(ll, Math.min(MB.map.getMaxZoom ? MB.map.getMaxZoom() : 19, MB.chosenZoom() + 2)) },
         { sep: true },
         { label: 'Add marker here', action: () => {
           const f = MB.restoreFeature({ type: 'marker', latlng: [ll.lat, ll.lng], style: MB.newShapeStyle(true) });

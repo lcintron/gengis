@@ -72,7 +72,7 @@ function makeAdsb(count) {
     native: { app: false, platform: 'web' }, // (js/native.js, outside the Android app: MB.getText is fetch)
     getText: async (url, timeout) => { const r = await fetch(url, { cache: 'no-store' }); return { ok: r.ok, status: r.status, text: await r.text() }; },
     escapeHtml: s => String(s), zoomText: t => String(t), setZoomText() {}, settings: {}, saveSettings() {}, autosave: null, toast() {}, on() {}, emit() {},
-    map, tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
+    map, chosenZoom: () => map.getZoom(), tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
     ICON: { search: '' }, data: { sourceOpen: () => false, infoIcon: () => '', dotHtml: id => '<span id="' + id + '"></span>', setDot: () => {} }
   };
   const ctx = {
@@ -486,4 +486,13 @@ test('ADS-B: a view larger than a network answers for keeps its near corners and
   assert.equal(q.nm, 250);
   g.corners.slice(2).forEach(c => assert.ok(g.at(q).distanceTo(c) / 1852 <= 250.05, 'a near corner is inside'));
   assert.equal(q.note, '250 NM around the near part of the view');
+});
+
+test('ADS-B: a network is asked from the zoom that is shown, a hill in the middle of a 3D map notwithstanding', () => {
+  const { MB } = makeAdsb(), src = { id: 'adsbfi' }, from = MB.adsb.minZoomFor(src.id);
+  MB.map.getZoom = () => from - 0.004;
+  MB.chosenZoom = () => from;
+  assert.equal(MB.adsb.zoomedOut(src), false);
+  MB.chosenZoom = () => from - 0.25;
+  assert.equal(MB.adsb.zoomedOut(src), true);
 });

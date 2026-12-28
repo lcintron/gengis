@@ -580,7 +580,7 @@ window.MB = window.MB || {};
       const bounds = MB.map.viewBounds(), middle = MB.map.getCenter();
       const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
-      const zNow = Math.round(MB.map.getZoom());
+      const zNow = Math.round(MB.chosenZoom());
       const A = MB.tileAddress, spec = A.spec(bm), box = A.box(bounds);
       const maxZ = (spec && spec.options.maxZoom) || 19;
       const anyData = MB.data.catalog().some(ds => ds.enabled);

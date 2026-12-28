@@ -322,7 +322,7 @@ window.MB = window.MB || {};
       if (!this.enabled() || this.running || !navigator.onLine) return;
       const A = MB.tileAddress, spec = A.spec(MB.state.basemap);
       if (!A.can(spec)) return; // (a base map with no address template: nothing to preload)
-      const z = Math.round(MB.map.getZoom());
+      const z = Math.round(MB.chosenZoom());
       const maxZ = spec.options.maxZoom || 19;
       const b = MB.map.flatBounds().pad(-0.25); // the center half of the view as it is flat and north-up: where a zoom in lands
       const key = MB.state.basemap + '|' + z + '|' + b.toBBoxString();

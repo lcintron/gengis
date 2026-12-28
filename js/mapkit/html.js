@@ -235,6 +235,7 @@ window.MB = window.MB || {};
       if (!this._htmlOn) return;
       this._followCamera();
       obj._mbPlace(this._frame.project, this._htmlView());
+      if (this._ground) this.lookBehind(); // (new, or somewhere else: a hill may be in front of it now)
     },
 
     // Where on the screen a point object was last placed, if it is hidden for being outside the view (it is not placed

@@ -278,6 +278,7 @@ window.MB = window.MB || {};
   // `level`: read at the height of what is held, as all of one pull at a handle is (levelOf).
   const pointerPlane = (e, level) => planeOf(pointerPx(e), level);
   const levelOf = r => (MB.map.hasTerrain && MB.map.hasTerrain() ? ll(L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) : null);
+  const onePoint = l => l.mb.type === 'marker' || l.mb.type === 'text';
   const holdGround = on => { if (MB.map.holdGround) MB.map.holdGround(on); }; // (no heights arrive under what is being changed)
 
   MB.scaler = {
@@ -575,12 +576,12 @@ window.MB = window.MB || {};
       const dr = { start: planeOf(p), snaps: targets.map(snapshot) };
       // A pin is taken by its head, and on standing ground what is behind the head is another hill: there it goes by
       // its foot, as far as the pointer goes on the screen, and the others with it.
-      const held = MB.map.hasTerrain && MB.map.hasTerrain() ? targets.find(l => this.on(l, e, p)) : null;
-      const foot = held && (held.mb.type === 'marker' || held.mb.type === 'text') ? screenCp(held.getLatLng()).subtract(p) : L.point(0, 0);
+      const held = MB.map.hasTerrain && MB.map.hasTerrain() ? targets.find(l => onePoint(l) && this.on(l, e, p)) : null; // (whatever of the group is on the hill behind)
+      const foot = held ? screenCp(held.getLatLng()).subtract(p) : L.point(0, 0);
       const ground = q => planeOf(q.add(foot));
       const one = dr.snaps.length === 1 ? dr.snaps[0] : null;
       // a marker or a text is one point, so it is what the drag can drop onto a catch
-      const magnet = one && (one.layer.mb.type === 'marker' || one.layer.mb.type === 'text') ? one : null;
+      const magnet = one && onePoint(one.layer) ? one : null;
       MB.edit.gesture(e, {
         holds: () => dr.snaps.map(sn => sn.layer), // what an undo or a delete under the drag would take away
         start: () => { this.drag = dr; dr.start = ground(p); },

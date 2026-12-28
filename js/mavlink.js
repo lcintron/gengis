@@ -892,7 +892,7 @@ window.MB = window.MB || {};
         if (!b) return;
         const v = this.vehicles.get(+b.dataset.sys);
         if (!v || v.lat == null) return;
-        MB.map.setView([v.lat, v.lon], Math.max(MB.map.getZoom(), 16));
+        MB.map.setView([v.lat, v.lon], Math.max(MB.chosenZoom(), 16));
         this.select(v.sysid);
       });
       const l = panel.querySelector('#mavLabels'), t = panel.querySelector('#mavTrails');

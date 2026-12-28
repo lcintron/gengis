@@ -196,6 +196,58 @@ test('heights that arrive during a drag do not move what is held; they are there
   await expect.poll(async () => Math.round((await ground(page)).high)).toBe(1500);
 });
 
+// How each is drawn between two pixels with one press: a finger is played, the others are the mouse.
+const DRAWN = {
+  'a preset shape': { go: () => { MB.settings.shapePreset = 'hexagon'; MB.tools.set('shape'); }, type: 'polygon' },
+  'ink': { go: () => MB.tools.set('annotate'), key: 'Shift', type: 'ink' },
+  'a rectangle by finger': { go: () => { MB.settings.rectMode = 'corner'; MB.tools.set('rectangle'); }, finger: true }
+};
+for (const [what, how] of Object.entries(DRAWN)) {
+  test('heights that arrive while ' + what + ' is drawn do not bend it', async ({ page }) => {
+    await start(page, { tiles: true });
+    let give = null; const waits = new Promise(r => { give = r; });
+    await page.route(HOST, async r => { await waits; return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }); });
+    await page.evaluate(() => { MB.state.snapping = false; MB.test.setView(40, -100, 12); MB.terrain.setThreeD(true); });
+    await page.waitForFunction(() => MB.test.camera().pitch === 50);
+    await still(page);
+    const A = { x: 300, y: 260 }, B = { x: 470, y: 420 }, a = await place(page, A), b = await place(page, B), from = await at(page, A), to = await at(page, B);
+    await page.evaluate(how.go);
+    const finger = (type, p) => page.evaluate(([t, x, y]) => (t === 'pointerdown' ? document.elementFromPoint(x, y) : window.fingerOn).dispatchEvent(Object.assign(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: t === 'pointermove' ? -1 : 0, buttons: t === 'pointerup' ? 0 : 1, clientX: x, clientY: y }))), [type, p.x, p.y]);
+    const between = k => ({ x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k });
+    if (how.finger) { await page.evaluate(p => { window.fingerOn = document.elementFromPoint(p.x, p.y); }, from); await finger('pointerdown', from); await finger('pointermove', between(0.3)); }
+    else { if (how.key) await page.keyboard.down(how.key); await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(between(0.3).x, between(0.3).y, { steps: 4 }); }
+    give();
+    await page.waitForTimeout(700);
+    expect((await ground(page)).high, 'the ground stands still').toBe(0);
+    if (how.finger) { await finger('pointermove', to); await finger('pointerup', to); }
+    else { await page.mouse.move(to.x, to.y, { steps: 4 }); await page.mouse.up(); if (how.key) await page.keyboard.up(how.key); }
+    await expect.poll(async () => (await features(page)).length).toBe(1);
+    const pts = (await features(page))[0].latlngs.flat(how.type === 'ink' ? 0 : 1), lats = pts.map(p => p[0]), lngs = pts.map(p => p[1]);
+    const near = (got, want) => expect(Math.abs(got - want), what).toBeLessThan(2e-4); // (a pixel and a half)
+    near(Math.max(...lats), a.lat); near(Math.min(...lats), b.lat); near(Math.min(...lngs), Math.min(a.lng, b.lng)); near(Math.max(...lngs), Math.max(a.lng, b.lng));
+    await expect.poll(async () => Math.round((await ground(page)).high), 'and then they come').toBe(1500);
+  });
+}
+
+test('the graphics context lost under a drag: the ground is up again before it is let go', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  const p = { x: 420, y: 330 }, ll = await place(page, p);
+  await add(page, [{ id: 'pin', type: 'marker', latlng: [ll.lat, ll.lng] }]);
+  await still(page);
+  await page.evaluate(() => { MB.state.snapping = false; MB.selectFeature(null); MB.tools.set('select'); });
+  const head = await page.evaluate(() => MB.test.hitPoint('pin'));
+  await click(page, head);
+  const from = await at(page, head);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 12, from.y + 8, { steps: 4 });
+  expect(await page.evaluate(() => MB.edit.busy())).toBe(true);
+  await page.evaluate(() => MB.test.withoutGraphics(() => {}));
+  await expect.poll(async () => { const g = await ground(page); return [g.up, g.high > 500]; }).toEqual([true, true]);
+  await page.mouse.up();
+});
+
 test('heights that come late raise the ground little by little, and the middle of the map with it', async ({ page }) => {
   await start(page, { tiles: true });
   let give = null; const waits = new Promise(r => { give = r; });
@@ -271,6 +323,33 @@ test('the zoom read out is the one that was chosen, and + goes on from it, whate
   await still(page);
   expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(13, 5);
 });
+
+for (const zoom of [12, 15]) {
+  test('a view saved on hills is the view it opens with, zoom ' + zoom, async ({ page }) => {
+    await hills(page);
+    await page.evaluate(z => MB.test.setView(40.03, -100.05, z), zoom);
+    await up(page, 25, 50);
+    for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await drag(page, { x: 420, y: 330 }, to); await settled(page); }
+    const spots = [{ x: 200, y: 150 }, { x: 700, y: 150 }, { x: 700, y: 600 }, { x: 200, y: 600 }], there = await Promise.all(spots.map(p => place(page, p)));
+    const was = await page.evaluate(() => MB.test.view().zoom), saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
+    expect(saved.view.zoom, 'what an earlier version reads').toBe(zoom);
+    expect(Math.abs(saved.view.groundZoom - zoom)).toBeGreaterThan(0.001);
+    expect(await page.evaluate(p => MB.projectForFile(p).view, saved)).toEqual(saved.view);
+    for (const from of ['a flat map', 'ground standing already']) {
+      if (from === 'a flat map') { await page.evaluate(() => { MB.newProject(); MB.test.setCamera(0, 0); MB.test.setView(41, -99, 9); }); await gone(page); }
+      await page.evaluate(p => MB.loadProject(p), saved);
+      await settled(page);
+      expect(await page.evaluate(() => MB.test.view().zoom), from).toBeCloseTo(was, 5);
+      for (const [i, ll] of there.entries()) expect(off(await point(page, ll), spots[i]), from + ': each place where it was').toBeLessThan(2);
+      await expect(page.locator('.mb-status .zoom')).toHaveAttribute('title', 'Zoom ' + zoom);
+    }
+    await page.evaluate(() => MB.test.tiltTo(0));
+    await page.waitForFunction(() => !MB.test.camera().pitch);
+    await still(page);
+    const flat = await page.evaluate(() => MB.serializeProject().view);
+    expect([flat.zoom, 'groundZoom' in flat], 'flat there is nothing more to say').toEqual([zoom, false]);
+  });
+}
 
 test('switched off while tilted, the ground sinks and the camera goes down with it evenly', async ({ page }) => {
   await hills(page);
@@ -431,6 +510,23 @@ test('what lies behind a hill is not caught through it', async ({ page }) => {
   await expect.poll(faint).toEqual([0.25, 0.25, 1]);
   await page.evaluate(() => MB.terrain.setThreeD(false));
   await expect.poll(faint, 'on flat ground').toEqual([1, 1, 1]);
+});
+
+test('a pin put behind a hill of a map that stands still is faint, and whole while it is selected', async ({ page }) => {
+  await hills(page, z => hillPng(512, 3000, z));
+  await up(page, 0, 60);
+  const n = 4096, x = Math.floor(80 / 360 * n), y = Math.floor((1 - Math.log(Math.tan(Math.PI / 4 + 40 * Math.PI / 360)) / Math.PI) / 2 * n);
+  const lat = v => 360 / Math.PI * Math.atan(Math.exp((1 - 2 * v / n) * Math.PI)) - 90, lng = (x + 0.5) / n * 360 - 180;
+  await page.evaluate(([la, ln]) => MB.test.setView(la, ln, 13), [lat(y + 0.5), lng]);
+  await settled(page);
+  await page.waitForTimeout(400);
+  await add(page, [{ id: 'pin', type: 'marker', latlng: [lat(y + 0.25), lng] }, { id: 'front', type: 'marker', latlng: [lat(y + 0.72), lng] }]);
+  const faint = () => page.evaluate(() => ['pin', 'front'].map(id => MB.test.faint(id)));
+  await expect.poll(faint).toEqual([0.25, 1]);
+  await page.locator('#layerScroll .obj-item[data-fid="pin"]').click();
+  await expect.poll(faint, 'chosen from the list').toEqual([1, 1]);
+  await page.evaluate(() => MB.deselect());
+  await expect.poll(faint).toEqual([0.25, 1]);
 });
 
 test('with the ground gone the flat map is the picture and the places it was before', async ({ page }) => {

@@ -528,6 +528,41 @@ test('the zoom a drag over hills leaves is the ground\'s, and goes with it; a zo
   assert.equal(a.map.getZoom(), 10, 'zoomed meanwhile: that counts');
 });
 
+test('the graphics context lost under what is held: the new ground does not wait for it to be let go', async () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  a.map.holdGround(true);
+  a.stored.set('11/7/7', TILE);
+  let out = false;
+  const tile = a.tile(11, 7, 7).then(() => { out = true; });
+  await a.tick(20);
+  const waited = !out;
+  a.gl.fire('webglcontextlost');
+  await tile;
+  assert.deepEqual([waited, out], [true, true]);
+  a.map.holdGround(false);
+});
+
+test('the zoom of a view saved on hills comes back with the ground, and goes with it', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  a.map.setGroundZoom(12.3);
+  assert.ok(Math.abs(a.map.getZoom() - 12.3) < 1e-9, 'where it stands already');
+  assert.equal(a.map.flatZoom(), 12);
+  a.tilt(0);
+  assert.equal(a.map.getZoom(), 12);
+  // a project opened: the ground comes after the view
+  const b = standing(() => 0, 1);
+  b.gl._pitch = 50;
+  b.map.setGroundZoom(11.8);
+  assert.equal(b.map.getZoom(), 12);
+  b.map.setGround(true);
+  b.sink();
+  assert.deepEqual([Math.round(b.map.getZoom() * 1e6) / 1e6, b.map.flatZoom()], [11.8, 12]);
+});
+
 test('a tile the engine is about to give a new texture hands back the one it has', () => {
   const a = standing(() => 0, 1), handed = [], tile = { demTexture: 'old', needsTerrainPrepare: true, clearTextures(p) { handed.push([this.demTexture, p]); this.demTexture = null; } };
   const real = a.gl.setTerrain;
@@ -679,6 +714,24 @@ test('only a true is on, whatever a file holds', () => {
     assert.equal(reopen(a, Object.assign({}, p, { terrain })), false, JSON.stringify(terrain));
     assert.equal('terrain' in a.MB.serializeProject(), false);
   }
+});
+
+test('the map\'s own zoom is saved beside the chosen one in 3D only, and taken from a file only where it can be one', () => {
+  const a = app(), set = [];
+  a.MB.map.setGroundZoom = z => set.push(z);
+  a.MB.map.setCamera = () => {};
+  a.MB.chosenZoom = () => 5;
+  a.MB.map.getZoom = () => 5.02;
+  assert.equal('groundZoom' in a.MB.serializeProject().view, false);
+  a.MB.terrain.setThreeD(true);
+  const p = plain(a.MB.serializeProject());
+  assert.deepEqual([p.view.zoom, p.view.groundZoom], [5, 5.02]);
+  assert.equal(plain(a.MB.projectForFile(p)).view.groundZoom, 5.02);
+  const open = (view, terrain) => { set.length = 0; a.MB.loadProject(plain(Object.assign({}, p, { view: Object.assign({}, p.view, { pitch: 50 }, view) }, terrain))); return set.length; };
+  assert.equal(open({}), 1);
+  assert.deepEqual(set, [5.02]);
+  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
+  assert.equal(open({}, { terrain: { relief: true } }), 0, 'nor without 3D');
 });
 
 test('undo and redo leave the switch where it is', () => {

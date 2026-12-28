@@ -964,7 +964,7 @@ window.MB = window.MB || {};
     if (layer.getBounds) {
       const b = layer.getBounds();
       if (b.isValid()) MB.map.fitBounds(b.pad(0.3), { maxZoom: 18 });
-    } else if (layer.getLatLng) MB.map.setView(layer.getLatLng(), Math.max(MB.map.getZoom(), 16));
+    } else if (layer.getLatLng) MB.map.setView(layer.getLatLng(), Math.max(MB.chosenZoom(), 16));
   };
 
   /* ---------- style clipboard ---------- */

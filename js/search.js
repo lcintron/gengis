@@ -75,7 +75,7 @@ window.MB = window.MB || {};
       if (res.bounds && res.bounds.isValid() && res.type !== 'coordinates') {
         MB.map.fitBounds(res.bounds, { maxZoom: opts.maxZoom || 17, padding: [20, 20] });
       } else {
-        MB.map.setView(res.latlng, opts.zoom || Math.max(MB.map.getZoom(), 16));
+        MB.map.setView(res.latlng, opts.zoom || Math.max(MB.chosenZoom(), 16));
       }
       this.showMarker(res.latlng, res.label);
       if (res.outline) { // an MGRS square: its edges, until the result is dismissed

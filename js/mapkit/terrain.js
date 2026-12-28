@@ -581,6 +581,7 @@ window.MB = window.MB || {};
     gl.on('webglcontextlost', () => {
       if (map._ground) { map._ground = null; gl.terrain = null; gl._elevationFreeze = false; showAll(map); }
       map._groundTurn = null;
+      if (held) { held.done(); held = null; } // (what the new context asks for does not wait for the pointer)
       if (shaded === map) forgetAll();
       map.whenStyleReady(() => {
         if (gl.getTerrain && gl.getTerrain()) gl.setTerrain(null); // (as it stood then: put up again below, as it is to stand now)
@@ -630,12 +631,23 @@ window.MB = window.MB || {};
     },
     // Something on it is held under the pointer, or let go of (js/edit/core.js).
     holdGround(on) { if (on) hold(this); else letIn(); },
+    // What is drawn on the page has changed while the map stands still: one more or moved (js/mapkit/html.js), or another
+    // one selected (js/terrainui.js). Which of it is behind a hill is looked at again.
+    lookBehind() { if (this._ground) lookBehind(this); },
     // Whether it is standing now: places are then no plane on the screen, but the ground js/mapkit/terrain.js holds.
     hasTerrain() { return !!this._ground; },
     // Whether the eye has that place in sight, and no ground in front of it.
     inSight(ll, near) { return !this._ground || this._ground.sees(kit.latLng(ll), near); },
     // The zoom without what the ground under the middle adds to it: the one + and - count from (js/mapkit/map.js).
     flatZoom() { const d = this._groundDrift, z = this.getZoom(); return d && same(d.at, this.engine().getZoom()) ? z - d.at + d.flat : z; },
+    // The map's own zoom as it was saved beside the chosen one (js/project.js): it comes back with the ground, and goes
+    // with it.
+    setGroundZoom(zoom) {
+      const gl = this.engine(), at = gl.getZoom();
+      this._groundDrift = { flat: at, by: (zoom - this.getZoom()) / Math.max(0.05, growth(gl.getPitch())), at };
+      if (this._ground) { grow(this); tellZoom(this); gl.triggerRepaint(); }
+      return this;
+    },
     // The connection is back: tiles that did not come are asked for again, at once.
     refreshRelief() {
       if (sources(this).length) { round = 0; askAgain(); }

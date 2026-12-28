@@ -1343,7 +1343,7 @@ window.MB = window.MB || {};
       if (!rec.meta.visible) await this.setVisible(rec.meta.id, true);
       else await this.draw(rec);
       const b = L.geoJSON(f.geometry).getBounds();
-      if (b.isValid()) { if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.map.getZoom(), 17)); else MB.map.fitBounds(b.pad(0.2), { maxZoom: 18 }); }
+      if (b.isValid()) { if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.chosenZoom(), 17)); else MB.map.fitBounds(b.pad(0.2), { maxZoom: 18 }); }
       let layer = null;
       if (rec.group) rec.group.eachLayer(l => { if (l.feature === f) layer = l; });
       if (layer && MB.data && MB.data.pick) MB.data.pick({ ds: rec.ds, layer, props: f.properties || {} });
@@ -1412,7 +1412,7 @@ window.MB = window.MB || {};
       let b = null;
       (ids || [id]).forEach(i => { const r = layers.get(i); if (r && r.meta.bounds) { const x = L.latLngBounds(r.meta.bounds); b = b ? b.extend(x) : x; } });
       if (!b || !b.isValid()) return;
-      if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.map.getZoom(), 16));
+      if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.chosenZoom(), 16));
       else MB.map.fitBounds(b.pad(0.1), { maxZoom: 18 });
     },
     async remove(id) {

@@ -394,7 +394,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       return this.minZoomFor(id);
     },
-    zoomedOut(src) { return MB.map.getZoom() < this.minZoomFor(src.id); },
+    zoomedOut(src) { return MB.chosenZoom() < this.minZoomFor(src.id); },
     // A network source below NET_ZOOM: no requests, its aircraft off the map, until the map is zoomed in again.
     wait(src) {
       const rt = this.rt[src.id];
@@ -603,7 +603,7 @@ window.MB = window.MB || {};
       const pane = MB.map.getPane('mb-adsb');
       if (!pane) return;
       const cf = this.conf();
-      pane.classList.toggle('labels', !!cf.labels && MB.map.getZoom() >= LABEL_ZOOM);
+      pane.classList.toggle('labels', !!cf.labels && MB.chosenZoom() >= LABEL_ZOOM);
       if (this.legend) this.legend.classList.toggle('hidden', !this.anyOn());
     },
 
@@ -792,7 +792,7 @@ window.MB = window.MB || {};
       if (!hit) this.aircraft.forEach(e => { if (!hit && e.info && (e.info.flight.toUpperCase().startsWith(q) || (e.info.r || '').toUpperCase().startsWith(q))) hit = e; });
       if (hit) {
         say(`<div class="note">${esc(this.label(hit.info))} is on the map.</div>`);
-        MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.map.getZoom(), 9));
+        MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.chosenZoom(), 9));
         this.select(hit.id);
         return;
       }

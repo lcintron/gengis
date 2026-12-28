@@ -250,6 +250,10 @@ window.MB = window.MB || {};
       const round = v => Math.round(v * 10) / 10;
       if (round(cam.bearing)) p.view.bearing = round(cam.bearing);
       if (round(cam.pitch)) p.view.pitch = round(cam.pitch);
+      // Hills change the map's own zoom a little (MB.chosenZoom): with it beside the chosen one the view comes back as it
+      // was. An earlier version takes no notice of it.
+      const zoom = MB.map.getZoom();
+      if (MB.terrain && MB.terrain.threeD && Math.abs(zoom - p.view.zoom) > 1e-6) p.view.groundZoom = zoom;
       p.basemap = basemapRef(s.basemap);
       // only the definitions this project uses, and nothing secret in them
       const prov = s.basemap && s.basemap.startsWith('custom:') ? MB.getProvider(s.basemap.slice(7)) : null;
@@ -285,7 +289,7 @@ window.MB = window.MB || {};
     units: 'system shortDistances coordinates', editing: 'showMeasurements continueDrawing snapping',
     layers: ['id name visible locked grouped fields'], activeLayer: 0,
     features: ['id layerId type name style visible locked rotation label zoom showMeasures attrs latlng latlngs radius text svg'],
-    svgLibrary: 0, view: 'lat lng zoom bearing pitch',
+    svgLibrary: 0, view: 'lat lng zoom bearing pitch groundZoom',
     basemap: 'name tiles options ' + RENDERING.join(' '),
     dataSources: ['uri name enabled hidden custom'],
     tileProviders: [TILES + ' id name attribution group layers version styles transparent crs wmsParams bounds sublayers alphas'],
@@ -543,6 +547,7 @@ window.MB = window.MB || {};
         // A view that says nothing about the camera is a flat north-up one: a project saved before the map could
         // turn, and every project of a map that was not turned.
         if (MB.map.setCamera) MB.map.setCamera({ bearing: Number.isFinite(v.bearing) ? v.bearing : 0, pitch: Number.isFinite(v.pitch) ? v.pitch : 0 });
+        if (v.pitch > 0 && Number.isFinite(v.groundZoom) && MB.state.terrain.threeD && Math.abs(v.groundZoom - v.zoom) < 5) MB.map.setGroundZoom(v.groundZoom);
       }
     });
     MB.emit('units', MB.state.units);

@@ -200,7 +200,7 @@ test('the checkbox and the Move tool are wired to the setting', () => {
   // (the drag works on the plane of the ground, so where the object now is is handed over as a screen pixel, which
   // is where the catches are looked for and shown)
   assert.match(scale, /MB\.edit\.snap\.track\(screenOf\(magnet\.pos\.add\(d\)\), \{ exclude: \[magnet\.layer\], alt: !!\(ev && ev\.altKey\) \}\)/);
-  assert.match(scale, /const magnet = one && \(one\.layer\.mb\.type === 'marker' \|\| one\.layer\.mb\.type === 'text'\) \? one : null;/,
+  assert.match(scale, /const onePoint = l => l\.mb\.type === 'marker' \|\| l\.mb\.type === 'text';[\s\S]*const magnet = one && onePoint\(one\.layer\) \? one : null;/,
     'and a line, a shape or a circle never catches in a whole-object drag');
   assert.match(read('js/edit/core.js'), /const tol = opts\.tolerance == null \? MB\.SNAP_PX : opts\.tolerance;/);
   assert.match(read('js/edit/core.js'), /if \(!MB\.state\.snapping \|\| opts\.alt\) return best;/, 'the setting, read on every search');

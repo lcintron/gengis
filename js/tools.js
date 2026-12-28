@@ -540,6 +540,7 @@ window.MB = window.MB || {};
     // touch event that follows the pointer one, which never reaches it), back as they were after.
     hold(on) {
       const m = MB.map;
+      if (m.holdGround) m.holdGround(on); // (nor do heights arrive: the shape would be drawn on two grounds)
       if (on) { this.held = ['dragging', 'touchZoom'].filter(h => m[h] && m[h].enabled()); this.held.forEach(h => m[h].disable()); }
       else if (this.held) { this.held.forEach(h => m[h].enable()); this.held = null; }
     },

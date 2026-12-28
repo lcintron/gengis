@@ -187,7 +187,7 @@ window.MB = window.MB || {};
       if (!MB.map || !MB.imports) return;
       this.init();
       this.group.clearLayers();
-      const map = MB.map, zoom = map.getZoom(), view = map.viewBounds().pad(0.05), placed = [];
+      const map = MB.map, zoom = MB.chosenZoom(), view = map.viewBounds().pad(0.05), placed = [];
       const free = r => !placed.some(q => r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h);
       for (const rec of MB.imports.drawn().reverse()) {
         const look = rec.meta.look, lb = look.label;

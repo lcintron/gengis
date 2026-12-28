@@ -211,6 +211,10 @@ over.
 | ELEV-26 | On hills the scale bar says the map's scale, and a corner pulled a few pixels scales a shape a little | e2e:ground.spec.js | | |
 | ELEV-27 | The zoom read out and saved is the one that was chosen; + and - go on from it | e2e:ground.spec.js | | |
 | ELEV-28 | Relief and 3D are switched from a button on the map and its menu, by mouse, finger and keyboard | e2e:terrain.spec.js | | |
+| ELEV-29 | A view saved in 3D on hills opens as it was, and an earlier version reads the chosen zoom from the same file | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-30 | A pin put behind a hill of a still map is faint at once; selected from the list it is whole | e2e:ground.spec.js | | |
+| ELEV-31 | A preset shape, ink and a shape drawn by finger are not bent by heights that arrive meanwhile; a context lost under a drag has its ground back before the release | e2e:ground.spec.js | | |
+| ELEV-32 | Data layers, traffic, names and labels go by the zoom that is shown | unit:datalayers.test.js + unit:adsb.test.js | | |
 
 ## Data and live
 

@@ -535,6 +535,25 @@ test('the Move tool drags what is selected: by the pixels the pointer moved, as 
   assert.deepEqual(MB.changed.map(l => l.mb.id), ['m']);
 });
 
+test('a group taken by the head of a pin goes by the pin, though a shape drawn before it lies under the pointer too', () => {
+  for (const order of [['s', 'm'], ['m', 's']]) {
+    const { MB, win, container } = loadMove(), marker = featureAt('m', 'marker', 0, 1), asked = [];
+    const shape = { mb: { id: 's', type: 'line', style: {} }, _pts: [{ lat: 0, lng: 1 }, { lat: 0, lng: 1.2 }],
+      getLatLngs() { return this._pts; }, setLatLngs(p) { this._pts = p; return this; }, containsPoint: () => true };
+    const all = { m: marker, s: shape };
+    order.forEach(id => { MB.featureLayers[id] = all[id]; MB.multi.add(all[id]); });
+    MB.selected = shape;
+    MB.map.hasTerrain = () => true;
+    const planeOf = MB.map.planeOf;
+    MB.map.planeOf = p => { asked.push([p.x, p.y]); return planeOf.call(MB.map, p); };
+    container.dispatch('pointerdown', press({ clientX: 100, clientY: -14, target: marker.el }));
+    asked.length = 0;
+    win.fire('pointermove', move(140, 46));
+    assert.ok(asked.some(p => p[0] === 140 && p[1] === 60), order + ': the ground is read at the foot of the pin, 14 px below its head');
+    win.fire('pointerup', up(140, 46));
+  }
+});
+
 test('a marker dragged with the Move tool catches what it is let go near; a line never does', () => {
   const { MB, win, container } = loadMove();
   const marker = featureAt('m', 'marker', 0, 1);

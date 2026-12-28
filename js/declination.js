@@ -172,7 +172,7 @@ window.MB = window.MB || {};
 
     // Isogonic lines for the view: the declination on a grid of screen points, traced by marching squares.
     render() {
-      const map = MB.map, size = map.getSize(), year = modelYear(), iv = interval(map.getZoom());
+      const map = MB.map, size = map.getSize(), year = modelYear(), iv = interval(MB.chosenZoom());
       const padX = Math.round(size.x * 0.1), padY = Math.round(size.y * 0.1);
       const cols = Math.ceil((size.x + 2 * padX) / CELL) + 1, rows = Math.ceil((size.y + 2 * padY) / CELL) + 1;
       const px = i => i * CELL - padX, py = j => j * CELL - padY;
@@ -245,7 +245,7 @@ window.MB = window.MB || {};
     statusText() {
       if (!this.on) return 'Off';
       const ll = MB.map.getCenter(), dec = declination(Math.max(-90, Math.min(90, ll.lat)), ll.lng);
-      return `At the map center: ${fmt(dec, 1)} · lines every ${levelText(interval(MB.map.getZoom()), interval(MB.map.getZoom())).replace(/[EW]$/, '')}`;
+      return `At the map center: ${fmt(dec, 1)} · lines every ${levelText(interval(MB.chosenZoom()), interval(MB.chosenZoom())).replace(/[EW]$/, '')}`;
     },
     tickStatus() {
       const el = document.getElementById('declStatus');

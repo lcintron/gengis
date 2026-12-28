@@ -610,7 +610,7 @@ window.MB = window.MB || {};
     },
 
     refresh() {
-      const zoom = MB.map.getZoom();
+      const zoom = MB.chosenZoom();
       this.catalog().forEach(ds => {
         if (!ds.enabled || ds.checking) return; // wait until the update stamp is known before caching anything
         const from = this.minZoomOf(ds.def);
@@ -646,7 +646,7 @@ window.MB = window.MB || {};
     // are exchanged in one step, so the layer is neither blank nor drawn (and identified) twice in between.
     settle(ds) {
       if (!ds.enabled || !ds.group) return;
-      const zoom = MB.map.getZoom(), view = MB.map.viewBounds();
+      const zoom = MB.chosenZoom(), view = MB.map.viewBounds();
       if (zoom < this.minZoomOf(ds.def) || zoom > (ds.def.maxZoom == null ? Infinity : ds.def.maxZoom)) { ds.cells.forEach(c => hideCell(ds, c)); return; }
       const level = this.levelFor(ds.def, zoom), prefix = 'L' + level.idx + ':';
       const max = ds.def.maxCells || MAX_CELLS;
@@ -667,7 +667,7 @@ window.MB = window.MB || {};
     },
 
     async loadCell(ds, cell, level) {
-      level = level || this.levelFor(ds.def, MB.map.getZoom());
+      level = level || this.levelFor(ds.def, MB.chosenZoom());
       const memKey = 'L' + level.idx + ':' + cell.key;
       const key = ds.def.id + '|r' + CACHE_REV + '|' + memKey;
       if (ds.loading.has(key)) return;
@@ -1607,7 +1607,7 @@ window.MB = window.MB || {};
           row('Size', `${MB.formatDistance(L.latLng(c.lat, b.getWest()).distanceTo(L.latLng(c.lat, b.getEast())))} × ${MB.formatDistance(L.latLng(b.getSouth(), c.lng).distanceTo(L.latLng(b.getNorth(), c.lng)))}`, 'Bounding box, east-west × north-south');
       } else if (l.getLatLng) where = row('Position', MB.formatLatLng(l.getLatLng()));
     } catch (e) { /* ignore */ }
-    const level = MB.data.levelFor(def, MB.map.getZoom());
+    const level = MB.data.levelFor(def, MB.chosenZoom());
     const generalized = level && level.offset > 0;
     const geom = row('Geometry', kinds[geo.type] || geo.type) + (parts > 1 ? row('Parts', parts) : '') + row('Vertices', vertices ? vertices.toLocaleString() : '') + measures + where;
 

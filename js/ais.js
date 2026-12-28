@@ -449,7 +449,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       return this.minZoomFor(id);
     },
-    zoomedOut(src) { return MB.map.getZoom() < this.minZoomFor(src.id); },
+    zoomedOut(src) { return MB.chosenZoom() < this.minZoomFor(src.id); },
     wait(src) {
       const rt = this.rt[src.id];
       rt.gen++; clearTimeout(rt.timer); clearTimeout(rt.subTimer);
@@ -614,7 +614,7 @@ window.MB = window.MB || {};
 
     applyPaneState() {
       const pane = MB.map.getPane('mb-ais');
-      if (pane) pane.classList.toggle('labels', !!this.conf().labels && MB.map.getZoom() >= LABEL_ZOOM);
+      if (pane) pane.classList.toggle('labels', !!this.conf().labels && MB.chosenZoom() >= LABEL_ZOOM);
     },
 
     setTypeShown(kind, on) {
@@ -697,7 +697,7 @@ window.MB = window.MB || {};
       if (!hit) this.vessels.forEach(e => { if (!hit && e.info && e.info.name.toUpperCase().includes(Q)) hit = e; });
       if (!hit) { say('<div class="note">No tracked vessel by that name, call sign or MMSI.</div>'); return; }
       say(`<div class="note">${esc(this.label(hit.info))} is on the map.</div>`);
-      MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.map.getZoom(), 12));
+      MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.chosenZoom(), 12));
       this.select(hit.mmsi);
     },
 

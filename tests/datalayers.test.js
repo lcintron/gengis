@@ -84,12 +84,13 @@ function makeData(opts) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/datalayers.js'), 'utf8'), ctx, { filename: 'js/datalayers.js' });
   const A = MB.data;
+  const refresh = A.refresh;
   A.refresh = () => {};          // what is drawn is another test's question; the credits are this one's
   A.refreshSoon = () => {};
   A.buildSets();
 
   return {
-    A, MB, ctx, services, fetched, calls, counts, events,
+    A, MB, ctx, refresh, services, fetched, calls, counts, events,
     // the credits on the map now, as the control would show them
     shown: () => [...counts.keys()].filter(k => counts.get(k) > 0),
     countOf: t => counts.get(t) || 0,
@@ -842,4 +843,26 @@ test('every ring of an area carries the band, each offset into the area and not 
   assert.equal(offsets[2], -offsets[0], 'the second part runs the other way, so its own inside is the other side');
   // a ring of fewer than three points is no ring and draws nothing
   assert.equal(A.bands.of({ options: { band: 'comb' }, getLatLngs: () => [[ll(1, 2), ll(3, 4)]] }), null);
+});
+
+test('a layer loads from the zoom that is shown, whatever a hill in the middle of a 3D map makes of the map\'s own', async () => {
+  const { A, MB, refresh } = makeData(), asked = [];
+  await A.enable('fria');
+  const ds = A.sets.fria, from = A.minZoomOf(ds.def);
+  ds.checking = false;
+  A.loadCell = (s, cell) => asked.push(cell.key);
+  MB.map.getZoom = () => from - 0.004;
+  MB.chosenZoom = () => from;
+  refresh.call(A);
+  assert.ok(asked.length > 0);
+  assert.doesNotMatch(ds.status, /Zoom in/);
+  MB.chosenZoom = () => from - 0.25;
+  refresh.call(A);
+  assert.match(ds.status, /Zoom in to zoom/);
+});
+
+test('whatever goes by the zoom goes by the one that is shown', () => {
+  for (const f of ['adsb', 'ais', 'datalayers', 'declination', 'importstyle', 'mavlink', 'offline', 'places', 'search', 'tiles']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'js', f + '.js'), 'utf8'), /map\.getZoom\(\)/, f);
+  }
 });
