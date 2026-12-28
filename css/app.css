@@ -915,6 +915,10 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 }
 @media (hover: none) and (pointer: coarse) {
   /* touch: bigger hit areas, no hover-only affordances */
+  /* a finger resting on a heading, a button or the credits would select a word, and the phone lays its Copy and Share
+     bar over the toolbar: only fields and what is there to be copied can be selected (and bubbles, .mb-popup-box) */
+  body { -webkit-user-select: none; user-select: none; }
+  input, textarea, code, #aboutVersion, #attrBody td, .err, .cloud-error { -webkit-user-select: text; user-select: text; }
   .svg-card .del { display: block; }
   .layer-item, .obj-item { padding-top: 6px; padding-bottom: 6px; }
   #layerScroll .obj-item { contain-intrinsic-size: auto 40px; } /* a row's size until drawn: taller here */

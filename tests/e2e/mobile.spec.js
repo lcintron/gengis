@@ -236,3 +236,20 @@ test('the menu that hangs from a button is closed by what the Android back butto
   await expect(page.locator('#terrainMenu')).toBeHidden();
   expect(await page.evaluate(() => MB.closeFlyout()), 'and now there is none').toBe(false);
 });
+
+test('page text is not selected by touch, but fields and what is there to be copied are', async ({ page }) => {
+  await start(page);
+  // (a double click stands in for the long press, which selects a word on a phone and does nothing in this browser)
+  const pick = async sel => {
+    const l = page.locator(sel).first();
+    await l.scrollIntoViewIfNeeded();
+    await l.dblclick();
+    return page.evaluate(() => { const s = getSelection().toString().trim(); getSelection().removeAllRanges(); return s; });
+  };
+  expect(await pick('#projectName'), 'a field').not.toBe('');
+  await page.evaluate(() => MB.ui.menuAction('about'));
+  await expect(page.locator('#aboutDialog')).toBeVisible();
+  expect(await pick('#aboutTitle'), 'the words of a dialog').toBe('');
+  expect(await pick('#aboutVersion'), 'the version, for a report').not.toBe('');
+  expect(await pick('#aboutDialog code'), 'an address to be used').not.toBe('');
+});
