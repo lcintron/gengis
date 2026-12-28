@@ -681,7 +681,7 @@ window.MB = window.MB || {};
   // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
   const SECRET = '(?:x[-_]?)?api[-_]?key|auth[-_]?key|map[-_]?key|subscription[-_]?key|key|(?:access|auth|id)[-_]?token|token|auth|authorization|' +
     'signature|sig|(?:client[-_]?)?secret|app[-_]?id|ticket|session(?:[-_]?id)?|pass(?:word|wd)?|pwd';
-  const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*', 'gi');
+  const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*(?:[\\t\\n\\r]+\\S+)*', 'gi'); // (the value may go on after a line break)
   const SAY = 1000; // how much of a message is read at all: a console line is 200 characters, so this is room enough
   const why = e => {
     const name = (e && e.name) || 'Error';
@@ -691,10 +691,10 @@ window.MB = window.MB || {};
       // the message is, and nothing is cut through the middle: half an address can read as a word, and the password
       // in it with it. One word longer than the whole of that is no message anyone wrote: none of it is shown.
       let end = SAY;
-      while (end > 0 && !/\s/.test(said[end - 1])) end -= 1;
+      while (end > 0 && !/[^\S\t\n\r]/.test(said[end - 1])) end -= 1;
       said = end > 0 ? said.slice(0, end) : '<address>';
     }
-    const text = said
+    const hide = t => t
       .replace(/(\S*:\/\/|\/\/)\S*/g, '<address>')                    // a scheme and what follows it, or //host/...
       .replace(/\bdata:[\w.+-]+\/[^\s,]*,\S*/gi, '<address>')            // a data: address, which carries its own body
       .replace(/[\w.%+-]*:[^\s:@/]*@[\w.-]+\S*/g, '<address>')            // name:password@host (the name may be empty)
@@ -703,8 +703,12 @@ window.MB = window.MB || {};
       // A port is followed by a path or a query; a line and a column after a file name are followed by neither.
       .replace(/\b(?:www\.[\w-]+(?:\.[\w-]+)*\S*|[\w-]+(?:\.[\w-]+)+(?=\/)\S*|[\w-]+(?:\.[\w-]+)+:\d{1,5}(?=[/?#])\S*|localhost(?::\d{1,5})?(?=[/?#])\S*|[\w-]{2,}:\d{1,5}(?=[/?#])\S*)/gi, '<address>')
       .replace(SECRET_VALUE, '<address>')                               // key=..., token=..., with or without a ? or #
-      .replace(/\?[\w.%+-]+=\S*/g, '<address>')                         // a query of its own, with a name=value in it
-      .slice(0, 200).trim();
+      .replace(/\?[\w.%+-]+=\S*/g, '<address>');                        // a query of its own, with a name=value in it
+    // An address may be broken over lines, in the middle of a key's name too, and the browser says it as it was given:
+    // it is looked for with the breaks taken out as well. (First the values under a name that starts a line, which is
+    // no name of its own once it has the line before against it.)
+    const flat = said.replace(/[\t\n\r]+/g, ''), found = flat === said ? '' : hide(said.replace(SECRET_VALUE, '<address>').replace(/[\t\n\r]+/g, ''));
+    const text = (found && found !== flat ? found : hide(said)).slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };
 

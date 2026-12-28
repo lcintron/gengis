@@ -29,9 +29,12 @@ window.MB = window.MB || {};
     'auth', 'authorization', 'signature', 'sig', 'secret', 'clientsecret', 'appid', 'ticket', 'session', 'sessionid',
     'password', 'passwd', 'pass', 'pwd']);
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
-  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_]/g, ''));
+  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_\t\n\r]/g, ''));
+  // An address as the browser reads it: a tab or a line break in it is no part of it (a file that wraps its lines).
+  // Everything here reads an address this way first: a credential's name may be the word that is broken in two.
+  const unwrapped = u => String(u || '').replace(/[\t\n\r]+/g, '').trim();
   // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
-  const withoutLogin = u => String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
+  const withoutLogin = u => unwrapped(u).replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
   function sanitizeUrl(u) {
     const s = withoutLogin(u);
     const q = s.indexOf('?');
@@ -40,14 +43,12 @@ window.MB = window.MB || {};
     return s.slice(0, q) + '?' + params.join('&');
   }
   MB.sanitizeUrl = sanitizeUrl;
-  // An address with a control character inside it - a line break, a tab, a NUL between its words - is no address at
-  // all: no server can be asked for one, and it is the shape that makes a pattern reaching for the end of a text
-  // walk it again from every step on the way (see the two cuts below). A file carrying one is read as carrying no
-  // address, so the source it belongs to is left out exactly as one with no address at all is (importDefinitions).
-  // At the ends they are nothing of the sort: a file written by hand, or by a tool that wraps its lines, has a tab
-  // or a line break around a perfectly good address, and those are trimmed off as they always were (sanitizeUrl).
+  // An address with a control character inside it - a NUL between its words - is no address at all: no server can be
+  // asked for one. A file carrying one is read as carrying no address, so the source it belongs to is left out
+  // exactly as one with no address at all is (importDefinitions). A tab or a line break is nothing of the sort: the
+  // browser drops those, so the source works on the device it comes from, and here they are taken out (unwrapped).
   const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-  const realUrl = u => typeof u === 'string' && !!u.trim() && !CONTROL.test(u.trim());
+  const realUrl = u => typeof u === 'string' && !!unwrapped(u) && !CONTROL.test(unwrapped(u));
   // The /query an ArcGIS layer's address may end with, and the slashes it may trail, cut off by index and not by a
   // pattern: `/\/query.*$/` is retried from every /query in an address with a line break after one, each try
   // reading to the end before it fails - 20,000 of them cost a tenth of a second in a browser and seconds in Node,
@@ -64,21 +65,21 @@ window.MB = window.MB || {};
     return at < 0 ? s : s.slice(0, at);
   };
   const cutSlashes = s => { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1; return end === s.length ? s : s.slice(0, end); };
-  // URLs compare without credentials, a /query suffix or trailing slashes, so a definition on this device (with
-  // its key) matches the same one from a file (with the placeholder). Only the scheme and host are case-insensitive:
-  // paths and parameters are not, on most servers.
+  // URLs compare without line breaks, credentials, a /query suffix or trailing slashes, so a definition on this
+  // device (with its key) matches the same one from a file (with the placeholder). Only the scheme and host are
+  // case-insensitive: paths and parameters are not, on most servers.
   const normUrl = u => cutSlashes(cutQuery(sanitizeUrl(u))).replace(/^([a-z]+:\/\/[^/?#]*)/i, m => m.toLowerCase());
   const sameUrl = (a, b) => normUrl(a) === normUrl(b);
 
   // A source still waiting for its key: a {key} in an address of its own, and none given on this device.
-  const unfilled = d => !d.key && [d].concat(Array.isArray(d.sublayers) ? d.sublayers : []).some(x => x && /\{key\}/.test(x.url));
+  const unfilled = d => !d.key && [d].concat(Array.isArray(d.sublayers) ? d.sublayers : []).some(x => x && /\{key\}/.test(unwrapped(x.url)));
   // Of the sources here that read the same as one in a project, the one it means: with the very address, then with the
   // id it was saved with, then the first. An address with a {key} in it may have been cleaned, and says less than the
   // id: that goes first then. One waiting for its key is never taken where another has its own.
   function theOne(like, url, ids) {
     const ready = like.filter(d => !unfilled(d)), from = ready.length ? ready : like;
     const exact = from.filter(d => withoutLogin(d.url) === withoutLogin(url)), known = list => list.find(d => (ids || []).includes(d.id));
-    return (/\{key\}/.test(url) && known(from)) || known(exact) || exact[0] || known(from) || from[0];
+    return (/\{key\}/.test(unwrapped(url)) && known(from)) || known(exact) || exact[0] || known(from) || from[0];
   }
 
   /* ---------- what the app knows, by URI ---------- */
@@ -354,7 +355,7 @@ window.MB = window.MB || {};
     const has = (mine, d) => !!mine && (!unfilled(mine) || unfilled(d));
     let changed = false, basemap = false;
     (p.tileProviders || []).forEach(x => {
-      if (!x || !realUrl(x.url)) return; // (an address with a control character in it is no address: see realUrl)
+      if (!x || !realUrl(x.url)) return; // (one with a control character in it is no address: see realUrl)
       const d = given(x);
       if (has(providerLike(d, [d.id]), d)) return;
       if (!d.id || MB.getProvider(d.id)) d.id = MB.uid();

@@ -136,6 +136,36 @@ test('a project an earlier version saved with it opens with its map, and is kept
   bare(called, 'https://wms.example.com/');
 });
 
+// A file that wraps its lines: the browser drops the breaks from an address, so the map works here - and has to on the
+// other device as well, with nothing of the key whose name is broken in two in what goes there.
+test('a map source whose address is wrapped over lines draws here and on another device, without its key there', async ({ page, browser }) => {
+  const xml = XML.replace('https://wms.example.com/wms?api_key=SECRET-A', '\n    https://wms.exam\nple.com/\n\twms?api\n_key=SECRET-A\n').replace('&amp;token', '\n&amp;to\nken');
+  const { asked } = await start(page);
+  await page.evaluate(async t => {
+    await MB.mapSources.importFiles([new File([t], 'ours.xml')]);
+    MB.setBasemap('custom:' + MB.settings.providers[0].id);
+  }, xml);
+  expect(await inUse(page)).toEqual(SOURCE);
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  expect(asked.every(q => q.get('api_key') === 'SECRET-A' && q.get('token') === 'SECRET-B')).toBe(true);
+  // as an earlier version kept it, breaks and all
+  const text = await page.evaluate(() => {
+    const p = MB.settings.providers[0];
+    p.url = 'https://wms.exam\nple.com/\n\twms?api\n_key=SECRET-A';
+    return JSON.stringify(MB.serializeProject());
+  });
+  expect(text).not.toContain('SECRET');
+
+  const there = await (await browser.newContext({ baseURL: test.info().project.use.baseURL, serviceWorkers: 'block' })).newPage();
+  const other = await start(there);
+  await there.evaluate(t => MB.openText(t, 'roads.gengis'), text);
+  expect((await inUse(there)).url).toBe('https://wms.example.com/wms?api_key={key}');
+  await expect.poll(() => other.asked.length).toBeGreaterThan(0);
+  expect(other.asked.every(q => q.get('MAP') === 'roads.map' && !q.get('api_key'))).toBe(true);
+  expect(JSON.parse(await there.evaluate(() => JSON.stringify(MB.serializeProject()))).tileProviders, 'and a save there keeps the map').toHaveLength(1);
+  await there.context().close();
+});
+
 // The call itself, at a real server that refuses every tile: what arrives there is what was sent. (It is on localhost
 // like the app, on a port of its own, so a cookie of the app's would go along if it were let.)
 for (const [what, address] of [

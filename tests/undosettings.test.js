@@ -284,22 +284,23 @@ test('a project file\'s addresses are read once each, however many /query they h
   });
   // (30,000 /query took three seconds with the pattern this replaced, 60,000 slashes two: enough for a regression
   // to fail here in seconds, little enough that the test itself is instant)
-  for (const url of ['https://gis.example.com/x' + '/query'.repeat(30000) + '\n/query',
-    'https://gis.example.com/x' + '/'.repeat(60000) + '\nq']) { // (something after the line break: the ends are trimmed)
+  // (a line separator ends a line for a pattern as well, and is not taken out of an address as a line break is)
+  for (const url of ['\n', '\u2028'].flatMap(end => ['https://gis.example.com/x' + '/query'.repeat(30000) + end + '/query',
+    'https://gis.example.com/x' + '/'.repeat(60000) + end + 'q'])) { // (something after the line break: the ends are trimmed)
+    MB.settings.dataServices = [];
     const t0 = Date.now();
     MB.loadProject(file(url));
     const took = Date.now() - t0;
     assert.ok(took < 1000, 'the project opens without the page being held up (' + took + ' ms)');
-    // and such an address is no address at all: nothing can be asked for it, so the service it belongs to is left
-    // out exactly as one with no address at all is
-    assert.deepEqual((MB.settings.dataServices || []).map(d => d.name), [], 'the service was not taken on');
+    assert.deepEqual(MB.settings.dataServices.map(d => d.name), ['Nasty'], 'and its service is taken on');
   }
 });
 
-test('a project file\'s address is taken with its ends trimmed, and refused only for what is inside it', () => {
+test('a project file\'s address is taken without its tabs and line breaks, and refused for any other control character', () => {
   // A file written by hand, or by a tool that wraps its lines, carries a tab or a line break around a perfectly
-  // good address: those are trimmed, as they always were. One inside the address is another matter - no server can
-  // be asked for it - and then the source it belongs to is left out, exactly as one with no address is.
+  // good address, or in the middle of one: the browser drops those, so they are no part of it. Any other control
+  // character inside it is another matter - no server can be asked for that - and then the source it belongs to is
+  // left out, exactly as one with no address is.
   const { MB } = app();
   const good = 'https://gis.example.com/air/FeatureServer/0';
   const tile = 'https://t.example.com/{z}/{x}/{y}.png';
@@ -319,7 +320,14 @@ test('a project file\'s address is taken with its ends trimmed, and refused only
     assert.deepEqual(MB.settings.providers.map(d => d.name), ['Tiles from the file'], 'and so is the base map');
   }
 
-  for (const inside of ['\n', '\t', '\u0000', '\u0085']) {
+  for (const inside of ['\n', '\t', '\r\n', '\n\t\t']) {
+    MB.settings.dataServices = []; MB.settings.providers = [];
+    MB.loadProject(file(good.replace('/air', '/a' + inside + 'ir'), tile.replace('{z}', inside + '{z}')));
+    assert.deepEqual(MB.settings.dataServices.map(d => d.url), [good], JSON.stringify(inside) + ' inside it: the service at its address');
+    assert.deepEqual(MB.settings.providers.map(d => d.url), [tile], 'and the base map');
+  }
+
+  for (const inside of ['\u0000', '\u000b', '\u0085']) {
     MB.settings.dataServices = []; MB.settings.providers = [];
     const broken = 'https://gis.example.com/air' + inside + '/FeatureServer/0';
     MB.loadProject(file(broken, 'https://t.example.com/' + inside + '{z}/{x}/{y}.png'));
@@ -345,7 +353,9 @@ test('the addresses a project file carries are still matched the way they always
     'https://user:pw@gis.example.com/air/FeatureServer/0',
     // the ends of an address are trimmed, as they always were: a file written by hand, or by a tool that wraps its
     // lines, has a tab or a line break around a perfectly good address
-    known + '\n', '\t' + known, known + '\r\n', '  ' + known + '  '];
+    known + '\n', '\t' + known, known + '\r\n', '  ' + known + '  ',
+    // and in the middle of one they are no part of it
+    known.replace('/air', '/a\nir'), known + '/que\n\try'];
   for (const url of same) {
     MB.settings.dataServices = [{ id: 'c1', name: 'Pads', url: known }];
     MB.loadProject(file(url));

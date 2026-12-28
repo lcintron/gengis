@@ -1888,7 +1888,14 @@ test('a failure is logged with what went wrong, and never with the address it we
     ['Refused by :secret-key@gateway/t', 'secret-key'],                                        // a password with no name
     ['Request failed: style=dark&key=secret-key', 'secret-key'],                               // parameters with no ? of their own
     ['Redirected to #access_token=secret-key', 'secret-key'],                                  // a key in a fragment
-    ['Refused: data:text/plain;base64,secret-key', 'secret-key']                               // an address that carries its own body
+    ['Refused: data:text/plain;base64,secret-key', 'secret-key'],                              // an address that carries its own body
+    // an address broken over lines, which the browser says as it was given: in a key's name, in its value, before it
+    ['Failed to parse URL from https://t.example.com/wms?a=1&to\nken=secret-key', 'secret-key'],
+    ['Failed to parse URL from https://t.example.com/wms?a=1&api_\r\n\tkey=secret-key', 'secret-key'],
+    ['Request failed: ?a=1&to\nken=secret-key', 'secret-key'],
+    ['Request failed: password=sec\nret-key', 'ret-key'],
+    ['Request failed\nkey=secret-key', 'secret-key'],
+    ['Login failed for admin:sec\nret-key@gateway', 'ret-key']
   ];
   for (const [message, secret] of shapes) {
     const one = offlineApp(), O1 = one.MB.offline;
@@ -1940,7 +1947,8 @@ test('a failure is logged with what went wrong, and never with the address it we
     'the clock said [12:30]',
     'What?!',
     'see ?help for more',
-    'a=1&b=2 was the query'
+    'a=1&b=2 was the query',
+    'the first line\nand the second'
   ];
   for (const message of kept) {
     const one = offlineApp(), O1 = one.MB.offline;
@@ -2950,4 +2958,27 @@ test('the tiles on screen are asked for once more for the worker to keep, of a b
   at.loaded = false; await none('a map whose own tiles never came'); at.loaded = true;
   assert.equal((await asked()).length, want.length, 'and with none of that, the view');
   assert.deepEqual(app.logs, []);
+});
+
+test('an area of a source whose address was wrapped over lines keeps its tiles, whichever way the address is written', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  const url = { broken: 'https://t.exam\nple.com/w/{z}/\r\n\t{x}/{y}.png?to\nken=T', whole: 'https://t.example.com/w/{z}/{x}/{y}.png?token=T' };
+  const xyz = { id: 'broken', name: 'B', type: 'xyz', url: url.broken };
+  const wms = { id: 'wms-broken', name: 'W', type: 'wms', layers: 'a', url: 'https://t.example.com/wms?map=a&\nSERVICE=WMS' };
+  app.providers.push(xyz, wms);
+  const area = { bounds: [[41.5, -73.0], [41.7, -72.8]], zMin: 10, zMax: 10 };
+  for (const p of [xyz, wms]) {
+    app.use('custom:' + p.id);
+    await O.download(Object.assign({ name: p.id }, area));
+    const kept = app.cached().sort();
+    assert.ok(kept.length, 'there are tiles');
+    const of = () => Array.from(O.areaUrls(O.areas[0])).map(u => new URL(u).href).sort();
+    assert.deepEqual(of(), kept, 'the area names the tiles it stored');
+    // the same source with its address made whole, by its file imported again
+    p.url = p === xyz ? url.whole : p.url.replace('\n', '');
+    assert.deepEqual(of(), kept);
+    assert.deepEqual(Array.from(app.MB.tileAddress.urls(app.MB.tileAddress.spec('custom:' + p.id), area.bounds, 10, 10)).map(u => new URL(u).href).sort(), kept, 'and the map asks for those');
+    await O.remove(O.areas[0].id);
+    assert.deepEqual(app.cached(), [], 'and a delete finds them all');
+  }
 });
