@@ -5,8 +5,9 @@
 // the page, and what a service worker fetches is its own business, so a real server is the only way to be sure what
 // was served from where.
 //
-// Any path answers with a 1x1 PNG and the CORS header; /__hits says which paths have been asked for, in order;
-// close() takes the server away. It listens on the loopback address only, on a port of its own, so nothing outside
+// Any tile answers with a 1x1 PNG and the CORS header; /__hits says which paths have been asked for, in order;
+// close() takes the server away. A spec may have some tiles refused (server.refuse: (z, x, y) => true, a 404 without
+// the CORS header, as many real servers answer), and every answer held up (server.slow: ms). It listens on the loopback address only, on a port of its own, so nothing outside
 // this machine can reach it; it is addressed by a name the specs' own block on everything outside the app's server
 // lets through (the loopback address itself, or a .test name where the browser has been told to resolve those here).
 'use strict';
@@ -21,6 +22,8 @@ async function tileServer(opts) {
   const host = (opts && opts.host) || '127.0.0.1';
   const hits = [];
   const sockets = new Set();
+  const calls = []; // 'HEAD /', 'GET /t/3/2/1.png': the hits with how they were asked for
+  const how = { refuse: null, slow: 0 };
   const server = http.createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     if (path === '/__hits') {
@@ -28,21 +31,27 @@ async function tileServer(opts) {
       return res.end(JSON.stringify(hits));
     }
     hits.push(path);
-    res.writeHead(200, Object.assign({ 'Content-Type': 'image/png' }, CORS));
-    res.end(PNG);
+    calls.push(req.method + ' ' + path);
+    const t = /\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path);
+    setTimeout(() => {
+      if (!t || (how.refuse && how.refuse(+t[1], +t[2], +t[3]))) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, Object.assign({ 'Content-Type': 'image/png' }, CORS));
+      res.end(PNG);
+    }, how.slow);
   });
   server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
   await new Promise(done => server.listen(0, '127.0.0.1', done)); // this machine only, on a port free at the time
   const port = server.address().port;
-  return {
+  return Object.assign(how, {
     port,
+    calls,
     origin: `http://${host}:${port}`,
     url: (z, x, y) => `http://${host}:${port}/t/${z}/${x}/${y}.png`,
     hits: () => hits.slice(),
     asked: path => hits.filter(p => p === path).length,
     // Gone for good: the open connections are dropped too, or a kept-alive one would answer after this returns.
     close: () => new Promise(done => { sockets.forEach(s => s.destroy()); server.close(() => done()); })
-  };
+  });
 }
 
 // The provider a spec puts in place to make the map draw this server's tiles.

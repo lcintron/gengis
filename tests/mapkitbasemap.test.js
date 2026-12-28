@@ -464,6 +464,160 @@ test('a tile that cannot be had is refused as not there, for the engine to go on
     'the engine still looks for a coarser tile at once where one is not there, and only then');
 });
 
+/* ---------------------------------------------------------------- the connection coming back */
+
+// A map at rest with a few tiles, a server that is there or not, and the engine's own keeper of the tiles.
+// (v.refuse: the addresses it refuses; v.gone: those that cannot be reached though the others can)
+function cutOffView(app, basemap) {
+  const { MB, gl, images, ctx } = app;
+  const v = { online: true, refuse: () => false, calls: [], pictures: [], shown: [], tiles: [], gone: () => false };
+  ctx.location = { href: 'https://app.test/' };
+  ctx.fetch = (url, o) => { v.calls.push(o.method + ' ' + url); return v.online && !v.gone(url) ? Promise.resolve({ type: 'opaque' }) : Promise.reject(new TypeError('Failed to fetch')); };
+  if (basemap) MB.setBasemap(basemap);
+  const base = MB.baseLayer, load = tile => {
+    const c = tile.tileID.canonical, n = images.length;
+    const p = MB.kit.baseMapProtocol.handler({ url: srcOf(MB).tiles[0].replace('{z}', c.z).replace('{x}', c.x).replace('{y}', c.y) }, null)
+      .then(() => { tile.state = 'loaded'; }, e => { assert.equal(e.status, 404); tile.state = 'errored'; });
+    for (const img of images.slice(n)) { v.pictures.push(img._src); if (v.online && !v.gone(img._src) && !v.refuse(img._src)) img.onload(); else img.onerror(); }
+    return p;
+  };
+  const keeper = {
+    areTilesLoaded: () => v.tiles.every(t => t.state === 'loaded' || t.state === 'errored'),
+    _inViewTiles: { getAllTiles: () => v.tiles, getAllIds: () => v.tiles.map((t, i) => String(i)), getTileById: i => v.tiles[+i] },
+    _reloadTile(i, state) { const t = v.tiles[+i]; v.shown.push([t.tileID.canonical.z, t.state, state]); t.state = state; return load(t); }
+  };
+  gl.style = { tileManagers: { [base.id]: keeper } };
+  gl.refreshTiles = (id, list) => { for (const c of list) { const t = v.tiles.find(x => x.tileID.canonical.z === c.z && x.tileID.canonical.x === c.x && x.tileID.canonical.y === c.y); v.shown.push([c.z, t.state, 'refresh']); load(t); } };
+  v.base = base;
+  const make = ([z, x, y]) => { const t = { state: 'loading', tileID: { canonical: { z, x, y } } }; t.hasData = () => t.state === 'loaded'; return t; };
+  v.show = async at => { v.tiles = at.map(make); await Promise.all(v.tiles.map(load)); await v.idle(); };
+  v.add = async at => { v.tiles.push(make(at)); await load(v.tiles[v.tiles.length - 1]); await v.idle(); };
+  // The engine falls idle after a frame, as often as there is something to draw. A coarser tile it holds only while a
+  // finer one under it is missing.
+  const over = (c, f) => f.z > c.z && f.x >> (f.z - c.z) === c.x && f.y >> (f.z - c.z) === c.y;
+  v.idle = async () => {
+    for (let i = 0; i < 8; i++) {
+      v.tiles = v.tiles.filter(t => { const finer = v.tiles.filter(f => over(t.tileID.canonical, f.tileID.canonical)); return !finer.length || finer.some(f => !f.hasData()); });
+      gl.fire('idle');
+      await new Promise(r => setTimeout(r, 3));
+    }
+  };
+  v.states = () => v.tiles.map(t => t.state).join(' ');
+  v.since = () => { const s = { calls: v.calls.splice(0), pictures: v.pictures.splice(0).length }; return s; };
+  return v;
+}
+const AT_13 = [[13, 2411, 3079], [13, 2412, 3079], [12, 1205, 1539], [12, 1206, 1539]]; // two tiles, and the coarser ones above them
+
+test('tiles that failed for want of a connection are asked for again when it is back, once, the finest of them only', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  v.online = false;
+  await v.show(AT_13);
+  assert.equal(v.states(), 'errored errored errored errored');
+  const first = v.since();
+  assert.equal(first.pictures, 4);
+  assert.ok(first.calls.length && first.calls.every(c => /^HEAD https:\/\/[^/]+\/$/.test(c)), 'the server is called at its bare address: ' + first.calls);
+  await v.idle();
+  assert.deepEqual(v.since(), { calls: [], pictures: 0 }, 'a map at rest calls nobody');
+
+  app.gl.fire('moveend'); // moved, still without a connection
+  await v.idle();
+  const second = v.since();
+  assert.ok(second.calls.length > 0);
+  assert.equal(second.pictures, 0, 'no tile is tried while its server is not there');
+
+  v.online = true;
+  await v.idle();
+  assert.deepEqual(v.since(), { calls: [], pictures: 0 }, 'nothing says that it is back');
+  let pill = 0;
+  v.base.on('loading', () => pill++);
+  app.gl.fire('moveend');
+  await v.idle();
+  assert.equal(v.states(), 'loaded loaded');
+  assert.deepEqual(v.shown, [[13, 'errored', 'loading'], [13, 'errored', 'loading']], 'as tiles without a picture: what is drawn in their place stays');
+  assert.equal(v.since().pictures, 2, 'each once');
+  assert.ok(pill > 0, 'and the map says that it is loading');
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  for (const has of ['_reloadTile(e,t){return n(this,void 0,void 0,(function*(){const i=this._inViewTiles.getTileById(e);i&&("loading"!==i.state&&(i.state=t),yield this._loadTile(i,e,t))}))}',
+    'getAllIds(e=!1){return e?', 'getTileById(e){return this._tiles[e]}']) assert.ok(engine.includes(has), has);
+});
+
+test('a tile the server refused is not asked for again, whatever comes after it', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  v.refuse = src => /2411/.test(src); // past the edge of a regional map
+  await v.show([[13, 2411, 3079], [13, 2412, 3079]]);
+  assert.equal(v.states(), 'errored loaded');
+  assert.equal(v.since().calls.length, 1, 'its server is called once, and answers');
+  for (let i = 0; i < 3; i++) { app.gl.fire('moveend'); await v.idle(); }
+  assert.deepEqual(v.since(), { calls: [], pictures: 0 });
+});
+
+test('where the finer tile is then refused by the server, the coarser one that was cut off is asked for', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  v.online = false;
+  await v.show(AT_13);
+  v.since(); v.online = true; v.refuse = src => /\/13\//.test(src);
+  app.gl.fire('moveend');
+  await v.idle();
+  assert.equal(v.states(), 'errored errored loaded loaded');
+  assert.equal(v.since().pictures, 4);
+  app.gl.fire('moveend');
+  await v.idle();
+  assert.deepEqual(v.since(), { calls: [], pictures: 0 }, 'and that is the end of it');
+});
+
+test('a tile that comes is a sign that the connection is back, and a tile no longer in the view is let go of', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  v.online = false;
+  await v.show([[13, 2411, 3079], [13, 2412, 3079], [13, 2413, 3079]]);
+  v.since(); v.online = true;
+  v.tiles = v.tiles.slice(0, 2);
+  await v.add([13, 2410, 3079]);
+  assert.equal(v.states(), 'loaded loaded loaded');
+  assert.equal(v.since().pictures, 3, 'the one that came and the two that had failed');
+  assert.equal(v.base._lost.size, 0);
+});
+
+test('a blended tile short of a sublayer that was cut off gets it when the connection is back', async () => {
+  const app = loadApp(), v = cutOffView(app, 'custom:blend');
+  app.MB.kit.baseMapProtocol.retryMs = [];           // (its own two asks used up while there was no connection)
+  v.gone = url => /\/overlay\//.test(url) || /^https?:\/\/[^/]+\/$/.test(url); // the bottom picture was on the device
+  await v.show([[12, 1205, 1539]]);
+  assert.equal(v.states(), 'loaded');
+  assert.equal(v.base._short.size, 1);
+  v.since(); v.gone = () => false;
+  app.gl.fire('moveend');
+  await v.idle();
+  assert.equal(v.base._short.size, 0);
+  assert.equal(v.shown.length, 1);
+  assert.equal(v.shown[0][2], 'refresh', 'it has a picture, and keeps it meanwhile');
+});
+
+test('the page shown again starts it, and the browser saying that it is online does so without calling the server first', async () => {
+  for (const how of ['visibilitychange', 'online']) {
+    const app = loadApp(), listeners = {};
+    for (const o of [app.ctx.window, app.ctx.document]) o.addEventListener = (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); };
+    const v = cutOffView(app, 'osm'), tell = async () => { listeners[how].forEach(fn => fn({ type: how })); await v.idle(); };
+    v.online = false;
+    await v.show(AT_13);
+    v.since();
+    if (how === 'online') {
+      await tell(); // told too soon: they fail once more, and are kept in mind
+      assert.equal(v.since().pictures, 2);
+      assert.equal(v.base._lost.size, 4);
+    } else {
+      app.ctx.document.hidden = true;
+      await tell();
+      assert.deepEqual(v.since(), { calls: [], pictures: 0 }, 'not while nobody looks');
+      app.ctx.document.hidden = false;
+    }
+    v.online = true;
+    await tell();
+    assert.equal(v.states(), 'loaded loaded', how);
+    const { calls, pictures } = v.since();
+    assert.deepEqual([calls.length > 0, pictures], [how !== 'online', 2], how);
+  }
+});
+
 test('a tile the engine no longer wants is dropped: the image is let go and the request refused', async () => {
   const { MB, gl, images } = loadApp();
   MB.setBasemap('custom:letters');

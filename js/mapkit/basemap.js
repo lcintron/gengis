@@ -103,10 +103,11 @@ window.MB = window.MB || {};
    * A sublayer that will not load is left out rather than taking the tile down with it, which is what the previous
    * library's own per-tile blending did; a tile none of them loads for is no tile.
    * `known` is what a tile that was short of a sublayer already has, part by part: those are not asked for again.
-   * The answer carries the pictures it was made of (`pictures`, with a gap where one is missing).
+   * The answer carries the pictures it was made of (`pictures`, with a gap where one is missing). `onLost` is told the
+   * address of each that did not load.
    */
-  function blend(parts, abort, known) {
-    return Promise.all(parts.map((p, i) => (known && known[i] ? Promise.resolve({ data: known[i] }) : loadImage(p.url, abort)).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
+  function blend(parts, abort, known, onLost) {
+    return Promise.all(parts.map((p, i) => (known && known[i] ? Promise.resolve({ data: known[i] }) : loadImage(p.url, abort)).then(r => ({ img: r.data, alpha: p.alpha }), e => { if (e && e.canceled) return { canceled: true }; if (onLost) onLost(p.url); return null; })))
       .then(loaded => {
         // The map moved on while part of it was still on its way: nobody will draw it, and it is short of nothing.
         if (loaded.some(g => g && g.canceled)) { const e = new Error('tile request canceled'); e.canceled = true; throw e; }
@@ -161,6 +162,103 @@ window.MB = window.MB || {};
     return Object.assign(error, { status: 404 });
   }
 
+  /* ---------------------------------------------------------------- the connection coming back
+   * What fails while there is no connection stays failed: the engine shows a coarser tile there, or none, until the
+   * map is moved well away and back. So those tiles are asked for again once the connection is there.
+   *
+   * An <img> does not say why it did not load, and neither does the service worker (sw.js answers 504 for want of a
+   * connection, and a server's own 404 without CORS looks no different). So once the map has come to rest with tiles
+   * that failed, their server is called at its bare address - no path, no key, no tile: any answer at all means that
+   * it was reached, and that the tile was refused by it, which is not asked again (a regional map past its edge, open
+   * sea). No answer means that there is no connection, and those tiles are kept in mind as cut off. The server is
+   * called again when something has happened since - a tile came, the map was moved, the page was shown - and once it
+   * answers, the ones cut off are asked for again, each once. A map at rest calls nobody.
+   * Where the browser says that it is online again they are asked for at once. (The Android app is never told.)
+   */
+  const REACH_MS = 8000; // ms without an answer: no connection
+  const originOf = url => { try { const u = new URL(url, location.href); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch (e) { return null; } };
+  function reach(origin) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), REACH_MS);
+    return fetch(origin + '/', { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctrl.signal })
+      .then(() => true, () => false).then(ok => { clearTimeout(timer); return ok; });
+  }
+  // A tile, or a sublayer of one, did not load: which server it was asked of, and (once known) whether it was cut off.
+  // base._lost: the engine's address of the tile -> Map of server -> cut off.
+  function lose(base, url, address) {
+    const origin = originOf(address);
+    if (!origin) return;
+    let from = base._lost.get(url);
+    if (!from) base._lost.set(url, from = new Map());
+    from.set(origin, false);
+    if (base._lost.size > MAX_LOST) base._lost.delete(base._lost.keys().next().value);
+  }
+  // Something happened that may mean the connection is back.
+  function news(base) { if (base._lost.size) base._news = true; }
+  function lookAgain(base) {
+    const map = base._map;
+    if (!base._lost.size || base._looking || map.baseMap() !== base || !map.baseMapLoaded()) return;
+    const inView = new Set(tilesInView(map, base).map(t => t.url)), since = base._news, origins = new Set(), asked = new Map();
+    base._news = false;
+    for (const [url, from] of base._lost) {
+      if (!inView.has(url)) { base._lost.delete(url); continue; } // (asked for anew when it is back in the view)
+      asked.set(url, from);
+      for (const [origin, cut] of from) if (!cut || since) origins.add(origin);
+    }
+    if (!origins.size) return;
+    base._looking = true;
+    Promise.all([...origins].map(o => reach(o).then(ok => [o, ok]))).then(answers => {
+      base._looking = false;
+      if (bases.get(base._gen) !== base) return;
+      const back = new Set();
+      for (const [url, from] of asked) {
+        if (base._lost.get(url) !== from) continue; // (it has been asked for since)
+        for (const [origin, ok] of answers) {
+          if (!from.has(origin)) continue;
+          if (!ok) from.set(origin, true);
+          else if (from.get(origin)) back.add(url);
+          else from.delete(origin);
+        }
+        if (!from.size) base._lost.delete(url);
+      }
+      askAgain(base, back);
+      if (base._news || [...base._lost.values()].some(from => [...from.values()].includes(false))) lookAgain(base);
+    });
+  }
+  // The browser says that there is a connection: no server is called first. Were it wrong, they fail once more.
+  function online(base) {
+    if (base._map.baseMap() !== base) return;
+    askAgain(base, [...base._lost].filter(([, from]) => [...from.values()].includes(true)).map(([url]) => url));
+    news(base); // (and what has failed only just now is looked into)
+    lookAgain(base);
+  }
+  // Only the finest of them: the coarser ones above were asked for to have something to show, and are wanted only if
+  // these are then refused. What is drawn there now stays until they are in.
+  function askAgain(base, urls) {
+    const at = [...urls].map(u => u.split('/').slice(-3).map(Number));
+    const under = ([z, x, y]) => at.some(([fz, fx, fy]) => fz > z && fx >> (fz - z) === x && fy >> (fz - z) === y);
+    const want = new Set(at.filter(t => !under(t)).map(t => t.join('/')));
+    if (!want.size) return;
+    const map = base._map, keeper = keeperOf(map, base), short = [];
+    for (const { id, url, tile } of tilesInView(map, base)) {
+      const c = tile.tileID.canonical;
+      if (!want.has([c.z, c.x, c.y].join('/'))) continue;
+      base._lost.delete(url);
+      // Not by refreshTiles, for one that failed: the engine then takes it for a tile that has a picture, and drops the
+      // coarser one that is shown in its place.
+      if (tile.state === 'errored') keeper._reloadTile(id, 'loading');
+      else if (tile.hasData()) short.push({ z: c.z, x: c.x, y: c.y });
+    }
+    if (short.length) { try { map.engine().refreshTiles(base.id, short); } catch (e) { /* the source has gone */ } }
+    base.fire('loading');
+  }
+  // The tiles the engine holds for the view, those that failed too, each with its address. (None, if it keeps them
+  // under another name one day: then nothing is asked for again.)
+  function tilesInView(map, base) {
+    const keeper = keeperOf(map, base), held = keeper && keeper._reloadTile && keeper._inViewTiles;
+    if (!held) return [];
+    return held.getAllIds().map(id => { const tile = held.getTileById(id), c = tile.tileID.canonical; return { id, tile, url: `${SCHEME}://t/${base._gen}/${c.z}/${c.x}/${c.y}` }; });
+  }
+
   function handler(params, abort) {
     const gen = genOf(params.url);
     const t = gen === null ? null : tally(gen);
@@ -171,18 +269,22 @@ window.MB = window.MB || {};
       return Promise.reject(refused(new Error('tile not available'), gen));
     }
     if (t) t.asked++;
-    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort) : blended(gen, params.url, parts, abort);
+    const base = bases.get(gen), lost = address => { if (base) lose(base, params.url, address); };
+    if (base) base._lost.delete(params.url); // (what becomes of it now is what counts)
+    const tile = parts.length === 1 && parts[0].alpha >= 1
+      ? loadImage(parts[0].url, abort).catch(e => { if (!(e && e.canceled)) lost(parts[0].url); throw e; })
+      : blended(gen, params.url, parts, abort, lost);
     if (!t) return tile;
-    return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) { t.canceled++; throw e; } t.failed++; throw refused(e, gen); });
+    return tile.then(r => { t.got++; if (base) news(base); return r; }, e => { if (e && e.canceled) { t.canceled++; throw e; } t.failed++; throw refused(e, gen); });
   }
   // A blended tile, and what is remembered of it when it is short of a sublayer (askForTheRestLater).
-  function blended(gen, url, parts, abort) {
+  function blended(gen, url, parts, abort, lost) {
     const base = bases.get(gen);
     if (!base) return blend(parts, abort);
     const short = base._short, busy = base._busy, was = short.get(url);
     busy.set(url, (busy.get(url) || 0) + 1); // (the world is drawn in copies: one tile can be asked for twice at once)
     const over = () => { if (busy.get(url) > 1) busy.set(url, busy.get(url) - 1); else busy.delete(url); };
-    return blend(parts, abort, was && was.pictures).then(({ data, pictures }) => {
+    return blend(parts, abort, was && was.pictures, lost).then(({ data, pictures }) => {
       over();
       short.delete(url);
       if (pictures.some(p => !p)) {
@@ -212,6 +314,7 @@ window.MB = window.MB || {};
   // for again, where asking every few seconds for one that is gone is not.
   const RETRY_AGAIN_MS = 5 * 60 * 1000;
   const MAX_SHORT = 400; // how many short tiles are kept at once, with their pictures: past that the oldest stay short
+  const MAX_LOST = 400;  // and how many that failed are kept in mind
   const bases = new Map(); // generation -> the base map on the map, while it is on it
   // The short tiles that may be asked for now: with asks left, and not being asked for already.
   function due(base) {
@@ -238,6 +341,8 @@ window.MB = window.MB || {};
     if (added || !window.maplibregl) return;
     window.maplibregl.addProtocol(SCHEME, handler);
     added = true;
+    window.addEventListener('online', () => { for (const base of bases.values()) online(base); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const base of bases.values()) { news(base); lookAgain(base); } });
   }
 
   /* ---------------------------------------------------------------- the layer on the map */
@@ -253,6 +358,7 @@ window.MB = window.MB || {};
       this.id = NAME(this._gen); // its own name on the engine's style
       this._short = new Map();   // the tiles drawn without one of their sublayers (see askForTheRestLater)
       this._busy = new Map();    // and the blended tiles being asked for
+      this._lost = new Map();    // the tiles that did not load, and of which server (see lookAgain)
       specs.set(this._gen, spec);
       bases.set(this._gen, this);
     },
@@ -271,6 +377,7 @@ window.MB = window.MB || {};
       clearTimeout(this._frame);
       this._retry = null;
       this._short.clear();
+      this._lost.clear();
       specs.delete(this._gen);
       bases.delete(this._gen);
       tallies.delete(this._gen);
@@ -377,9 +484,10 @@ window.MB = window.MB || {};
       gl.on('idle', () => {
         if (map._baseMap && map.baseMapLoaded()) map._baseMap.fire('load'); // (idle, but not with all of its tiles: see there)
         closeDrawnBitmaps(); // the tiles the engine has finished drawing with (see keepBitmap)
+        if (map._baseMap) lookAgain(map._baseMap);
       });
       // A tile that was short when it left the view may be back in it.
-      gl.on('moveend', () => { if (map._baseMap) askForTheRestLater(map._baseMap); });
+      gl.on('moveend', () => { if (map._baseMap) { askForTheRestLater(map._baseMap); news(map._baseMap); } });
     }
     return base;
   }

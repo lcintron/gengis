@@ -80,6 +80,20 @@ test('an area downloaded on purpose is served when there is no network', { tag: 
   } finally { await server.close(); }
 });
 
+// How much of the middle of the map has a tile on it: the tiles are green, the map's own background is not.
+async function coveredOf(page) {
+  const box = await page.locator('#map').boundingBox();
+  const png = (await page.screenshot({ clip: { x: box.x + 250, y: box.y + 200, width: 400, height: 300 } })).toString('base64');
+  return page.evaluate(async src => {
+    const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + src)).blob());
+    const ctx = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    let on = 0, all = 0;
+    for (let x = 10; x < img.width; x += 20) for (let y = 10; y < img.height; y += 20) { const p = ctx.getImageData(x, y, 1, 1).data; all++; if (p[1] - p[0] > 40) on++; }
+    return on / all;
+  }, png);
+}
+
 // The map with no network, over an area whose levels end above the one looked at. The engine tried the level asked for
 // and stayed empty until the map was moved; now it goes back to the deepest level the device has, by itself.
 test('zoomed in past the levels of an offline area, the map shows the deepest one there is', { tag: '@sw' }, async ({ page }) => {
@@ -102,19 +116,7 @@ test('zoomed in past the levels of an offline area, the map shows the deepest on
     const [stored] = await areaUrls(page);
     await expect.poll(() => statusOf(page, stored), { timeout: 20000 }).toBe(200);
 
-    // how much of the map has a tile on it: the tiles are green, the map's own background is not
-    const covered = async () => {
-      const box = await page.locator('#map').boundingBox();
-      const png = (await page.screenshot({ clip: { x: box.x + 250, y: box.y + 200, width: 400, height: 300 } })).toString('base64');
-      return page.evaluate(async src => {
-        const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + src)).blob());
-        const ctx = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        let on = 0, all = 0;
-        for (let x = 10; x < img.width; x += 20) for (let y = 10; y < img.height; y += 20) { const p = ctx.getImageData(x, y, 1, 1).data; all++; if (p[1] - p[0] > 40) on++; }
-        return on / all;
-      }, png);
-    };
+    const covered = () => coveredOf(page);
     const goTo = async (zoom, how) => {
       await page.evaluate(() => MB.test.setView(10, 10, 6)); // from elsewhere: no tile of the area is on screen before
       await still(page);
@@ -145,6 +147,130 @@ test('zoomed in past the levels of an offline area, the map shows the deepest on
     const last = asked.slice(from).filter(t => !/^6\//.test(t));
     expect(last.length).toBeGreaterThan(3);
     expect(last.length, `each tile once (${last.join(' ')})`).toBe(new Set(last).size);
+  } finally { await page.context().setOffline(false); await server.close(); }
+});
+
+/* The connection back again. Tiles that failed meanwhile stayed as they were, coarse, until the map was zoomed. */
+const FAR = () => MB.test.setView(10, 10, 6);
+// The app over a stored area that ends at level 12, looked at from level 14 with no network. `heard`: whether the page
+// is told that it is online again (the Android app never is). `nothing`: nothing is stored, so all of the view fails.
+async function cutOff(page, server, heard, nothing) {
+  if (!heard) await page.addInitScript(() => window.addEventListener('online', e => e.stopImmediatePropagation(), true));
+  await start(page);
+  await controlled(page);
+  await page.evaluate(FAR);
+  await useServer(page, server.origin);
+  if (!nothing) expect(await page.evaluate(() => MB.offline.download({ name: 'Two levels', bounds: [[39.9, -100.2], [40.1, -99.8]], zMin: 11, zMax: 12 }).then(a => a.failed))).toBe(0);
+  await page.waitForFunction(() => MB.test.baseMapIn());
+  await page.context().setOffline(true);
+  if (!nothing) {
+    const [stored] = await areaUrls(page);
+    await expect.poll(() => statusOf(page, stored), { timeout: 20000 }).toBe(200);
+  }
+  await page.evaluate(z => MB.test.setView(40, -100, z), nothing ? 15 : 14);
+  await settled(page);
+  if (nothing) expect(await coveredOf(page), 'nothing at all to show').toBe(0);
+  else expect(await coveredOf(page), 'the stored level, drawn larger').toBeGreaterThan(0.98);
+  server.calls.length = 0;
+}
+// At rest, with nothing on its way and nothing new asked for.
+async function settled(page) {
+  await still(page);
+  let last = '';
+  await expect.poll(async () => {
+    const now = await page.evaluate(() => JSON.stringify([MB.test.baseMapIn(), MB.test.baseMapTally()])), same = now === last && now.startsWith('[true');
+    last = now;
+    return same;
+  }, { intervals: [400] }).toBe(true);
+}
+const tilesOf = (server, z) => server.calls.filter(c => c.startsWith('GET /t/' + (z === undefined ? '' : z + '/')));
+const eachOnce = list => { expect(list.length, list.join(' ')).toBe(new Set(list).size); return list.length; };
+
+for (const how of ['the map is moved a little', 'the page is shown again', 'the browser says it is online']) {
+  test(`tiles that failed with no network are fetched once it is back and ${how}`, { tag: '@sw' }, async ({ page }) => {
+    const server = await tileServer(), online = /online/.test(how);
+    try {
+      await cutOff(page, server, online);
+      server.slow = 600;
+      await page.context().setOffline(false);
+      if (!online) {
+        await page.waitForTimeout(1500);
+        expect(server.calls, 'a map at rest that is told nothing asks for nothing').toEqual([]);
+        if (/moved/.test(how)) await page.evaluate(() => MB.test.setView(40.0004, -100, 14));
+        else await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      }
+      await expect.poll(() => tilesOf(server, 14).length, { timeout: 10000 }).toBeGreaterThan(0);
+      expect(await coveredOf(page), 'the coarser ones stay until these are in').toBeGreaterThan(0.98);
+      await settled(page);
+      expect(eachOnce(tilesOf(server)), 'every tile of the view, once').toBeGreaterThan(8);
+      expect(tilesOf(server).length, 'and none of a coarser level').toBe(tilesOf(server, 14).length);
+      expect(server.calls.filter(c => c === 'HEAD /').length, 'the server was looked for once').toBeLessThanOrEqual(2);
+      expect(await page.evaluate(() => MB.test.baseMapLacks()), 'and the view is whole').toBe(0);
+      expect(await coveredOf(page)).toBeGreaterThan(0.98);
+      await expect(page.locator('.mb-busy')).toBeHidden();
+      const at = server.calls.length;
+      await page.waitForTimeout(2000);
+      expect(server.calls.slice(at), 'quiet again').toEqual([]);
+    } finally { await page.context().setOffline(false); await server.close(); }
+  });
+}
+
+// Every level failed, from the one looked at to the coarsest: what is asked for then is the level looked at.
+for (const how of ['at rest, the browser says it is online', 'at rest, the page is shown again', 'panned a little']) {
+  test(`a view that failed whole is there again once the network is back: ${how}`, { tag: '@sw' }, async ({ page }) => {
+    const server = await tileServer(), online = /online/.test(how);
+    try {
+      await cutOff(page, server, online, true);
+      await page.context().setOffline(false);
+      if (/shown/.test(how)) await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      if (/panned/.test(how)) await page.evaluate(() => MB.test.setView(40.0002, -100, 15));
+      await expect.poll(() => coveredOf(page), { timeout: 10000 }).toBeGreaterThan(0.98);
+      await settled(page);
+      expect(await page.evaluate(() => MB.test.baseMapLacks())).toBe(0);
+      expect(eachOnce(tilesOf(server))).toBe(tilesOf(server, 15).length);
+      const at = server.calls.length;
+      await page.waitForTimeout(1500);
+      expect(server.calls.slice(at)).toEqual([]);
+    } finally { await page.context().setOffline(false); await server.close(); }
+  });
+}
+
+test('back with relief and 3D on, the tiles that failed are fetched too', { tag: '@sw' }, async ({ page }) => {
+  const server = await tileServer();
+  try {
+    await cutOff(page, server, false);
+    await page.evaluate(() => { MB.terrain.setRelief(true); MB.terrain.setThreeD(true); MB.test.setCamera(20, 45); });
+    await settled(page);
+    await page.context().setOffline(false);
+    server.calls.length = 0;
+    await page.evaluate(() => MB.test.setView(40.0004, -100, 14));
+    await expect.poll(() => page.evaluate(() => MB.test.baseMapLacks()), { timeout: 15000 }).toBe(0);
+    await settled(page);
+    expect(eachOnce(tilesOf(server))).toBeGreaterThan(8);
+  } finally { await page.context().setOffline(false); await server.close(); }
+});
+
+test('tiles the server itself refuses are never asked for again, and the coarser ones it has are', { tag: '@sw' }, async ({ page }) => {
+  const server = await tileServer();
+  try {
+    // a regional map: nothing at level 14 east of the middle, and it is known from the network being there
+    server.refuse = (z, x) => z === 14 && x >= 3640;
+    await cutOff(page, server, false);
+    await page.context().setOffline(false);
+    const pan = async lng => { await page.evaluate(x => MB.test.setView(40.0004, x, 14), lng); await settled(page); };
+    await pan(-100);
+    const refused = tilesOf(server, 14).filter(c => +c.split('/')[3] >= 3640);
+    expect(refused.length, 'some of the view it does not have').toBeGreaterThan(0);
+    eachOnce(tilesOf(server));
+    expect(tilesOf(server, 13).length, 'there the level above is fetched').toBeGreaterThan(0);
+    expect(await coveredOf(page)).toBeGreaterThan(0.98);
+    // moved about over the same ground, tiles come and nothing is tried again
+    const at = server.calls.length;
+    for (const lng of [-100.001, -100.002, -100.003]) await pan(lng);
+    expect(server.calls.slice(at).filter(c => refused.includes(c)), 'an answer is an answer').toEqual([]);
+    const rest = server.calls.length;
+    await page.waitForTimeout(2000);
+    expect(server.calls.slice(rest)).toEqual([]);
   } finally { await page.context().setOffline(false); await server.close(); }
 });
 
