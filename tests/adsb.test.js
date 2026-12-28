@@ -7,11 +7,13 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { counting } = require('./counting');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..'); // (GENGIS_ROOT: run the tests against another copy of the code)
 const T0 = Date.UTC(2026, 9, 28, 12, 0, 0);
 
-function makeAdsb() {
+// (count: the page keeps count of the steps its code takes, tests/counting.js)
+function makeAdsb(count) {
   const clock = { t: T0 };
   class FakeDate extends Date {
     constructor(...a) { super(...(a.length ? a : [clock.t])); }
@@ -81,13 +83,14 @@ function makeAdsb() {
     navigator: { onLine: true }, location: { protocol: 'http:' }
   };
   vm.createContext(ctx);
+  const steps = count ? counting(ctx) : null;
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/adsb.js'), 'utf8'), ctx, { filename: 'js/adsb.js' });
   const A = MB.adsb;
   A.srcConf('dump1090').url = 'http://rx.test:8080';
   A.init();
 
   const app = {
-    A, MB, feeds, layers, clock, wrap,
+    A, MB, feeds, layers, clock, wrap, steps,
     advance: ms => { clock.t += ms; },
     on: (...ids) => ids.forEach(id => { A.enable(id, true); assert.ok(A.rt[id].on, id + ' is on'); }),
     poll: async id => { await A.poll(A.sources.find(s => s.id === id)); },
@@ -381,22 +384,24 @@ test('ADS-B: a narrow map docks the altitude legend and the zoom hint in the bot
 /* ---------------------------------------------------------------- cost */
 
 test('ADS-B: merging hundreds of aircraft from three sources each second stays cheap', async () => {
-  const app = makeAdsb();
-  app.on('dump1090', 'adsbfi', 'adsblol');
   const list = (from, n, salt) => Array.from({ length: n }, (_, i) => ac((from + i).toString(16).padStart(6, '0'), 40 + i / 1000, -73 + salt / 1000, { seen_pos: (i % 7) / 2, seen: (i % 5) / 2, flight: 'F' + i }));
-  const cycle = async k => {
-    app.rx(list(0xa00000, 600, k)); app.fi(list(0xa00100, 600, k)); app.lol(list(0xa00200, 600, k));
-    await app.poll('dump1090'); await app.poll('adsbfi'); await app.poll('adsblol');
-    app.advance(1000);
+  // n aircraft from each source, part of them the others' as well; what a second's three polls cost once all are known
+  const traffic = async (n, shift) => {
+    const app = makeAdsb(true);
+    app.on('dump1090', 'adsbfi', 'adsblol');
+    let cost = 0;
+    for (let k = 0; k < 3; k++) {
+      app.rx(list(0xa00000, n, k)); app.fi(list(0xa00000 + shift, n, k)); app.lol(list(0xa00000 + 2 * shift, n, k));
+      cost = await app.steps(async () => { await app.poll('dump1090'); await app.poll('adsbfi'); await app.poll('adsblol'); });
+      app.advance(1000);
+    }
+    return { app, cost };
   };
-  await cycle(0);
-  const t = process.hrtime.bigint(), n = 20;
-  for (let k = 1; k <= n; k++) await cycle(k);
-  const ms = Number(process.hrtime.bigint() - t) / 1e6 / n;
+  const { app, cost } = await traffic(600, 256), few = await traffic(75, 32);
   assert.equal(app.A.aircraft.size, 1112, 'one entry per address');
   assert.equal(app.layers.size, 1112);
   app.checkMarkers();
-  assert.ok(ms < 150, `a cycle of three polls took ${ms.toFixed(1)} ms`);
+  assert.ok(cost < few.cost * 10, `eight times the aircraft, eight times the work: ${cost} steps, and ${few.cost}`);
 });
 
 test('a receiver address with a long run of ? in it is read through once, for air traffic and for vessels', () => {
