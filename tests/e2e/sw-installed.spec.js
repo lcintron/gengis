@@ -15,7 +15,7 @@
 'use strict';
 const net = require('net');
 const { test, expect } = require('@playwright/test');
-const { guard, start, TILE_PNG } = require('./support/app');
+const { guard, start, still, TILE_PNG } = require('./support/app');
 const { tileServer } = require('./support/tileserver');
 const { blockOutsideEveryCase, watchWorkerRequests, controlled, cached, statusOf, useServer, download, areaUrls, shellCache } = require('./support/sw');
 
@@ -209,11 +209,14 @@ test('a first visit is enough: the map it showed is there again with no network'
     ServiceWorkerContainer.prototype.register = function (...a) { return new Promise(done => { window.installWorker = () => done(install.apply(this, a)); }); };
   });
   await start(page, { tiles: true });
-  await expect.poll(() => page.evaluate(() => { const t = MB.test.baseMapTally(); return t.got > 0 && t.got === t.asked; }), { message: 'the map is drawn' }).toBe(true);
-  // (the tiles of this view: start moved the map here from the one the app opens at, a level up)
+  await still(page);
+  // The tiles of this view: start moved the map here from the one the app opens at, a level up. That one's may all be
+  // in before the first of these is asked for, so the map is drawn once these have been asked for and are in.
   const level = await page.evaluate(() => { const v = MB.test.view(); return MB.test.tileCover(v.lat, v.lng).z; });
-  const shown = Array.from(new Set(byPage)).filter(u => u.includes(`/tile/${level}/`)).sort();
-  expect(shown.length).toBeGreaterThan(3);
+  const ofView = () => Array.from(new Set(byPage)).filter(u => u.includes(`/tile/${level}/`)).sort();
+  await expect.poll(() => ofView().length, { message: 'the tiles of the view are asked for' }).toBeGreaterThan(3);
+  await page.waitForFunction(() => MB.test.baseMapIn());
+  const shown = ofView();
   expect(byWorker, 'with no worker').toEqual([]);
 
   await page.evaluate(() => window.installWorker());
