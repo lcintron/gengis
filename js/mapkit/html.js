@@ -271,6 +271,9 @@ window.MB = window.MB || {};
             this.whenPressEnds(() => { if (!this.pressDragged()) this._fireDOMEvent(held, 'contextmenu'); });
             return;
           }
+          // Pressed on bare map and let go of over an object: the menu is not that object's but the map's, which has
+          // the same rule for a drag (js/mapkit/map.js, _relayMenu).
+          if (type === 'contextmenu' && pressed(this, e) !== e) return;
           if (!this._fireDOMEvent(e, type)) return;
           markStopped(e);
           // A double-click an object kept for itself must not also zoom the map. The engine's own handler sits on

@@ -667,3 +667,32 @@ test('a right-drag let go of over the side panel leaves nothing behind for the n
   await click(page, { x: 640, y: 480 });
   expect(await page.evaluate(() => MB.contextMenu.isOpen()), 'and a left click opens no menu').toBe(false);
 });
+
+// The menu belongs to what was pressed. A drag that ends over something the page draws - a pin, a text, a label -
+// did not press it.
+test('a right-drag from bare map that ends over an object opens no menu of its', async ({ page }) => {
+  await start(page);
+  const from = { x: 640, y: 480 };
+  for (const spec of [{ type: 'marker', name: 'Depot' }, { type: 'text', text: 'Harbor', name: 'Harbor' }]) {
+    await setCamera(page, 0, 0);
+    const id = await addFeature(page, Object.assign({ at: { x: 480, y: 300 } }, spec));
+    await still(page);
+    // the map turns under the hand on the way, so the hand goes to where the object has got to
+    const a = await at(page, from);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down({ button: 'right' });
+    for (let i = 0; i < 30; i++) {
+      const p = await at(page, await hitPoint(page, id));
+      await page.mouse.move(p.x, p.y);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    const p = await at(page, await hitPoint(page, id));
+    await page.mouse.move(p.x, p.y);
+    expect(await page.evaluate(q => !!document.elementFromPoint(q.x, q.y).closest('.mb-marker-icon, .mb-pin, .mb-text, .mb-text-label'), p),
+      spec.type + ': the hand is on it').toBe(true);
+    await page.mouse.up({ button: 'right' });
+    await still(page);
+    expect(await page.evaluate(() => MB.contextMenu.isOpen()), spec.type + ': the drag opens nothing').toBe(false);
+    await page.evaluate(i => MB.removeFeature(i, { silent: true }), id);
+  }
+});

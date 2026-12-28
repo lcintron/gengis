@@ -136,7 +136,7 @@ function load(options) {
   engine.getCanvasContainer().clientHeight = SIZE.y;
   map.invalidateSize();
   engine.fire('load');
-  return { kit, map, gl: engine, doc, container, MB: ctx.window.MB };
+  return { kit, map, gl: engine, doc, win, container, MB: ctx.window.MB };
 }
 
 // Where a place should be drawn, in pixels of the map's element, from the projection written out above.
@@ -484,6 +484,25 @@ test('a press finds the nearest object above the map, and a marker keeps its cli
 
   // nothing of the map's own: the press is the map's
   assert.equal(map._fireDOMEvent({ type: 'click', target: host, clientX: 0, clientY: 0 }, 'click'), false);
+});
+
+test('the menu is of what was pressed, not of what the press was let go of on', () => {
+  const { kit, map, gl, win } = load();
+  const m = kit.marker([40, -100], { icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
+  const host = gl.getCanvasContainer(), pin = m.getElement();
+  const seen = [];
+  m.on('contextmenu', () => seen.push('pin'));
+  // the button down on one thing and up on another, and then the menu, as Windows raises it
+  const press = (from, to, far) => {
+    host.dispatch('mousedown', { target: from, button: 2, clientX: 100, clientY: 100 });
+    win.dispatch('mousemove', { clientX: 100 + far, clientY: 100 });
+    win.dispatch('mouseup', { button: 2, clientX: 100 + far, clientY: 100 });
+    host.dispatch('contextmenu', { target: to, button: 2, clientX: 100 + far, clientY: 100 });
+  };
+  press(host, pin, 80);
+  assert.deepEqual(seen, [], 'a right-drag from bare map that only ended there');
+  press(pin, pin, 0);
+  assert.deepEqual(seen, ['pin'], 'and a right-click on it is its own');
 });
 
 test('a press on a piece of furniture over the map is never the map\'s', () => {
