@@ -29,8 +29,9 @@
  *   Whether two of them touch is a question of their ink: the paths themselves, and how wide the strokes along them
  *   are drawn. A stroke is so many pixels wide whatever the zoom, so what lies clear of it close up is under it from
  *   further out. A plan is therefore made for a zoom two below the one on screen, where everything that touches in
- *   the zooms above it touches as well, and holds for six; it is looked at again only when the view leaves those
- *   (_checkFloor), and nothing is sent unless it comes out different.
+ *   the zooms above it touches as well, and holds for six; it is made again only when the view has left those, in
+ *   idle time (_think), and nothing is sent unless it comes out different. Between two plans an edit looks only at
+ *   what the edited objects touch.
  *
  *   Which run an object is in is a property it carries, and each layer draws the one run it is for, so a pane is
  *   one source however many runs it has: a source is a grid of tiles of its own, and sixty of them over the same
@@ -346,7 +347,10 @@ window.MB = window.MB || {};
   // A path of more points than this is boxed in pieces, so that what is nowhere near most of it says so at once.
   const PIECE = 24;
 
-  function inkOf(layer) {
+  // `known`: the inks of the plan at hand, in order, and `next` where in them this one would come. An undo builds
+  // every object of the project again, and one that is where and how it was takes the ink it had, which is how an
+  // edit of one object is known for that (runsAfter).
+  function inkOf(layer, known, next) {
     const c = cacheOf(layer);
     if ('ink' in c) return c.ink;
     const o = layer.options, g = geometryFor(layer);
@@ -365,32 +369,35 @@ window.MB = window.MB || {};
       // A corner that is not rounded, a square end and a stroke beside its line reach further than half the width:
       // twice as far at the most, which is where the engine cuts a mitered corner off.
       else if (beside || o.lineJoin === 'miter' || o.lineCap === 'square') reach = (reach + Math.abs(beside)) * 2;
-      ink = pathsInk(paths, !!parts.fill && !polygon);
-      ink.reach = reach;
-      ink.fill = fillSlot(parts);
-      ink.stroke = strokeSlot(parts);
-      // How far to either side of its own outline a shape's stroke hides everything under it.
-      ink.cover = polygon && parts.dash === 'solid' && !beside && num(o.opacity, 1) >= 1 ? w / 2 : 0;
+      const how = {
+        reach, fill: fillSlot(parts), stroke: strokeSlot(parts), close: !!parts.fill && !polygon,
+        // How far to either side of its own outline a shape's stroke hides everything under it.
+        cover: polygon && parts.dash === 'solid' && !beside && num(o.opacity, 1) >= 1 ? w / 2 : 0
+      };
       // The engine smooths the edges of a fill layer once all of its fills are drawn, so the edge of a shape with no
       // stroke over it is ink of its own, half a step above the fills.
-      ink.edge = ink.stroke === NONE && ink.fill !== NONE;
-      if (ink.edge) { ink.stroke = ink.fill + 0.5; ink.reach = EDGE; }
+      how.edge = how.stroke === NONE && how.fill !== NONE;
+      if (how.edge) { how.stroke = how.fill + 0.5; how.reach = EDGE; }
+      ink = (known && known.slice(next, next + 4).find(was => was && samePaths(was.paths, paths) && Object.keys(how).every(k => was[k] === how[k]))) ||
+        Object.assign(pathsInk(paths, how.close), how);
     }
     c.ink = ink;
     return ink;
   }
-  // A picture's: the four corners it is drawn between, filled. Worked out afresh every time, because how far it is
+  // A picture's: the four corners it is drawn between, filled. Asked for afresh every time, because how far it is
   // turned is held beside the object and not in it (js/features.js).
   function pictureInk(layer) {
     const corners = groundCorners(layer);
     if (!corners) return null;
-    const ring = corners.map(ll => [ll.lng, ll.lat]);
-    return Object.assign(pathsInk([ring], true), { reach: 0, fill: SLOT_IMAGE, stroke: NONE, cover: 0, edge: false });
+    const paths = [corners.map(ll => [ll.lng, ll.lat])];
+    if (layer._drawInk && samePaths(layer._drawInk.paths, paths)) return layer._drawInk;
+    return (layer._drawInk = Object.assign(pathsInk(paths, true), { reach: 0, fill: SLOT_IMAGE, stroke: NONE, cover: 0, edge: false }));
   }
+  const samePaths = (a, b) => a.length === b.length && a.every((path, i) => path.length === b[i].length &&
+    path.every((c, k) => c[0] === b[i][k][0] && c[1] === b[i][k][1]));
 
   // The paths themselves. `xy` is every point of every path, one after another; a piece is a stretch of one path and
   // its box: [first point, last point, west, north, east, south].
-  let inks = 0;
   function pathsInk(paths, close) {
     const xy = [], pieces = [], starts = [];
     const box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -423,12 +430,13 @@ window.MB = window.MB || {};
         if (y1 > box[3]) box[3] = y1;
       }
     }
-    return { id: ++inks, xy, pieces, starts, box: pieces.length ? box : null, metAt: NaN, met: null };
+    return { paths, xy, pieces, starts, box: pieces.length ? box : null };
   }
 
   /* Everything below asks about two objects, `a` and `b`, with `a` moved `dx` to the east (a whole world, where one
-   * of them lies across the antimeridian). `work` counts the steps taken, for the bound on them (WORK_MAX). */
-  let work = 0;
+   * of them lies across the antimeridian). `work` counts the steps taken. Past `enough` of them there is no more use
+   * for the answer: whoever asked has given up (placing, runsAfter), so it is left at once, whatever it is by then. */
+  let work = 0, enough = Infinity;
 
   // How far the point is from the segment, squared.
   function sqToSeg(px, py, ax, ay, bx, by) {
@@ -453,6 +461,7 @@ window.MB = window.MB || {};
     const bx0 = b.box[0] - m - dx, by0 = b.box[1] - m, bx1 = b.box[2] + m - dx, by1 = b.box[3] + m;
     for (const p of a.pieces) {
       if (p[4] < bx0 || p[2] > bx1 || p[5] < by0 || p[3] > by1) continue;
+      if (work > enough) return CLOSE;
       for (const q of b.pieces) {
         work++;
         const x0 = q[2] - m, y0 = q[3] - m, x1 = q[4] + m, y1 = q[5] + m;
@@ -526,6 +535,7 @@ window.MB = window.MB || {};
     const side = (o, p, q) => (A[2 * p] - A[2 * o]) * (A[2 * q + 1] - A[2 * o + 1]) - (A[2 * p + 1] - A[2 * o + 1]) * (A[2 * q] - A[2 * o]);
     for (let m = 0; m < a.pieces.length; m++) for (let n = m; n < a.pieces.length; n++) {
       const p = a.pieces[m], q = a.pieces[n];
+      if (work > enough) return true;
       if (p[4] < q[2] || p[2] > q[4] || p[5] < q[3] || p[3] > q[5]) continue;
       work += (p[1] - p[0]) * (q[1] - q[0]);
       for (let k = p[0]; k < p[1]; k++) for (let l = m === n ? k + 2 : q[0]; l < q[1]; l++) {
@@ -544,6 +554,7 @@ window.MB = window.MB || {};
       for (let k = p[0]; k < p[1]; k++) {
         const ax = A[2 * k] + dx, ay = A[2 * k + 1], cx = A[2 * k + 2] + dx, cy = A[2 * k + 3];
         if (Math.max(ax, cx) < b.box[0] || Math.min(ax, cx) > b.box[2] || Math.max(ay, cy) < b.box[1] || Math.min(ay, cy) > b.box[3]) continue;
+        if (work > enough) return true;
         const ux = cx - ax, uy = cy - ay, len = Math.sqrt(ux * ux + uy * uy);
         if (!len) { if (insideInk(ax, ay, b, eps)) return true; continue; }
         // Where along this segment it meets a corner of the outline: between two such places, and its own two ends,
@@ -627,23 +638,6 @@ window.MB = window.MB || {};
     return near ? 1 : 0;
   }
 
-  /* The same, remembered with the upper object for as long as neither of the two changes (an object that does has a
-   * new ink): while one object of thousands is being edited, only what it lies over or under is measured again. */
-  function meetingOf(a, b, view) {
-    if (b.metAt !== view.floor) { b.metAt = view.floor; b.met = []; }
-    let met = b.met;
-    if (met instanceof Map) {
-      const how = met.get(a.id);
-      if (how !== undefined) return how;
-    } else for (let k = 0; k < met.length; k += 2) if (met[k] === a.id) return met[k + 1];
-    const how = meeting(a, b, 0, view.px, view.eps);
-    if (met.length === 64 || met.size > 4096) {         // a few are looked through faster than looked up
-      b.met = met = new Map(met.length ? met.flatMap((id, k) => (k % 2 ? [] : [[id, met[k + 1]]])) : []);
-    }
-    if (met instanceof Map) met.set(a.id, how); else met.push(a.id, how);
-    return how;
-  }
-
   /* ---------------------------------------------------------------- the runs
    * Which objects of a pane share a set of layers: pure arithmetic, so it can be read and tested without a map
    * (tests/mapkitdraw.test.js).
@@ -651,7 +645,14 @@ window.MB = window.MB || {};
    * An object goes into the lowest run it can: not below any object under it that it meets, and above the ones
    * whose ink would come out over it if they shared a run. What it does not meet is no reason for anything, however
    * far apart in the list the two are - so a pane has as many runs as its deepest pile of objects needs, and not as
-   * many as there are places in the list where a fill follows a stroke. */
+   * many as there are places in the list where a fill follows a stroke.
+   *
+   * That takes a question for every two that come near one another, and from far out, where a stroke is as wide as a
+   * whole object, thousands of them all do. So it is never asked of a whole pane of thousands while somebody waits
+   * for it (Renderer._quick):
+   *   placing    the whole of it, in as many slices as there is idle time for;
+   *   runsAfter  after an edit: only what the edited objects touch, everything else stays where it was;
+   *   plainRuns  a rule of boxes, for the meantime and for a pane where the first one takes too long to be had. */
 
   /* Whether two boxes of ground share any ground. Boxes that only touch - along an edge, at a corner - share no
    * area, so nothing in one of them can be drawn over anything in the other.
@@ -669,8 +670,6 @@ window.MB = window.MB || {};
   // line and only a fill over a stroke can come out wrong. The cap is what a layer costs per frame: measured with
   // 10,000 objects that all overlap, 150 runs panned at 36 ms a frame and 64 at 23 ms.
   const RUNS_MAX = 64;
-  // How many steps of geometry one plan may take. Past them the boxes answer, which can only cut a run too many.
-  const WORK_MAX = 4e6;
   // An object over more squares of the index than this is looked at by everything instead.
   const CELLS_MAX = 16;
   // Where else an object is drawn: once, or (across the antimeridian) a whole world to either side as well.
@@ -682,21 +681,25 @@ window.MB = window.MB || {};
   const PLAN_ZOOMS = 6;
   function planView(zoom) {
     const floor = Math.floor(zoom) - 2;
-    return { floor, px: kit.scale(floor), eps: 0.25 / kit.scale(floor + PLAN_ZOOMS) };
+    return planAt(floor);
   }
 
-  // Which layers an entry of the list below is drawn in: its ink says, or else what it is said to draw.
-  const fillOf = it => (it.solo ? SLOT_IMAGE : it.ink ? it.ink.fill : fillSlot(it.parts));
-  const strokeOf = it => (it.solo ? NONE : it.ink ? (it.ink.edge ? NONE : it.ink.stroke) : strokeSlot(it.parts));
+  const planAt = floor => ({ floor, px: kit.scale(floor), eps: 0.25 / kit.scale(floor + PLAN_ZOOMS) });
 
-  /* The run each object is in, 0 at the bottom.
-   *   items: [{ ink, solo }] in draw order, or [{ box, parts, solo }] without a `view`: then two of them meet where
-   *          their boxes do.
-   *   view:  { px, eps } - the pixels to the width of the world the plan is made for, and what is no depth at all. */
-  function runsOf(items, view) {
-    const n = items.length, exact = !!view;
-    const runs = new Int32Array(n);
-    const low = new Float64Array(n), top = new Float64Array(n);
+  // A pane of no more objects than this has its exact plan at once, if that does not take many questions.
+  const SMALL = 500;
+  // How many steps of geometry an exact plan made in idle time may take: half a second or so of them on a desktop.
+  const IDLE_STEPS = 4e6;
+  const highestOf = runs => runs.reduce((most, run) => (run > most ? run : most), 0);
+
+  // Which layers an entry of the list below is drawn in: its ink says, or else what it is said to draw.
+  const fillOf = it => (it.solo ? SLOT_IMAGE : it.ink ? it.ink.fill : it.parts ? fillSlot(it.parts) : NONE);
+  const strokeOf = it => (it.solo ? NONE : it.ink ? (it.ink.edge ? NONE : it.ink.stroke) : it.parts ? strokeSlot(it.parts) : NONE);
+
+  // The lowest and the highest layer of a run each of them draws in, and whether that is one and the same for all of
+  // them (the grids, a pane of tracks, a pane of dots): one run then, in the order of its sort keys, and no question.
+  function heightsOf(items, exact) {
+    const n = items.length, low = new Float64Array(n), top = new Float64Array(n);
     let lowest = Infinity, highest = -Infinity;
     for (let i = 0; i < n; i++) {
       const f = fillOf(items[i]), s = exact && items[i].ink ? items[i].ink.stroke : strokeOf(items[i]);
@@ -704,23 +707,40 @@ window.MB = window.MB || {};
       if (low[i] < lowest) lowest = low[i];
       if (top[i] > highest) highest = top[i];
     }
-    // One kind of thing only (the grids, a pane of tracks, a pane of dots): one layer, in the order of its sort keys.
-    if (n < 2 || lowest === highest) return runs;
-    work = 0;
+    return { low, top, one: n < 2 || lowest === highest };
+  }
 
-    // Every box (west, north, east, south), as wide as its ink is drawn, and the size most of them are about.
-    const pad = exact ? 1 / view.px : 0;
-    const sides = new Float64Array(n * 4);
-    const sizes = [], step = Math.max(1, Math.floor(n / 255));
+  // Every box (west, north, east, south), as wide as its ink is drawn, and the copies of the world to look in.
+  function sidesOfAll(items, view) {
+    const n = items.length, sides = new Float64Array(n * 4), pad = view ? 1 / view.px : 0;
     let shifts = ONE_WORLD;
     for (let i = 0; i < n; i++) {
-      const it = items[i], box = exact ? it.ink && it.ink.box : it.box;
+      const it = items[i], box = view ? it.ink && it.ink.box : it.box;
       if (!box) { sides[4 * i] = NaN; continue; }
-      const m = exact ? (it.ink.reach + EDGE) * pad : 0;
-      const x0 = sides[4 * i] = box[0] - m, y0 = sides[4 * i + 1] = box[1] - m, x1 = sides[4 * i + 2] = box[2] + m, y1 = sides[4 * i + 3] = box[3] + m;
-      if (exact && (x0 < 0 || x1 > 1)) shifts = THREE_WORLDS;
-      if (i % step === 0) sizes.push(Math.max(x1 - x0, y1 - y0));
+      const m = view ? (it.ink.reach + EDGE) * pad : 0;
+      sides[4 * i] = box[0] - m; sides[4 * i + 1] = box[1] - m; sides[4 * i + 2] = box[2] + m; sides[4 * i + 3] = box[3] + m;
+      if (view && (sides[4 * i] < 0 || sides[4 * i + 2] > 1)) shifts = THREE_WORLDS;
     }
+    return { sides, shifts };
+  }
+
+  /* The run each object is in, 0 at the bottom.
+   *   items: [{ ink, solo }] in draw order, or [{ box, parts, solo }] without a `view`: then two of them meet where
+   *          their boxes do.
+   *   view:  { px, eps } - the pixels to the width of the world the plan is made for, and what is no depth at all.
+   *   limit: how many steps it may take at the most. Past them it gives up: `over`, and there is no answer.
+   * go(steps) takes about that many more, and answers whether it is finished. `lost` is how many objects the cap on
+   * the runs put lower than they belong. */
+  function placing(items, view, limit) {
+    const n = items.length, exact = !!view;
+    const runs = new Int32Array(n);
+    const { low, top, one } = heightsOf(items, exact);
+    if (one) return { runs, lost: 0, over: false, go: () => true };
+
+    const { sides, shifts } = sidesOfAll(items, view);
+    const sizes = [], step = Math.max(1, Math.floor(n / 255));
+    // The size most of them are about.
+    for (let i = 0; i < n; i += step) if (sides[4 * i] === sides[4 * i]) sizes.push(Math.max(sides[4 * i + 2] - sides[4 * i], sides[4 * i + 3] - sides[4 * i + 1]));
     sizes.sort((p, q) => p - q);
     const cell = sizes[sizes.length >> 1] || sizes[sizes.length - 1] || 1;
 
@@ -758,12 +778,12 @@ window.MB = window.MB || {};
       if (at < run || (at === run && !sinks)) return;
       let how = 0;
       if (!exact) how = boxesOverlap(items[i].box, items[j].box) ? 2 : 0;
-      else if (work > WORK_MAX) how = 2;
-      else how = dx ? meeting(items[i].ink, items[j].ink, dx, view.px, view.eps) : meetingOf(items[i].ink, items[j].ink, view);
+      else how = meeting(items[i].ink, items[j].ink, dx, view.px, view.eps);
       const to = how === 0 ? -1 : sinks && how === 2 ? at + 1 : at;
       if (to > run) run = to;
     };
     const under = i => {
+      work++;
       const at = runs[i];
       if (at < run || seen[i] === mark) return;
       seen[i] = mark;
@@ -783,9 +803,9 @@ window.MB = window.MB || {};
     };
 
     let most = RUNS_MAX - 1;                 // the highest run there may be
-    for (j = 0; j < n; j++) {
+    const place = () => {
       x0 = sides[4 * j]; y0 = sides[4 * j + 1]; x1 = sides[4 * j + 2]; y1 = sides[4 * j + 3];
-      if (x0 !== x0) continue;               // an object with no box is nowhere: it shares ground with nothing
+      if (x0 !== x0) return;                 // an object with no box is nowhere: it shares ground with nothing
       run = 0; tries = 0;
       for (let w = 0; w < shifts.length; w++) {
         dx = shifts[w]; mark = j * 3 + w;
@@ -801,24 +821,140 @@ window.MB = window.MB || {};
         settle();
       }
       if (items[j].solo) most = Math.max(most, run) + 1;
-      else if (run > most) run = most;
+      else if (run > most) { run = most; out.lost++; }
       runs[j] = run;
-      if (isWide[j]) { wide.push(j); if (run > wideHigh) wideHigh = run; continue; }
+      if (isWide[j]) { wide.push(j); if (run > wideHigh) wideHigh = run; return; }
       for (let cx = cells[4 * j]; cx <= cells[4 * j + 2]; cx++) for (let cy = cells[4 * j + 1]; cy <= cells[4 * j + 3]; cy++) {
         const c = cellAt(cx, cy);
         who[first[c] + filled[c]++] = j;
         if (run > high[c]) high[c] = run;
       }
-    }
-    return runs;
+    };
+    let spent = 0;
+    const out = {
+      runs, lost: 0, over: false,
+      go(steps) {
+        work = 0; enough = limit - spent;
+        while (j < n && work < steps && work <= enough) { place(); j++; }
+        out.over = work > enough;
+        spent += work; enough = Infinity;
+        return out.over || j >= n;
+      }
+    };
+    return out;
+  }
+  // All of it at once, however long it takes.
+  function runsOf(items, view) {
+    const all = placing(items, view, Infinity);
+    all.go(Infinity);
+    return all.runs;
   }
 
-  // The same, as what is built from it: one entry per run, bottom first, { items, slots, run } - the objects in it
+  /* A run is cut wherever an object would come out under something of the run it is put over, going by their boxes
+   * on the ground: a run is then a stretch of the list, and there are many more of them than need be. But it looks
+   * no further back than the run at hand, and that holds this many objects at the most. `lost`: how many objects
+   * the cap on the runs left in a run they should not share. */
+  const RUN_MAX = 512;
+  function plainRuns(items) {
+    const n = items.length, runs = new Int32Array(n), { low, top, one } = heightsOf(items, false);
+    if (one) return { runs, lost: 0 };
+    let run = 0, from = -1, made = 0, high = 0, union = null, lost = 0;     // from: where the run at hand begins (-1: none)
+    for (let j = 0; j < n; j++) {
+      const box = items[j].box;
+      // A picture ends the run it meets, and is drawn under the next one.
+      if (items[j].solo) { if (from >= 0) run++; from = -1; runs[j] = run; made++; continue; }
+      const full = from >= 0 && j - from >= RUN_MAX;
+      let cut = from < 0 || full;
+      if (!cut && box && low[j] < high && union && boxesOverlap(box, union)) {
+        for (let i = from; i < j && !cut; i++) cut = !!items[i].box && top[i] > low[j] && boxesOverlap(box, items[i].box);
+        if (cut && made >= RUNS_MAX) { cut = false; lost++; }
+      }
+      if (cut) { if (from >= 0) run++; from = j; made++; high = top[j]; union = null; }
+      runs[j] = run;
+      if (top[j] > high) high = top[j];
+      if (!box) continue;
+      if (!union) union = box.slice();
+      else for (let k = 0; k < 2; k++) { if (box[k] < union[k]) union[k] = box[k]; if (box[k + 2] > union[k + 2]) union[k + 2] = box[k + 2]; }
+    }
+    return { runs, lost };
+  }
+
+  /* The runs after an edit, from those before it (`was`: { inks, runs, lost } for the same view). An object that is
+   * neither changed nor moved past another in the list keeps its run; the changed ones go where they belong among
+   * the rest; and what would then be under something it was put over is lifted, and what is over that in turn. Null:
+   * there is too much to ask, or no room under the cap.
+   * What an object leaves behind may be a run higher than it need be, which costs a layer and shows nowhere: the
+   * whole plan is made again, in idle time, once there are more runs than it had. */
+  function runsAfter(items, view, was) {
+    const n = items.length, runs = new Int32Array(n), { low, top } = heightsOf(items, true);
+    const changed = [];
+    let last = -1, most = RUNS_MAX - 1;
+    for (let j = 0; j < n; j++) {
+      const ink = items[j].ink, k = ink ? ink.was : undefined;
+      if (items[j].solo) most++;
+      if (!ink) continue;
+      if (k > last && was.inks[k] === ink) { runs[j] = was.runs[k]; last = k; } else { runs[j] = -1; changed.push(j); }
+    }
+    if (!changed.length) return runs;
+    enough = 5000 + 25 * n; work = 0;
+    const { sides, shifts } = sidesOfAll(items, view);
+    // What `i`, the lower of the two, asks of `j`: the lowest run it may be in.
+    const asks = (i, j) => {
+      const at = runs[i], sinks = top[i] > low[j];
+      let to = 0;
+      for (const dx of shifts) {
+        if (!(sides[4 * i + 2] + dx >= sides[4 * j] && sides[4 * i] + dx <= sides[4 * j + 2] && sides[4 * i + 3] >= sides[4 * j + 1] && sides[4 * i + 1] <= sides[4 * j + 3])) continue;
+        const how = meeting(items[i].ink, items[j].ink, dx, view.px, view.eps);
+        if (how) to = Math.max(to, sinks && how === 2 ? at + 1 : at);
+      }
+      return to;
+    };
+    const lifted = [];
+    for (const c of changed) {
+      if (sides[4 * c] !== sides[4 * c]) { runs[c] = 0; continue; }
+      let run = 0;
+      work += n >> 4;
+      for (let i = c - 1; i >= 0 && work <= enough; i--) if (runs[i] > run || (runs[i] === run && top[i] > low[c])) run = Math.max(run, asks(i, c));
+      runs[c] = run;
+      lifted.push(c);
+      while (lifted.length && work <= enough) {
+        const i = lifted.pop();
+        if (runs[i] > most) { if (!was.lost) work = Infinity; runs[i] = most; }
+        const at = runs[i];
+        work += n >> 4;
+        for (let j = i + 1; j < n && work <= enough; j++) {
+          if (runs[j] < 0 || runs[j] > at || (runs[j] === at && (at >= most || top[i] <= low[j]))) continue;
+          const to = asks(i, j);
+          if (to > runs[j]) { runs[j] = to; lifted.push(j); }
+        }
+      }
+    }
+    const over = work > enough;
+    enough = Infinity;
+    return over ? null : runs;
+  }
+
+  const RUNS_MANY = 24;
+  /* The exact plan, or the one by boxes. That one:
+   *   - where the exact one was not to be had;
+   *   - where neither can keep to the cap (a pile of hundreds), unless the exact one is clearly the less wrong;
+   *   - where the exact one takes many runs, and clearly more: from far out everything touches, by a pixel, and a pan
+   *     would pay for every one of them on every frame. */
+  function chosen(exact, items) {
+    const many = exact.over ? 0 : highestOf(exact.runs) + 1;
+    if (!exact.over && !exact.lost && many <= RUNS_MANY) return { exact: true, runs: exact.runs, lost: 0 };
+    for (const it of items) if (!it.box && it.layer) it.box = boxOf(it.layer);
+    const plain = plainRuns(items);
+    const good = !exact.over && exact.lost * 2 <= plain.lost && many <= 1.5 * (highestOf(plain.runs) + 1);
+    return good ? { exact: true, runs: exact.runs, lost: exact.lost } : { exact: false, runs: plain.runs, lost: plain.lost };
+  }
+
+  // What is built from it: one entry per run, bottom first, { items, slots, run } - the objects in it
   // and the layers it needs, bottom to top. A picture on the ground has a source of its own and so an entry of its
   // own (`solo`), under the rest of the run it is in. Drawn in that order, every object is over exactly the objects
   // it was put over, wherever they meet (apart from what the cap above gives up).
-  function planRuns(items, view) {
-    const at = runsOf(items, view), runs = [], pictures = [];
+  function planRuns(items, at = runsOf(items)) {
+    const runs = [], pictures = [];
     items.forEach((item, i) => {
       const n = at[i];
       while (runs.length <= n) { pictures.push([]); runs.push({ items: [], slots: [], run: runs.length }); }
@@ -1368,11 +1504,11 @@ window.MB = window.MB || {};
     // The map arriving somewhere moves what is under the pointer without the pointer moving: whatever was hovered
     // is let go of properly, and what is under it now is worked out again. A zoom also changes how large a picture
     // on the ground is drawn, which is the size it is rasterized at.
-    map.on('zoom', () => this._checkFloor());
     // ("metadata" comes before the tiles are told of the new data, and still calls the source loaded.)
     this.gl.on('sourcedata', e => { if (e.isSourceLoaded && e.sourceDataType !== 'metadata') this._dropSpent(e.sourceId); });
     this.gl.on('idle', () => this._dropSpent());     // (a tile that failed says so in another way)
     map.on('moveend', () => {
+      this._thinkSoon();
       this._checkPictures();
       if (this.hover) this._setHover(null, this.pointerAt || {});
       if (this.pointerAt) this._hoverSoon();
@@ -1386,7 +1522,7 @@ window.MB = window.MB || {};
     add(layer) {
       const name = layer.options.pane || 'overlayPane';
       let pane = this.panes.get(name);
-      if (!pane) this.panes.set(name, pane = { name, objs: [], sorted: null, runs: [], on: [], images: new Set(), sig: '', z: this._paneZ(name) });
+      if (!pane) this.panes.set(name, pane = { name, objs: [], sorted: null, runs: [], on: [], images: new Set(), plan: null, rev: 0, sig: '', z: this._paneZ(name) });
       if (pane.objs.indexOf(layer) < 0) pane.objs.push(layer);
       layer._drawPane = name;
       pane.sorted = null;
@@ -1409,6 +1545,8 @@ window.MB = window.MB || {};
     // An object's geometry or style has changed: its pane is rebuilt on the next frame, once, however many objects
     // changed in between.
     touch(name) {
+      const pane = this.panes.get(name);
+      if (pane) pane.rev++;
       this.dirty.add(name);
       this._schedule();
     },
@@ -1468,7 +1606,7 @@ window.MB = window.MB || {};
         this.hlDirty = false;
         try { this._applyHighlight(); } catch (e) { this._couldNotDraw('the selection glow', e); }
       }
-      if (todo.length) this._forgetUnusedPictures();
+      if (todo.length) { this._forgetUnusedPictures(); this._thinkSoon(); }
     },
 
     // Said once for each thing that could not be drawn, where a developer sees it: a map that goes on working while
@@ -1579,11 +1717,8 @@ window.MB = window.MB || {};
      * and cut up afresh whenever its contents change, so a hundred and fifty of them over the same ground is a
      * hundred and fifty times the indexing, the tiles and the memory, for the same objects. The runs then live in a
      * property each feature carries, and each layer draws the one run it is for. */
-    _planOf(pane) {
-      // The markers the engine draws are not part of the run planning: they are one run of their own, over the
-      // rest of the pane (see _symbols).
-      const { items, view } = this._itemsOf(pane);
-      const groups = planRuns(items, view);
+    _planOf(pane, { items, runs: at }) {
+      const groups = planRuns(items, at);
       const features = [];
       const runs = [];
       let patterns = false;
@@ -1617,36 +1752,119 @@ window.MB = window.MB || {};
       // Every pattern the pane asks for, registered with the engine, and each feature told what its tile is called
       // there. Done as the plan is made, so it holds whether the layers are built afresh or only the data replaced.
       if (patterns) this._needPatterns(features);
-      return { runs, floor: view.floor, source: 'mb-d-' + pane.name, data: { type: 'FeatureCollection', features } };
+      return { runs, source: 'mb-d-' + pane.name, data: { type: 'FeatureCollection', features } };
     },
 
-    // What the planner is given: the pane's objects in order (the markers the engine draws are no part of it, see
-    // _symbols), and the zoom to plan for.
+    // What the planner is given: the pane's objects in order. The markers the engine draws are not part of it: they
+    // are one run of their own, over the rest of the pane (see _symbols).
     _itemsOf(pane) {
-      const items = [];
-      for (const layer of this._objsOf(pane)) {
-        if (layer._sunk) continue;
-        const solo = layer instanceof ImageOverlay;
-        items.push({ layer, index: items.length, solo, ink: solo ? pictureInk(layer) : inkOf(layer) });
+      return this._objsOf(pane).filter(l => !l._sunk)
+        .map((layer, index) => ({ layer, index, solo: layer instanceof ImageOverlay, parts: drawParts(layer), ink: null, box: null }));
+    },
+    // The ink of these, taken from the plan at hand where it is known already (see inkOf).
+    _inks(items, plan, from, to) {
+      const known = (plan && plan.inks) || [];
+      let next = 0;
+      for (let i = from; i < to; i++) {
+        const it = items[i];
+        it.ink = it.solo ? pictureInk(it.layer) : inkOf(it.layer, known, next);
+        if (it.ink && known[it.ink.was] === it.ink) next = it.ink.was + 1;
       }
-      return { items, view: planView(this.map.getZoom()) };
     },
 
-    /* A zoom has changed how much ground a stroke covers, and with it what touches what. A plan is made for a zoom
-     * well below the one on screen (planView), where a stroke covers more: whatever touches further in touches there
-     * too, so it holds for several zooms, and only a view that leaves them has it made again. Where that comes out
-     * the same - it does, wherever nothing lies closer together than its strokes are wide - nothing is sent. */
-    _checkFloor() {
-      const floor = planView(this.map.getZoom()).floor, zoom = Math.floor(this.map.getZoom());
-      for (const pane of this.panes.values()) {
-        if (pane.floor === undefined || (zoom >= pane.floor && zoom < pane.floor + PLAN_ZOOMS)) continue;
-        if (this.dirty.has(pane.name)) continue;            // it is about to be planned anyway
-        const { items, view } = this._itemsOf(pane);
-        const runs = runsOf(items, view);
-        pane.floor = floor;
-        if (items.some((it, i) => it.layer._drawRun !== runs[i])) this.touch(pane.name);
+    /* The runs of a pane while somebody waits for them: after an edit, in every frame of a drag, as a project opens.
+     * It asks a bounded number of questions, and goes by boxes past them. A pane whose plan is not the best there is
+     * to be had is `loose`, and has it made again as soon as there is time (_think). */
+    _quick(pane) {
+      const items = this._itemsOf(pane), n = items.length, was = pane.plan, { floor } = planView(this.map.getZoom());
+      const done = (runs, how) => ({ items, runs, plan: Object.assign({ exact: true, one: false, floor, n, lost: 0, loose: false, gaveUp: null, inks: null }, how) });
+      const heights = heightsOf(items, false);
+      // (shapes with no stroke have edges to think of, see ink.edge)
+      if (heights.one && !(heights.low[0] <= SLOT_PATTERN)) return done(new Int32Array(n), { one: true });
+      if (was && was.exact && !was.one) {
+        this._inks(items, was, 0, n);
+        const runs = runsAfter(items, planAt(was.floor), was);
+        if (runs) return done(runs, { gaveUp: was.gaveUp, floor: was.floor, lost: was.lost, most: was.most, loose: was.loose || highestOf(runs) > was.most });
       }
-      if (this.dirty.size) this.flush();
+      const gaveUp = this._gaveUp(was, floor, n);
+      let how = { over: true };
+      if (n <= SMALL && !gaveUp) {
+        this._inks(items, was, 0, n);
+        how = placing(items, planAt(floor), 20000 + 100 * n);
+        how.go(Infinity);
+      }
+      const { exact, runs, lost } = chosen(how, items);
+      return done(runs, exact ? { lost, most: highestOf(runs), gaveUp: was && was.gaveUp } : { exact: false, gaveUp, loose: !gaveUp });
+    },
+
+    // Whether the exact plan was asked for before, at this zoom or closer in, and was not to be had: from further out
+    // there is more to ask, not less, so it is asked for again only closer in, or with a good part of the pane gone.
+    _gaveUp(plan, floor, n) {
+      const at = plan && plan.gaveUp;
+      return at && floor <= at.floor && n > at.n * 0.75 ? at : null;
+    },
+    // Whether there may be a better plan for this pane: its own is a makeshift, or for other zooms than the one the
+    // map is at (a stroke covers more ground from further out, and more of the objects touch).
+    _wants(pane) {
+      const plan = pane.plan, floor = planView(this.map.getZoom()).floor;
+      if (!plan || plan.one || !plan.n || this.dirty.has(pane.name) || pane.failed === pane.rev) return false;
+      return plan.exact ? plan.loose || floor + 2 < plan.floor || floor + 2 >= plan.floor + PLAN_ZOOMS : !this._gaveUp(plan, floor, plan.n);
+    },
+
+    /* The exact plan of a pane, made in idle time: not while the map moves or one edit follows another, some
+     * milliseconds at a time, and left where anything has changed in the meantime. The plan at hand is drawn until then: made for
+     * other zooms, all it can have wrong is which of two strokes is over the other that touch only from here. Where
+     * the new one comes out the same nothing is sent. */
+    _thinkSoon() {
+      clearTimeout(this.thinking);
+      if (Array.from(this.panes.values()).some(p => this._wants(p))) this.thinking = setTimeout(() => this._whenIdle(), 250);
+    },
+    _whenIdle() {
+      if (this.waiting) return;
+      this.waiting = true;
+      const go = time => { this.waiting = false; this._think(time); };
+      if (window.requestIdleCallback) window.requestIdleCallback(go, { timeout: 1000 });
+      else setTimeout(() => { const from = Date.now(); go({ timeRemaining: () => 8 - (Date.now() - from) }); }, 16);
+    },
+    _think(time) {
+      if (this.gl.isMoving()) return;                      // (it is asked for again when the map has arrived)
+      const pane = Array.from(this.panes.values()).find(p => this._wants(p));
+      const { floor } = planView(this.map.getZoom());
+      let job = this.job;
+      if (!pane || (job && (job.pane !== pane || job.rev !== pane.rev || job.floor !== floor))) {
+        this.job = null;
+        this._thinkSoon();
+        return;
+      }
+      if (!job) job = this.job = { pane, rev: pane.rev, floor, items: this._itemsOf(pane), at: 0, placing: null };
+      const n = job.items.length;
+      try {
+        do {
+          if (job.at < n) { this._inks(job.items, null, job.at, Math.min(n, job.at + 50)); job.at += 50; }
+          else if (!job.placing) job.placing = this._gaveUp(pane.plan, floor, n) ? { over: true, go: () => true } : placing(job.items, planAt(floor), IDLE_STEPS);
+          else if (job.placing.go(10000)) { this.job = null; this._thought(job); break; }
+        } while (time.timeRemaining() > 3);
+      } catch (e) {                                        // not again before something in the pane has changed
+        this.job = null;
+        pane.failed = pane.rev;
+        this._couldNotDraw(pane.name, e);
+      }
+      this._whenIdle();
+    },
+    _thought({ pane, floor, items, placing: how }) {
+      const n = items.length, { exact, runs, lost } = chosen(how, items);
+      const gaveUp = exact ? pane.plan.gaveUp : this._gaveUp(pane.plan, floor, n) || { floor, n };
+      const plan = { exact, one: false, floor, n, lost, most: highestOf(runs), loose: false, gaveUp, inks: null };
+      if (items.every((it, i) => it.layer._drawRun === runs[i])) this._keepPlan(pane, { items, runs, plan });
+      else this._applyPane(pane.name, { items, runs, plan });
+    },
+    // The plan a pane is drawn by, with what the next one needs to know of it.
+    _keepPlan(pane, { items, runs, plan }) {
+      pane.plan = plan;
+      if (!plan.exact || plan.one) return;
+      plan.runs = runs;
+      plan.inks = items.map(it => it.ink);
+      plan.inks.forEach((ink, i) => { if (ink) ink.was = i; });
     },
 
     /* The pane's markers, as point features of the one source the pane already has.
@@ -1723,11 +1941,12 @@ window.MB = window.MB || {};
       return pictureStep(across * (window.devicePixelRatio || 1));
     },
 
-    _applyPane(name) {
+    _applyPane(name, made) {
       const pane = this.panes.get(name);
       if (!pane) return;
-      const plan = this._planOf(pane);
-      pane.floor = plan.floor;
+      if (!made) made = this._quick(pane);
+      const plan = this._planOf(pane, made);
+      this._keepPlan(pane, made);
       const sig = plan.runs.map(r => r.kind + '[' + r.sig + ']').join('|');
       if (sig === pane.sig) { this._update(pane, plan); return; }
       // A change that does not finish leaves the pane half on the engine, and the signature would say it was whole:
@@ -1847,6 +2066,7 @@ window.MB = window.MB || {};
       if (this.gl.getSource(src)) this.gl.removeSource(src);
       pane.runs = [];
       pane.on = [];
+      pane.plan = null;
       pane.sig = '';
     },
 
@@ -2262,5 +2482,5 @@ window.MB = window.MB || {};
   kit.hitTest = hitTest;
   // The pure parts, for the tests and for whoever reads them: object to GeoJSON, object to paint, and the cut.
   kit.draw = { geometryOf, boxOf, propsOf, drawParts, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt, copyShifts,
-    imageAddress, pictureStep, worldCopies, runsOf, inkOf, pictureInk, planView, RUNS_MAX, PLAN_ZOOMS };
+    imageAddress, pictureStep, worldCopies, runsOf, inkOf, pictureInk, planView, runsAfter, plainRuns, placing, meeting, RUNS_MAX, RUN_MAX, PLAN_ZOOMS };
 })(window.MB);

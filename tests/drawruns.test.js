@@ -7,6 +7,7 @@
 // drawn one object at a time and drawn as the runs draw them, the same things have to show there, in the same order.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { counting } = require('./counting');         // (before the app's scripts are loaded)
 const { loadDraw } = require('./drawkit');
 
 // A seeded generator (xorshift32), so a drawing that fails can be made again from its number.
@@ -218,7 +219,7 @@ test('an object in the box of a shape whose outline crosses itself is over that 
 });
 
 test('a plan holds for several zooms: it is made again only where the view leaves them, and sent only if it differs', () => {
-  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const { kit, map, gl, idle } = loadDraw({ center: [40, -100], zoom: 14 });
   const px = 360 / kit.scale(14);
   // a wide stroke, and a filled shape five pixels clear of it with a thinner one of its own
   kit.polyline([[40, -100], [40.001, -100]], { weight: 8 }).addTo(map);
@@ -229,17 +230,24 @@ test('a plan holds for several zooms: it is made again only where the view leave
   const set = gl.sources[source].setData;
   gl.sources[source].setData = d => { sent++; set(d); };
   const zoomTo = z => { gl._zoom = z - 1; gl.fire('zoom'); };     // (the engine counts from one lower than the app)
+  const arrive = () => { gl.fire('moveend'); idle(); };
   assert.deepEqual(runs(), [0, 0], 'they do not touch, so they share a run');
   let plans = 0;
   const itemsWere = map.drawing()._itemsOf;
   map.drawing()._itemsOf = function (pane) { plans++; return itemsWere.call(this, pane); };
-  for (let z = 14; z >= 12; z -= 0.25) zoomTo(z);
-  for (let z = 12; z <= 17.75; z += 0.25) zoomTo(z);
+  for (let z = 14; z >= 12; z -= 0.25) { zoomTo(z); arrive(); }
+  for (let z = 12; z <= 17.75; z += 0.25) { zoomTo(z); arrive(); }
   assert.equal(plans, 0, 'three zooms out and six in, and nothing was planned again');
-  zoomTo(11);
-  assert.equal(plans, 2, 'past the last of them it is, once to see and once to draw');
+  for (let z = 14; z >= 11; z -= 0.25) zoomTo(z);
+  assert.equal(plans, 0, 'nor while a zoom goes on, however far it goes');
+  gl.isMoving = () => true; arrive();
+  assert.equal(plans, 0);
+  gl.isMoving = () => false; arrive();
+  assert.equal(plans, 1, 'once it is over there is one plan more');
   assert.equal(sent, 1);
   assert.deepEqual(runs(), [0, 1], 'and there the stroke does reach the shape, which is over it');
+  arrive();
+  assert.equal(plans, 1);
 });
 
 test('an edit that needs one run more adds its layers and leaves the others where they are', () => {
@@ -305,4 +313,191 @@ test('a layer the new plan has no use for goes on drawing the old data until the
   map.drawNow();
   assert.deepEqual(gl.order, [], 'with nothing left to draw there is nothing to wait for');
   assert.equal(gl.getSource('mb-d-overlayPane'), null);
+});
+
+test('edits one after another leave everything in the order it was put down, whichever objects each of them asked about', () => {
+  let met = 0, exact = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const at = 12 + seed % 4, { kit, map, gl, idle } = loadDraw({ center: [40, -100], zoom: at });
+    const next = rng(seed + 500), pool = drawing(kit, seed, at, [40, -100]).concat(drawing(kit, seed + 40, at, [40, -100]));
+    const layers = pool.splice(0, 30);
+    layers.forEach(l => l.addTo(map));
+    for (let step = 0; step < 12; step++) {
+      const i = Math.floor(next() * layers.length), l = layers[i], what = next(), by = (next() - 0.5) * 60 * 360 / kit.scale(at);
+      // (to points of its own: a shape put down again over another shares that one's)
+      const shift = p => (Array.isArray(p) ? p.map(shift) : kit.latLng(p.lat, p.lng + by));
+      if (what < 0.5 && l.getLatLngs) l.setLatLngs(shift(l.getLatLngs()));
+      else if (what < 0.65 && l.setStyle) l.setStyle({ weight: 1 + Math.floor(next() * 12), fill: next() > 0.3 });
+      else if (what < 0.8 && pool.length) { const l2 = pool.pop(); l2.addTo(map); layers.splice(i, 0, l2); }
+      else if (what < 0.9 && layers.length > 5) { layers.splice(i, 1); l.remove(); }
+      else layers.push(...layers.splice(i, 1));                                          // brought to the front
+      map.setDrawOrder(layers);
+      map.drawNow();
+      if (next() > 0.8) idle();
+      if (map.drawing().panes.get('overlayPane').plan.exact) exact++; else continue;
+      const got = lookOver(kit, layers, layers.map(l => map.drawRunOf(l)), at, next);
+      met += got.met;
+      assert.deepEqual(got.wrong, [], `drawing ${seed}, edit ${step}`);
+    }
+    // every object built again, as an undo does: nothing is asked of any, and nothing moves
+    idle();
+    const runs = layers.map(l => map.drawRunOf(l));
+    if (seed % 10 || !map.drawing().panes.get('overlayPane').plan.exact) continue;
+    const again = layers.map(l => (l instanceof kit.ImageOverlay ? l : l instanceof kit.Circle ? kit.circle(l.getLatLng(), Object.assign({}, l.options))
+      : l instanceof kit.CircleMarker ? kit.circleMarker(l.getLatLng(), Object.assign({}, l.options))
+        : new l.constructor(JSON.parse(JSON.stringify(l.getLatLngs())), Object.assign({}, l.options))));
+    layers.forEach((l, i) => { if (l !== again[i]) l.remove(); });
+    again.forEach(l => l.addTo(map));
+    map.setDrawOrder(again);
+    map.drawNow();
+    assert.deepEqual(again.map(l => map.drawRunOf(l)), runs);
+    assert.ok(gl.order.length);
+  }
+  assert.ok(met > 5000 && exact > 400, `there was enough to look at (${met}, ${exact})`);
+});
+
+/* ---------------------------------------------------------------- thousands of objects */
+
+const PLAIN = 'the plan by boxes';
+// A town of them at zoom 14: overlapping shapes and lines, or parcels with shared borders.
+function town(kit, kind, count) {
+  const next = rng(77), px = 360 / kit.scale(14);
+  const at = (x, y) => [40 + y * px * 0.766, -100 + x * px], wide = Math.ceil(Math.sqrt(count)), out = [];
+  for (let i = 0; i < count; i++) {
+    if (kind === 'parcels') {
+      const x = (i % wide) * 20, y = Math.floor(i / wide) * 20;
+      out.push(kit.polygon([at(x, y), at(x + 20, y), at(x + 20, y + 20), at(x, y + 20)], { fill: true, weight: 2 }));
+      continue;
+    }
+    const x = next() * wide * 55, y = next() * wide * 55, r = 10 + next() * 50, ring = [0, 1, 2, 3, 4, 5].map(k => at(x + r * Math.cos(k), y + r * Math.sin(k)));
+    out.push(i % 3 ? kit.polygon(ring, { fill: true, weight: 2 }) : kit.polyline(ring, { weight: 3 }));
+  }
+  return out;
+}
+function townMap(kind, count, zoom) {
+  let steps;
+  const app = loadDraw({ center: [40, -100], zoom }, ctx => { steps = counting(ctx); });
+  const layers = town(app.kit, kind, count);
+  const draw = () => { layers.forEach(l => l.addTo(app.map)); app.map.setDrawOrder(layers); app.map.drawNow(); };
+  const move = l => { [].concat(...l.getLatLngs()).forEach(ll => { ll.lat += 3 * 360 / app.kit.scale(14); }); l.redraw(); app.map.drawNow(); };
+  const pane = () => app.map.drawing().panes.get('overlayPane');
+  const zoomTo = z => { app.gl._zoom = z - 1; app.gl.fire('zoom'); };
+  return Object.assign(app, { layers, steps, draw, move, pane, zoomTo });
+}
+// How many pairs that meet at this zoom are in the wrong order. (What is no depth at all is what it is to the plan: a
+// quarter of a pixel at the closest zoom it is for.)
+function misplaced(kit, layers, runs, zoom) {
+  const px = kit.scale(zoom), { eps } = kit.draw.planView(zoom), inks = layers.map(l => kit.draw.inkOf(l));
+  let wrong = 0, pairs = 0;
+  for (let j = 1; j < inks.length; j++) for (let i = 0; i < j; i++) {
+    const a = inks[i], b = inks[j], m = 4 / px;
+    if (a.box[2] + m < b.box[0] || a.box[0] - m > b.box[2] || a.box[3] + m < b.box[1] || a.box[1] - m > b.box[3]) continue;
+    if (kit.draw.meeting(a, b, 0, px, eps) !== 2) continue;
+    pairs++;
+    if (runs[j] <= runs[i]) wrong++;
+  }
+  return { wrong, pairs };
+}
+
+test('with thousands of objects an edit takes about the steps of a plan by boxes at the most, at any zoom', async () => {
+  for (const kind of ['mixed', 'parcels']) for (const zoom of [14, 11, 8, 5]) {
+    const t = townMap(kind, 2000, zoom), what = `${kind}, zoom ${zoom}`;
+    const open = await t.steps(t.draw);
+    const boxes = await t.steps(() => t.kit.draw.plainRuns(t.layers.map(l => ({ box: t.kit.draw.boxOf(l), parts: t.kit.draw.drawParts(l) }))));
+    // reading 2,000 objects and handing them over is some 200 steps each, planned or not
+    assert.ok(open < 2 * boxes + 2000 * 250, `${what}: drawn at first in ${open} steps, ${PLAIN} takes ${boxes}`);
+    t.idle();
+    const one = t.layers[1001];
+    for (let frame = 0; frame < 3; frame++) {
+      const edit = await t.steps(() => t.move(one));
+      assert.ok(edit < 2 * boxes + 2000 * 150, `${what}, frame ${frame} of a drag: ${edit} steps, ${PLAIN} takes ${boxes}`);
+    }
+    assert.equal(await t.steps(() => t.move(one), 'placing'), 0, `${what}: the whole of it is not asked for in a frame`);
+  }
+});
+
+test('an edit asks about the edited object\'s neighbors only, and an undo that built everything again about none', async () => {
+  const t = townMap('mixed', 3000, 14);
+  t.draw(); t.idle();
+  assert.ok(t.pane().plan.exact);
+  const asked = await t.steps(() => t.move(t.layers[1500]), 'meeting');
+  assert.ok(asked > 0 && asked < 100, `${asked} questions`);
+  const runs = t.layers.map(l => t.map.drawRunOf(l));
+  const again = await t.steps(() => {
+    t.layers.forEach((l, i) => { l.remove(); t.layers[i] = new l.constructor(l.getLatLngs(), Object.assign({}, l.options)); });
+    t.draw();
+  }, 'meeting');
+  assert.equal(again, 0);
+  assert.deepEqual(t.layers.map(l => t.map.drawRunOf(l)), runs);
+});
+
+test('a zoom plans nothing until it is over, and what cannot be had from far out is asked for once', async () => {
+  const t = townMap('mixed', 2000, 14);
+  t.draw(); t.idle();
+  const close = Array.from(t.gl.order);
+  const zooming = await t.steps(() => { for (let z = 14; z >= 5; z -= 0.25) t.zoomTo(z); });
+  assert.ok(zooming < 1000, `${zooming} steps in the zoom itself`);
+  const arrive = () => { t.gl.fire('moveend'); t.idle(); };
+  assert.equal(await t.steps(arrive, 'placing'), 1);
+  assert.equal(t.pane().plan.exact, false, 'too much to ask: the pane is drawn by boxes');
+  t.zoomTo(4);
+  assert.equal(await t.steps(arrive, 'placing'), 0, 'and further out it is not tried again');
+  t.move(t.layers[5]);
+  assert.equal(await t.steps(arrive, 'placing'), 0, 'nor after an edit');
+  t.zoomTo(14);
+  arrive();
+  assert.equal(t.pane().plan.exact, true);
+  assert.ok(t.gl.order.length <= close.length + 4, 'close up it is as few layers as it was');
+  t.zoomTo(5);
+  assert.equal(await t.steps(arrive, 'placing'), 0, 'and out there again, it is remembered');
+  assert.equal(t.pane().plan.exact, false);
+});
+
+test('at no zoom are more touching pairs in the wrong order than a plan by boxes has', () => {
+  for (const kind of ['mixed', 'parcels']) for (const zoom of [14, 11, 8, 6]) {
+    const t = townMap(kind, 700, zoom);
+    t.draw();
+    const boxes = Array.from(t.kit.draw.plainRuns(t.layers.map(l => ({ box: t.kit.draw.boxOf(l), parts: t.kit.draw.drawParts(l) }))).runs);
+    const least = misplaced(t.kit, t.layers, boxes, zoom);
+    const runs = () => t.layers.map(l => t.map.drawRunOf(l));
+    assert.ok(misplaced(t.kit, t.layers, runs(), zoom).wrong <= least.wrong, `${kind}, zoom ${zoom}, as it opens`);
+    t.idle();
+    const now = misplaced(t.kit, t.layers, runs(), zoom);
+    assert.ok(now.wrong <= least.wrong, `${kind}, zoom ${zoom}: ${now.wrong} of ${now.pairs}, by boxes ${least.wrong}`);
+    if (t.pane().plan.exact) assert.equal(now.wrong, 0);
+    assert.ok(t.pane().plan.exact || zoom < 11, `${kind}, zoom ${zoom}: close up the exact plan is to be had`);
+    assert.ok(Math.max(...runs()) <= 1.5 * Math.max(24, ...boxes), 'and it is not bought with layers');
+  }
+});
+
+test('a plan that cannot be drawn is given up until the pane changes, and only one is being made at a time', () => {
+  const t = townMap('mixed', 700, 14), draws = t.map.drawing();
+  t.draw();
+  const real = draws._thought;
+  let tried = 0;
+  draws._thought = () => { tried++; throw new Error('no'); };
+  t.idle();
+  assert.equal(tried, 1);
+  t.gl.fire('moveend'); t.idle();
+  assert.equal(tried, 1);
+  draws._thought = function (job) { tried++; return real.call(this, job); };
+  t.move(t.layers[3]);
+  for (let k = 0; k < 5; k++) t.gl.fire('moveend');
+  t.idle();
+  assert.equal(tried, 2);
+  assert.equal(t.pane().plan.exact, true);
+});
+
+test('nothing piles up over many edits', () => {
+  const t = townMap('parcels', 3000, 7);
+  t.draw(); t.idle();
+  const heap = () => { global.gc(); return process.memoryUsage().heapUsed / 1e6; };
+  for (const zoom of [7, 13]) {
+    t.zoomTo(zoom); t.gl.fire('moveend'); t.idle();
+    for (let k = 0; k < 3; k++) t.move(t.layers[1500]);
+    const before = heap();
+    for (let k = 0; k < 40; k++) t.move(t.layers[1500 + k % 2]);
+    const grown = heap() - before;
+    assert.ok(grown < 6, `${grown.toFixed(1)} MB more after 40 edits at zoom ${zoom}`);
+  }
 });

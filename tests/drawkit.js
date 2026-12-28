@@ -73,7 +73,8 @@ function fakeEngine(container, options) {
 }
 
 // The kit as the page loads it, with that engine under it, and a map ready to draw on.
-function loadDraw(options) {
+// `prepare` is given the sandbox before any of it is loaded (tests/counting.js).
+function loadDraw(options, prepare) {
   const doc = makeDocument(['map']);
   const container = doc.getElementById('map');
   container.clientWidth = 1280;
@@ -84,18 +85,23 @@ function loadDraw(options) {
     Map: function (opts) { engine = fakeEngine(container, opts); return engine; },
     addProtocol() {}, removeProtocol() {}
   };
-  const frames = [];
+  const frames = [], timers = [];
   const win = makeWindow(doc, {
     maplibregl,
     devicePixelRatio: 1,
     requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
-    cancelAnimationFrame(i) { frames[i - 1] = null; }
+    cancelAnimationFrame(i) { frames[i - 1] = null; },
+    setTimeout(fn) { timers.push(fn); return timers.length; },
+    clearTimeout(i) { if (i) timers[i - 1] = null; },
+    // idle time comes in as small a piece as there is: one step of the work at a time
+    requestIdleCallback(fn) { timers.push(() => fn({ timeRemaining: () => 0 })); }
   });
   // A console of its own, so a case can read what the kit said rather than let it reach this run's output.
   const said = [];
   const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Map, Promise, Error, URL,
     Image: function () {}, console: { warn: (...a) => said.push(String(a[0])), log() {}, error: (...a) => said.push(String(a[0])) } }, win);
   vm.createContext(ctx);
+  if (prepare) prepare(ctx);
   // html.js too: a marker asks the renderer whether it takes it over, and that answer is part of what is drawn.
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
     'js/mapkit/map.js', 'js/mapkit/html.js', 'js/mapkit/basemap.js', 'js/mapkit/draw.js']) {
@@ -112,7 +118,10 @@ function loadDraw(options) {
   engine.fire('load');                       // the engine announcing that its style is parsed
   // The screen drawing a frame: what the renderer waits for before it works out what is under the pointer.
   const frame = () => { const todo = frames.splice(0, frames.length); for (const fn of todo) if (fn) fn(); };
-  return { kit, map, gl: engine, doc, container, frame, said, MB: ctx.window.MB };
+  // Nobody touching the map for a while: every timer that waits runs, and every one those set. Answers how many.
+  let ran = 0;
+  const idle = () => { const from = ran; for (; ran < timers.length; ran++) if (timers[ran]) timers[ran](); return ran - from; };
+  return { kit, map, gl: engine, doc, container, frame, idle, said, MB: ctx.window.MB };
 }
 
 module.exports = { loadDraw, read };
