@@ -13,6 +13,7 @@ window.MB = window.MB || {};
   const CACHE = 'map-builder-offline';
   const COMMUNITY = { osm: 3000, hot: 3000, topo: 3000, cyclosm: 3000 }; // per-download caps for volunteer-run tile servers
   const MAX_TILES = 60000;
+  const MAX_DATA_CELLS = 200; // of a data layer at one level of detail: each is a request to its service
   const KB_PER_TILE = { esriSat: 40, default: 22 };
   const SLICE = 300; // tiles looked at before the clean-up and a delete hand the page back
   const NAMES = 2000; // addresses named before the same (no cache call of their own: a slice of these is quick)
@@ -196,6 +197,24 @@ window.MB = window.MB || {};
 
     capFor(basemapKey) { return COMMUNITY[basemapKey] || MAX_TILES; },
 
+    // The cells of each enabled data layer that an area holds: for every level of detail its zooms show, those over
+    // the area. `cut`: there are more than a download asks a service for, and the rest is left out.
+    dataParts(bounds, zMin, zMax) {
+      const parts = [];
+      MB.data.catalog().filter(ds => ds.enabled).forEach(ds => {
+        const seen = new Set();
+        for (let z = zMin; z <= zMax; z++) {
+          if (z < MB.data.minZoomOf(ds.def)) continue;
+          const level = MB.data.levelFor(ds.def, z);
+          if (seen.has(level.idx)) continue;
+          seen.add(level.idx);
+          const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : MB.data.cellsFor(bounds, level.cellSize, MAX_DATA_CELLS);
+          parts.push({ ds, level, cells: cells.slice(0, MAX_DATA_CELLS), cut: cells.length > MAX_DATA_CELLS });
+        }
+      });
+      return parts;
+    },
+
     /* ----- download ----- */
     // The job is taken here and not inside: from this moment a delete is refused rather than left waiting for a
     // download that may run for minutes, and a second download cannot slip in while this one waits its turn.
@@ -288,17 +307,11 @@ window.MB = window.MB || {};
       // data layers
       job.dataCells = 0;
       if (opts.includeData && !job.cancelled) {
-        for (const ds of MB.data.catalog()) {
-          if (!ds.enabled || job.cancelled) continue;
-          const seen = new Set();
-          for (let z = opts.zMin; z <= opts.zMax; z++) {
-            if (z < MB.data.minZoomOf(ds.def)) continue;
-            const level = MB.data.levelFor(ds.def, z);
-            if (seen.has(level.idx)) continue;
-            seen.add(level.idx);
-            if (level.whole) { await MB.data.loadCell(ds, { key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }, level); job.dataCells++; continue; }
-            const cells = MB.data.cellsFor(bounds, level.cellSize).slice(0, 200);
-            for (const cell of cells) { if (job.cancelled) break; await MB.data.loadCell(ds, cell, level); job.dataCells++; if (onProgress) onProgress(job); }
+        for (const { ds, level, cells } of this.dataParts(bounds, opts.zMin, opts.zMax)) {
+          for (const cell of cells) {
+            if (job.cancelled || !ds.enabled) break;
+            await MB.data.loadCell(ds, cell, level); job.dataCells++;
+            if (onProgress) onProgress(job);
           }
         }
       }
@@ -542,8 +555,9 @@ window.MB = window.MB || {};
     },
 
     openDialog(existing) {
-      // The upright box around what is on screen: tiles are squares of a north-up grid, so a turned or tilted view
-      // is downloaded as the box it fits in - everything the screen shows and the ground around it, never less.
+      // The upright box around what is on screen: tiles and data cells are squares of a north-up grid, so a turned or
+      // tilted view is downloaded as the box it fits in - everything the screen shows and the ground around it, never
+      // less. (A data layer with too many cells there is stored in part, and the estimate names it.)
       const bounds = MB.map.viewBounds();
       const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
@@ -572,11 +586,14 @@ window.MB = window.MB || {};
         $('#oaMinVal').textContent = zMin; $('#oaMaxVal').textContent = zMax;
         const tiles = A.can(spec) ? A.count(spec, box, zMin, zMax) : 0; // exactly the addresses the download will store
         const over = tiles > cap;
-        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`;
+        const part = anyData && $('#oaData').checked ? Array.from(new Set(this.dataParts(bounds, zMin, zMax).filter(p => p.cut).map(p => p.ds.def.name))) : [];
+        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`
+          + (part.length ? `<div><span>Data</span><span class="warn">Stored only in part, zoom in for a smaller area: ${esc(part.join(', '))}</span></div>` : '');
         $('#oaStart').disabled = over || tiles === 0;
         return { zMin, zMax, tiles };
       };
       $('#oaMin').addEventListener('input', update); $('#oaMax').addEventListener('input', update);
+      if (anyData) $('#oaData').addEventListener('change', update);
       update();
       const close = () => { if (this.job) this.cancel(); el.remove(); };
       el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-act="close"]')) close(); });

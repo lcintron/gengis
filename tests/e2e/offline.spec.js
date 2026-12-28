@@ -418,3 +418,50 @@ test('the next zoom level is preloaded when that is switched on, and never from 
     { message: 'the view\'s own tiles are fetched at the new place', timeout: 15000 }).toBeGreaterThan(3);
   expect(watch.since(off).filter(u => u.includes('/plain/15/')), 'and none from the level below it').toEqual([]);
 });
+
+/* ---------------------------------------------------------------- the data layers of a tilted view */
+
+// A feature service of the user's own, the one data layer on, answered here with nothing in it.
+async function onlyService(page) {
+  const url = new URL(page.url()).origin + '/__e2e/arcgis/offline/FeatureServer/0';
+  await page.route(url + '**', route => {
+    const box = new URL(route.request().url()).searchParams.get('geometry');
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(box ? { type: 'FeatureCollection', features: [] } : { name: 'Pads' }) });
+  });
+  await page.evaluate(url => {
+    MB.settings.dataServices = [{ id: 'pads', name: 'Pads <b>', url, color: '#ff44aa', minZoom: 8 }];
+    MB.saveSettings();
+    MB.data.buildSets();
+    MB.data.catalog().forEach(ds => { ds.enabled = ds.def.id === 'custom:pads'; });
+  }, url);
+}
+
+test('an area of a tilted view holds the data of everything on the screen, and says when it cannot', async ({ page }) => {
+  await start(page, { tiles: true });
+  await useProvider(page, 'custom:letters');
+  await onlyService(page);
+  await page.evaluate(() => { MB.test.setView(40, -100, 10); MB.test.setCamera(0, 60); });
+  await still(page);
+  await openDialog(page);
+  await levels(page, 10, 10);
+  await expect(page.locator('#oaData')).toBeChecked();
+  expect(Object.keys(await promised(page)), 'all of it fits, so nothing is said').not.toContain('Data');
+  await page.locator('#oaStart').click();
+  await expect(page.locator('#oaStart')).toHaveCount(0);
+  // more than the 26 that were stored whatever the size of the area, and every cell of the box around the view
+  const held = await page.evaluate(() => {
+    const [[s, w], [n, e]] = MB.offline.areas[0].bounds, whole = (a, b) => Math.ceil(b / 0.5) - Math.floor(a / 0.5);
+    return { cells: MB.offline.areas[0].dataCells, want: whole(s, n) * whole(w, e) };
+  });
+  expect(held.want, 'the view takes more cells than that').toBeGreaterThan(26);
+  expect(held.cells).toBe(held.want);
+
+  // farther out it takes more than a download may ask for: the dialog names the layer, unless its data is left out
+  await page.evaluate(() => { MB.test.setView(40, -100, 8); MB.test.setCamera(0, 60); });
+  await still(page);
+  await openDialog(page);
+  await levels(page, 8, 8);
+  expect((await promised(page)).Data).toBe('Stored only in part, zoom in for a smaller area: Pads <b>');
+  await page.locator('#oaData').uncheck();
+  expect(Object.keys(await promised(page))).not.toContain('Data');
+});

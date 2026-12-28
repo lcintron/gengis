@@ -2859,3 +2859,33 @@ test('the preload fetches the next level\'s addresses inside the middle of the v
   await again('custom:letters');
   assert.equal(app.fetched.length, 24, 'a round of a continent-wide view is still one round');
 });
+
+test('an area holds every data cell over it, up to what a download may ask for, and knows which layers are cut', async () => {
+  const app = offlineApp(), O = app.MB.offline;
+  app.use('custom:letters');
+  const loaded = [];
+  const set = (id, size, enabled) => ({ enabled, def: { id, name: id, size } });
+  const sets = [set('fine', 0.05, true), set('coarse', 0.1, true), set('off', 0.05, false)];
+  app.MB.data = {
+    catalog: () => sets, minZoomOf: () => 8, levelFor: def => ({ idx: 0, whole: false, cellSize: def.size }),
+    cellsFor(b, size, max) { // as js/datalayers.js: 24 unless told otherwise, and it stops just past the limit
+      const out = [];
+      for (let lat = b.getSouth(); lat < b.getNorth() - 1e-9; lat += size) for (let lng = b.getWest(); lng < b.getEast() - 1e-9; lng += size) if (out.length < (max || 24) + 2) out.push({ key: lat.toFixed(2) + '_' + lng.toFixed(2) });
+      return out;
+    },
+    loadCell: async (ds, cell) => { loaded.push(ds.def.id + ' ' + cell.key); }
+  };
+  const area = async bounds => { loaded.length = 0; await O.download({ name: 'A', bounds, zMin: 10, zMax: 10, includeData: true }); return id => new Set(loaded.filter(k => k.startsWith(id + ' '))).size; };
+  const cut = bounds => plain(O.dataParts(app.L.latLngBounds(bounds), 10, 10).filter(p => p.cut).map(p => p.ds.def.id));
+
+  const small = [[40, -74.4], [40.3, -74]]; // 6 by 8 of the fine cells
+  let n = await area(small);
+  assert.deepEqual([n('fine'), n('coarse'), n('off')], [48, 12, 0], 'every cell of both layers that are on');
+  assert.deepEqual(cut(small), []);
+
+  const large = [[40, -75], [41, -74]]; // 20 by 20 of the fine cells, 10 by 10 of the others
+  n = await area(large);
+  assert.deepEqual([n('fine'), n('coarse')], [200, 100]);
+  assert.deepEqual(cut(large), ['fine'], 'the layer stored in part is the one the dialog names');
+  assert.equal(O.areas[O.areas.length - 1].dataCells, 300, 'and the record counts what is held');
+});
