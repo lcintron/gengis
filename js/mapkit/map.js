@@ -323,7 +323,8 @@ window.MB = window.MB || {};
       this._tileErrors = 0;
       // And one more frame is asked for: the engine draws none for a tile that was refused, and it only says that it
       // is idle after a frame - so with the last tiles refused, "Loading map tiles" stayed up until the map was moved.
-      // The same for a picture on the ground, whose error names no tile. (Only a source's errors carry its id: one
+      // The same for a picture on the ground, whose error names no tile. (The base map's and the relief's refused tiles
+      // raise none: js/mapkit/basemap.js and terrain.js ask for that frame themselves. Only a source's errors carry its id: one
       // raised by drawing, on every frame, would never end.)
       this._gl.on('error', e => {
         this._tileErrors++;

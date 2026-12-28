@@ -493,6 +493,34 @@ for (const { map, scale, format, refused, covered, says } of [
   });
 }
 
+// The map gone to a place past the levels there are goes back to the deepest one, a level at a time. A picture asked for on
+// the way has it, and is not taken between two of them.
+for (const scale of [1, 2]) {
+  test(`a picture at ${scale}x taken on the way past the levels there are has the deepest one in it`, async ({ page }) => {
+    await start(page, { tiles: true });
+    await page.evaluate(() => { MB.setBasemap('osm'); MB.test.setView(40.7128, -74.006, 12); });
+    await tilesIn(page);
+    await catchSaves(page);
+    await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), async route => {
+      const m = /\/(\d+)\/\d+\/\d+\.png/.exec(route.request().url());
+      if (m && +m[1] <= 12) return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, body: TILE_PNG });
+      await new Promise(r => setTimeout(r, 250));
+      return route.abort().catch(() => {});
+    });
+    try {
+      await openExport(page, 'png', scale);
+      await page.evaluate(() => MB.test.setView(-33.8688, 151.2093, 15));
+      const { at: n } = await runExport(page);
+      const { w, h } = await page.evaluate(() => { const s = MB.test.size(); return { w: s.x, h: s.y }; });
+      const points = [];
+      for (let x = 20; x < w; x += 40) for (let y = 20; y < h; y += 40) points.push({ x: x * scale, y: y * scale });
+      const share = (await pixelsOf(page, n, points)).filter(px => px[1] - px[0] > 40).length / points.length;
+      expect(share, 'of the picture has the map in it').toBeGreaterThanOrEqual(0.98);
+      await expect(page.locator('#exportDialog .export-status'), 'and it is said that it is not at its own detail').toContainText(NOT_ALL);
+    } finally { await letSaveAgain(page); }
+  });
+}
+
 // What follows the base map - the busy pill above all - listens to the one the app holds, and an export puts
 // another one in its place for the length of the picture.
 test('the map still says when it is loading tiles after an export', async ({ page }) => {

@@ -438,6 +438,32 @@ test('a tile that fails is refused with a message that holds no address at all',
   assert.equal(/console\.(log|warn|error)/.test(read('js/mapkit/basemap.js')), false, 'and js/mapkit/basemap.js logs nothing');
 });
 
+// With only coarser levels on the device, a map zoomed in with no network stayed empty until it was moved.
+test('a tile that cannot be had is refused as not there, for the engine to go on to a coarser one, and one frame is asked for', async () => {
+  const { MB, gl, images } = loadApp();
+  MB.setBasemap('osm');
+  const { handler } = MB.kit.baseMapProtocol, template = srcOf(MB).tiles[0];
+  const at = (z, x, y) => template.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  let frames = 0;
+  gl.triggerRepaint = () => { frames++; };
+  const refusals = [[12, 1205, 1539], [12, 1206, 1539], [12, 1207, 1539]].map(t => handler({ url: at(...t) }, null).then(() => null, e => e.status));
+  images.slice(-3).forEach(i => i.onerror());
+  assert.deepEqual(await Promise.all(refusals), [404, 404, 404]);
+  assert.equal(frames, 0, 'not before the engine has heard of them');
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(frames, 1, 'one for all of them');
+
+  // one the map has moved away from is no refusal
+  let stop;
+  const left = handler({ url: at(12, 1208, 1539) }, { signal: { addEventListener: (type, fn) => { stop = fn; } } }).then(() => null, e => e);
+  stop();
+  assert.equal((await left).status, undefined);
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(frames, 1);
+  assert.ok(read('vendor/maplibre/maplibre-gl-csp.js').includes('e.state="errored",404!==t.status?this._source.fire(new Mt(te(t),{tile:e})):this.update(this.transform,this.terrain)'),
+    'the engine still looks for a coarser tile at once where one is not there, and only then');
+});
+
 test('a tile the engine no longer wants is dropped: the image is let go and the request refused', async () => {
   const { MB, gl, images } = loadApp();
   MB.setBasemap('custom:letters');

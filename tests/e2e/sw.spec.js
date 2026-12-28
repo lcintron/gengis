@@ -80,6 +80,74 @@ test('an area downloaded on purpose is served when there is no network', { tag: 
   } finally { await server.close(); }
 });
 
+// The map with no network, over an area whose levels end above the one looked at. The engine tried the level asked for
+// and stayed empty until the map was moved; now it goes back to the deepest level the device has, by itself.
+test('zoomed in past the levels of an offline area, the map shows the deepest one there is', { tag: '@sw' }, async ({ page }) => {
+  const server = await tileServer();
+  try {
+    await start(page);
+    await controlled(page);
+    await page.evaluate(() => MB.test.setView(10, 10, 6)); // (away from the areas: nothing of them is drawn, and kept, before)
+    await useServer(page, server.origin);
+    const failed = await page.evaluate(async () => {
+      const bounds = [[39.9, -100.2], [40.1, -99.8]], a = await MB.offline.download({ name: 'Two levels', bounds, zMin: 11, zMax: 12 });
+      return a.failed;
+    });
+    expect(failed, 'the area is stored').toBe(0);
+    await server.close();
+    await page.context().setOffline(true);
+    const asked = [];
+    page.on('request', r => { const m = /\/t\/(\d+\/\d+\/\d+)\.png/.exec(r.url()); if (m) asked.push(m[1]); });
+    // (as elsewhere: the worker looks for the area every few seconds)
+    const [stored] = await areaUrls(page);
+    await expect.poll(() => statusOf(page, stored), { timeout: 20000 }).toBe(200);
+
+    // how much of the map has a tile on it: the tiles are green, the map's own background is not
+    const covered = async () => {
+      const box = await page.locator('#map').boundingBox();
+      const png = (await page.screenshot({ clip: { x: box.x + 250, y: box.y + 200, width: 400, height: 300 } })).toString('base64');
+      return page.evaluate(async src => {
+        const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + src)).blob());
+        const ctx = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        let on = 0, all = 0;
+        for (let x = 10; x < img.width; x += 20) for (let y = 10; y < img.height; y += 20) { const p = ctx.getImageData(x, y, 1, 1).data; all++; if (p[1] - p[0] > 40) on++; }
+        return on / all;
+      }, png);
+    };
+    const goTo = async (zoom, how) => {
+      await page.evaluate(() => MB.test.setView(10, 10, 6)); // from elsewhere: no tile of the area is on screen before
+      await still(page);
+      await page.evaluate(([z, pitch]) => { MB.test.setView(40, -100, z); MB.test.setCamera(0, pitch); }, [zoom, how === 'standing' ? 45 : 0]);
+      await still(page);
+      await expect.poll(covered, { message: `${how} at level ${zoom}: covered without being moved`, timeout: 10000 }).toBeGreaterThan(0.98);
+      await page.waitForFunction(() => MB.test.baseMapIn());
+    };
+    await goTo(13, 'flat');
+    await goTo(15, 'flat');
+    await goTo(17, 'flat');
+    await expect(page.locator('.mb-busy'), 'and nothing is said to be loading').toBeHidden();
+    // at rest nothing is tried again
+    const at = asked.length;
+    await page.waitForTimeout(2000);
+    expect(asked.slice(at)).toEqual([]);
+    await page.evaluate(() => { MB.terrain.setRelief(true); MB.terrain.setThreeD(true); });
+    await goTo(15, 'with relief');
+    await goTo(15, 'standing');
+    // and no tile was asked for twice on the way to one place: the last of them
+    await page.evaluate(() => MB.test.setView(10, 10, 6));
+    await still(page);
+    await page.waitForFunction(() => MB.test.baseMapIn());
+    const from = asked.length;
+    await page.evaluate(() => { MB.test.setCamera(0, 0); MB.test.setView(40, -100, 16); });
+    await expect.poll(covered).toBeGreaterThan(0.98);
+    await page.waitForFunction(() => MB.test.baseMapIn());
+    const last = asked.slice(from).filter(t => !/^6\//.test(t));
+    expect(last.length).toBeGreaterThan(3);
+    expect(last.length, `each tile once (${last.join(' ')})`).toBe(new Set(last).size);
+  } finally { await page.context().setOffline(false); await server.close(); }
+});
+
 test('the app itself comes up with the network gone, once its worker has installed it', { tag: '@sw' }, async ({ page }) => {
   const server = await tileServer();
   try {

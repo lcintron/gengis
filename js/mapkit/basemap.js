@@ -146,6 +146,21 @@ window.MB = window.MB || {};
     freshBitmaps = [];
   }
 
+  /* A tile that cannot be had. Said as "there is no such tile" (404), whatever the reason was: that is the one answer
+   * on which the engine looks at its tiles again there and then and asks for the level above, step by step, until one
+   * is there. Any other it writes down as an error and leaves at that until the map is moved - so a map with only
+   * coarser levels on the device stayed empty when it was zoomed in with no network. The step is taken in the same
+   * breath, so there is no moment between two levels at which nothing is on its way (baseMapLoaded).
+   * What it does not do is draw: it says that it is idle only after a frame, and a tile it still had comes back
+   * without a word. So one frame is asked for, however many tiles were refused at once. */
+  function refused(error, gen) {
+    const base = bases.get(gen);
+    if (base && !base._frame) {
+      base._frame = setTimeout(() => { base._frame = 0; try { base._map.engine().triggerRepaint(); } catch (e) { /* the map has gone */ } });
+    }
+    return Object.assign(error, { status: 404 });
+  }
+
   function handler(params, abort) {
     const gen = genOf(params.url);
     const t = gen === null ? null : tally(gen);
@@ -153,12 +168,12 @@ window.MB = window.MB || {};
     try { parts = picturesOf(params.url); } catch (e) { parts = null; } // (a template the app cannot fill: no tile)
     if (!parts) {
       if (t) { t.asked++; t.failed++; }
-      return Promise.reject(new Error('tile not available'));
+      return Promise.reject(refused(new Error('tile not available'), gen));
     }
     if (t) t.asked++;
     const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort) : blended(gen, params.url, parts, abort);
     if (!t) return tile;
-    return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) t.canceled++; else t.failed++; throw e; });
+    return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) { t.canceled++; throw e; } t.failed++; throw refused(e, gen); });
   }
   // A blended tile, and what is remembered of it when it is short of a sublayer (askForTheRestLater).
   function blended(gen, url, parts, abort) {
@@ -253,6 +268,7 @@ window.MB = window.MB || {};
     shortTiles() { return [...this._short].map(([url, s]) => ({ at: url.split('/').slice(-3).join('/'), answered: s.tries + 1 })); },
     forget() {
       clearTimeout(this._retry);
+      clearTimeout(this._frame);
       this._retry = null;
       this._short.clear();
       specs.delete(this._gen);
@@ -470,7 +486,8 @@ window.MB = window.MB || {};
         return !!(base && this.engine().isSourceLoaded(base.id) && (!keeper || !keeper.areTilesLoaded || keeper.areTilesLoaded()));
       } catch (e) { return false; }
     },
-    // How many tiles of the view the base map has nothing to draw for: failed, or not here yet.
+    // How many tiles of the view have no picture of their own: failed, or not here yet. (Also where a coarser one is
+    // drawn in their place: the map is covered there, but not at the detail it was asked for.)
     baseMapMissing() {
       try {
         const keeper = keeperOf(this, this._baseMap);
