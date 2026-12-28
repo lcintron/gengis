@@ -859,6 +859,38 @@ test('a selection reaching behind a tilted camera has its Scale box on the scree
   assert.ok(Math.abs(both.x0 - 1000 / 9) < 0.01 && Math.abs(both.x1 - 250) < 0.01 && Math.abs(both.y1 - 250) < 0.01, 'around the one that can be seen');
 });
 
+test('a text in a group keeps its place in it, however often the group is scaled and wherever the text is', () => {
+  for (const [bearing, pitch] of [[0, 0], [30, 50]]) {
+    const app = loadMove(), { map, kit, MB } = app;
+    perspective(app);
+    map.bearing = bearing; map.pitch = pitch;
+    const shape = rectangleAt(app, 'p', [[100, 100], [200, 100], [200, 200], [100, 200]]);
+    shape.mb.type = 'polygon';
+    // its box is upright in pixels, with padding that does not grow; outside the view its element stays where it was left
+    const text = Object.assign(featureAt('t', 'text', -5.5, 1.6), { mb: { id: 't', type: 'text', style: { textSize: 20 } } });
+    MB.textShownSize = st => st.textSize;
+    const out = () => map.toScreen(text.getLatLng()).y > 600;
+    map.hiddenAt = l => (l === text && out() ? kit.point(0, 0) : null);
+    text.pm = { textArea: Object.assign(element(), { getBoundingClientRect() {
+      const p = out() ? kit.point(0, 0) : map.toScreen(text.getLatLng()), h = text.mb.style.textSize * 1.2 + 6, w = 60 + h;
+      return { left: p.x - w / 2, top: p.y - h / 2, right: p.x + w / 2, bottom: p.y + h / 2, width: w, height: h };
+    } }) };
+    const at = () => map.toPlane(text.getLatLng()), was = at();
+    const scaled = s => { // about the shape's first corner, as six steps of one drag
+      MB.scaler.attach([shape, text]);
+      MB.scaler.start(press({ clientX: 100, clientY: 100, target: element() }), 'se');
+      const c = map.toPlane(shape.getLatLngs()[0][0]), q = at();
+      for (let i = 1; i <= 6; i++) MB.scaler.scale(1 + (s - 1) * i / 6, 1 + (s - 1) * i / 6, c.x, c.y);
+      const now = at(), off = Math.hypot(now.x - c.x - (q.x - c.x) * s, now.y - c.y - (q.y - c.y) * s);
+      assert.ok(off < 1e-6, `bearing ${bearing} pitch ${pitch}, scaled by ${s}: ${off} px off its place`);
+      MB.scaler.drag.moved = true;
+      MB.scaler.end();
+    };
+    [0.5, 2, 1.3, 1.7, 0.25, 1 / (1.3 * 1.7 * 0.25)].forEach(scaled);
+    assert.ok(Math.hypot(at().x - was.x, at().y - was.y) < 1e-6, 'out and back, it is where it was');
+  }
+});
+
 test('an element hidden outside the view is measured where its place is, not where it was left', () => {
   const app = loadMove(), { map, kit, MB } = app;
   const icon = featureAt('i', 'svg', -10, 20); // at (2000, 1000); its element is 800 by 600 px, left with the middle of it at its place

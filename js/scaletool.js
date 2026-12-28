@@ -199,10 +199,11 @@ window.MB = window.MB || {};
     return sn;
   }
 
-  // The object as snapshotted, its points through `to` (screen pixels) and its sizes times s; (ax, ay): the point
-  // that stays put, for a text (whose box does not grow quite in step with its font: its padding stays, sizes are
-  // whole pixels, so it is moved to keep that point's place on its box) and for an icon marker (whose size stops at
-  // its limits). `lone`: the only object being scaled, so its own size is what the box follows.
+  // The object as snapshotted, its points through `to` (screen pixels) and its sizes times s. `lone`: the only object
+  // being scaled, so its own size is what the box follows; in a group its place moves as every other point does.
+  // (ax, ay): the point that stays put, for a lone text (whose box does not grow quite in step with its font: its
+  // padding stays, sizes are whole pixels, so it is moved to keep that point's place on its box) and for a lone icon
+  // marker (whose size stops at its limits).
   function transform(sn, to, s, ax, ay, lone) {
     const layer = sn.layer, t = layer.mb.type;
     if (t === 'circle') { layer.setLatLng(ll(to(sn.center))); layer.setRadius(Math.max(0.01, sn.radius * s)); }
@@ -220,7 +221,7 @@ window.MB = window.MB || {};
       else {
         MB.applyStyle(layer, { textSize: Math.max(4, Math.min(400, Math.round(sn.size * s))) }, { noCommit: true });
         layer.setLatLng(ll(to(sn.pos)));
-        const r0 = sn.r, r1 = r0 && rectOf(layer, true);
+        const r0 = lone && sn.r, r1 = r0 && rectOf(layer, true);
         if (r1) {
           const fx = (ax - r0.x0) / ((r0.x1 - r0.x0) || 1), fy = (ay - r0.y0) / ((r0.y1 - r0.y0) || 1);
           const want = to(L.point(r0.x0 + fx * (r0.x1 - r0.x0), r0.y0 + fy * (r0.y1 - r0.y0))); // where that point of the box goes

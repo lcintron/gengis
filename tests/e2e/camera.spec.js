@@ -720,12 +720,16 @@ test('a selection reaching behind a tilted camera has every handle of its Scale 
   const now = await ground(), apart = (g, i, j) => Math.hypot(g.places[i].x - g.places[j].x, g.places[i].y - g.places[j].y);
   const by = apart(now, 0, 1) / apart(was, 0, 1);
   expect(by, 'it grew').toBeGreaterThan(1.02);
-  // (The fifth place is the text's. Its size goes in whole pixels and its place is worked out from its box, so in a
-  // group it is some pixels off on any map: told against the far end of the field alone.)
   for (let i = 0; i < was.places.length; i++) {
-    for (let j = 0; j < i; j++) if (j !== 4 && (i !== 4 || j === 0)) expect(Math.abs(apart(now, i, j) / apart(was, i, j) / by - 1), `places ${j} and ${i} are as much farther apart as the others`).toBeLessThan(i === 4 ? 0.03 : 0.002);
+    for (let j = 0; j < i; j++) expect(Math.abs(apart(now, i, j) / apart(was, i, j) / by - 1), `places ${j} and ${i} are as much farther apart as the others`).toBeLessThan(0.002);
   }
   expect(Math.abs(now.radius / was.radius / by - 1), 'and so did the circle').toBeLessThan(0.002);
+
+  // pulled again and undone twice, all of it is back where it was
+  await dragScaleHandle(page, 'se', -40, 0);
+  await page.evaluate(() => { MB.undo(); MB.undo(); });
+  await still(page);
+  expect(await ground(), 'undone, it is as it was').toEqual(was);
 });
 
 test('an ordinary rectangle widened on a turned map is still a rectangle', async ({ page }) => {
