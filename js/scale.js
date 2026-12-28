@@ -24,9 +24,13 @@ window.MB = window.MB || {};
     return out;
   }
 
-  // Whether the middle figure and the end one both fit under the bar, told without measuring them: the width of a
-  // character, and the room between the two that keeps "300" beside "about 600 m" from reading as one line.
-  const CHAR_PX = 6, GAP_PX = 16;
+  // The middle figure is left out where the end one would cover it. Tilted, the two are kept this far apart as well:
+  // "300" close beside "about 600 m" reads as one line.
+  const TILTED_GAP_PX = 16;
+  // How wide a figure is drawn. (Off the page, where the bar is written the first time, nothing has a width: about
+  // so much a character then, until it can be measured.)
+  const CHAR_PX = 6;
+  const widthOf = el => (el.getBoundingClientRect ? el.getBoundingClientRect().width : 0);
 
   MB.TwoBlockScale = L.Control.extend({
     options: { position: 'bottomright', maxWidth: 200 },
@@ -34,7 +38,7 @@ window.MB = window.MB || {};
     onAdd(map) {
       this._map = map;
       this._el = L.DomUtil.create('div', 'mb-scale');
-      this._labels = null; this._w = this._mid = this._end = this._showMid = null; // (built, and written, afresh)
+      this._labels = null; this._w = this._mid = this._end = this._showMid = null; this._midPx = this._endPx = 0; // (built, and written, afresh)
       L.DomEvent.disableClickPropagation(this._el);
       map.on('move zoom zoomend moveend resize', this.update, this);
       this.update();
@@ -59,15 +63,20 @@ window.MB = window.MB || {};
       // the end.
       const tilted = !!(map.getPitch && map.getPitch());
       const mid = fmt(block), end = (tilted ? '\u2248\u2009' : '') + fmt(total) + ' ' + unit;
-      // On a bar too short for both, the middle figure is left out: the end one would cover it.
-      const showMid = width / 2 >= (mid.length / 2 + end.length) * CHAR_PX + GAP_PX;
       if (!this._labels) {
         this._el.innerHTML = '<div class="mb-scale-bar"><span></span><span></span></div><div class="mb-scale-labels"><span>0</span><span></span><span></span></div>';
         this._labels = this._el.querySelectorAll('.mb-scale-labels span');
       }
       if (width !== this._w) { this._el.style.width = width + 'px'; this._w = width; }
-      if (mid !== this._mid) { this._labels[1].textContent = mid; this._mid = mid; }
-      if (end !== this._end) { this._labels[2].textContent = end; this._end = end; }
+      if (mid !== this._mid) { this._labels[1].textContent = mid; this._mid = mid; this._midPx = 0; }
+      if (end !== this._end) { this._labels[2].textContent = end; this._end = end; this._endPx = 0; }
+      // measured only when a figure has changed: asking for a width makes the page lay itself out
+      if (!this._midPx || !this._endPx) {
+        if (this._showMid === false) { this._labels[1].style.display = ''; this._showMid = true; } // (hidden, it has none)
+        this._midPx = widthOf(this._labels[1]); this._endPx = widthOf(this._labels[2]);
+      }
+      const gap = width / 2 - (this._midPx || mid.length * CHAR_PX) / 2 - (this._endPx || end.length * CHAR_PX);
+      const showMid = tilted ? gap >= TILTED_GAP_PX : gap > 0;
       if (showMid !== this._showMid) { this._labels[1].style.display = showMid ? '' : 'none'; this._showMid = showMid; }
     }
   });

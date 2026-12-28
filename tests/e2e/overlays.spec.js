@@ -156,6 +156,27 @@ test('the scale bar says how far the map goes, and follows the zoom and the unit
   await expect(bar, 'and the same ground in feet').toHaveText(/\d[\d,]* ft$/);
 });
 
+test('flat, the scale bar leaves its middle figure out only where the end one would cover it', async ({ page }) => {
+  await start(page);
+  for (const units of ['metric', 'imperial', 'nautical']) {
+    const wrong = await page.evaluate(async units => {
+      MB.setUnits(units);
+      const out = [], [, mid, end] = document.querySelectorAll('#map .mb-scale .mb-scale-labels span');
+      for (let z = 2; z <= 19; z += 0.25) {
+        MB.test.setView(40, -100, z);
+        await new Promise(r => requestAnimationFrame(r));
+        const was = mid.style.display, shown = was !== 'none';
+        mid.style.display = ''; // (measured whether it is shown or not)
+        const gap = end.getBoundingClientRect().left - mid.getBoundingClientRect().right;
+        mid.style.display = was;
+        if (Math.abs(gap) > 0.1 && shown !== (gap > 0)) out.push(`zoom ${z}: ${mid.textContent} | ${end.textContent}, ${gap.toFixed(1)} px apart, ${shown ? 'shown' : 'hidden'}`);
+      }
+      return out;
+    }, units);
+    expect(wrong, units).toEqual([]);
+  }
+});
+
 test('the clock shows the time on the map once it is switched on', async ({ page }) => {
   await start(page);
   await expect(page.locator('#map .mb-clock'), 'off to begin with').toHaveCount(0);

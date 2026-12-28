@@ -14,8 +14,12 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 // A span of the labels row, and the element the bar lives in: only what js/scale.js really touches.
+// (A figure is as wide as Edge draws it on a desktop, its padding included; hidden, it has no width.)
+const drawn = { ',': 2.65, ' ': 2.9, '\u2009': 2, '\u2248': 7, m: 9.9, k: 5.9, f: 3.9, t: 4.2 };
+const widthOf = text => 8 + [...text].reduce((w, c) => w + (drawn[c] || 6.11), 0);
 function fakeEl() {
-  const spans = ['0', '', ''].map(textContent => ({ textContent, style: {} }));
+  const spans = ['0', '', ''].map(textContent => ({ textContent, style: {}, measured: 0,
+    getBoundingClientRect() { this.measured++; return { width: this.style.display === 'none' ? 0 : widthOf(this.textContent) }; } }));
   return { className: '', style: {}, set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; },
     querySelectorAll: () => spans, spans };
 }
@@ -84,6 +88,33 @@ test('flat, the middle figure goes only from a bar so short that the end one wou
   assert.deepEqual(mid(5.17), ['116px', true], 'and half a level closer, where there is room');
   g.bar.options.maxWidth = 200;
   assert.deepEqual(mid(2), ['200px', true]);
+});
+
+test('flat, the middle figure stays wherever the two do not touch, in every unit', () => {
+  const g = load(2);
+  let shown = 0, hidden = 0;
+  for (const units of ['metric', 'imperial', 'nautical']) {
+    g.MB.state.units = units;
+    for (let z = 2; z <= 19; z += 0.25) {
+      g.bar._map = fakeMap(119900 / Math.pow(2, z)); // meters a pixel at 40 degrees north
+      g.bar.update();
+      const [, mid, end] = g.el.spans, isShown = mid.style.display !== 'none';
+      const apart = parseFloat(g.el.style.width) / 2 - widthOf(mid.textContent) / 2 - widthOf(end.textContent);
+      assert.equal(isShown, apart > 0, `${units} zoom ${z}: ${mid.textContent} | ${end.textContent}, ${apart.toFixed(1)} px apart`);
+      if (isShown) shown++; else hidden++;
+    }
+  }
+  assert.ok(shown > 150 && hidden > 5, `both were seen (${shown} shown, ${hidden} hidden)`);
+});
+
+test('the figures are measured when one of them changes, never on every frame of a pan', () => {
+  const g = load(2), count = () => g.el.spans[1].measured + g.el.spans[2].measured;
+  const was = count();
+  for (let i = 0; i < 100; i++) { g.bar._map = fakeMap(2 + i / 1000); g.bar.update(); }
+  assert.equal(count(), was, 'a hundred frames of the same two figures');
+  g.bar._map = fakeMap(20);
+  g.bar.update();
+  assert.equal(count(), was + 2, 'new ones: each of them once');
 });
 
 test('a figure the bar has written before is not written out again: a pan asks sixty times a second', () => {
