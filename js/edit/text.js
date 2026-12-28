@@ -44,8 +44,8 @@ window.MB = window.MB || {};
    * (js/mapkit/html.js prevents it), because a press that turns into a pan or a turn of the map would drag a
    * selection through the words. So the caret goes in at the release instead - by then the press is known to have
    * been a plain click and not a drag - and it goes in where the words were clicked, which is where the browser
-   * would have put it. A click under Select picks the text on the press, which opens its box; opening it alone
-   * leaves the caret at the end of the words, so the place clicked is set here, and writing starts there in one go.
+   * would have put it. A click under Select picks the text, which opens its box and leaves the keyboard alone; the
+   * box is given it here, at the place clicked, so writing starts there in one go.
    * A box the press found open is the browser's own: it put the caret in, and nothing here moves it. */
   function caretFromClick(marker, e) {
     const ta = boxOf(marker);
@@ -70,13 +70,14 @@ window.MB = window.MB || {};
     ta.classList.remove('pm-disabled');
     ta.style.userSelect = '';
     ta._mbDisableClick = true; // js/mapkit/html.js: a click in it never reaches the map
-    // The keyboard goes into it: one click on a text is enough to write in it, which is what it has always been
-    // (there the press itself put the caret in, a box that cannot be written in taking the keyboard all the same).
-    // If it has the keyboard already - a text put back into edit mode while the caret is in it, which is what
-    // clicking inside a box just written in does - then nothing else would say so, and no blur of ours would follow
-    // it either, so the app would never hear that the box was left.
+    // The keyboard stays where it is. A text is picked in many ways - the Layers list, a search, the attribute table,
+    // Ctrl+D, a layer unlocked - and with the caret in its words Backspace would take a letter and not the object,
+    // and the letter that arms a tool would be written into the text. Who means to write says so: a click in the
+    // words (caretFromClick), the Text tool and "Edit text" (pm.focus).
+    // A box that has the keyboard already - a text put back into edit mode while the caret is in it, which is what
+    // clicking inside a box just written in does - says so here: nothing else would, and the app would never hear
+    // that the box was left.
     if (focused(ta)) marker.fire('pm:textfocus');
-    else ta.focus({ preventScroll: true });
     return marker.pm;
   }
 

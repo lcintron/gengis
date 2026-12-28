@@ -349,6 +349,17 @@ test('the box of a text the Text tool placed is open and has the keyboard, and c
   assert.equal(text.pm.enabled(), true, 'the picked text keeps a box that can be written in');
 });
 
+test('picking a text opens its box and leaves the keyboard where it was', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Hello', style: MB.deepClone(MB.currentStyle) });
+  MB.selectFeature(text); // the Layers list, a search, the attribute table, Ctrl+D: every one of them comes here
+  assert.equal(text.pm.enabled(), true, 'its box can be written in');
+  assert.equal(text.pm.hasFocus(), false, 'and Backspace is still the object\'s, and L the Line tool');
+  text.pm.focus(); // "Edit text" and the Text tool ask for it by themselves
+  assert.equal(text.pm.hasFocus(), true);
+});
+
 test('the caret goes into a box that is only being read at the release, and only from a plain click', () => {
   const a = app();
   const { MB } = a;
@@ -383,13 +394,15 @@ test('the caret goes into a box that is only being read at the release, and only
   assert.deepEqual([ta.selectionStart, ta.selectionEnd], [4, 4], 'and the caret is where the words were clicked');
   assert.equal(ta.readOnly, true, 'the box itself is still only being read: picking the text is what opens it');
 
-  // and under Select the press picks the text, which opens its box: opening it alone would leave the caret at the
-  // end of the words, so the click puts it where the words were clicked and writing starts there in one go
+  // and under Select the click picks the text, which opens its box and leaves the keyboard alone: the same click
+  // then puts the caret where the words were clicked, and writing starts there in one go
+  text.pm.blur();
   ta.dispatch('mousedown', { clientX: 3, clientY: 0 });
   MB.edit.handles.attach(text); // (what picking it does: js/edit/handles.js opens the box)
   assert.equal(text.pm.enabled(), true);
-  assert.equal(text.pm.hasFocus(), true);
+  assert.equal(text.pm.hasFocus(), false);
   ta.dispatch('click', { clientX: 3, clientY: 0 });
+  assert.equal(text.pm.hasFocus(), true);
   assert.deepEqual([ta.selectionStart, ta.selectionEnd], [3, 3], 'the caret is where the words were clicked');
 
   // a click inside a box the press found open is the browser's own: it put the caret in, and nothing here moves it

@@ -3,7 +3,7 @@
 // (never kept as an object off the map). (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, steps } = require('./support/app');
+const { guard, start, steps, addFeature, tool } = require('./support/app');
 
 guard(test);
 
@@ -269,4 +269,36 @@ test('placing a text and writing in it is one undo step; a box left empty leaves
     expect(await steps(page)).toBe(now);
     await expect(box(page)).toHaveCount(1); // (the one that holds "One step")
   }
+});
+
+test('a text picked from the Layers list keeps the keyboard off its words: letters pick tools, Backspace deletes it', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'text', text: 'Hello', at: { x: 400, y: 300 } });
+  const row = page.locator('#layerScroll .obj-item').first();
+  const picked = () => page.evaluate(() => MB.selected && MB.selected.mb.id);
+  const armed = () => page.evaluate(() => MB.tools.current);
+
+  await row.click();
+  expect(await picked()).toBe(id);
+  await expect(box(page), 'picked, and not written in').not.toBeFocused();
+  await page.keyboard.press('l');
+  expect(await armed(), 'L is the Line tool').toBe('line');
+  expect(await texts(page), 'and nothing was typed into the text').toEqual(['Hello']);
+
+  // a copy is picked as well, and so is a text that is unlocked
+  await tool(page, 'select');
+  await row.click();
+  await page.keyboard.press('Control+d');
+  expect(await objects(page)).toBe(2);
+  await expect(page.locator('#map textarea:focus')).toHaveCount(0);
+  await page.keyboard.press('Backspace');
+  expect(await texts(page), 'Backspace takes the copy, and no letter').toEqual(['Hello']);
+
+  // "Edit text" is what asks for the keyboard, and so does a click in the words
+  await box(page).click({ button: 'right' });
+  await page.locator('.mb-ctx:not(.sub) li', { hasText: 'Edit text' }).click();
+  await expect(box(page), 'Edit text: the caret is in the words').toBeFocused();
+  await page.keyboard.press('Escape');
+  await box(page).click();
+  await expect(box(page), 'and so it is after a click in them').toBeFocused();
 });
