@@ -11,12 +11,11 @@
  * rest - keep what they were handed and answer with the object itself, so that whatever draws these later can read
  * what was asked for. getElement answers null: there is no element, because nothing has been drawn. A tip and a
  * bubble are objects of their own (Tooltip, Popup): they hold their content, their options over the library's own
- * defaults and the object they belong to, and they are never open, because being open means being on a map.
+ * defaults and the object they belong to, and they are open while they are on a map.
  *
- * ---------------------------------------------------------------- the map this is waiting for
- * There is no map in the kit yet; the facade brings one. Everything here is written against the contract the
- * library's own map keeps, and tests/mapkitmodel.test.js drives all of it through a stub, so the map that arrives
- * has something to be held to:
+ * ---------------------------------------------------------------- what is asked of the map
+ * The map is js/mapkit/map.js, and this file knows it only by the contract below, the one the previous library's own
+ * map kept. tests/mapkitmodel.test.js drives all of it through a stub:
  *   - addLayer(layer): anything without a _layerAdd is not a layer and is thrown over. Keyed by MB.kit.stamp(layer);
  *     a layer already on the map is not added twice. It sets layer._mapToAdd = the map, calls layer.beforeAdd(map)
  *     if the layer has one, and then - once the map is ready to draw - calls layer._layerAdd({ target: map }).
@@ -201,7 +200,7 @@ window.MB = window.MB || {};
 
   /* ---------------------------------------------------------------- a tip and a bubble
    * Both are layers of the map in their own right, which is what "open" means: a tip is open when it is on a map.
-   * Off a map - which is everywhere, until the facade brings one - opening one does nothing and it stays closed.
+   * For an object that is on no map, opening one does nothing and it stays closed.
    * They hold their content and their options; the box they are drawn in, where it is placed and how it is panned
    * into view belong to the renderer. */
 
