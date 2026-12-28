@@ -362,19 +362,25 @@ test('while the map moves a pane is held by animations and its style is left alo
     stands('at rest');
   }
 
-  // stopped in the middle of a drag, by the engine itself: no frame would follow, so one is asked for
-  gl.isMoving = () => true;
-  panned(gl, 9, 9);
+  // stopped in the middle of it by the engine itself, which then says only that this movement is over: no frame would
+  // follow, so one is asked for
   let asked = 0;
   gl.triggerRepaint = () => { asked++; };
-  gl.isMoving = () => false;
-  gl.fire('dragend');
-  assert.equal(asked, 1, 'a frame to rest in');
-  gl.fire('render');
-  assert.ok(held.every(a => a.gone));
-  gl.fire('dragend');
-  gl.fire('moveend');
-  assert.equal(asked, 1, 'and none when nothing is held');
+  const ends = ['moveend', 'dragend', 'zoomend', 'rotateend', 'pitchend'];
+  for (const end of ends) {
+    gl.isMoving = () => true;
+    panned(gl, 9, 9);
+    assert.ok(held.some(a => !a.gone), end + ': held');
+    asked = 0;
+    gl.isMoving = () => false;
+    gl.fire(end);
+    assert.equal(asked, 1, end + ': a frame to rest in');
+    gl.fire('render');
+    assert.ok(held.every(a => a.gone), end + ': let go');
+  }
+  asked = 0;
+  for (const end of ends) gl.fire(end);
+  assert.equal(asked, 0, 'and none when nothing is held');
 });
 
 test('a zoom, a turn, a tilt and any movement of a tilted map place every element by itself, in the middle of a pan too', () => {

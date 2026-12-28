@@ -150,8 +150,7 @@ window.MB = window.MB || {};
       this.engine().on('render', () => this._placeHtml());
       // A movement that is stopped where it is has no frame after it: one is asked for, for the panes to rest in.
       const over = () => { for (const pane of this._htmlPanes.keys()) if (pane._mbSlide) { this.engine().triggerRepaint(); return; } };
-      this.engine().on('dragend', over);
-      this.engine().on('moveend', over);
+      for (const type of ['moveend', 'dragend', 'zoomend', 'rotateend', 'pitchend']) this.engine().on(type, over);
       this._htmlEvents();
     },
 
