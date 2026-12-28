@@ -952,6 +952,24 @@ test('a right-press let go of outside the map is over, and leaves nothing for th
   assert.deepEqual([menus, done], [2, 2]);
 });
 
+// Windows raises the menu after the button has come up, at whatever is under the pointer by then.
+test('a right-drag let go of outside the map opens no menu there, and a right-click there opens its own', () => {
+  const { map, gl, win } = loadMap(VIEW);
+  const host = gl.getCanvasContainer(), panel = {};
+  host.contains = el => el !== panel;
+  const press = (button, x) => { host.dispatch('mousedown', { clientX: 300, clientY: 200, button }); win.dispatch('mouseup', { clientX: x, clientY: 200, button }); };
+  const menuAt = x => {
+    const e = win.dispatch('contextmenu', { target: panel, clientX: x, clientY: 200 });
+    return [e.defaultPrevented, e.propagationStopped];
+  };
+  press(2, 1500);
+  assert.equal(map.pressDragged(), true);
+  assert.deepEqual(menuAt(1500), [true, true], 'the end of the drag is no right-click on the panel');
+  assert.deepEqual(menuAt(1520), [false, false], 'a right-click there straight after it is');
+  press(0, 1500);
+  assert.deepEqual(menuAt(1500), [false, false], 'and so is one after a drag with the left button');
+});
+
 test('the menu is the app\'s own, and the browser\'s never appears over the map', () => {
   const { map, gl } = loadMap(VIEW);
   const seen = [];

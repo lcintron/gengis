@@ -884,6 +884,7 @@ window.MB = window.MB || {};
         // button, and its release the left one where Ctrl was let go of first.
         if (!p || !p.down || (e.button !== p.button && e.buttons !== 0)) return;
         measure(e);
+        p.end = { x: e.clientX, y: e.clientY };
         this._pressEnds();
       };
       window.addEventListener('mouseup', released, true);
@@ -893,6 +894,14 @@ window.MB = window.MB || {};
       const broken = () => { this._pressEnders = null; this._pressEnds(); };
       window.addEventListener('pointercancel', broken, true);
       window.addEventListener('blur', broken); // (the window's own: a box in the page losing the keyboard does not bubble)
+      // Windows raises the menu where the button comes up. Where that is off the map, the end of a right-drag is no
+      // right-click on whatever is there: not on a layer of the side panel, nor the browser's own menu.
+      window.addEventListener('contextmenu', e => {
+        const p = this.pressNow();
+        if (!p || !p.end || p.button !== 2 || !wasDrag(p) || host.contains(e.target) || e.clientX !== p.end.x || e.clientY !== p.end.y) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, true);
       const open = e => {
         const press = this.pressNow();
         if (press && wasDrag(press)) return; // a right-drag: it turned the map, and it opens nothing

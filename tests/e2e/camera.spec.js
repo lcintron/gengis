@@ -998,6 +998,30 @@ test('a right-drag let go of over the side panel leaves nothing behind for the n
   expect(await page.evaluate(() => MB.contextMenu.isOpen()), 'and a left click opens no menu').toBe(false);
 });
 
+// Windows raises the menu where the button comes up, the other systems where it went down: raised by hand here where
+// this one does not, so that it is over a layer of the side panel on every system the suite runs on.
+test('a right-drag let go of over a layer of the side panel opens no menu, and a right-click on it does', async ({ page }) => {
+  await start(page);
+  const open = () => page.evaluate(() => MB.contextMenu.isOpen());
+  const row = await page.locator('#layerScroll .layer-item').first().boundingBox();
+  const to = { x: Math.round(row.x + row.width / 2), y: Math.round(row.y + row.height / 2) };
+  await page.evaluate(() => {
+    window.menus = [];
+    window.addEventListener('contextmenu', e => { if (e.target.closest('#layerScroll')) setTimeout(() => window.menus.push(e.defaultPrevented)); }, true);
+  });
+  const from = await at(page, { x: 640, y: 480 });
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up({ button: 'right' });
+  await page.evaluate(p => { if (!window.menus.length) document.elementFromPoint(p.x, p.y).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: p.x, clientY: p.y, button: 2 })); }, to);
+  await expect.poll(() => page.evaluate(() => window.menus[0])).toBe(true); // (the browser's own is kept away too)
+  expect(await open(), 'no menu of the layer').toBe(false);
+
+  await page.mouse.click(to.x + 1, to.y, { button: 'right' });
+  await expect.poll(open, { message: 'a right-click on the layer opens its menu, straight after' }).toBe(true);
+});
+
 // The menu belongs to what was pressed. A drag that ends over something the page draws - a pin, a text, a label -
 // did not press it.
 test('a right-drag from bare map that ends over an object opens no menu of its', async ({ page }) => {
