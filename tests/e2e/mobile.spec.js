@@ -4,7 +4,7 @@
 // finger and by tapping; and the toolbar moved to the other side. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, touchDrag, tool, features, still } = require('./support/app');
+const { guard, start, touchDrag, tool, features, still, addFeature } = require('./support/app');
 
 guard(test);
 
@@ -176,4 +176,27 @@ test('the toolbar moves to the other side of the map and takes the map\'s button
   await expect(page.locator('#mapwrap')).toHaveClass(/tb-right/);
   await expect.poll(async () => (await boxOf(page, '#toolbar')).x, { message: 'the tools moved to the right edge' }).toBeGreaterThan(middle);
   await expect.poll(async () => (await locate.boundingBox()).x, { message: 'and the map\'s buttons to the left one' }).toBeLessThan(middle);
+});
+
+test('the long-press menu has rows for a finger and stays on the screen, the layers of "Move to layer" under their row', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => { for (let i = 0; i < 6; i++) MB.createLayer('Layer ' + i); });
+  await addFeature(page, { type: 'marker', at: { x: 220, y: 500 }, name: 'Pier' });
+  const map = await boxOf(page, '#map');
+  await page.mouse.click(map.x + 220, map.y + 495, { button: 'right' }); // (Android sends the same event for a long press)
+  const menu = page.locator('.mb-ctx:not(.sub)');
+  await expect(menu).toBeVisible();
+  const heights = sel => menu.locator(sel).evaluateAll(l => l.map(e => e.getBoundingClientRect().height));
+  expect(Math.min(...await heights('> li:not(.sep)')), 'as high as a finger needs').toBeGreaterThanOrEqual(40);
+  expect(Math.max(...await heights('> li.sep')), 'and the lines between them stay lines').toBeLessThanOrEqual(1);
+  const onScreen = async () => { const b = await menu.boundingBox(), v = page.viewportSize(); return b.y >= 0 && b.y + b.height <= v.height && b.x >= 0 && b.x + b.width <= v.width; };
+  expect(await onScreen()).toBe(true);
+
+  await menu.locator('> li.has-sub').tap();
+  const other = menu.locator('ul.sub li', { hasText: 'Layer 3' });
+  await expect(other).toBeVisible();
+  expect(await onScreen(), 'the menu grew and is still all there').toBe(true);
+  await other.tap();
+  await expect(menu).toBeHidden();
+  expect(await page.evaluate(() => { const p = MB.serializeProject(); return p.layers.find(l => l.id === p.features[0].layerId).name; })).toBe('Layer 3');
 });

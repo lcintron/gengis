@@ -919,7 +919,12 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   #layerScroll .obj-item { contain-intrinsic-size: auto 40px; } /* a row's size until drawn: taller here */
   .stepper { height: 38px; } /* finger-sized arrows */
   .stepper button { width: 24px; }
-  .mb-ctx li { padding: 10px 12px; }
+  /* the menu of an object or the map: a finger's rows, scrolled where they are more than the screen holds, and the
+     layers of "Move to layer" under their row, not beside it (:not: over the menu's own rules further down) */
+  .mb-ctx:not(.sub) { max-height: calc(100vh - 8px); max-height: calc(100dvh - 8px); overflow-y: auto; overscroll-behavior: contain; }
+  .mb-ctx li:not(.sep) { min-height: 40px; padding: 6px 12px; }
+  .mb-ctx li.has-sub:not(.sep) { flex-wrap: wrap; }
+  .mb-ctx li.has-sub ul.mb-ctx.sub { position: static; flex: 1 0 100%; min-width: 0; margin: 0 0 4px; box-shadow: none; }
   .search-clear { width: 32px; height: 32px; margin-left: -34px; margin-right: 1px; } /* finger-sized, still inside the box */
   .search-input { padding-right: 38px; }
   .ink-tip, .ink-size { height: 36px; } /* finger-sized: the options are tapped, the map drawn on with the pen */

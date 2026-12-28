@@ -17,7 +17,8 @@ window.MB = window.MB || {};
         el.className = 'mb-ctx hidden';
         el.addEventListener('click', e => {
           const li = e.target.closest('li[data-id]');
-          if (!li || li.classList.contains('disabled') || li.classList.contains('has-sub')) return;
+          if (!li || li.classList.contains('disabled')) return;
+          if (li.classList.contains('has-sub')) { this.fit(li.querySelector('ul')); return; }
           const fn = this.actions && this.actions.get(li.dataset.id);
           this.hide();
           if (fn) fn();
@@ -57,6 +58,15 @@ window.MB = window.MB || {};
       const py = Math.max(4, Math.min(y, window.innerHeight - h - 4));
       this.el.style.left = px + 'px';
       this.el.style.top = py + 'px';
+    },
+
+    // On a touch screen a row's submenu opens under it (css/app.css), which makes the menu taller: all of it on the
+    // screen again, and the submenu in view where the menu scrolls. (At the tap's end, not as it opens: a menu that
+    // moved under the finger would put another row there.)
+    fit(sub) {
+      const top = parseFloat(this.el.style.top) || 0;
+      this.el.style.top = Math.max(4, Math.min(top, window.innerHeight - this.el.offsetHeight - 4)) + 'px';
+      if (sub && this.el.scrollHeight > this.el.clientHeight) sub.scrollIntoView({ block: 'nearest' });
     },
 
     hide() { if (this.el) this.el.classList.add('hidden'); }
