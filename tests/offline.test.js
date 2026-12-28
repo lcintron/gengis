@@ -238,10 +238,12 @@ function offlineApp(device, opts) {
     if (held.on) await held.on;
     return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new ArrayBuffer(16), body: null };
   };
+  const pictures = []; // every <img> the app made
+  class Image { constructor() { pictures.push(this); } }
   const logs = [];  // what the app would write to the console
   const dom = { splash: null }; // the start-up splash, while the app still has one up
   const ctx = {
-    window: {}, L, Math: math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal,
+    window: {}, L, Math: math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal, Image,
     console: { warn: (...a) => logs.push(a.map(v => String(v && v.message ? v.message : v)).join(' ')), log() {}, error() {} },
     document: { createElement: node, getElementById: id => (id === 'splash' ? dom.splash : null), body: { appendChild() {} }, addEventListener() {} },
     navigator: { onLine: true, storage: {}, locks: dev.locks || undefined },
@@ -270,7 +272,7 @@ function offlineApp(device, opts) {
   const use = key => { MB.state.basemap = key; };
   use('esriSat');
   const hold = () => { let release; held.on = new Promise(r => { release = r; }); return () => { held.on = null; release(); }; };
-  return { MB, L, cache, view, fetched, signals, timers, logs, dom, use, providers, toasts, hold, device: dev, storage: ls, cached: () => cache.keysOf(CACHE) };
+  return { MB, L, cache, view, fetched, pictures, page: ctx, signals, timers, logs, dom, use, providers, toasts, hold, device: dev, storage: ls, cached: () => cache.keysOf(CACHE) };
 }
 
 /* ---------------------------------------------------------------- the addresses */
@@ -2904,4 +2906,41 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   app.MB.data.cellsFor = (b, size, max) => { const cells = cellsFor(b, size, max); made += cells.length; return cells; };
   assert.equal(O.dataParts(app.L.latLngBounds([[-60, -170], [70, 170]]), 10, 10, { lat: 40, lng: -100 })[0].cells.length, 200);
   assert.ok(made < 5000, made + ' cells of more than ten million looked at');
+});
+
+/* ---------------------------------------------------------------- the tiles of the first visit */
+
+test('the tiles on screen are asked for once more for the worker to keep, of a built-in map with no key only', async () => {
+  const app = offlineApp(), nav = app.page.navigator, doc = app.page.document;
+  const at = { bearing: 0, pitch: 0, loaded: true };
+  const base = { tileZoom: () => Math.round(app.view.zoom) };
+  Object.assign(app.MB.map, {
+    baseMap: () => { base.spec = app.MB.tileAddress.spec(app.MB.state.basemap); return base; },
+    whenDrawn: async () => {}, baseMapLoaded: () => at.loaded, getBearing: () => at.bearing, getPitch: () => at.pitch
+  });
+  const asked = async () => { app.pictures.length = 0; await app.MB.keepFirstTiles(); return app.pictures.map(p => p.src); };
+
+  const want = addressesOf({ url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' }, app.view.bounds, 12, 12, false);
+  assert.ok(want.length > 3);
+  assert.deepEqual(sorted(await asked()), sorted(want), 'the tiles of the view, each once');
+  assert.ok(app.pictures.every(p => p.crossOrigin === 'anonymous'), 'as the map asked for them');
+  assert.deepEqual(app.fetched, [], 'and nothing by fetch(), which the worker would not keep');
+
+  app.MB.settings.keys.carto = 'secret';
+  const own = app.providers.map(p => 'custom:' + p.id);
+  assert.ok(own.length > 5);
+  for (const key of own.concat(['osm', 'hot', 'topo', 'cyclosm', 'cartoLight', 'cartoDark', 'cartoVoyager', 'constructor', 'none'])) {
+    app.use(key);
+    assert.deepEqual(await asked(), [], key);
+  }
+  app.use('esriSat');
+  const none = async what => assert.deepEqual(await asked(), [], what);
+  nav.onLine = false; await none('offline'); nav.onLine = true;
+  nav.connection = { saveData: true }; await none('data saver'); nav.connection = { saveData: false };
+  doc.hidden = true; await none('a page nobody sees'); doc.hidden = false;
+  at.bearing = 30; await none('turned'); at.bearing = 0;
+  at.pitch = 40; await none('tilted'); at.pitch = 0;
+  at.loaded = false; await none('a map whose own tiles never came'); at.loaded = true;
+  assert.equal((await asked()).length, want.length, 'and with none of that, the view');
+  assert.deepEqual(app.logs, []);
 });

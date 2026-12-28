@@ -15,7 +15,7 @@
 'use strict';
 const net = require('net');
 const { test, expect } = require('@playwright/test');
-const { guard, start } = require('./support/app');
+const { guard, start, TILE_PNG } = require('./support/app');
 const { tileServer } = require('./support/tileserver');
 const { blockOutsideEveryCase, watchWorkerRequests, controlled, cached, statusOf, useServer, download, areaUrls, shellCache } = require('./support/sw');
 
@@ -189,4 +189,44 @@ test('a downloaded area is served again after the worker has been stopped', { ta
     const served = await Promise.all(urls.map(u => statusOf(page, u)));
     expect(served.filter(s => s === 200).length, `every tile of the area is served (${served.join(',')})`).toBe(urls.length);
   } finally { await server.close(); }
+});
+
+// The very first visit: the map is drawn before there is a worker, so nothing it drew passed through one. (The worker
+// is held back here until the map is there, or a quick one would have been in time.) The base map is the app's own
+// default, answered here for its real address.
+test('a first visit is enough: the map it showed is there again with no network', { tag: '@sw' }, async ({ page }) => {
+  const ESRI = /^https:\/\/server\.arcgisonline\.com\//, byPage = [], byWorker = [];
+  let network = true;
+  page.on('request', r => { if (ESRI.test(r.url())) byPage.push(r.url()); });
+  // (what the page asks for itself, before there is a worker, is answered by start)
+  await page.context().route(ESRI, route => {
+    if (!network) return route.abort();
+    byWorker.push(route.request().url());
+    return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: TILE_PNG });
+  });
+  await page.addInitScript(() => {
+    const install = ServiceWorkerContainer.prototype.register;
+    ServiceWorkerContainer.prototype.register = function (...a) { return new Promise(done => { window.installWorker = () => done(install.apply(this, a)); }); };
+  });
+  await start(page, { tiles: true });
+  await expect.poll(() => page.evaluate(() => { const t = MB.test.baseMapTally(); return t.got > 0 && t.got === t.asked; }), { message: 'the map is drawn' }).toBe(true);
+  // (the tiles of this view: start moved the map here from the one the app opens at, a level up)
+  const level = await page.evaluate(() => { const v = MB.test.view(); return MB.test.tileCover(v.lat, v.lng).z; });
+  const shown = Array.from(new Set(byPage)).filter(u => u.includes(`/tile/${level}/`)).sort();
+  expect(shown.length).toBeGreaterThan(3);
+  expect(byWorker, 'with no worker').toEqual([]);
+
+  await page.evaluate(() => window.installWorker());
+  await controlled(page);
+  await expect.poll(async () => (await cached(page, 'map-builder-tiles')).sort(), { message: 'the worker holds what the map shows', timeout: 15000 }).toEqual(shown);
+  expect(byWorker.slice().sort(), 'each asked for once more, and nothing else').toEqual(shown);
+
+  network = false;
+  await page.context().setOffline(true);
+  try {
+    await page.reload();
+    await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+    await expect.poll(() => page.evaluate(() => MB.test.baseMapTally().got), { message: 'the map is there with no network' }).toBeGreaterThanOrEqual(shown.length);
+    expect(await page.evaluate(() => MB.test.baseMapTally().failed), 'whole').toBe(0);
+  } finally { await page.context().setOffline(false); }
 });

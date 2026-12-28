@@ -197,6 +197,8 @@
     // PWA
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       if (!MB.native.app) watchForUpdate(); // (the Android app updates through Google Play: no "reload to update" there)
+      // The very first visit: the worker takes over a page that had none, and is given the tiles on screen to keep.
+      if (!navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => MB.keepFirstTiles(), { once: true });
       navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service worker not registered', e));
     }
     window.addEventListener('beforeinstallprompt', e => {

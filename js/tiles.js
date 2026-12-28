@@ -9,6 +9,7 @@
  * connection, which made the map slower to fill than it saves. When on it is gentle: it starts only after the map
  * has been still for a while, stops as soon as it moves again, takes the center of the view one level in, and a few
  * at a time. Never on volunteer-run servers (OpenStreetMap and friends), whose usage policies ask for no bulk loading.
+ * MB.keepFirstTiles, last here: the tiles of the very first visit, handed to the service worker to keep.
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -350,6 +351,30 @@ window.MB = window.MB || {};
       await Promise.all(Array.from({ length: CONCURRENCY }, worker));
       if (this.ctrl === ctrl) this.ctrl = null;
       this.running = false;
+    }
+  };
+
+  /* ---------- the tiles of the first visit ---------- */
+
+  /* On the very first visit the map is drawn before the service worker is in charge of the page, so it keeps none of
+   * those tiles and the next visit without a network has no map. When it takes over, the tiles on screen are asked
+   * for once more (js/app.js): the browser still has them, and this time they pass the worker, which keeps them.
+   * As an <img>, because it keeps those and nothing else (sw.js).
+   * Where the browser has not kept them that is a second download of the view, and nothing tells beforehand. So it is
+   * for the app's own base maps that need no key and are not on a volunteer-run server, and for no other. */
+  MB.keepFirstTiles = async function () {
+    await MB.map.whenDrawn(60000); // its own tiles first: until they are in, the browser has nothing to answer with
+    const map = MB.map, base = map.baseMap(), key = MB.state.basemap, net = navigator.connection;
+    const def = Object.prototype.hasOwnProperty.call(MB.basemaps, key) ? MB.basemaps[key] : null;
+    if (!def || def.keyGroup || COMMUNITY.includes(key)) return;
+    if (!navigator.onLine || (net && net.saveData) || document.hidden) return;
+    if (!base || !map.baseMapLoaded() || map.getBearing() || map.getPitch()) return; // (turned or tilted, the box around the view holds tiles that are not in it)
+    const A = MB.tileAddress, z = base.tileZoom();
+    for (const url of A.urls(base.spec, A.box(map.getBounds()), z, z)) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous'; // as the map asked for it, or the browser would not find it
+      img.fetchPriority = 'low';
+      img.src = url;
     }
   };
 })(window.MB);
