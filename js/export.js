@@ -68,22 +68,45 @@ window.MB = window.MB || {};
   }
   const loadImage = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('image')); i.src = src; });
 
+  /* How long tiles are waited for, in ms: those of the view, or of the sharper base map in its place - and where that
+   * one does not come, those of the view a little longer (they were on their way all the while). Whatever is still
+   * waited for after that, as the map is drawn, has only what is left of it, but `last` at least. (The tests shorten
+   * these.) */
+  const WAITS = { tiles: 20000, afterSharper: 5000, last: 1000 };
+
+  // An export called off: what is waited for is let go of at once, and what is being drawn is not saved.
+  function stopper() {
+    let end;
+    const over = new Promise((_, rej) => { end = rej; });
+    over.catch(() => {});
+    const stop = {
+      canceled: false,
+      cancel() { stop.canceled = true; end(new Error('Canceled')); },
+      check() { if (stop.canceled) throw new Error('Canceled'); },
+      wait: p => Promise.race([over, p])
+    };
+    return stop;
+  }
+
   // The map with every tile of the view in it, or as near as it gets in the time given: a picture must never be a
   // half-drawn map. Answers whether it really arrived. (No longer waited for once the graphics context is lost: see
-  // allIn.)
-  async function whenTilesIn(ms) {
+  // allIn. Nor once `enough` says that what is still to come changes nothing.)
+  async function whenTilesIn(ms, stop, tell, enough) {
     const until = Date.now() + ms, lost = MB.map.timesLost();
     while (Date.now() < until && MB.map.timesLost() === lost) {
       if (MB.map.baseMapLoaded()) return true;
-      await sleep(80);
+      const t = MB.map.baseMapTally();
+      if (enough && enough(t)) return false;
+      tell(t.asked - t.got - t.failed - t.canceled);
+      await stop.wait(sleep(80));
     }
     return MB.map.baseMapLoaded();
   }
   // And with its relief shading, where that is on. Tiles that are known not to come are not waited for.
-  async function whenReliefIn(ms) {
+  async function whenReliefIn(ms, stop) {
     const until = Date.now() + ms;
-    await MB.map.whenDrawn(1000); // (what the view needs has been asked for by then)
-    while (MB.map.reliefLoading() && Date.now() < until) await sleep(80);
+    await stop.wait(MB.map.whenDrawn(1000)); // (what the view needs has been asked for by then)
+    while (MB.map.reliefLoading() && Date.now() < until) await stop.wait(sleep(80));
   }
   /* Whether the deeper base map lacks an overlay somewhere the one on screen has it.
    *
@@ -151,16 +174,23 @@ window.MB = window.MB || {};
 
   // The map itself and the page over it, drawn once, at the size given. Both are read from the same map in the same
   // breath; whether that map stayed the same size for the length of it is the caller's to check (see render). Null: the
-  // graphics context was lost before the map was drawn.
-  async function capture(c, size, status) {
+  // graphics context was lost before the map was drawn. `wait`: how long what is still on its way may take, in ms.
+  async function capture(c, size, status, stop, wait) {
     const map = MB.map, el = map.getContainer(), s = c.scale;
     status('Drawing the map…');
     // Everything waiting for the next frame, drawn now: the selection was let go of above, and its glow comes off
     // the map on the frame after that - which is the frame about to be read.
     if (map.drawNow) map.drawNow();
-    // The engine's own picture first, then the page over it.
-    const frame = await timeout(map.frame(s), 60000, 'Drawing the map took too long. Try a lower resolution.');
+    const lost = map.timesLost();
+    await stop.wait(map.whenDrawn(wait));
+    if (map.timesLost() !== lost) return null;
+    // The engine's own picture first, then the page over it. What it lacks is counted as it is read: tiles that came
+    // during the wait are in it, and those that come later are not. (A relief tile that has come takes the engine a
+    // moment to draw, so those are counted before as well.)
+    const bare = () => (map.reliefMissing ? map.reliefMissing() : 0), lacks = { relief: bare(), tiles: 0 };
+    const frame = await timeout(map.frame(s, 0, () => { lacks.relief += bare(); lacks.tiles = map.baseMapMissing(); }), 60000, 'Drawing the map took too long. Try a lower resolution.');
     if (!frame) return null;
+    stop.check();
     // What was really drawn: a graphics driver that will not give a picture this large draws a smaller one, and the
     // page over it is then drawn to match rather than the whole thing stretched to the size that was asked for.
     const real = Math.min(s, frame.width > 0 && size.x > 0 ? frame.width / size.x : s);
@@ -201,13 +231,14 @@ window.MB = window.MB || {};
       ctx.fillStyle = 'rgba(11,17,24,.6)'; ctx.fillRect(canvas.width - tw - 2 * pad, canvas.height - th, tw + 2 * pad, th);
       ctx.fillStyle = '#e6ebf2'; ctx.textBaseline = 'middle'; ctx.fillText(text, canvas.width - tw - pad, canvas.height - th / 2, tw);
     }
-    return { canvas, scale: real };
+    stop.check();
+    return { canvas, scale: real, bare: lacks.relief > 0, gaps: lacks.tiles > 0 };
   }
 
-  async function render(c, status) {
+  async function render(c, status, stop) {
     const map = MB.map, s = c.scale;
     status('Preparing…');
-    await loadScript('vendor/html-to-image/html-to-image.js', () => !!window.htmlToImage);
+    await stop.wait(loadScript('vendor/html-to-image/html-to-image.js', () => !!window.htmlToImage));
     map.closePopup();
     const restore = keepSelection();
     const deeper = map.sharperBaseMap(s);
@@ -225,7 +256,7 @@ window.MB = window.MB || {};
     // Lost once more meanwhile, nothing is concluded: it is all looked at anew.
     const baseMapIn = async (again, lost) => {
       if (deeper && (borrowed || !again)) {
-        status('Loading sharper map tiles…');
+        const tell = n => status('Loading sharper map tiles…', false, n);
         // Over the one on screen, not in its place: the map the user is looking at stays on screen while the deeper
         // tiles come in, instead of going black for as long as that takes - which on a slow line is the whole wait.
         if (!borrowed) borrowed = holdBaseMap(map.setBaseMap(deeper, { over: true }));
@@ -235,10 +266,11 @@ window.MB = window.MB || {};
         // composed one sublayer short is looked at too: a blended map whose overlay stops at this level would lose the
         // overlay and say nothing. Where the base map on screen lacks it as well - the overlay is down, or ends
         // there - the sharper map is no worse, and there is nothing to fall back to.
-        const in20 = await whenTilesIn(20000);
+        // One that failed is enough to know that it is not used, whatever becomes of the others.
+        const allCame = await whenTilesIn(WAITS.tiles, stop, tell, t => t.failed !== sharpSeen.failed);
         if (map.timesLost() !== lost) return;
         const tally = map.baseMapTally();
-        sharp = in20 && tally.got > sharpSeen.got && tally.failed === sharpSeen.failed;
+        sharp = allCame && tally.got > sharpSeen.got && tally.failed === sharpSeen.failed;
         sharpSeen = tally;
         if (sharp && tally.partial > 0) {
           const k = deeper.options.zoomOffset - (onScreen.spec.options.zoomOffset || 0);
@@ -251,19 +283,21 @@ window.MB = window.MB || {};
         holdBaseMap(map.dropBaseMap(borrowed));
         borrowed = null;
       }
-      status('Loading map tiles…');
-      await whenTilesIn(20000); // the map as it is, with its tiles in it (what is still missing then is told: below)
+      // the map as it is, with its tiles in it (what is still missing then is told: below)
+      await whenTilesIn(until - Date.now(), stop, n => status('Loading map tiles…', false, n));
     };
-    // Everything the picture is made of, in: however often the context is lost on the way, but not for ever.
-    let losses = 0;
+    // Everything the picture is made of, in: however often the context is lost on the way, but not for ever. `until`:
+    // when the waiting for it ends (begun anew with the tiles, where the context was lost).
+    let losses = 0, until = 0;
     const allIn = async again => {
       for (;; again = true) {
         if (again && ++losses > 5) throw new Error('The map was interrupted again and again while the picture was being made. Try again.');
         if (!map.styleReady()) status('Waiting for the map…');
-        await map.whenBack();
+        await stop.wait(map.whenBack());
         const lost = map.timesLost();
+        until = Date.now() + WAITS.tiles + (deeper ? WAITS.afterSharper : 0);
         await baseMapIn(again, lost);
-        if (map.timesLost() === lost && MB.terrain && (MB.terrain.relief || map.hasTerrain())) { status('Loading the terrain…'); await whenReliefIn(5000); }
+        if (map.timesLost() === lost && MB.terrain && (MB.terrain.relief || map.hasTerrain())) { status('Loading the terrain…'); await whenReliefIn(Math.min(5000, until - Date.now()), stop); }
         if (map.timesLost() === lost) return;
       }
     };
@@ -284,16 +318,14 @@ window.MB = window.MB || {};
        */
       for (let tries = 0; tries < 2; tries++) {
         const size = map.getSize();
-        // (counted before as well as after: a tile that came while the picture was being drawn is not in all of it)
-        const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing(), lost = map.timesLost();
-        const holes = map.baseMapMissing();
-        const made = await capture(c, size, status);
+        const lost = map.timesLost();
+        const made = await capture(c, size, status, stop, Math.min(10000, Math.max(WAITS.last, until - Date.now())));
         if (!made) { await lossTold(lost); await allIn(true); tries--; continue; }
-        const bare = lacked + missing(), gaps = holes + map.baseMapMissing();
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
-        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0, gaps: gaps > 0 });
+        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp });
         status('The window changed size: drawing the map again…');
+        until = Date.now() + 10000; // (it has other tiles to wait for now)
       }
       throw new Error('The window kept changing size while the picture was being made. Try again.');
     } finally {
@@ -355,7 +387,7 @@ window.MB = window.MB || {};
     build() {
       const dlg = this.dlg = document.createElement('div');
       dlg.id = 'exportDialog'; dlg.className = 'modal hidden';
-      dlg.innerHTML = `<div class="modal-box export-box" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+      dlg.innerHTML = `<div class="modal-box export-box" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
         <button type="button" class="modal-x" data-act="close" aria-label="Close" title="Close">✕</button>
         <h2 id="exportTitle">Export the map</h2>
         <p class="note">The map, its layers and the GenGIS logo, without the map's controls.</p>
@@ -363,7 +395,11 @@ window.MB = window.MB || {};
         <div class="export-actions"><span class="export-status" role="status" aria-live="polite"></span><button type="button" class="btn with-icon" data-act="close">${MB.ICON.close}Cancel</button><button type="button" class="btn primary with-icon" data-act="export">${MB.ICON.download}Export</button></div>
       </div>`;
       document.body.appendChild(dlg);
-      MB.ui.wireDialog(dlg, { canClose: () => !this.busy }); // ✕, Cancel, Esc, the backdrop: not while exporting
+      // ✕, Cancel, Esc and the backdrop close it. While exporting the first three call the export off, and the dialog
+      // stays; the backdrop, which is easily hit by mistake, does nothing.
+      dlg.addEventListener('click', e => { if (this.busy && e.target.closest('[data-act="close"]')) { e.stopImmediatePropagation(); this.cancel(); } });
+      dlg.addEventListener('keydown', e => { if (this.busy && e.key === 'Escape') this.cancel(); });
+      MB.ui.wireDialog(dlg, { canClose: () => !this.busy });
       dlg.addEventListener('click', e => { if (!this.busy && e.target.closest('[data-act="export"]')) this.run(); });
     },
 
@@ -403,9 +439,19 @@ window.MB = window.MB || {};
       MB.ui.radios(box); // arrow keys move along each choice, Tab steps over it
     },
 
-    status(t, err) {
-      const el = this.dlg.querySelector('.export-status');
-      el.textContent = t || ''; el.classList.toggle('err', !!err);
+    // `left`: how many are still to come. For the eye only: read aloud at every tile, nothing else would be heard.
+    status(t, err, left) {
+      const el = this.dlg.querySelector('.export-status'), html = esc(t || '') + (left > 0 ? `<span aria-hidden="true"> ${left.toLocaleString()} to go</span>` : '');
+      if (el.innerHTML !== html) el.innerHTML = html;
+      el.classList.toggle('err', !!err);
+    },
+
+    // The export that is running, called off: at once where it waits for something, else as soon as the map is drawn.
+    cancel() {
+      if (!this.stop || this.stop.canceled) return;
+      this.stop.cancel();
+      this.status('Canceling…');
+      this.dlg.querySelectorAll('[data-act="close"]').forEach(x => { x.disabled = true; });
     },
 
     async run() {
@@ -414,9 +460,11 @@ window.MB = window.MB || {};
       if (!z.x || !z.y) { this.status('The map is not on screen: nothing to export.', true); return; }
       c.scale = Math.min(c.scale, this.maxScale());
       this.busy = true;
-      this.dlg.querySelectorAll('button, input, select').forEach(x => { x.dataset.wasDisabled = x.disabled ? '1' : ''; x.disabled = true; });
+      const stop = this.stop = stopper();
+      this.dlg.querySelectorAll('button, input, select').forEach(x => { x.dataset.wasDisabled = x.disabled ? '1' : ''; x.disabled = !x.matches('[data-act="close"]'); });
+      this.dlg.querySelector('.modal-box').focus(); // (the button that had the keyboard is off: Esc and Tab are still the dialog's)
       try {
-        const { canvas, blurry, bare, gaps, scale, size } = await render(c, t => this.status(t));
+        const { canvas, blurry, bare, gaps, scale, size } = await render(c, (...a) => { if (!stop.canceled) this.status(...a); }, stop);
         this.status(c.format === 'pdf' ? 'Writing the PDF…' : 'Writing the image…');
         let blob;
         if (c.format === 'png') blob = await toBlob(canvas, 'image/png');
@@ -428,6 +476,9 @@ window.MB = window.MB || {};
             blob = buildPdf(new Uint8Array(await jpeg.arrayBuffer()), canvas.width, canvas.height, lay.page, lay.box, MB.state.projectName || 'Map');
           }
         }
+        stop.check();
+        this.stop = null; // (handed over to be saved: too late to call off)
+        this.dlg.querySelectorAll('[data-act="close"]').forEach(x => { x.disabled = true; });
         const out = fileName(c.format === 'jpeg' ? 'jpg' : c.format);
         if (!(await MB.download(out, blob))) { this.status(''); return; } // the app's share sheet: cancelled, or it failed (said there)
         this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` +
@@ -437,10 +488,12 @@ window.MB = window.MB || {};
           (scale < c.scale - 0.01 ? ` · this device drew it at ${Math.round(scale * 10) / 10}×` : ''));
         MB.toast('Exported ' + out);
       } catch (e) {
+        if (stop.canceled) { this.status('Canceled: nothing was saved.'); return; }
         console.error(e);
         this.status('Export failed: ' + (e && e.message ? e.message : e instanceof Event ? 'a picture on the map could not be read' : 'unknown error'), true); // (an image's error event)
       } finally {
         this.busy = false;
+        this.stop = null;
         this.dlg.querySelectorAll('button, input, select').forEach(x => { x.disabled = x.dataset.wasDisabled === '1'; });
         if (!this.dlg.classList.contains('hidden')) this.dlg.querySelector('[data-act="export"]').focus(); // the keyboard back where it was
       }
@@ -448,4 +501,5 @@ window.MB = window.MB || {};
   };
   MB.exportMap.buildPdf = buildPdf; // for tests
   MB.exportMap.pageLayout = pageLayout;
+  MB.exportMap.waits = WAITS;
 })(window.MB);

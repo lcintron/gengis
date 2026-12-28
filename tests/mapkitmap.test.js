@@ -1320,6 +1320,20 @@ test('a picture waits for everything the map was asked to draw', async () => {
   assert.equal(done, true, 'once it is drawn, the picture is taken');
 });
 
+test('what a picture holds is looked at as it is read, once', async () => {
+  const { map, gl, madeCanvases } = loadMap(VIEW);
+  gl._loaded = false;                         // a tile still on its way: it comes during the wait
+  madeCanvases.length = 0;
+  const seen = [];
+  const picture = map.frame(1, 5000, () => { seen.push([gl._loaded, madeCanvases.length && madeCanvases[0].drawn.length]); });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(seen, [], 'not before the wait is over');
+  gl._loaded = true;
+  gl.fire('idle');
+  await picture;
+  assert.deepEqual(seen, [[true, 1]], 'with the map as it is in the picture');
+});
+
 test('a tile that never comes does not hold a picture for ever', async () => {
   const { map, gl } = loadMap(VIEW);
   gl._loaded = false;

@@ -407,11 +407,12 @@ window.MB = window.MB || {};
      * The density is put back whatever happens: a map left at an export's density would go on drawing four times
      * the pixels for the rest of the session.
      * Null where the graphics context is lost, or was on the way: the map then fetches every tile of the view again,
-     * and whether they are there is the caller's to look at (whenBack) before it asks for another. */
-    frame(pixelRatio, waitMs) {
+     * and whether they are there is the caller's to look at (whenBack) before it asks for another.
+     * `seen` is called as the frame is read: what it finds of the map then is what is in the picture. */
+    frame(pixelRatio, waitMs, seen) {
       const lost = this._timesLost;
       if (!this._styleLoaded) return Promise.resolve(null);
-      return this.whenDrawn(waitMs === undefined ? 10000 : waitMs).then(() => (this._timesLost === lost ? this._readFrame(pixelRatio) : null));
+      return this.whenDrawn(waitMs === undefined ? 10000 : waitMs).then(() => (this._timesLost === lost ? this._readFrame(pixelRatio, seen) : null));
     },
     /* Everything the map was asked to draw, drawn. A source given new data parses it away from the page and goes on
      * drawing what it had until that comes back, so a frame read in the same breath as a change is a frame of the
@@ -430,7 +431,7 @@ window.MB = window.MB || {};
       });
     },
     // (null: the context was lost before there was a frame)
-    _readFrame(pixelRatio) {
+    _readFrame(pixelRatio, seen) {
       const gl = this._gl;
       const was = typeof gl.getPixelRatio === 'function' ? gl.getPixelRatio() : null;
       const want = pixelRatio > 0 ? pixelRatio : was;
@@ -457,6 +458,7 @@ window.MB = window.MB || {};
             out.width = canvas.width;
             out.height = canvas.height;
             out.getContext('2d').drawImage(canvas, 0, 0);
+            if (seen) seen();
             resolve(out);
           } catch (e) { reject(e); }
         };

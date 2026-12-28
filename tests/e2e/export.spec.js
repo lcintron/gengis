@@ -521,6 +521,103 @@ for (const scale of [1, 2]) {
   });
 }
 
+/* Tiles that never answer. The export waits for them, for so long and no longer, and can be called off meanwhile. */
+const statusText = page => page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
+// Every tile asked for from now on that `held` picks (all of them by default) is kept waiting until let go of.
+async function holdTiles(page, held) {
+  let go;
+  const gate = new Promise(done => { go = done; });
+  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), async route => {
+    const m = /(\d+)\/(\d+)\/(\d+)\.png/.exec(route.request().url());
+    if (!m) return route.abort();
+    if (!held || held(+m[1], +m[2], +m[3])) await gate;
+    return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, body: TILE_PNG }).catch(() => {});
+  });
+  return go;
+}
+async function newYork(page) {
+  await start(page, { tiles: true });
+  await page.evaluate(() => { MB.setBasemap('osm'); MB.test.setView(40.7128, -74.006, 12); });
+  await tilesIn(page);
+  await catchSaves(page);
+}
+
+for (const [how, scale] of [['Esc', 1], ['Cancel', 1], ['Esc', 2], ['Cancel', 2], ['✕', 2]]) {
+  test(`an export at ${scale}x that waits for tiles is called off by ${how}, and leaves everything as it was`, async ({ page }) => {
+    await newYork(page);
+    const id = await addFeature(page, SHAPE);
+    await click(page, await center(page, id));
+    expect((await selected(page)).id).toBe(id);
+    const go = await holdTiles(page);
+    try {
+      await openExport(page, 'png', scale);
+      if (scale === 1) await page.evaluate(() => MB.test.setView(-33.8688, 151.2093, 12)); // (at 2x the sharper ones are waited for)
+      const before = await page.evaluate(() => ({ view: MB.test.view(), told: MB.test.baseMapTold() }));
+      await page.locator('#exportDialog [data-act="export"]').click();
+      const dlg = page.locator('#exportDialog'), status = dlg.locator('.export-status');
+      await expect(status, 'how many are still to come').toHaveText(scale === 1 ? /^Loading map tiles… \d+ to go$/ : /^Loading sharper map tiles… \d+ to go$/);
+      await expect(dlg.locator('[data-k="format"]').first(), 'the choices are held').toBeDisabled();
+      // a click beside the dialog closes it at other times: easily done by mistake, it calls nothing off
+      await page.mouse.click(5, 400);
+      await page.waitForTimeout(300);
+      expect(await page.evaluate(() => MB.exportMap.busy)).toBe(true);
+
+      const at = Date.now();
+      if (how === 'Esc') await page.keyboard.press('Escape');
+      else await dlg.locator(how === 'Cancel' ? '.export-actions [data-act="close"]' : '.modal-x').click();
+      await expect(status).toHaveText('Canceled: nothing was saved.');
+      expect(Date.now() - at, 'at once').toBeLessThan(3000);
+      expect(await page.evaluate(() => window.savedFiles.length), 'nothing was saved').toBe(0);
+      expect(await page.evaluate(() => ({ view: MB.test.view(), told: MB.test.baseMapTold() })), 'the map and its base map are what they were').toEqual(before);
+      expect((await selected(page) || {}).id, 'what was selected still is').toBe(id);
+      await expect(dlg.locator('[data-act="export"]'), 'and it can be done again').toBeEnabled();
+      await page.keyboard.press('Escape');
+      await expect(dlg, 'now Esc closes the dialog').toBeHidden();
+
+      go();
+      await tilesIn(page);
+      await openExport(page, 'png', scale);
+      await runExport(page);
+    } finally { go(); await letSaveAgain(page); }
+  });
+}
+
+for (const [scale, most] of [[1, 24000], [2, 30000]]) {
+  test(`tiles that never answer hold up a picture at ${scale}x for ${most / 1000} seconds at most`, async ({ page }) => {
+    await newYork(page);
+    const go = await holdTiles(page);
+    try {
+      await openExport(page, 'png', scale);
+      await page.evaluate(() => MB.test.setView(-33.8688, 151.2093, 12));
+      const at = Date.now();
+      await page.locator('#exportDialog [data-act="export"]').click();
+      await page.waitForFunction(() => window.savedFiles.length > 0, null, { timeout: 45000 });
+      expect(Date.now() - at).toBeLessThan(most);
+      expect(await statusText(page)).toContain(NOT_ALL);
+    } finally { go(); await letSaveAgain(page); }
+  });
+}
+
+test('a tile that comes just before the map is drawn is in the picture, and is not called missing', async ({ page }) => {
+  await newYork(page);
+  let one = '';
+  const go = await holdTiles(page, (z, x, y) => { const t = [z, x, y].join('/'); return (one = one || t) === t; });
+  try {
+    await openExport(page, 'png', 1);
+    // given up on at once, and then waited for as the map is drawn
+    await page.evaluate(() => { Object.assign(MB.exportMap.waits, { tiles: 1500, last: 9000 }); MB.test.setView(-33.8688, 151.2093, 12); });
+    await page.locator('#exportDialog [data-act="export"]').click();
+    await expect.poll(() => statusText(page), { timeout: 15000, intervals: [50] }).toBe('Drawing the map…');
+    go();
+    await page.waitForFunction(() => window.savedFiles.length > 0);
+    expect(await statusText(page)).not.toContain(NOT_ALL);
+    const { w, h } = await page.evaluate(() => { const s = MB.test.size(); return { w: s.x, h: s.y }; });
+    const points = [];
+    for (let x = 20; x < w; x += 40) for (let y = 20; y < h; y += 40) points.push({ x, y });
+    expect((await pixelsOf(page, 0, points)).filter(px => px[1] - px[0] > 40).length / points.length, 'of the picture has the map in it').toBeGreaterThanOrEqual(0.98);
+  } finally { go(); await letSaveAgain(page); }
+});
+
 // What follows the base map - the busy pill above all - listens to the one the app holds, and an export puts
 // another one in its place for the length of the picture.
 test('the map still says when it is loading tiles after an export', async ({ page }) => {

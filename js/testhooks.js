@@ -333,8 +333,8 @@ window.MB = window.MB || {};
     loseEngineContextInFrame(ms) {
       const read = MB.map._readFrame;
       MB.test.framesAsked = 0;
-      MB.map._readFrame = function (ratio) {
-        const frame = read.call(this, ratio);
+      MB.map._readFrame = function (...a) {
+        const frame = read.apply(this, a);
         if (!MB.test.framesAsked++) { MB.test.loseEngineContext(); setTimeout(() => MB.test.giveEngineContextBack(), ms); }
         return frame;
       };
@@ -343,9 +343,9 @@ window.MB = window.MB || {};
     loseEngineContextInRender(ms) {
       const read = MB.map._readFrame;
       MB.test.framesAsked = 0;
-      MB.map._readFrame = function (ratio) {
+      MB.map._readFrame = function (...a) {
         if (!MB.test.framesAsked++) MB.map.engine().once('render', () => { MB.test.loseEngineContext(); setTimeout(() => MB.test.giveEngineContextBack(), ms); });
-        return read.call(this, ratio);
+        return read.apply(this, a);
       };
     },
     // A shape moved by so many pixels, straight on the map: no tool, no undo step.

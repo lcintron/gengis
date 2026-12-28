@@ -836,6 +836,7 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 .cast-tip { margin: 10px 0 0; font-size: 12px; }
 /* Export image or PDF (export.js): its choices, then Cancel / Export under a rule, the progress beside them */
 .export-box { max-width: 460px; }
+.export-box:focus { outline: none; } /* (it has the keyboard while an export runs) */
 .export-box > .note { margin: 0 0 16px; }
 .export-fields .field:last-child { margin-bottom: 10px; }
 .export-fields .row { margin-bottom: 0; }
