@@ -178,6 +178,25 @@ test('a midpoint dragged adds a vertex, and a right-click on one takes it away',
   expect((await features(page))[0].type).toBe('line');
 });
 
+test('Ctrl and a click on a midpoint adds no point, not even after a click on a vertex', async ({ page }) => {
+  await start(page);
+  const line = await addFeature(page, { type: 'line', points: LINE });
+  await tool(page, 'select');
+  await pick(page, line);
+  const n = (await vertices(page, line)).length;
+  const mid = await hit(page, line);
+  await click(page, (await vertices(page, line))[0]); // a plain click on a vertex, which does nothing by itself
+  await page.waitForTimeout(500);
+  await page.keyboard.down('Control');
+  await click(page, mid);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(100);
+  expect((await vertices(page, line)).length, 'Ctrl and a press is the map\'s').toBe(n);
+  await page.waitForTimeout(500);
+  await click(page, mid);
+  await page.waitForFunction(([i, k]) => MB.test.vertices(i).length === k, [line, n + 1]);
+});
+
 test('a right-click never takes a marker off the map, and under Select it opens the marker\'s menu', async ({ page }) => {
   await start(page);
   // Drawn with the Marker tool, which stays armed: that is the path where the drawing library used to put every

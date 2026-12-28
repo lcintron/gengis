@@ -944,6 +944,27 @@ test('a midpoint clicked, by mouse or by finger, makes its point; a double-click
   assert.deepEqual(MB.commits, ['edit'], 'one step for the whole gesture');
 });
 
+test('Ctrl and a click on a midpoint makes no point, whatever was pressed before it', () => {
+  const app = loadHandles();
+  const { MB } = app;
+  const line = shape('l', 'line', lls([[0, 0], [0, 1]]));
+  MB.featureLayers.l = line;
+  MB.edit.handles.attach(line);
+  const click = (mark, x, extra) => {
+    mark.el.dispatch('pointerdown', press(Object.assign({ clientX: x, clientY: 0, target: mark.el }, extra || {})));
+    app.win.fire('pointerup', up(x, 0));
+    mark.el.dispatch('click', {});
+  };
+  click(markOf(MB, 'vertex', 0), 0); // a plain click on a vertex, which does nothing by itself
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }]) {
+    click(markOf(MB, 'midpoint', 0), 50, extra);
+    assert.equal(line.getLatLngs().length, 2, 'the press was the map\'s, and so is its click');
+  }
+  assert.deepEqual(MB.commits, []);
+  click(markOf(MB, 'midpoint', 0), 50);
+  assert.equal(line.getLatLngs().length, 3, 'a plain click on it still makes its point');
+});
+
 test('the handles go when what they are on is hidden, by its own eye or by its layer\'s', () => {
   const app = loadHandles();
   const { MB } = app;

@@ -177,6 +177,7 @@ window.MB = window.MB || {};
   }
 
   function grab(h, e) {
+    pressLive = false; // whatever the press before this one was, a press refused below owes its click nothing
     const layer = attached;
     if (!layer || MB.isFeatureLocked(layer)) return; // a locked object is picked and read, never reshaped
     if (!MB.edit.canStart(e)) return;                // Ctrl, the right button, a second finger: the map's, not ours
