@@ -962,10 +962,15 @@ test('a right-drag let go of outside the map opens no menu there, and a right-cl
     const e = win.dispatch('contextmenu', { target: panel, clientX: x, clientY: 200 });
     return [e.defaultPrevented, e.propagationStopped];
   };
-  press(2, 1500);
+  press(2, 1500.67); // (a release is told in parts of a pixel where the screen is scaled, a menu in whole ones)
   assert.equal(map.pressDragged(), true);
   assert.deepEqual(menuAt(1500), [true, true], 'the end of the drag is no right-click on the panel');
-  assert.deepEqual(menuAt(1520), [false, false], 'a right-click there straight after it is');
+  assert.deepEqual(menuAt(1500), [false, false], 'a right-click there straight after it is, on the very same pixel too');
+  press(2, 1500);
+  assert.deepEqual(menuAt(1520), [false, false], 'nor is a menu somewhere else its end');
+  // where the drag raised no menu of its own, the next press anywhere says that none is coming
+  win.dispatch('mousedown', { target: panel, clientX: 1500, clientY: 200, button: 2 });
+  assert.deepEqual(menuAt(1500), [false, false], 'the menu of that press is its own');
   press(0, 1500);
   assert.deepEqual(menuAt(1500), [false, false], 'and so is one after a drag with the left button');
 });

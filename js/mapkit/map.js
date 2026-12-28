@@ -895,10 +895,15 @@ window.MB = window.MB || {};
       window.addEventListener('pointercancel', broken, true);
       window.addEventListener('blur', broken); // (the window's own: a box in the page losing the keyboard does not bubble)
       // Windows raises the menu where the button comes up. Where that is off the map, the end of a right-drag is no
-      // right-click on whatever is there: not on a layer of the side panel, nor the browser's own menu.
+      // right-click on whatever is there: not on a layer of the side panel, nor the browser's own menu. One menu for one
+      // drag, and none once a button has gone down again, wherever: that one's menu is its own. (The place is about the
+      // same and not equal: a release is told in parts of a pixel where the screen is scaled, a menu in whole ones.)
+      window.addEventListener('mousedown', () => { if (this._press) this._press.end = null; }, true);
       window.addEventListener('contextmenu', e => {
         const p = this.pressNow();
-        if (!p || !p.end || p.button !== 2 || !wasDrag(p) || host.contains(e.target) || e.clientX !== p.end.x || e.clientY !== p.end.y) return;
+        if (!p || !p.end || p.button !== 2 || !wasDrag(p) || host.contains(e.target) ||
+          Math.abs(e.clientX - p.end.x) >= 1 || Math.abs(e.clientY - p.end.y) >= 1) return;
+        p.end = null;
         e.preventDefault();
         e.stopPropagation();
       }, true);

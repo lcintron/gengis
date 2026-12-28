@@ -1004,7 +1004,8 @@ test('a right-drag let go of over a layer of the side panel opens no menu, and a
   await start(page);
   const open = () => page.evaluate(() => MB.contextMenu.isOpen());
   const row = await page.locator('#layerScroll .layer-item').first().boundingBox();
-  const to = { x: Math.round(row.x + row.width / 2), y: Math.round(row.y + row.height / 2) };
+  // (let go of in the middle of a pixel, as happens where the screen is scaled: the menu is told in whole ones)
+  const to = { x: Math.round(row.x + row.width / 2) + 0.67, y: Math.round(row.y + row.height / 2) + 0.67 };
   await page.evaluate(() => {
     window.menus = [];
     window.addEventListener('contextmenu', e => { if (e.target.closest('#layerScroll')) setTimeout(() => window.menus.push(e.defaultPrevented)); }, true);
@@ -1014,12 +1015,12 @@ test('a right-drag let go of over a layer of the side panel opens no menu, and a
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(to.x, to.y, { steps: 6 });
   await page.mouse.up({ button: 'right' });
-  await page.evaluate(p => { if (!window.menus.length) document.elementFromPoint(p.x, p.y).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: p.x, clientY: p.y, button: 2 })); }, to);
+  await page.evaluate(p => { if (!window.menus.length) document.elementFromPoint(p.x, p.y).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: Math.floor(p.x), clientY: Math.floor(p.y), button: 2 })); }, to);
   await expect.poll(() => page.evaluate(() => window.menus[0])).toBe(true); // (the browser's own is kept away too)
   expect(await open(), 'no menu of the layer').toBe(false);
 
-  await page.mouse.click(to.x + 1, to.y, { button: 'right' });
-  await expect.poll(open, { message: 'a right-click on the layer opens its menu, straight after' }).toBe(true);
+  await page.mouse.click(to.x, to.y, { button: 'right' });
+  await expect.poll(open, { message: 'a right-click on the layer opens its menu, straight after and on the same pixel' }).toBe(true);
 });
 
 // The menu belongs to what was pressed. A drag that ends over something the page draws - a pin, a text, a label -
