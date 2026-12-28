@@ -23,7 +23,8 @@
  * everything was last placed at (_frame), which is what every later frame is read against. Never the camera the
  * movement began with, which is a frame older. The panes keep what they took when the pan is over - nothing has to
  * be put back - until a zoom, a turn, a tilt, or any movement of a tilted map, which move each place differently:
- * then the panes are square again and every element is placed by itself.
+ * then the panes are square again and every element is placed by itself. (While the map moves it is an animation that
+ * holds a pane there, not its style: see slidePane.)
  * So nothing outside this file reads a place on screen from an element's transform alone; its box answers that.
  *
  * Only the panes are drawn as layers of the browser's own. An element with a layer to itself (translate3d) is one
@@ -171,7 +172,9 @@ window.MB = window.MB || {};
 
     // A frame the engine has drawn: everything where that frame's camera puts it.
     _placeHtml() {
-      if (!this._htmlDrawn || !this._htmlDrawn.size) return;
+      if (!this._htmlDrawn) return;
+      if (!this.isMoving()) for (const pane of this._htmlPanes.keys()) if (pane._mbSlide) restPane(pane, this._htmlShift);
+      if (!this._htmlDrawn.size) return;
       if (this._followCamera()) return;
       // A frame of a map at rest asks everything again, and widens the ring that is shown ahead of the next pan.
       if (!this.isMoving()) this._placeAll(OFF_SCREEN_PAD + SPARE_PAD);
@@ -202,7 +205,8 @@ window.MB = window.MB || {};
       const s = this._htmlShift;
       if (s.x === x && s.y === y) return;
       this._htmlShift = { x, y };
-      for (const pane of this._htmlPanes.keys()) movePane(pane, this._htmlShift);
+      const put = this.isMoving() ? slidePane : restPane;
+      for (const pane of this._htmlPanes.keys()) put(pane, this._htmlShift);
     },
     // The middle of the view in the panes' pixels as they are now, and the box things are shown in - which stays the
     // one everything was last asked about, so that one object placed in between is judged as the others were.
@@ -661,6 +665,31 @@ window.MB = window.MB || {};
 
   const moveTo = (x, y) => 'translate3d(' + x + 'px,' + y + 'px,0)';
   function movePane(pane, by) { pane.style.transform = moveTo(by.x, by.y); }
+  /* While the map moves, the pane is held by two animations that never run, one across and one down, a pixel to the
+   * millisecond, and each step only sets their time. A transform written into the style makes the browser build its
+   * list of the page's layers anew, on every frame and for a pane that is a layer already; the same place given by
+   * an animation only moves the layer. (A browser that cannot add one animation to another gets the style.) */
+  const canSlide = typeof KeyframeEffect === 'function' && 'composite' in KeyframeEffect.prototype;
+  function slidePane(pane, by) {
+    if (!canSlide) { movePane(pane, by); return; }
+    if (!pane._mbSlide) {
+      const far = FAR_SHIFT, held = (from, to, composite) => {
+        const a = pane.animate([{ transform: from }, { transform: to }], { duration: 2 * far, fill: 'both', composite });
+        a.pause();
+        return a;
+      };
+      pane._mbSlide = [held(moveTo(-far, 0), moveTo(far, 0), 'replace'), held(moveTo(0, -far), moveTo(0, far), 'add')];
+    }
+    pane._mbSlide[0].currentTime = FAR_SHIFT + by.x;
+    pane._mbSlide[1].currentTime = FAR_SHIFT + by.y;
+  }
+  // At rest its place is in the style: a layer held by an animation is not drawn as sharp between two pixels.
+  function restPane(pane, by) {
+    movePane(pane, by);
+    if (!pane._mbSlide) return;
+    for (const held of pane._mbSlide) held.cancel();
+    pane._mbSlide = null;
+  }
   // The sheet under a pane, around everything the pane shows: the box it is shown in, and room for what is drawn
   // around a place at its edge. In whole steps, so that zooming and panning hardly ever change it.
   const SHEET_STEP = 512;

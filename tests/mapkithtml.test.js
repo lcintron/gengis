@@ -96,7 +96,7 @@ function fakeEngine(container, options) {
   return gl;
 }
 
-function load(options) {
+function load(options, ctxExtra) {
   const doc = makeDocument(['map']);
   const container = doc.getElementById('map');
   container.clientWidth = SIZE.x;
@@ -118,7 +118,7 @@ function load(options) {
     // Called through, so a test that takes the clock over (node:test's own timers) is what the kit then waits on.
     setTimeout: (...a) => setTimeout(...a),
     clearTimeout: (...a) => clearTimeout(...a)
-  }, win);
+  }, win, ctxExtra);
   vm.createContext(ctx);
   for (const f of KIT) vm.runInContext(read(f), ctx, { filename: f });
   const kit = ctx.window.MB.kit;
@@ -319,6 +319,47 @@ test('a pan of a flat map moves the panes and writes to no element, and everythi
     gl.fire('render');
     assert.deepEqual(written, []);
     onItsPlace(gl, marks, `bearing ${bearing}, at rest`);
+  }
+});
+
+test('while the map moves a pane is held by animations and its style is left alone, and at rest it is the style again', () => {
+  function KeyframeEffect() {}
+  KeyframeEffect.prototype.composite = 'replace';
+  const { kit, map, gl } = load(null, { KeyframeEffect });
+  const mark = kit.marker([40.001, -100.002], { icon: dot(kit) }).addTo(map);
+  const pane = map.getPane('markerPane'), held = [], written = [];
+  let style = pane.style.transform;
+  Object.defineProperty(pane.style, 'transform', { get: () => style, set(v) { written.push(v); style = v; } });
+  const px = t => /translate3d\((-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(t).slice(1).map(Number);
+  pane.animate = (frames, how) => {
+    const a = { frames: frames.map(f => px(f.transform)), how, currentTime: 0, paused: false, gone: false, pause() { a.paused = true; }, cancel() { a.gone = true; } };
+    held.push(a);
+    return a;
+  };
+  // where the animations put the pane: each its way along between its two places, the second added to the first
+  const at = () => held.filter(a => !a.gone).reduce((sum, a) => {
+    const way = a.currentTime / a.how.duration;
+    return sum.map((v, k) => v + a.frames[0][k] + (a.frames[1][k] - a.frames[0][k]) * way);
+  }, [0, 0]);
+  const stands = what => {
+    const ll = mark.getLatLng(), want = gl.project([ll.lng, ll.lat]), own = /translate(?:3d)?\((-?[\d.e-]+)px,\s*(-?[\d.e-]+)px/.exec(mark.getElement().style.transform);
+    const by = held.some(a => !a.gone) ? at() : px(style);
+    near(+own[1] + by[0], want.x, 2e-3, what + ', across');
+    near(+own[2] + by[1], want.y, 2e-3, what + ', down');
+  };
+  gl.fire('render');
+  for (const round of [1, 2]) {
+    gl.isMoving = () => true;
+    written.length = 0;
+    for (let i = 0; i < 30; i++) { panned(gl, 6.37, -4.81); stands(`pan ${round}, frame ${i}`); }
+    assert.deepEqual(written, [], 'the style of a pane is not written to while the map moves');
+    assert.equal(held.length, 2 * round, 'one pair for the whole of a pan');
+    assert.ok(held.every(a => a.paused), 'and neither ever runs');
+    assert.deepEqual(held.slice(-2).map(a => a.how.composite), ['replace', 'add']);
+    gl.isMoving = () => false;
+    gl.fire('render');
+    assert.ok(held.every(a => a.gone), 'let go when the map has arrived');
+    stands('at rest');
   }
 });
 

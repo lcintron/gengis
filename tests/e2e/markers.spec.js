@@ -103,6 +103,36 @@ for (const bearing of [0, 35]) {
   });
 }
 
+// A pane whose style is written to on every frame has the browser build its list of the page's layers anew on every
+// frame, which with a few pins is as much of a phone's frame as the map itself (js/mapkit/html.js, slidePane).
+test('a pan writes to the style of no pane until the map has arrived, and leaves nothing holding one', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 } });
+  await tool(page, 'select');
+  await still(page);
+  await page.evaluate(() => {
+    const pane = document.querySelector('#map .mb-marker-pane'), seen = window.paneWatch = { places: 0, written: 0, stop: false };
+    new MutationObserver(list => { seen.written += list.length; }).observe(pane, { attributes: true, attributeFilter: ['style'] });
+    let last = '';
+    (function look() {
+      if (seen.stop) return;
+      const r = pane.getBoundingClientRect(), now = r.left + ' ' + r.top;
+      if (now !== last) { seen.places++; last = now; }
+      requestAnimationFrame(look);
+    })();
+  });
+  await drag(page, { x: 640, y: 200 }, { x: 480, y: 330 }, { steps: 25 });
+  await still(page);
+  const seen = await page.evaluate(() => {
+    window.paneWatch.stop = true;
+    return Object.assign({ held: document.querySelector('#map .mb-marker-pane').getAnimations().length }, window.paneWatch);
+  });
+  expect(seen.places, 'the pane was seen in one place after another').toBeGreaterThan(8);
+  expect(seen.written, 'its style is written once it is over').toBeLessThanOrEqual(3);
+  expect(seen.held, 'nothing holds it at rest').toBe(0);
+  await agrees(page, id, 'after the pan');
+});
+
 test('a click picks a marker and is not also a click on the map', async ({ page }) => {
   await start(page);
   const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 } });
