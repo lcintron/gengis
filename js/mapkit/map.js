@@ -200,6 +200,8 @@ window.MB = window.MB || {};
       this._dragMoved = false;
       this._gl.on('mousedown', () => { this._dragMoved = false; });
       this._gl.on('touchstart', () => { this._dragMoved = false; });
+      // The engine never hears a press an object keeps for itself (the marker that is picked), so the page says it too.
+      container.addEventListener('pointerdown', () => { this._dragMoved = false; }, true);
       this._gl.on('dragstart', () => { this._dragMoved = true; }); // the engine's own pan, past its click tolerance
 
       // An animation that has finished (or been taken over) is no longer going anywhere: the next + or - counts

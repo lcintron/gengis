@@ -666,6 +666,18 @@ test('the click a pan leaves behind reaches nobody, not even when the pan was br
   assert.deepEqual([seen.length, asked.length], [2, 2], 'and the next press clicks again');
 });
 
+test('a press an object keeps from the engine is a new press all the same', () => {
+  // The marker that is picked keeps its press to itself (it may be dragged), so the engine says nothing of it: the
+  // page's own pointerdown, heard on the way down before anything can keep it, is all there is.
+  const { map, gl, container } = loadMap(VIEW);
+  gl.fire('mousedown', { point: { x: 10, y: 10 }, originalEvent: {} });
+  gl.fire('dragstart');
+  gl.fire('dragend');
+  assert.equal(map.dragging.moved(), true, 'the click the pan leaves behind is the pan\'s');
+  container.dispatch('pointerdown');
+  assert.equal(map.dragging.moved(), false, 'and the click of the next press is a click');
+});
+
 test('a view change nobody pressed for is no drag', () => {
   const { map, gl } = loadMap(VIEW);
   gl._moving = true;

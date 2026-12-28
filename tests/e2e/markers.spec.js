@@ -12,7 +12,7 @@
 // library (tests/parity.test.js).
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, click, rightClick, tool, selected, features, addFeature, still } = require('./support/app');
+const { guard, start, click, rightClick, drag, tool, selected, features, addFeature, still } = require('./support/app');
 
 guard(test);
 
@@ -62,6 +62,32 @@ test('a click picks a marker and is not also a click on the map', async ({ page 
   // a click on the map itself does let it go, which is how we know the first click never reached the map
   await click(page, { x: 200, y: 460 });
   await expect.poll(() => selected(page)).toBe(null);
+});
+
+test('after a pan, the first click on the marker that is picked counts, with Shift and without', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 }, attrs: { Pad: '39A' } });
+  await tool(page, 'select');
+  const bubble = page.locator('.mb-data-popup');
+  await click(page, await hit(page, id));
+  await expect(bubble).toBeVisible();
+  await bubble.locator('.mb-popup-close-button').click(); // (Escape would let the marker go as well)
+  await expect(bubble).toHaveCount(0);
+  expect(await selected(page), 'the marker is still picked').toMatchObject({ id });
+
+  await drag(page, { x: 600, y: 420 }, { x: 640, y: 440 });
+  await still(page);
+  await click(page, await hit(page, id));
+  await expect(bubble, 'its bubble opens again').toBeVisible();
+  await page.waitForTimeout(500);
+
+  await drag(page, { x: 600, y: 420 }, { x: 640, y: 440 });
+  await still(page);
+  expect(await selected(page)).toMatchObject({ id });
+  await page.keyboard.down('Shift');
+  await click(page, await hit(page, id));
+  await page.keyboard.up('Shift');
+  expect(await selected(page), 'and Shift and a click lets it go').toBe(null);
 });
 
 test('a right-click on a marker opens the object\'s own menu, not the map\'s', async ({ page }) => {
