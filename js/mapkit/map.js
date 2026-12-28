@@ -102,7 +102,9 @@ window.MB = window.MB || {};
   // How long a graphics context that was lost is given to come back before the map is called gone for good: this many
   // seconds with the page on screen.
   const ENGINE_LOST_AFTER = 4;
-  const EMPTY_STYLE = () => ({ version: 8, sources: {}, layers: [] });
+  // A color or an opacity that changes is there at once. The engine would fade it for 300 ms, but it keeps the pictures
+  // standing ground is covered with from the first frame of that on: there the old one stayed.
+  const EMPTY_STYLE = () => ({ version: 8, transition: { duration: 0, delay: 0 }, sources: {}, layers: [] });
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
   /* Every step of every movement, the engine lifts the camera out of the terrain it may have gone into: it copies the

@@ -219,6 +219,8 @@ over.
 | ELEV-34 | Where no base map is drawn the hills still hide what is behind them, without streaks at tile borders | e2e:ground.spec.js | | |
 | ELEV-35 | The grid's bottom figures follow what stands in the bottom corners, flat or not | e2e:camera.spec.js | | |
 | ELEV-36 | Heights that arrive before, during or just after a Ctrl+drag close to the ground change neither the zoom nor the tilt, and a long drag gets them meanwhile | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-37 | Grid and MGRS figures stand on their lines also on coming back to ground seen before, by the view or by a project | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-38 | A 2x picture of standing ground has a half-transparent base map in it once, and the map on screen is as before afterwards | e2e:export.spec.js | | |
 
 ## Data and live
 

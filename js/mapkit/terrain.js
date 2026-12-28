@@ -646,7 +646,12 @@ window.MB = window.MB || {};
       follow(map);
       if (map._ground) { carryMiddle(map); map._ground.changed(); }
     });
-    gl.on('render', () => { if (map._ground) { map._ground.changed(); lookBehind(map); } });
+    gl.on('render', () => {
+      if (!map._ground) return;
+      map._ground.changed();
+      lookBehind(map);
+      if (map._groundMoved) { map._groundMoved = false; restSoon(map); }
+    });
     gl.on('zoomend', () => { if (map._groundTold) map._groundTold.zoom = gl.getZoom(); });
     gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); carryMiddle(map); restSoon(map); } });
     // (zoomed out, a coarser tile may be needed that was only asked for meanwhile, or that failed while it was not)
@@ -655,6 +660,7 @@ window.MB = window.MB || {};
       map._groundLift = null;
       if (lift && map._ground) drifted(map, lift.from, lift.to);
       if (map._ground) { carryMiddle(map); follow(map); }
+      map._groundMoved = true; // (the next frame picks the tiles for this view: those it still has come without a word)
       tellZoom(map);
       download();
       askAgainLater();

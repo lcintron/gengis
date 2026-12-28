@@ -190,7 +190,7 @@ test('the engine is started north-up, with the kit\'s own credits and a quarter-
   assert.equal(o.touchPitch, undefined, 'and two fingers tilt');
   assert.equal(o.rollEnabled, false, 'the horizon stays level');
   assert.equal(o.maxPitch, 60);
-  assert.deepEqual(plain(o.style), { version: 8, sources: {}, layers: [] }, 'an empty style: a base map adds the one source');
+  assert.deepEqual(plain(o.style), { version: 8, transition: { duration: 0, delay: 0 }, sources: {}, layers: [] }, 'an empty style: a base map adds the one source, and what changes in it does so at once');
   // the worker is loaded from a file of ours by an absolute address, because the desktop app runs from file://
   assert.equal(maplibregl.workerUrl, 'http://localhost/vendor/maplibre/maplibre-gl-csp-worker.js');
 });

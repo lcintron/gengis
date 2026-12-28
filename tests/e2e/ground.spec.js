@@ -442,6 +442,27 @@ test('a grid\'s figures stand on their lines, over hill and valley, and move to 
   }
 });
 
+test('a grid\'s figures stand on their lines also over ground that was seen before', async ({ page }) => {
+  await hills(page, z => hillPng(512, 2500, z));
+  await up(page, 20, 60);
+  for (const system of ['latlon', 'mgrs']) {
+    await page.evaluate(s => MB.grids.setSystem(s), system);
+    // left for a place far off, and back: at once, and as a project opens it
+    const saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
+    for (const back of ['by the view', 'by the project']) {
+      await page.evaluate(() => MB.test.setView(43, -104, 12));
+      await settled(page);
+      await page.waitForTimeout(400);
+      await page.evaluate(([how, p]) => { if (how === 'by the view') MB.test.setView(40, -100, 12); else MB.loadProject(p); }, [back, saved]);
+      await settled(page);
+      await page.waitForTimeout(400);
+      const away = await page.evaluate(() => { const s = MB.grids.spots(); return MB.test.gridLabels().filter(l => l.cls === 'v' || l.cls === 'h').map(l => [l.text, l.cls === 'v' ? l.at.y - s.y : l.at.x - s.x]); });
+      expect(away.length, system + ' ' + back).toBeGreaterThan(3);
+      for (const [text, d] of away) expect(Math.abs(d), system + ' ' + back + ', ' + text).toBeLessThan(3);
+    }
+  }
+});
+
 for (const zoom of [12, 15]) {
   test('a view saved on hills is the view it opens with, zoom ' + zoom, async ({ page }) => {
     await hills(page);

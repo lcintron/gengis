@@ -644,6 +644,24 @@ test('what is laid out on the ground is told when it rests, and the floor under 
   assert.deepEqual([a.map.hasTerrain(), floor()], [false, -1]);
 });
 
+test('come back to, ground the engine still has is told of too, once a frame has picked it', async () => {
+  const a = standing(() => 0, 1), told = [];
+  a.map.on('groundrest', () => told.push(1));
+  a.gl.fire('moveend');
+  a.gl.fire('render');
+  await a.tick(200);
+  assert.equal(told.length, 0, 'a flat map has nothing to tell');
+  a.map.setGround(true);
+  a.tilt(40);
+  await a.tick(200);
+  assert.equal(told.length, 0, 'not before the frame');
+  a.gl.fire('render');
+  await a.tick(200);
+  a.gl.fire('render');
+  await a.tick(200);
+  assert.equal(told.length, 1, 'and once for a movement, however many frames follow');
+});
+
 test('the graphics context lost under what is held: the new ground does not wait for it to be let go', async () => {
   const a = standing(() => 0, 1);
   a.map.setGround(true);

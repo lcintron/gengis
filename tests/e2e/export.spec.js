@@ -12,6 +12,7 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, addFeature, click, drag, still, selected, TILE_PNG } = require('./support/app');
+const { flatPng } = require('./support/ramp');
 
 guard(test);
 
@@ -462,6 +463,25 @@ test('the map follows the screen again after a picture has been taken of it', as
   await catchSaves(page);
   try { await exportMap(page, 'png', 2); } finally { await letSaveAgain(page); }
   expect(await page.evaluate(() => MB.test.densityForced()), 'and nothing is forced on it afterwards either').toBe(false);
+});
+
+// Standing ground is covered with pictures the engine keeps, and at 2x the base map on screen is hidden under a sharper
+// one for the picture and shown again after it: neither may stay in those pictures as it was.
+test('on standing ground a picture at 2x has the base map in it once, and the screen has it back afterwards', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.route('https://tiles.mapterhorn.com/**', r => r.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: flatPng(512, 0) }));
+  await page.evaluate(() => { MB.terrain.setThreeD(true); MB.test.setCamera(0, 45); });
+  await still(page);
+  await page.waitForFunction(() => MB.test.ground().up && MB.test.ground().whole);
+  await catchSaves(page);
+  try {
+    for (const [scale, what] of [[1, 'before'], [2, 'the picture'], [1, 'what the screen shows afterwards']]) {
+      const file = await exportMap(page, 'png', scale);
+      const [bare] = await pixelsOf(page, file.at, [{ x: BARE.x * scale, y: BARE.y * scale }]);
+      expect(isColor(bare, MAP_TILE, 4), what + ', ' + scale + 'x: ' + JSON.stringify(rgb(bare))).toBe(true);
+      await page.waitForTimeout(500);
+    }
+  } finally { await letSaveAgain(page); }
 });
 
 // The engine's frame and the page over it are read one after the other. A window resized in between would leave the
