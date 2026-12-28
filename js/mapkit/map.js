@@ -862,7 +862,7 @@ window.MB = window.MB || {};
       options = options || {};
       const z = this._limitZoom(zoom);
       if (options.animate === false) this._gl.jumpTo({ zoom: toEngineZoom(z) });
-      else this._gl.easeTo({ zoom: toEngineZoom(z), duration: 250 });
+      else this._gl.easeTo({ zoom: toEngineZoom(z), duration: 250, chosen: true }); // (over hills by as much as on a flat map: js/mapkit/terrain.js)
       this._zoomAim = z; // where the map is going (set after the move: see setView)
       return this;
     },

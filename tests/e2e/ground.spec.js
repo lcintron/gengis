@@ -401,12 +401,15 @@ test('the zoom read out is the one that was chosen, and + goes on from it, whate
   await page.evaluate(() => MB.test.setView(40.03, -100.05, 12));
   await up(page, 0, 50);
   for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await settled(page); }
-  expect(await page.evaluate(() => MB.test.view().zoom)).not.toBe(12);
+  const camera = await page.evaluate(() => MB.test.view().zoom);
+  expect(camera).not.toBe(12);
   await expect(page.locator('.mb-status .zoom')).toHaveAttribute('title', 'Zoom 12');
   expect(await page.evaluate(() => MB.serializeProject().view.zoom), 'and saved').toBe(12);
   await page.locator('.mb-zoomctl a').first().click();
   await still(page);
-  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(13, 5);
+  await expect(page.locator('.mb-status .zoom')).toHaveAttribute('title', 'Zoom 13');
+  expect(await page.evaluate(() => MB.chosenZoom())).toBe(13);
+  expect(await page.evaluate(() => MB.test.view().zoom) - camera, 'the picture by one level too').toBeCloseTo(1, 5);
 });
 
 test('a grid\'s figures stand on their lines, over hill and valley, and move to the rails when the hills come up', async ({ page }) => {
@@ -516,8 +519,9 @@ test('a view of a hill that came before the middle is the view it opens with', a
   for (const [i, ll] of there.entries()) expect(off(await point(page, ll), SPOTS[i]), 'spot ' + i).toBeLessThan(2);
 });
 
-// Turned in a deep valley until a mountain stands before the camera, the map looks at its side: levels nearer.
-test('a view turned to face a mountainside is the view it opens with, and flat it has the zoom that was chosen', async ({ page }) => {
+// Turned in a deep valley until a mountain stands before the camera, the map looks at its side: levels nearer than the 14
+// that was chosen.
+async function facing(page) {
   await hills(page, () => hillPng(512, 3500, 12));
   // (four kilometers north and as many east of the top, and the camera behind it once turned to the northeast)
   await page.evaluate(([lat, lng]) => MB.test.setView(lat, lng, 14), [TOP.lat + 4000 / 111320, TOP.lng + 4000 / 111320 / Math.cos(40 * Math.PI / 180)]);
@@ -527,6 +531,9 @@ test('a view turned to face a mountainside is the view it opens with, and flat i
   await page.keyboard.up('Control');
   await pull(page, { x: 420, y: 330 }, { x: 440, y: 330 });
   await settled(page);
+}
+test('a view turned to face a mountainside is the view it opens with, and flat it has the zoom that was chosen', async ({ page }) => {
+  await facing(page);
   const there = await Promise.all(SPOTS.map(p => place(page, p)));
   const saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
   expect(saved.view.zoom).toBeCloseTo(14, 9);
@@ -574,6 +581,28 @@ test('switched off while tilted, the ground sinks and the camera goes down with 
   expect(await ground(page)).toMatchObject({ engine: false, sources: 0 });
 });
 
+// The picture goes by as much as on a flat map, and never the other way.
+test('before a mountainside a double click, the keys and the buttons zoom from where the camera is, and a move not at all', async ({ page }) => {
+  await facing(page);
+  const zooms = () => page.evaluate(() => [MB.test.view().zoom, MB.chosenZoom()]), p = await at(page, { x: 440, y: 350 });
+  const press = act => () => page.locator('[data-mb-act="' + act + '"]').click(), key = (k, n) => async () => { for (let i = 0; i < (n || 1); i++) { await page.keyboard.press(k); await page.waitForTimeout(90); } };
+  for (const [what, go, by] of [['an arrow key', key('ArrowUp'), 0], ['three of them quickly', key('ArrowLeft', 3), 0], ['a turn by key', key('Shift+ArrowLeft'), 0],
+    ['a double click', () => page.mouse.dblclick(p.x, p.y), 1], ['the - button', press('zoom-out'), -1], ['the + key', key('Equal'), 1], ['the - key', key('Minus'), -1], ['the + button', press('zoom-in'), 1]]) {
+    const [camera, chosen] = await zooms(), was = JSON.stringify(await page.evaluate(() => [MB.test.view(), MB.test.camera()]));
+    expect(camera - chosen, 'nearer').toBeGreaterThan(2.3);
+    await go();
+    await page.waitForTimeout(100);
+    const [halfway] = await zooms();
+    await still(page);
+    await settled(page);
+    const [nearer, now] = await zooms();
+    expect(JSON.stringify(await page.evaluate(() => [MB.test.view(), MB.test.camera()])), what + ' does something').not.toBe(was);
+    expect(now, what).toBeCloseTo(chosen + by, 5);
+    expect(nearer - camera, what + ', the picture').toBeCloseTo(by, 5);
+    if (by) expect((halfway - camera) * by, what + ', on the way').toBeGreaterThan(0); else expect(halfway).toBeCloseTo(camera, 5);
+  }
+});
+
 /* What the hills add to the zoom is never counted as chosen: zoomed by hand after a drag over them, the map has the zoom
  * it would have without them, on the screen as soon as it is flat again and in what is saved. */
 const BY_HAND = {
@@ -599,7 +628,9 @@ const BY_HAND = {
   },
   // (the map has the keyboard since the drags)
   'the + key': async page => { await page.keyboard.press('Equal'); },
-  'the arrow keys (moved, not zoomed)': async page => { await page.keyboard.press('ArrowUp'); }
+  'the arrow keys (moved, not zoomed)': async page => { await page.keyboard.press('ArrowUp'); },
+  'three arrow keys quickly': async page => { for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowUp'); await page.waitForTimeout(90); } },
+  'the + button': async page => { await page.locator('[data-mb-act="zoom-in"]').click(); }
 };
 for (const [what, zoom] of Object.entries(BY_HAND)) {
   test('after drags over hills, zoomed by ' + what + ': counted from the zoom that was chosen', async ({ page }) => {
@@ -632,6 +663,27 @@ for (const [what, zoom] of Object.entries(BY_HAND)) {
     for (const [i, z] of seen[0].entries()) expect(seen[1][i], 'as without the hills, ' + i + ' of ' + seen.join(' and ')).toBeCloseTo(z, 5);
   });
 }
+
+test('a graphics context lost in the middle of a wheel zoom over hills changes neither the zoom nor what they add', async ({ page }) => {
+  await hills(page, () => hillPng(512, 3000, 12));
+  await page.evaluate(() => MB.test.setView(40.03, -100.05, 15.25));
+  await up(page, 0, 50);
+  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await settled(page); }
+  const zooms = () => page.evaluate(() => [MB.test.view().zoom, MB.chosenZoom()]), before = await zooms(), p = await at(page, { x: 440, y: 350 });
+  await page.mouse.move(p.x, p.y);
+  for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, -120); await page.waitForTimeout(50); }
+  const lost = await page.evaluate(async () => { let was; await MB.test.withoutGraphics(() => { was = [MB.test.view().zoom, MB.chosenZoom()]; }); return was; });
+  await settled(page);
+  const after = await zooms();
+  expect(lost[1], 'on its way').toBeGreaterThan(15.3);
+  expect(lost[0] - lost[1], 'the hills have their share').toBeCloseTo(before[0] - before[1], 5);
+  expect(after[0]).toBeCloseTo(lost[0], 5);
+  expect(after[1]).toBeCloseTo(lost[1], 5);
+  await page.evaluate(() => MB.test.tiltTo(0));
+  await page.waitForFunction(() => !MB.test.camera().pitch);
+  await still(page);
+  expect((await zooms())[0]).toBeCloseTo(lost[1], 5);
+});
 
 test('drags over hills leave the flat map the whole zoom it had', async ({ page }) => {
   await hills(page);

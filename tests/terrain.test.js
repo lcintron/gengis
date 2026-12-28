@@ -674,6 +674,103 @@ test('zoomed by hand on hills the map counts from the chosen zoom: what the hill
   assert.ok(Math.abs(a.map.flatZoom() - 1 - now) < 1e-9);
 });
 
+test('a key, a double click and the buttons zoom from where the camera is, by as much as on a flat map; a move by none', () => {
+  const a = standing(() => 0, 1), gl = a.gl, tr = gl.transform, asked = [];
+  // the engine's glides: to a quarter of a zoom, frame by frame, ended by the next one
+  Object.assign(gl, { _zoomSnap: 0.25, getZoomSnap: () => gl._zoomSnap, scrollZoom: { _tr: Object.create({ get zoom() { return 0; } }), renderFrame() {} } });
+  gl.stop = () => { const end = gl._onEaseEnd; delete gl._onEaseEnd; if (end) end(); return gl; };
+  gl.easeTo = function (o) {
+    gl.stop();
+    if (o.zoom !== undefined && gl._zoomSnap) o = Object.assign({}, o, { zoom: Math.round(o.zoom / gl._zoomSnap) * gl._zoomSnap });
+    asked.push(o);
+    const from = gl._zoom, to = o.zoom === undefined ? from : Math.min(gl._max, o.zoom);
+    a.frame = k => { gl._zoom = from + (to - from) * k; gl.fire('move'); if (k === 1) gl.stop(); };
+    gl._onEaseEnd = () => gl.fire('moveend');
+    if (gl.atOnce) a.frame(1);
+    return gl;
+  };
+  a.map.setGround(true);
+  a.tilt(40);
+  const start = gl._zoom, near = (x, y, what) => assert.ok(Math.abs(x - y) < 1e-9, what + ': ' + x + ' for ' + y), flat = () => a.map.flatZoom() - 1;
+  const key = (o, data) => gl.easeTo(Object.assign({ duration: 300 }, o), data || { originalEvent: {} });
+  a.hill = 2.62;
+  tr.recalculateZoomAndCenter(gl.terrain);
+  gl.fire('moveend');
+  key({ zoom: flat() + 1 });
+  a.frame(0.5);
+  near(gl._zoom, start + 2.62 + 0.5, 'nearer, halfway');
+  near(flat(), start + 0.5, 'and the chosen zoom with it');
+  a.frame(1);
+  near(gl._zoom, start + 3.62, 'nearer by one');
+  assert.equal(flat(), start + 1);
+  assert.equal(gl._zoomSnap, 0.25);
+  // moved and turned, and again before that is over
+  for (const o of [{ bearing: 15 }, { center: [0, 0] }]) { key(Object.assign({ zoom: flat() }, o)); a.frame(0.3); }
+  assert.deepEqual(asked.slice(-2).map(o => 'zoom' in o), [false, false]);
+  a.frame(1);
+  near(gl._zoom, start + 3.62, 'no zoom');
+  // quickly after another: from where the first one was, as on a flat map, which takes the next quarter
+  key({ zoom: flat() + 1 });
+  a.frame(0.3);
+  key({ zoom: flat() + 1 });
+  a.frame(1);
+  near(flat(), start + 2.25, 'chosen');
+  near(gl._zoom, start + 2.25 + 2.62, 'the hills keep their share');
+  // the buttons go to a whole level, and nobody has to see it move
+  gl.atOnce = true;
+  a.map.zoomOut();
+  assert.equal(a.map.flatZoom(), Math.ceil(start + 1 + 2.25) - 1);
+  near(gl._zoom - flat(), 2.62, 'at once');
+  // the app's own flights, and a map let go of, say where the camera goes
+  gl.easeTo({ zoom: 9 });
+  assert.deepEqual([gl._zoom, flat()], [9, 9]);
+  a.hill = 0.4;
+  tr.recalculateZoomAndCenter(gl.terrain);
+  gl.easeTo({ zoom: 9.5, freezeElevation: true }, { originalEvent: {} });
+  assert.equal(gl._zoom, 9.5);
+});
+
+test('at the greatest zoom the hills let go of what the camera cannot show, and the way back begins at once', () => {
+  const a = standing(() => 0, 1), gl = a.gl, tr = gl.transform;
+  Object.assign(gl, { _zoomSnap: 0.25, getZoomSnap: () => gl._zoomSnap, scrollZoom: { _tr: Object.create({ get zoom() { return 0; } }), renderFrame() {} } });
+  gl.easeTo = o => { gl._apply(o); gl.fire('move'); };
+  gl._max = 13;
+  Object.getPrototypeOf(tr).setZoom = v => { gl._zoom = Math.min(gl._max, v); };
+  a.map.setGround(true);
+  a.tilt(40);
+  a.hill = 0.7;
+  tr.recalculateZoomAndCenter(gl.terrain);
+  gl.fire('moveend');
+  const seen = [];
+  a.map._zoomLimits.max = 13;
+  for (const act of ['zoomIn', 'zoomIn', 'zoomIn', 'zoomOut', 'zoomOut']) { a.map[act](); gl.fire('moveend'); seen.push([+gl._zoom.toFixed(3), a.map.flatZoom() - 1]); }
+  assert.deepEqual(seen, [[12.7, 12], [13, 13], [13, 13], [12, 12], [11, 11]]);
+});
+
+test('a graphics context lost in the middle of a zoom keeps the zoom it had, and the hills their share', () => {
+  const a = standing(() => 0, 1), gl = a.gl;
+  a.map.setGround(true);
+  a.tilt(40);
+  const start = gl._zoom;
+  a.map.setGroundZoom(start + 1 + 1.5);
+  gl.handlers = { _terrainMovement: true };
+  gl._zoom += 0.4;
+  gl.fire('move');
+  gl.lose();
+  assert.equal(gl.handlers._terrainMovement, false, 'nothing is reckoned from ground that is gone');
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 1.4)) < 1e-9, 'saved meanwhile it is right too');
+  gl.back();
+  assert.equal(a.map.hasTerrain(), true);
+  assert.ok(Math.abs(gl._zoom - (start + 1.9)) < 1e-9);
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 1.4)) < 1e-9);
+  // switched off while it is away: the flat map has the chosen zoom
+  gl.lose();
+  a.map.setGround(false);
+  gl.back();
+  assert.equal(a.map.hasTerrain(), false);
+  assert.ok(Math.abs(gl._zoom - (start + 0.4)) < 1e-9);
+});
+
 test('what is laid out on the ground is told when it rests, and the floor under it lies only while it stands', async () => {
   const a = standing(() => 0, 1), told = [], floor = () => a.map.engineLayers().indexOf('mb-ground-floor');
   a.map.on('groundrest', () => told.push(1));
@@ -879,7 +976,7 @@ test('what a tile has risen to is what is drawn and what is read', () => {
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['get zoom(){return this.transform.zoom}', 'this._tr=new tb(e)', 'const e=this._tr.transform;', 'e.applyConstrain(e.getCameraLngLat(),', '"number"!=typeof this._targetZoom?e.scale:', 'delete this._targetZoom', 'zoomDelta:n-e.zoom', 'getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'easeTo(e,t){this._stop(!1,e.easeId),"zoom"in', 'this._zoomSnap&&(e.zoom=Ce(e.zoom,this._zoomSnap))', 'getZoomSnap(){return this._zoomSnap}', 'const e=this._onEaseEnd;delete this._onEaseEnd,', 'this._onEaseEnd=t', '{duration:300,zoom:Ce(this._tr.zoom+', ',{originalEvent:e}', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */
@@ -951,6 +1048,19 @@ test('the map\'s own zoom is saved beside the chosen one in 3D only, and taken f
   }
   for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 19.01 }, { groundZoom: 0.99 }, { groundZoom: -5 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
   assert.equal(open({}, { terrain: { relief: true } }), 0, 'nor without 3D');
+});
+
+test('the chosen zoom is a whole one also after the reckoning: what is shown from 14 on is there at 14', () => {
+  const { MB } = app();
+  for (const [is, zoom] of [[13.999999999999998, 14], [15.250000000000002, 15.25], [12.4, 12.4], [15.893856189774723, 15.893856]]) {
+    MB.map.flatZoom = undefined;
+    MB.map.getZoom = () => is;
+    assert.equal(MB.chosenZoom(), zoom);
+    MB.map.getZoom = () => is + 2;
+    MB.map.flatZoom = () => is;
+    assert.equal(MB.chosenZoom(), zoom);
+    assert.equal(MB.serializeProject().view.zoom, zoom, 'and saved');
+  }
 });
 
 test('undo and redo leave the switch where it is', () => {

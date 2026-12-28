@@ -228,11 +228,11 @@ window.MB = window.MB || {};
    * the ground grows out of it with the tilt, whole at FULL_AT degrees, so that nothing jumps on the way up or down.
    *
    * The engine draws a tile of standing ground into a texture of 2 x 2 pixels to each pixel of the tile, and keeps
-   * thirty of them: 240 MB at 256 px, 960 MB at 512, which looks no better. A window 3,440 px wide or more needs more than
-   * thirty at the greatest tilt, and draws them all again in every frame. Room for more is not worth its memory: at 4K a
-   * frame took 17.8 ms with thirty and 16.8 with fifty, each some milliseconds more or less from run to run. And with
-   * shapes on the ground it saves nothing: they are drawn into a second texture for each tile, for which the engine takes
-   * the first one's instead of a new one, so that both are drawn again whatever room there is.
+   * thirty of them: 240 MB at 256 px, 960 MB at 512, which looks no better. A window about 2,560 px wide or more may
+   * need more than thirty at the greatest tilt, and draws them all again in every frame. Room for more is not worth its
+   * memory: at 4K a frame took 17.8 ms with thirty and 16.8 with fifty, each some milliseconds more or less from run to
+   * run. And with shapes on the ground it saves nothing: they are drawn into a second texture for each tile, for which
+   * the engine takes the first one's instead of a new one, so that both are drawn again whatever room there is.
    */
   const FULL_AT = 20;
   const GROUND_PX = 256;
@@ -287,7 +287,7 @@ window.MB = window.MB || {};
   function lower(map) {
     if (!map._ground) return;
     grow(map);
-    map._ground = map._groundDrift = map._groundWheel = map._groundTurn = null;
+    map._ground = map._groundDrift = map._groundWheel = map._groundEase = map._groundTurn = null;
     map._groundRise = 1; // (made flat on its way up or down: the next time it comes with the tilt)
     map.engine().setTerrain(null);
     map.removeEngineLayer(FLOOR);
@@ -348,6 +348,7 @@ window.MB = window.MB || {};
     proto.recalculateZoomAndCenter.mbDrift = true;
   }
   function drifted(map, from, to) {
+    alongWithEase(map);
     // the engine reckons from where it has pushed the camera out of a hill to: nobody chose that zoom, but the one before it
     const lift = map._groundLift;
     map._groundLift = null;
@@ -357,13 +358,15 @@ window.MB = window.MB || {};
     map._groundWheel = null;
     if (!d) { if (same(from, to)) return; d = map._groundDrift = { flat: from, by: 0, at: from }; }
     // (zoomed by hand in this very movement: the chosen zoom goes along, and the ground's share stays)
-    if (!same(d.at, from)) { d.flat = wheel && wheel.to !== undefined ? wheel.to : d.flat + from - d.at; d.at = from; }
-    d.by += (to - from) / Math.max(0.05, share(map));
+    const last = atLast(map, from), whole = Math.max(0.05, share(map));
+    if (last || !same(d.at, from)) d.flat = wheel && wheel.to !== undefined ? wheel.to : d.flat + from - d.at;
+    if (last) d.by = (from - d.flat) / whole;
+    d.by += (to - from) / whole;
     d.at = to;
   }
   function keepZoom(map) {
     const gl = map.engine(), d = map._groundDrift, tr = gl.transform;
-    if (!d || (gl.handlers && gl.handlers._terrainMovement)) return;
+    if (!d || alongWithEase(map) || (gl.handlers && gl.handlers._terrainMovement)) return;
     const asked = gl._requestedCameraState || tr, lifted = !same(asked.zoom, tr.zoom);
     if (!same(d.at, asked.zoom)) { map._groundDrift = null; return; }
     const zoom = d.flat + d.by * share(map);
@@ -371,22 +374,38 @@ window.MB = window.MB || {};
     asked.setZoom(zoom);
     if (asked !== tr && !lifted) tr.setZoom(zoom);
     d.at = asked.zoom;
+    if (!same(d.at, zoom)) d.by = (d.at - d.flat) / Math.max(0.05, share(map));
   }
+  // At the end of the map's zooms the camera cannot show all that the hills add: the rest is let go of, or the way back
+  // from there would begin with it.
+  const atLast = (map, zoom) => same(zoom, map.engine().getMaxZoom()) || same(zoom, map.engine().getMinZoom());
   // What the hills have added to the zoom of the map as it is now, in a zoom by hand still what it was when that began.
   const byHand = map => { const h = map.engine().handlers; return !!(h && h._terrainMovement); };
   function hillShare(map) {
-    const d = map._ground && map._groundDrift;
+    alongWithEase(map);
+    const d = map._groundDrift; // (kept while the graphics context is lost)
     return d && (byHand(map) || same(d.at, map.engine().transform.zoom)) ? d.at - d.flat : 0;
   }
-  /* Zoomed by hand, the map counts from the zoom that was chosen, as + and - do. The engine counts from the camera's, and
-   * rounds it to quarters: what the hills had added would be taken for chosen, a little more each time. A double click, a
-   * double tap and the keys ask for the zoom in one place. The wheel reads the camera itself: it is shown one without the
-   * hills, and what it makes of that is a difference, which is the same for the real one. */
+  // The graphics context is lost, maybe in the middle of a zoom: what the hills add is theirs also when they come back.
+  // The engine does not end that movement by itself, or it reckons the zoom from ground that is not there.
+  function keepShare(map) {
+    const by = hillShare(map), h = map.engine().handlers, zoom = map.engine().getZoom();
+    if (map._groundDrift) { map._groundDrift.flat = zoom - by; map._groundDrift.at = zoom; }
+    if (h) h._terrainMovement = false;
+    map._groundWheel = map._groundEase = null;
+  }
+  /* Zoomed by hand, the map counts from the zoom that was chosen. The engine counts from the camera's, and rounds it to
+   * quarters: what the hills had added would be taken for chosen, a little more each time. And the hills keep their share:
+   * before a mountainside the camera is whole levels nearer than was chosen, and one level in from there is nearer still.
+   * A double click, a double tap and the keys ask for the zoom in one place, and glide to another (easeOnHills). The wheel
+   * reads the camera itself: it is shown one without the hills, and what it makes of that is a difference, which is the
+   * same for the real one. */
   function countFromChosen(map) {
     const gl = map.engine(), wheel = gl.scrollZoom, own = wheel && wheel._tr, frame = wheel && wheel.renderFrame;
     if (map._groundHands || !own || !frame) return;
     map._groundHands = true;
     gl.mbAdded = () => hillShare(map);
+    easeOnHills(map);
     Object.defineProperty(Object.getPrototypeOf(own), 'zoom', { configurable: true, get() { return this.transform.zoom - (this._map.mbAdded ? this._map.mbAdded() : 0); } });
     wheel._tr = {
       get center() { return own.center; },
@@ -402,6 +421,38 @@ window.MB = window.MB || {};
       if (turned && map._groundWheel) map._groundWheel.to = this._targetZoom;
       return out;
     };
+  }
+  // A key, a double click, a double tap or + and -: the glide to the zoom that is asked for goes by as much as on the flat
+  // map, from where the camera is. A key that moves or turns the map asks for the zoom it has, which is then none.
+  function easeOnHills(map) {
+    const gl = map.engine(), ease = gl.easeTo;
+    gl.easeTo = function (o, data) {
+      const byKeys = data && data.originalEvent && !o.freezeElevation; // (a map let go of glides by its own zoom)
+      if (!map._ground || !map._groundDrift || o.zoom === undefined || !(o.chosen || byKeys)) return ease.call(this, o, data);
+      this.stop();
+      map._groundEase = null;
+      const d = map._groundDrift, now = gl._requestedCameraState || gl.transform, snap = gl.getZoomSnap();
+      if (!d || !same(d.at, now.zoom)) return ease.call(this, o, data);
+      const most = zoom => map._constrainCamera(now.center, zoom).zoom, to = most(snap ? Math.round(o.zoom / snap) * snap : o.zoom);
+      const opts = Object.assign({}, o, { zoom: most(to + d.by * share(map)) });
+      if (same(to, d.flat)) delete opts.zoom;
+      else if (same(opts.zoom, d.at)) d.flat = to; // (the camera is as near as it goes)
+      else map._groundEase = { from: d.flat, to, at: d.at, end: opts.zoom };
+      gl._zoomSnap = 0; // (what is asked for here is no whole quarter)
+      try { ease.call(this, opts, data); } finally { gl._zoomSnap = snap; }
+      if (map._groundEase) map._groundEase.running = gl._onEaseEnd;
+      return this;
+    };
+  }
+  // The chosen zoom goes along with such a glide, wherever it is ended. Whether one is running.
+  function alongWithEase(map) {
+    const e = map._groundEase, d = map._groundDrift, gl = map.engine();
+    if (!e) return false;
+    if (!d || ('running' in e && (!e.running || e.running !== gl._onEaseEnd))) { map._groundEase = null; return false; }
+    const zoom = (gl._requestedCameraState || gl.transform).zoom;
+    d.flat = same(zoom, e.end) ? e.to : e.from + (zoom - e.at) * (e.to - e.from) / (e.end - e.at);
+    d.at = zoom;
+    return true;
   }
   // The engine says nothing of a zoom that changed in these ways, and texts and labels that grow with the map go by it.
   function tellZoom(map) {
@@ -670,7 +721,7 @@ window.MB = window.MB || {};
     // The standing ground went with the context, but the engine goes on holding it: the frames it draws before the style
     // is back up would throw for it.
     gl.on('webglcontextlost', () => {
-      if (map._ground) { map._ground = null; gl.terrain = null; gl._elevationFreeze = false; showAll(map); }
+      if (map._ground) { keepShare(map); map._ground = null; gl.terrain = null; gl._elevationFreeze = false; showAll(map); }
       map._groundTurn = null;
       if (held) { held.done(); held = null; } // (what the new context asks for does not wait for the pointer)
       if (shaded === map) forgetAll();
@@ -680,6 +731,8 @@ window.MB = window.MB || {};
         map._groundRise = 1;
         follow(map);
         apply(map);
+        const d = map._groundDrift;
+        if (!map._ground && d) { map._groundDrift = null; if (same(d.at, gl.getZoom())) gl.jumpTo({ zoom: d.flat }); } // (made flat or switched off meanwhile)
       });
     });
     const ours = e => !!e.sourceId && (e.sourceId === map._relief || e.sourceId === map._groundSource);

@@ -523,7 +523,8 @@ window.MB = window.MB || {};
   // A zoom level as shown: 6, 6.25, 6.5 (two decimals at most, no trailing zeros).
   MB.formatZoom = z => String(+(+z).toFixed(2));
   // The zoom as somebody chose it: a drag over hills changes the map's own a little, which nobody did (js/mapkit/terrain.js).
-  MB.chosenZoom = () => (MB.map.flatZoom ? MB.map.flatZoom() : MB.map.getZoom());
+  // (six decimals: what is left of reckoning it - 13.999999999999998 - is no zoom below 14)
+  MB.chosenZoom = () => Math.round((MB.map.flatZoom ? MB.map.flatZoom() : MB.map.getZoom()) * 1e6) / 1e6;
 
   // Coordinates in the project's format (Settings → Units → Coordinates): decimal degrees ("32.08000, -81.09000"),
   // degrees and decimal minutes ("32°04.800′N 81°05.400′W") or degrees, minutes and seconds ("32°04′48.0″N 81°05′24.0″W").
