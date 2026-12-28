@@ -1,10 +1,9 @@
 // What the map draws of a project: lines, shapes, rectangles, circles and pictures on the ground, in the order the
 // project puts them in, and what a click on one of them picks.
 //
-// These are the things an editor is about to be built on, and nothing else in this suite can reach them yet: the
-// drawing tools make the objects of edit.spec.js and draw.spec.js, and until they are back the objects here are
-// placed from the project itself (addFeature, which is the app's own restore). Every question is put to the map
-// through MB.test, so no case here names the map library.
+// The objects here are placed from the project itself (addFeature, which is the app's own restore), so that what is
+// checked is how they are drawn and picked and not the tools that make them (draw.spec.js, edit.spec.js). Every
+// question is put to the map through MB.test, so no case here names the map library.
 'use strict';
 const { test, expect } = require('@playwright/test');
 const { guard, start, click, tool, features, selected, steps, addFeature, still } = require('./support/app');

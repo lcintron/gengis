@@ -107,7 +107,7 @@ function loadApp(opts) {
   }, win, { document });
   vm.createContext(ctx);
   const files = ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
-    'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/pending.js', 'js/util.js', 'js/store.js',
+    'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/util.js', 'js/store.js',
     'js/mapsources.js', 'js/tiles.js'];
   for (const f of files) vm.runInContext(read(f), ctx, { filename: f });
   const MB = ctx.window.MB;
@@ -362,7 +362,7 @@ test('the address the engine holds carries a number, and never a provider or a k
 
 test('every tile is asked for at the address the app itself works out, for every kind of base map', () => {
   const { MB, gl } = loadApp();
-  // One per way an address is built, bar the blended source this build refuses: plain letters, a list of servers,
+  // One per way an address is built, bar the blended source, which has cases of its own: plain letters, a list of servers,
   // rows from the south, 512 px tiles, a quadkey, and the built-in whose address puts the row before the column.
   for (const key of ['osm', 'esriSat', 'custom:letters', 'custom:list', 'custom:tms', 'custom:big512', 'custom:quad']) {
     MB.setBasemap(key);

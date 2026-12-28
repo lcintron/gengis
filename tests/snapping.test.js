@@ -34,10 +34,10 @@ function loadTools() {
   const out = { refreshed: [], hidden: 0, fired: [] };
   // The drawing modes (js/edit/draw.js), as far as the tool switching reaches them: one is armed at a time, and a
   // name this build has no mode for arms nothing.
-  const PORTED = ['marker', 'line', 'polygon'];
+  const MODES = ['marker', 'line', 'polygon'];
   const draw = {
     mode: null, restyles: 0, stops: 0,
-    start(name) { this.mode = PORTED.includes(name) ? name : null; return !!this.mode; },
+    start(name) { this.mode = MODES.includes(name) ? name : null; return !!this.mode; },
     stop() { this.mode = null; this.stops++; },
     armed() { return !!this.mode; },
     restyle() { this.restyles++; }

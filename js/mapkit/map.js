@@ -122,8 +122,8 @@ window.MB = window.MB || {};
   }
 
   // The panes: positioned boxes inside the map's element, in the order and at the heights the app has always drawn
-  // in. Nothing is drawn in them yet (js/mapkit/pending.js says which areas are still to come), but they are made so
-  // that what is drawn later lands where it always did.
+  // in. What the map draws as HTML is drawn in them (js/mapkit/html.js); what the engine draws is in its own stack
+  // (the slots below), placed at the height of the pane it belongs to.
   const PANE_Z = { tilePane: 200, overlayPane: 400, shadowPane: 500, markerPane: 600, tooltipPane: 650, popupPane: 700 };
 
   // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, what the app
@@ -804,9 +804,8 @@ window.MB = window.MB || {};
     addControl(control) { control.addTo(this); return this; },
     removeControl(control) { control.remove(); return this; },
 
-    // A bubble on the map. Nothing is drawn yet (js/mapkit/pending.js, area "markers"), so a popup put on the map is
-    // on it and nothing more - which is what the model's one-at-a-time rule and isPopupOpen() read, and what the
-    // renderer will draw from.
+    // A bubble on the map: putting it on the map is what opens it, and only one is open at a time (the model's own
+    // rule, which isPopupOpen() reads).
     openPopup(popup, latlng, options) {
       if (!popup || !popup.openOn) return this;
       if (latlng) popup.setLatLng(latlng);

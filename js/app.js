@@ -128,26 +128,20 @@
     // leave the user a way to put their project in a file. Everything else goes on running.
     MB.map.on('enginelost', () => noMapMessage(new Error('the WebGL context was lost and did not come back'), true));
 
-    // What this build has ported (js/mapkit/pending.js). An area that is not ported starts nothing at all, and
-    // js/ui.js disables its tools and panels with the reason: nothing half-works, and nothing writes data it could
-    // not read.
-    const ported = area => !MB.pending.has(area);
-
     if (MB.cloud) MB.cloud.takeRedirect(); // a cloud sign-in coming back: its code leaves the address before anything reads it
     MB.loadSettings();
     MB.applyTileFade();
     MB.setBasemap(MB.state.basemap); // the default until the autosaved project says otherwise
 
-    // The editor (js/edit/): whichever of its parts are there. Each is whole or absent, never half (the area is on
-    // the unported list until the last of them lands).
-    ['handles', 'text', 'draw'].forEach(k => MB.edit[k] && MB.edit[k].init && MB.edit[k].init());
+    // The editor (js/edit/): the handles of a picked object, and the drawing tools. (Writing in a text starts with
+    // each text's own box: js/edit/text.js.)
+    MB.edit.handles.init();
+    MB.edit.draw.init();
 
     MB.measure.init();
     MB.tools.init();
     MB.ink.init();
-    // Moving, resizing and turning what is already there, and the snap indicator they show. (The area is still on
-    // the unported list for the rest of the editor - js/mapkit/pending.js - but each tool that is there is whole.)
-    MB.scaler.init();
+    MB.scaler.init(); // moving, resizing and turning what is already there, and the snap indicator they show
     MB.geometry.init();
 
     // restore previous session or start fresh
@@ -162,27 +156,19 @@
     MB.shapes.init();  // the preset shapes and the rectangle's modes, on the toolbar's two menu buttons
     MB.icons.init();   // the icon picker places a marker, which needs no drawing tool
     MB.projects.start() // the saved copy in the database, if newer; saving starts once it has settled
-      // then cloud sync (once the open project is settled) - but never while anything is on the unported list: a
-      // build with gaps must not send a project to an account that released installs share (js/cloudui.js says so)
-      .then(() => MB.cloud && MB.pending.syncAllowed() && MB.cloud.init()).catch(e => console.warn('Cloud sync', e));
+      .then(() => MB.cloud && MB.cloud.init()).catch(e => console.warn('Cloud sync', e)); // then cloud sync, once the open project is settled
     if (MB.cloudUI) MB.cloudUI.init();
-    if (ported('data')) {
-      MB.data.init();
-      MB.imports.init(); // KML, GeoJSON and shapefiles kept on this device (after the data's panes)
-      MB.declination.init();
-      MB.adsb.init();
-      MB.ais.init();
-      MB.mavlink.init();
-    }
-    if (ported('markers')) MB.places.init();
-    // My location draws a dot and a ring of its accuracy as well as the heading beam, and the first two are drawn
-    // objects: the whole feature waits for both areas rather than appearing without its dot.
-    if (ported('markers') && ported('shapes')) MB.locate.init();
+    MB.data.init();
+    MB.imports.init(); // KML, GeoJSON and shapefiles kept on this device (after the data's panes)
+    MB.declination.init();
+    MB.adsb.init();
+    MB.ais.init();
+    MB.mavlink.init();
+    MB.places.init();
+    MB.locate.init();
     MB.compass.init(); // which way the map is facing, and the way back to north (shown only while it is turned)
-    if (ported('shapes')) {
-      MB.grids.init();
-      MB.mgrs.init();
-    }
+    MB.grids.init();
+    MB.mgrs.init();
     // Offline areas and the elevation readout work through the app's own tile addresses (js/tiles.js) and the
     // service worker, not through the engine, so they start as they always have.
     MB.offline.init();
@@ -190,13 +176,11 @@
     MB.on('offline', () => MB.offline.renderSection());
     MB.busy.init();
     MB.tilePrefetch.init();
-    if (ported('data')) {
-      MB.data.applyState();
-      MB.data.renderPanel();
-      MB.on('data', () => { MB.data.renderPanelSoon(); MB.data.renderOverlaysSoon(); });
-      MB.freqs.onReady(() => MB.data.restyle('airports')); // towered airports get their color once frequencies are known
-      MB.on('project', () => MB.data.applyState());
-    }
+    MB.data.applyState();
+    MB.data.renderPanel();
+    MB.on('data', () => { MB.data.renderPanelSoon(); MB.data.renderOverlaysSoon(); });
+    MB.freqs.onReady(() => MB.data.restyle('airports')); // towered airports get their color once frequencies are known
+    MB.on('project', () => MB.data.applyState());
     MB.ui.renderSettings();
     if (window.innerWidth < 640) document.getElementById('sidebar').classList.add('collapsed');
     MB.emit('units', MB.state.units);
@@ -204,7 +188,7 @@
     MB.tools.set('select');
 
     // name tooltips for named features
-    if (ported('markers')) Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; if (f.mb.name) MB.ui.bindNameTip(f); });
+    Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; if (f.mb.name) MB.ui.bindNameTip(f); });
 
     // URL parameters (?q=, ?lat=&lon=, ?center=, ?poi=), and in the desktop app gengis:// links opened while it runs
     MB.applyUrlParams();

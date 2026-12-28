@@ -527,7 +527,7 @@ test('a line is hit within half its width, and not a pixel further than the tole
   assert.equal(kit.hitTest.at(line, [on.x, on.y + 4]), true, 'within half the width');
   assert.equal(kit.hitTest.at(line, [on.x, on.y + 20]), false, 'well clear of it');
   // the tolerance the object's renderer was made with is added, as it always was (js/tracklogs.js asks for 6)
-  const fat = kit.polyline([[0, -1], [0, 1]], { weight: 2, renderer: { options: { tolerance: 6 } } }).addTo(map);
+  const fat = kit.polyline([[0, -1], [0, 1]], { weight: 2, renderer: kit.canvas({ tolerance: 6 }) }).addTo(map);
   assert.equal(kit.hitTest.at(fat, [on.x, on.y + 6]), true, 'a track log is easier to hit');
   assert.equal(kit.hitTest.at(line, [on.x, on.y + 20]), false);
 });

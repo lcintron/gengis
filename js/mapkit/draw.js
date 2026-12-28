@@ -468,6 +468,14 @@ window.MB = window.MB || {};
   // the app's own snapping tolerances already allow for.
   const TOUCH_PAD = 6;
 
+  /* What an object of a pane is drawn with, as the app has always handed it over: one of these is made per pane and
+   * given to every object in it (js/datalayers.js, js/tracklogs.js, js/grids.js, js/mgrs.js, js/declination.js).
+   * The engine draws the objects itself, so it draws nothing and holds nothing - it carries the options the hit test
+   * below reads, which is the click tolerance that pane wants. (The name is the previous library's, like every other
+   * L.* the app still calls; it is renamed with them.) */
+  const inert = function () { return this; };
+  kit.canvas = options => ({ options: options || {}, addTo: inert, remove: inert, on: inert, off: inert, once: inert });
+
   // How far from an object's own ink a pixel still counts as on it: half the stroke, whatever tolerance the object's
   // renderer was made with (js/datalayers.js asks for 3, js/tracklogs.js for 6), and a finger's width.
   // Whether the pointer is a coarse one is the page's answer, and asking for it is a style query: in a look it is

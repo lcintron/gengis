@@ -52,11 +52,6 @@ window.MB = window.MB || {};
     };
   }
 
-  // An area of the app the map port has not reached yet: the hook refuses, and says which area, so that no spec can
-  // pass on an answer that was never given. Never a neutral value - no empty list, no zero, no null.
-  // TEMPORARY, with js/mapkit/pending.js.
-  const notPorted = area => { throw new Error('not ported: ' + area); };
-
   MB.test = {
     engine: 'maplibre',
 
@@ -527,10 +522,6 @@ window.MB = window.MB || {};
     // the map's zoom calls for - the same tile the status line reads. And: nothing left to ask for or to wait for,
     // which is what a spec waits on instead of sleeping.
     elevation(lat, lng) { return MB.elevation.at(lat, lng, { zoom: MB.map.getZoom() }); },
-    elevationIdle() { return MB.elevation.idle(); },
-
-    // Which parts of the app the map port has not reached (js/mapkit/pending.js), so a spec can say why it is being
-    // refused rather than guess. TEMPORARY: it goes with the lists.
-    pending() { return MB.pending ? MB.pending.list() : []; }
+    elevationIdle() { return MB.elevation.idle(); }
   };
 })(window.MB);

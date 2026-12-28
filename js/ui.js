@@ -1840,21 +1840,15 @@ window.MB = window.MB || {};
       const maps = files.filter(f => !/\.zip$/i.test(f.name) && MB.mapSources && MB.mapSources.isMapSourceFile(f)); // MOBAC / ATAK map sources
       const mavLogs = files.filter(f => MB.mavLogs && MB.mavLogs.isLogFile(f)); // MAVLink flight logs (.bin, .tlog, .ulg)
       const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
-      // TEMPORARY (js/mapkit/pending.js): a dropped file this build would take in and then draw nothing of is
-      // refused out loud, with the reason of its area, instead of disappearing without a word. A project file and a
-      // base-map source are not among them: both are ported. (A zip says which it is only once it is sorted, below.)
-      const dataWhy = pendingWhy('tab', 'data'), imageWhy = pendingWhy('tool', 'svg');
-      if (dataWhy && (imports.length || mavLogs.length || bfLogs.length)) MB.toast(dataWhy);
-      else if (imageWhy && svgs.length) MB.toast(imageWhy);
-      if (imports.length && !dataWhy) MB.imports.openFiles(imports);
+      if (imports.length) MB.imports.openFiles(imports);
       if (maps.length) MB.mapSources.importFiles(maps);
       if (zips.length) (MB.imports ? MB.imports.sortZips(zips) : Promise.resolve({ geo: [], other: zips })).then(({ geo, other }) => {
-        if (geo.length) { if (dataWhy) MB.toast(dataWhy); else MB.imports.openFiles(geo); }
+        if (geo.length) MB.imports.openFiles(geo);
         if (other.length && MB.mapSources) MB.mapSources.importFiles(other);
       });
-      if (mavLogs.length && !dataWhy) MB.mavLogs.openFiles(mavLogs);
-      if (bfLogs.length && !dataWhy) MB.betaflight.openFiles(bfLogs);
-      if (svgs.length && !imageWhy) MB.addImageFiles(svgs).then(ids => { if (ids.length) { MB.svgPlace.svgId = ids[0]; MB.tools.set('svg'); } });
+      if (mavLogs.length) MB.mavLogs.openFiles(mavLogs);
+      if (bfLogs.length) MB.betaflight.openFiles(bfLogs);
+      if (svgs.length) MB.addImageFiles(svgs).then(ids => { if (ids.length) { MB.svgPlace.svgId = ids[0]; MB.tools.set('svg'); } });
       if (others.length) MB.openFile(others[0]);
     });
   }
@@ -2340,63 +2334,11 @@ window.MB = window.MB || {};
       if (e.key.toLowerCase() === 'i' && MB.icons) { e.preventDefault(); MB.icons.open(); return; } // the icon picker
       const map = { v: 'select', g: 'move', k: 'scale', m: 'marker', t: 'text', l: 'line', p: 'polygon', r: 'rectangle', c: 'circle', s: 'svg', n: 'annotate', d: 'measure-distance', a: 'measure-area' };
       const tool = map[e.key.toLowerCase()];
-      // TEMPORARY (js/mapkit/pending.js): a key whose tool this build has not ported says why and arms nothing, so
-      // the tool in hand - and the mode or preset a key would have stepped on the way - stays as it was.
-      if (tool && refusePending('tool', tool)) { e.preventDefault(); return; }
       if (tool === 'rectangle' && MB.rectDraw) { e.preventDefault(); MB.rectDraw.key(); return; } // R: the rectangle, and its next mode
       if (tool === 'polygon' && MB.shapes) { e.preventDefault(); MB.shapes.polygonKey(); return; } // P: a plain polygon, whatever preset the button holds
       if (tool) { e.preventDefault(); MB.tools.set(tool); }
     });
   }
-
-  /* ================= what this build cannot do yet =================
-   * TEMPORARY, with js/mapkit/pending.js. The map engine is being replaced, and the parts of the app that draw on
-   * the map are not ported. Their tools and panels are switched off here, each with the reason on it, so that no
-   * control looks available and then does nothing: a build with gaps refuses out loud. Deleted with the lists. */
-
-  const PENDING_UI = [
-  ];
-
-  function applyPending() {
-    if (!MB.pending) return;
-    for (const [area, selectors] of PENDING_UI) {
-      if (!MB.pending.has(area)) continue;
-      const why = MB.pending.why(area);
-      selectors.forEach(sel => $$(sel).forEach(el => {
-        el.disabled = true;
-        el.title = why;
-        el.setAttribute('aria-disabled', 'true');
-      }));
-    }
-  }
-
-  // The one gate every other route to a switched-off control goes through. The buttons above are disabled; the
-  // letter keys, the map's right-click menu, the icon picker, a dropped file, an address with ?poi= and MB.tools.set
-  // itself ask here. The answer comes off the very table that disables the buttons, so taking an area - or one
-  // selector inside an area - off that table opens every route to it at once, which is how the tools of an area are
-  // switched back on one at a time.
-  //   kind 'tool': a tool by the name MB.tools.set knows it by; the preset shapes are armed from a button of their
-  //                own, whatever preset it holds, so they are named here by that button
-  //   kind 'tab':  a side panel by its name
-  //   kind 'sel':  anything else, by the selector the table names it with (the icon picker: '#iconBtn')
-  const PENDING_BTN = new Map([['shape', '#shapeBtn']]);
-  function pendingWhy(kind, name) {
-    if (!MB.pending) return '';
-    const sel = kind === 'tool' ? (PENDING_BTN.get(name) || `[data-tool="${name}"]`)
-      : kind === 'tab' ? `[data-tab="${name}"]` : name;
-    for (const [area, selectors] of PENDING_UI) {
-      if (MB.pending.has(area) && selectors.some(s => s.includes(sel))) return MB.pending.why(area);
-    }
-    return '';
-  }
-  // The same answer, said out loud. Whether the route is refused, so the caller can leave everything as it was.
-  function refusePending(kind, name) {
-    const why = pendingWhy(kind, name);
-    if (why) MB.toast(why);
-    return !!why;
-  }
-  MB.pendingWhy = pendingWhy;
-  MB.refusePending = refusePending;
 
   /* ================= init ================= */
 
@@ -2417,7 +2359,6 @@ window.MB = window.MB || {};
     MB.ui.renderSvgPanel();
     MB.ui.renderPlaces();
     MB.ui.renderSettings();
-    applyPending(); // after the menus and the panels are built: everything this build cannot do, switched off
 
     MB.on('layers', () => { MB.ui.renderLayersSoon(); if (MB.selected) MB.ui.renderProps(); });
     MB.on('features', () => MB.ui.renderLayersSoon());
@@ -2453,9 +2394,7 @@ window.MB = window.MB || {};
     MB.map.on('zoomend', () => MB.ui.renderZoomNote());
     MB.on('featurechange', l => { if (l === MB.selected) { MB.ui.renderMeasureBox(); if (rotSync) rotSync(); if (sizeSync) sizeSync(); if (textSizeSync) textSizeSync(); } }); // (the knob turned it, a handle resized it: its Rotation and Size rows follow, the panel is not drawn anew)
     MB.on('project', () => { MB.ui.renderSettings(); MB.ui.renderSvgPanel(); $('#basemapSelect').value = MB.state.basemap; });
-    // (TEMPORARY, js/mapkit/pending.js: while the Places tab is switched off the address's ?poi= says so and the
-    //  panel is left where it is, rather than opening a tab that cannot answer)
-    MB.on('poi-request', term => { if (refusePending('tab', 'places')) return; MB.ui.showTab('places'); setTimeout(() => MB.ui.runPoiSearch(term), 800); });
+    MB.on('poi-request', term => { MB.ui.showTab('places'); setTimeout(() => MB.ui.runPoiSearch(term), 800); });
     MB.on('feature-contextmenu', info => MB.menus.feature(info));
     MB.map.on('contextmenu', e => { if (MB.presenter.active) return; MB.menus.map(e); });
     $('#presentBtn').addEventListener('click', () => MB.presenter.enter());

@@ -21,7 +21,6 @@ window.MB = window.MB || {};
     placingClick, // (above) - the drawing modes ask it of their own clicks too
 
     set(name) {
-      if (MB.refusePending && MB.refusePending('tool', name)) return; // TEMPORARY (js/mapkit/pending.js): an unported tool says why; the tool in hand stays
       // A drag under way is given up before any of this: what follows switches the map's own handlers to what the
       // new tool needs, and a gesture ending after that would hand back the ones it found at the press instead
       // (js/edit/core.js).

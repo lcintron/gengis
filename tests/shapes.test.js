@@ -409,7 +409,7 @@ test('the rectangle button opens a menu of its three modes, and the one chosen i
   assert.match(draw, /if \(mode === 'center'\) return MB\.rectFromCenter\(px\(pts\[0\]\), px\(to\)\)\.map\(unpx\);/);
   assert.match(draw, /const ring = MB\.rectFrom3\(px\(pts\[0\]\), px\(pts\[1\]\), px\(to\)\);/);
   assert.match(draw, /const px = ll => MB\.map\.project\(ll, MB\.map\.getZoom\(\)\);/, 'in the map\'s own projection: a rectangle is a rectangle on the ground');
-  assert.doesNotMatch(shapes, /L\.PM|pending/, 'and nothing of the drawing plugin is left in js/shapes.js');
+  assert.doesNotMatch(shapes, /L\.PM/, 'and nothing of the drawing plugin is left in js/shapes.js');
   // the button itself: its own id, the mode's icon and name on it, and the menu it opens
   assert.match(html, /<button data-tool="rectangle" id="rectBtn" class="has-menu" title="Rectangle: Diagonal \(R\)" aria-haspopup="menu" aria-expanded="false" aria-controls="rectPalette">/);
   assert.match(html, /<button data-tool="polygon" id="shapeBtn" class="has-menu"[^>]*aria-controls="shapePalette">/, 'and the presets moved under the Polygon button');
@@ -424,8 +424,6 @@ test('the rectangle button opens a menu of its three modes, and the one chosen i
   assert.match(ui, /center: 'Click the center, then a corner\.'/);
   assert.match(ui, /three: 'Click two points for one side, then a third for the depth\.'/);
   assert.match(ui, /if \(name === 'rectangle'\) text = rectHints\[MB\.rectDraw\.mode\] \|\| text;/);
-  // (the three-point rectangle's own corners reach the new object with the rectangle mode: js/edit/draw.js, still
-  // to come - the tool is refused until then, js/mapkit/pending.js)
   // the menu: a row of icon and name each, the one in use lighter, finger-sized on a phone and a touch screen
   assert.match(css, /\.mode-flyout \{ display: flex; flex-direction: column;/);
   assert.match(css, /\.mode-flyout svg \{ width: 20px; height: 20px;/);

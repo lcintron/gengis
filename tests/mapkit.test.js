@@ -40,7 +40,7 @@ const box = b => ({ sw: ll(b.getSouthWest()), ne: ll(b.getNorthEast()) });
 /* ---------------------------------------------------------------- the kit is loaded, and only once */
 
 const KIT_FILES = ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
-  'js/mapkit/map.js', 'js/mapkit/basemap.js', 'js/mapkit/pending.js'];
+  'js/mapkit/map.js', 'js/mapkit/basemap.js'];
 
 test('the page loads the kit, and the installed app keeps it', () => {
   const html = read('index.html'), sw = read('sw.js');
@@ -57,18 +57,17 @@ test('the page loads the kit, and the installed app keeps it', () => {
   assert.ok(html.indexOf('vendor/maplibre/maplibre-gl-csp.js') < order[0], 'and the engine before the kit');
 });
 
-// The kit is what the app now runs on: the app says L, which is the kit (js/mapkit/pending.js makes the alias and
-// one commit at the end of the port renames it away). Nothing above js/mapkit/ reaches the engine itself.
+// The kit is what the app runs on: the app says L, which is the kit (js/mapkit/class.js makes the alias, and one
+// commit at the end renames it away). Nothing above js/mapkit/ reaches the engine itself.
 test('the app runs on the kit, and only the kit reaches the engine', () => {
-  assert.match(read('js/mapkit/pending.js'), /window\.L = kit;/, 'the app\'s L is the kit');
+  assert.match(read('js/mapkit/class.js'), /window\.L = kit;/, 'the app\'s L is the kit');
   const files = fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js'));
   for (const f of files) {
     assert.equal(/\bmaplibregl\b/.test(read('js/' + f)), false,
       `js/${f} names the engine; only js/mapkit/ may (js/testhooks.js asks the facade, MB.map.engine())`);
   }
   // Inside the kit, three files: the map facade, and the two that hand the engine an address of ours to ask them
-  // for a picture with (a base map's tiles, and a picture on the ground). The pending stand-ins go through the
-  // facade.
+  // for a picture with (a base map's tiles, and a picture on the ground).
   const inKit = fs.readdirSync(path.join(ROOT, 'js', 'mapkit')).filter(f => f.endsWith('.js'))
     .filter(f => /\bmaplibregl\b/.test(read('js/mapkit/' + f)));
   assert.deepEqual(inKit, ['basemap.js', 'draw.js', 'map.js'], 'the facade and the two picture protocols, and nothing else');

@@ -20,6 +20,10 @@ window.MB = window.MB || {};
 
   const kit = MB.kit = MB.kit || {};
 
+  // TEMPORARY: the app's ~250 L.* call sites go on saying what they said until the one rename commit. The alias is
+  // this very object, so everything the other kit files add to it is there under both names.
+  window.L = kit;
+
   // Copy every own name of each source onto the target, as the library's own extend does.
   function extend(dest) {
     for (let i = 1; i < arguments.length; i++) {

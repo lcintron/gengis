@@ -226,51 +226,31 @@ test('nothing in the tile-address work names the map library or asks a layer of 
   assert.match(addresses, /const wmsBox =/, 'a WMS tile\'s box of ground is this file\'s own');
 });
 
-/* ---------------------------------------------------------------- the cases the port has not reached yet
- * While the map library is being replaced the browser suite cannot pass whole, and tests/e2e/pending.js is the one
- * place that says which of its cases may be red, with the area of the app each is waiting for.
- * tests/e2e/support/app.js skips those cases, or (GENGIS_PENDING=audit) runs them and expects them to fail.
- *
- * What is held here is what makes that list worth anything:
- *   - no other case of the browser suites is skipped, failed or singled out by hand, so the list is the whole truth;
- *   - every spec goes through the hook, so a listed case cannot be missed in a spec that forgot to call it;
- *   - every spec file is run by some project and no run is narrowed by title, so a case cannot be parked by never
- *     being run at all;
- *   - every entry is well formed: a spec file that is there, a title or a pattern, one of the fixed areas;
- *   - the list is a subset of the copy frozen at the switch commit, whose digest is pinned below. A case that
- *     passed at the switch can therefore never be parked later: entries can only go. */
-
-const E2E_DIR = path.join(ROOT, 'tests', 'e2e');
-const PENDING = require('./e2e/pending');
-const FROZEN = path.join(ROOT, 'tests', 'parity', 'pending-at-switch.json');
-// The digest of tests/parity/pending-at-switch.json, printed by scripts/freeze-pending.js when it writes the file at
-// the switch commit. Empty while there is no frozen file, which is only ever true before the switch (the list is
-// empty then) and after the port is complete (both files are gone, and so is this section).
-const PENDING_AT_SWITCH = 'b9bfb839a2940261bacdca1f4fd79e41d4dc68301e4b409b2e08ff637a0f8534';
+/* ---------------------------------------------------------------- no case is quietly left out
+ * A browser suite is worth what it runs. What is held here is that every case of it really runs:
+ *   - no case is skipped, failed or singled out by hand, bar the few lines named below with their reason;
+ *   - every spec file is run by some project, and no run is narrowed by the titles it matches. */
 
 // The only skips the browser suites may hold, by file and by what the line says - never by line number, which
-// moves. Each is a case the suite writes itself out of on purpose, with the reason it does so; everything else that
-// has to be red while the engine is replaced belongs on the pending list.
+// moves. Each is a case the suite writes itself out of on purpose, with the reason it does so.
 const ALLOWED_SKIPS = [
   { file: 'tests/e2e/fixtures.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the fixture projects instead of checking them',
     line: /^test\.skip\(UPDATE, 'the fixtures are being written, not checked'\);$/ },
   { file: 'tests/e2e/tiles.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned tile addresses instead of checking them',
-    line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
-  { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
-    line: /^(if \(!AUDIT\) \{ )?test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
+    line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ }
 ];
 // skip, fixme, fail and only, on whatever they are written on. The receiver is not named, because every way of
 // reaching a run's own switches ends in one of these four calls: `test.skip(...)`, a chain in between
 // (`test.describe.serial.only(...)`), the case's own information (`test.info().skip(true, '...')`, the `testInfo`
 // argument of a case or a hook, a local name it was put in). A lint that named the receiver let all of those
-// through, which is how a case could be parked with nothing on the list. Nothing in these suites calls a method of
-// one of these four names for any other reason, so the plain form costs nothing.
+// through, which is how a case could be left out unseen. Nothing in these suites calls a method of one of these
+// four names for any other reason, so the plain form costs nothing.
 const BY_HAND = [
   [/\.\s*(skip|fixme|fail)\s*\(/, 'a case skipped, fixmed or failed by hand'],
   [/\.\s*only\s*\(/, 'a case singled out with .only']
 ];
 
-test('nothing in the browser suites is skipped, failed or singled out by hand: the pending list is the only way', () => {
+test('nothing in the browser suites is skipped, failed or singled out by hand', () => {
   const seen = ALLOWED_SKIPS.map(() => 0);
   for (const file of BROWSER_SUITES.map(filesUnder).flat()) {
     const rel = path.relative(ROOT, file).replace(/\\/g, '/');
@@ -279,9 +259,8 @@ test('nothing in the browser suites is skipped, failed or singled out by hand: t
       const broken = BY_HAND.find(([re]) => re.test(line));
       if (!broken) return;
       const allowed = ALLOWED_SKIPS.findIndex(a => a.file === rel && a.line.test(line));
-      assert.ok(allowed >= 0, `${rel}:${i + 1} holds ${broken[1]}. A case that cannot pass while the engine is ` +
-        'replaced goes on tests/e2e/pending.js with its area, and nothing else in these suites is skipped or ' +
-        `singled out; if this line really belongs here, add it to ALLOWED_SKIPS with the reason.\n  ${line}`);
+      assert.ok(allowed >= 0, `${rel}:${i + 1} holds ${broken[1]}. Nothing in these suites is skipped or singled ` +
+        `out; if this line really belongs here, add it to ALLOWED_SKIPS with the reason.\n  ${line}`);
       seen[allowed]++;
     });
   }
@@ -289,19 +268,8 @@ test('nothing in the browser suites is skipped, failed or singled out by hand: t
     `ALLOWED_SKIPS still allows a line in ${a.file} that is not there any more (${a.why}); take it out`));
 });
 
-test('every spec of the browser suite goes through the pending hook', () => {
-  const specs = filesUnder(E2E_DIR).filter(f => f.endsWith('.spec.js'));
-  assert.ok(specs.length >= 15, 'the specs were found');
-  for (const file of specs) {
-    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
-    assert.match(fs.readFileSync(file, 'utf8'), /^(guard|pending)\(test\);$/m,
-      `${rel} calls neither guard(test) nor pending(test), so a pending entry for one of its cases would never be ` +
-      'read. (guard(test) calls the pending hook; a spec that wants nothing else calls pending(test).)');
-  }
-});
-
-/* A case can also be parked by never running it at all: a spec file left out of every project, or a run narrowed by
- * the titles it matches. Both live in the Playwright configurations, so both are read here.
+/* A case can also be left out by never running it at all: a spec file left out of every project, or a run narrowed
+ * by the titles it matches. Both live in the Playwright configurations, so both are read here.
  *
  * The rule, in full: a project runs a spec file when the file is under that project's test directory, the project's
  * testMatch matches its path and the project's testIgnore does not; a project that names neither takes the
@@ -309,7 +277,7 @@ test('every spec of the browser suite goes through the pending hook', () => {
  * file must be run by at least one project. Sending a file to one project alone stays legal, because that is how
  * this suite is built - mobile.spec.js belongs to "mobile", the two worker specs to theirs, tiles.spec.js runs in
  * "chromium" and again in "dpr2" - what is caught is a file that no project runs at all. And grep or grepInvert is
- * refused wherever it is written: it leaves cases out by their titles, which is what tests/e2e/pending.js is for.
+ * refused wherever it is written: it leaves cases out by their titles, and a run of the suite runs the suite.
  *
  * Paths are matched as Playwright matches them (lib/util.js, createFileMatcher): the absolute path, with this
  * machine's own separators, and a pattern's lastIndex reset first. Only regular expressions are read; a glob string
@@ -372,8 +340,7 @@ test('every spec file is run by some project, and no run is narrowed by the titl
     for (const [where, holder] of holders) {
       for (const key of ['grep', 'grepInvert']) {
         assert.equal(holder[key], undefined, `${where} sets ${key}, which leaves cases out of a run by their ` +
-          'titles. A case that cannot pass while the engine is replaced goes on tests/e2e/pending.js with its ' +
-          'area, where it is skipped by name and audited; nothing else drops a case.');
+          'titles: a run of the suite runs every case of it.');
       }
     }
     const dir = path.resolve(ROOT, config.testDir);
@@ -383,105 +350,8 @@ test('every spec file is run by some project, and no run is narrowed by the titl
       const by = config.projects.filter((p, i) => runsFile(config, p, file, `${rel}, project "${p.name || i}"`));
       assert.ok(by.length, `${path.relative(ROOT, file).replace(/\\/g, '/')} is run by no project of ${rel}: no ` +
         'project matches it, or the only ones that would are told to ignore it. A spec nothing runs is a whole ' +
-        'file of cases parked with nothing on tests/e2e/pending.js to say so.');
+        'file of cases that never run.');
     }
-  }
-});
-
-test('every entry of the pending list names a spec that is there, a title or a pattern, and one of the fixed areas', () => {
-  assert.ok(Array.isArray(PENDING.AREAS) && PENDING.AREAS.length, 'the areas are listed');
-  assert.deepEqual(PENDING.AREAS, Array.from(new Set(PENDING.AREAS)), 'each area is named once');
-  for (const area of PENDING.AREAS) assert.match(area, /^[a-z]{3,10}$/, `${area}: an area is one short word`);
-  assert.ok(Array.isArray(PENDING.ENTRIES), 'the entries are a list');
-  const seen = new Set();
-  PENDING.ENTRIES.forEach((e, i) => {
-    const where = `tests/e2e/pending.js entry ${i + 1}`;
-    assert.ok(Array.isArray(e) && e.length === 3, `${where}: [spec file, title or pattern, area]`);
-    const [spec, match, area] = e;
-    assert.match(String(spec), /^[\w.-]+\.spec\.js$/, `${where}: a spec file of tests/e2e (got ${spec})`);
-    assert.ok(fs.existsSync(path.join(E2E_DIR, spec)), `${where}: tests/e2e/${spec} is not there`);
-    assert.ok((typeof match === 'string' && match.trim()) || match instanceof RegExp,
-      `${where}: a case's title, or a regular expression for a family of them`);
-    // A pattern is asked the same question of one case after another, so it must answer the same way every time:
-    // with g or y it carries its own lastIndex from one call to the next and matches every other case only.
-    if (match instanceof RegExp) {
-      assert.ok(!/[gy]/.test(match.flags), `${where}: a pattern with the ${/g/.test(match.flags) ? 'g' : 'y'} flag ` +
-        'keeps its own place between cases and would match every other one; take the flag off.');
-    }
-    assert.ok(PENDING.AREAS.includes(area), `${where}: ${area} is not one of the areas (${PENDING.AREAS.join(', ')})`);
-    const key = `${spec}\u0000${match instanceof RegExp ? 're:' + match.source + '/' + match.flags : 't:' + match}`;
-    assert.ok(!seen.has(key), `${where}: the same entry is on the list twice`);
-    seen.add(key);
-  });
-});
-
-// How an entry is compared with the frozen copy: by the case it matches, not by where it sits in the list, nor by the
-// area it is under. A case often needs several areas, and it was listed under one of them: when that one is ported
-// the case waits for the next, so its area may change - to one the app still refuses, which the test below holds.
-const pendingKey = ([spec, match]) => (match instanceof RegExp
-  ? `pattern\u0000${spec}\u0000${match.source}\u0000${match.flags}`
-  : `title\u0000${spec}\u0000${match}\u0000`);
-const frozenKey = e => `${e.kind}\u0000${e.spec}\u0000${e.match}\u0000${e.flags || ''}`;
-
-test('the pending list is a subset of the one frozen at the switch, and that file is still the one that was frozen', () => {
-  if (!fs.existsSync(FROZEN)) {
-    // Before the switch commit: nothing is pending, so there is nothing to freeze. After the port: both files are
-    // gone, and this section goes with them.
-    assert.equal(PENDING.ENTRIES.length, 0,
-      'tests/e2e/pending.js has entries but tests/parity/pending-at-switch.json is not there. The list is only ' +
-      'worth something against the copy frozen at the switch: run node scripts/freeze-pending.js and pin the ' +
-      'digest it prints.');
-    assert.equal(PENDING_AT_SWITCH, '', 'a digest is pinned here but the frozen file is gone; put it back, or ' +
-      'empty PENDING_AT_SWITCH in the commit that deletes both lists');
-    return;
-  }
-  // The digest is taken as the fixtures' are: line endings out first, so a checkout with CRLF is the same file.
-  const text = fs.readFileSync(FROZEN, 'utf8');
-  const digestOfFrozen = require('crypto').createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
-  assert.ok(PENDING_AT_SWITCH, 'tests/parity/pending-at-switch.json is there but no digest is pinned here: paste ' +
-    'the line scripts/freeze-pending.js printed into PENDING_AT_SWITCH');
-  assert.equal(digestOfFrozen, PENDING_AT_SWITCH,
-    'tests/parity/pending-at-switch.json is not the file that was frozen at the switch. It is written once and ' +
-    'never edited: without that, a case that passed at the switch could be added to it and parked afterwards.');
-
-  const frozen = JSON.parse(text);
-  assert.ok(Array.isArray(frozen.entries) && frozen.entries.length, 'the frozen list holds the entries of the switch');
-  const was = new Set(frozen.entries.map(frozenKey));
-  for (const e of PENDING.ENTRIES) {
-    assert.ok(was.has(pendingKey(e)), `tests/e2e/pending.js parks a case that was not pending at the switch: ` +
-      `${e[0]} | ${e[1]} | ${e[2]}. The list may only shrink - that case passed when the engine changed, so a ` +
-      'failure in it now is a regression to fix, not an entry to add.');
-    assert.ok(frozen.areas.includes(e[2]), `${e[2]} is not an area of the switch: the areas are fixed with the list`);
-  }
-  console.log(`pending: ${PENDING.ENTRIES.length} of the ${frozen.entries.length} cases frozen at the switch are ` +
-    `still listed, in ${new Set(PENDING.ENTRIES.map(e => e[2])).size} areas`);
-});
-
-// The app's own half: js/mapkit/pending.js holds the areas the running app refuses, and js/ui.js switches their tools
-// and panels off by asking it. The two lists are one list seen from two sides, so an area with cases still parked
-// here must be one the app itself still refuses - otherwise a case is listed for an area the app says it can do,
-// which is a regression and not a gap. And the moment an area is ported its entries go with it, so an area the app
-// no longer names must have none left. Both files are deleted together when the port is complete.
-test('the areas the browser suite parks are the areas the running app refuses', () => {
-  if (!fs.existsSync(FROZEN) && !PENDING.ENTRIES.length) return; // before the switch, or after the port
-  const ctx = { window: {}, document: { createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {} }), getElementById: () => null } };
-  ctx.window = ctx;
-  vm.createContext(ctx);
-  vm.runInContext('window.MB = { kit: { Class: { addInitHook() {} }, Map: { addInitHook() {} } } };', ctx);
-  // only the list and its stand-ins: the kit's own files are tested on their own (tests/mapkitpending.test.js)
-  const src = read('js/mapkit/pending.js').replace(/kit\.Map\.addInitHook[\s\S]*?\n/, '\n');
-  vm.runInContext(src, ctx, { filename: 'js/mapkit/pending.js' });
-  const app = ctx.window.MB.pending;
-  assert.ok(app && app.list, 'js/mapkit/pending.js says which areas the app refuses');
-  const appAreas = new Set(app.list());
-  const parked = new Set(PENDING.ENTRIES.map(e => e[2]));
-  for (const area of parked) {
-    assert.ok(appAreas.has(area), `tests/e2e/pending.js parks cases for "${area}", which js/mapkit/pending.js no ` +
-      'longer refuses: that area is ported, so its entries go with it');
-  }
-  for (const area of appAreas) {
-    assert.ok(PENDING.AREAS.includes(area), `js/mapkit/pending.js refuses "${area}", which is not one of the areas ` +
-      'fixed with the list (tests/e2e/pending.js): the two must name the same things');
   }
 });
 

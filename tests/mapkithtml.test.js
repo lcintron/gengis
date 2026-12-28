@@ -637,7 +637,7 @@ test('a text object is a box of its words, read-only until the editor lands', ()
   const ta = el.querySelector('textarea');
   assert.ok(ta, 'with the box its words are in');
   assert.equal(ta.value, 'Two\nlines');
-  assert.equal(ta.readOnly, true, 'which cannot be typed in yet (js/mapkit/pending.js, area "text")');
+  assert.equal(ta.readOnly, true, 'which is only written in once the editor opens it (js/edit/text.js)');
   assert.equal(t.pm.getText(), 'Two\nlines', 'and the app reads it the way it always has');
   t.pm.setText('Other');
   assert.equal(ta.value, 'Other');

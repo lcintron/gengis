@@ -295,8 +295,7 @@ window.MB = window.MB || {};
 
   // The order the objects are drawn in: the layers bottom to top, and the objects of each in their own order
   // (MB.featureLayers, bottom-most first). It is worked out here and kept as a list, and the list is what the map
-  // draws from, object by object (js/mapkit/draw.js). What is drawn as HTML is still to come
-  // (js/mapkit/pending.js, area "markers").
+  // draws from, object by object (js/mapkit/draw.js, and js/mapkit/html.js for what is drawn as HTML).
   MB.drawOrder = [];
   MB.applyZOrder = function () {
     const byLayer = {};

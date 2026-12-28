@@ -546,8 +546,7 @@ test('the Text tool places an empty box and asks it for the keyboard, and catche
   const g = load();
   const target = { mb: { type: 'line' }, onMap: true, getLatLngs: () => [g.kit.latLng(-1, 5), g.kit.latLng(-1, 6)] };
   g.MB.featureLayers.f1 = target;
-  // the box the editor will give a text (js/edit/text.js): until it is there the one js/mapkit/html.js makes is
-  // read-only, which is why the Text tool is still switched off (js/mapkit/pending.js)
+  // the box a text is written in (js/edit/text.js): the one js/mapkit/html.js draws is read-only until it opens it
   const asked = [];
   g.MB.tools.created = (type, layer) => {
     layer.pm = { enable() { asked.push('enable'); }, focus() { asked.push('focus'); } };
