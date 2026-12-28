@@ -225,8 +225,11 @@ window.MB = window.MB || {};
    * the ground grows out of it with the tilt, whole at FULL_AT degrees, so that nothing jumps on the way up or down.
    *
    * The engine draws a tile of standing ground into a texture of 2 x 2 pixels to each pixel of the tile, and keeps
-   * thirty of them: 240 MB at 256 px, 960 MB at 512, which looks no better. (A 4K window at the greatest tilt needs more
-   * than thirty, and draws them again in every frame: 24 ms where 512 took 16.)
+   * thirty of them: 240 MB at 256 px, 960 MB at 512, which looks no better. A window 3,440 px wide or more needs more than
+   * thirty at the greatest tilt, and draws them all again in every frame. Room for more is not worth its memory: at 4K a
+   * frame took 17.8 ms with thirty and 16.8 with fifty, each some milliseconds more or less from run to run. And with
+   * shapes on the ground it saves nothing: they are drawn into a second texture for each tile, for which the engine takes
+   * the first one's instead of a new one, so that both are drawn again whatever room there is.
    */
   const FULL_AT = 20;
   const GROUND_PX = 256;
