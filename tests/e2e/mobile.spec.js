@@ -247,6 +247,13 @@ test('page text is not selected by touch, but fields and what is there to be cop
     return page.evaluate(() => { const s = getSelection().toString().trim(); getSelection().removeAllRanges(); return s; });
   };
   expect(await pick('#projectName'), 'a field').not.toBe('');
+  await addFeature(page, { type: 'line', points: [{ x: 120, y: 200 }, { x: 300, y: 260 }] });
+  const map = await boxOf(page, '#map');
+  await page.touchscreen.tap(map.x + 210, map.y + 230); // (picking it opens the panel)
+  const values = page.locator('#propMeasure > div > span:last-child');
+  await expect(values, 'length and position').toHaveCount(2);
+  for (const i of [1, 2]) expect(await pick(`#propMeasure > div:nth-child(${i}) > span:last-child`), 'a measurement: no command copies it').not.toBe('');
+  await page.locator('#sheetClose').click();
   await page.evaluate(() => MB.ui.menuAction('about'));
   await expect(page.locator('#aboutDialog')).toBeVisible();
   expect(await pick('#aboutTitle'), 'the words of a dialog').toBe('');
