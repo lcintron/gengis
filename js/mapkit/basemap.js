@@ -402,14 +402,15 @@ window.MB = window.MB || {};
     coverBaseMap(base) {
       const under = base && base._under;
       const gl = this.engine();
-      if (!under || !gl.getLayer(under.id)) return this;
-      if (!base._covered) {
-        base._covered = true;
-        // What it was drawn at: nothing at all where the style's own default stands, which is what it goes back to.
-        base._underOpacity = typeof gl.getPaintProperty === 'function' ? gl.getPaintProperty(under.id, 'raster-opacity') : undefined;
-      }
-      gl.setPaintProperty(under.id, 'raster-opacity', 0);
-      return this;
+      return this.whenStyleReady(() => {
+        if (!under || !gl.getLayer(under.id)) return;
+        if (!base._covered) {
+          base._covered = true;
+          // What it was drawn at: nothing at all where the style's own default stands, which is what it goes back to.
+          base._underOpacity = typeof gl.getPaintProperty === 'function' ? gl.getPaintProperty(under.id, 'raster-opacity') : undefined;
+        }
+        gl.setPaintProperty(under.id, 'raster-opacity', 0);
+      });
     },
     // A base map that was laid over another one, taken off again, leaving the one underneath exactly as it was:
     // still loaded, still drawn, never asked for its tiles again. What a picture of the map does with the sharper
@@ -418,12 +419,14 @@ window.MB = window.MB || {};
       const under = base && base._under;
       if (!base || !under || this._baseMap !== base) return this._baseMap || null;
       const gl = this.engine();
-      this.removeEngineLayer(base.id);
-      if (gl.getSource(base.id)) gl.removeSource(base.id);
-      if (this._baseMapIds) delete this._baseMapIds[base.id];
-      if (base._covered && gl.getLayer(under.id)) gl.setPaintProperty(under.id, 'raster-opacity', base._underOpacity);
-      base.forget();
       this._baseMap = under;
+      this.whenStyleReady(() => {
+        this.removeEngineLayer(base.id);
+        if (gl.getSource(base.id)) gl.removeSource(base.id);
+        if (this._baseMapIds) delete this._baseMapIds[base.id];
+        if (base._covered && gl.getLayer(under.id)) gl.setPaintProperty(under.id, 'raster-opacity', base._underOpacity);
+        base.forget();
+      });
       return under;
     },
     // The same base map a level deeper, for a picture at more than the screen's density (null: there is none to be
@@ -435,16 +438,17 @@ window.MB = window.MB || {};
     baseMap() { return this._baseMap || null; },
     // Whether the base map is really on the map now: its own layer is there, which it is not until the style is up
     // (the tests wait on this before they ask the map for a tile address).
-    baseMapOnMap() { return !!(this._baseMap && this.engine().getLayer(this._baseMap.id)); },
+    baseMapOnMap() { return !!(this._baseMap && this.styleReady() && this.engine().getLayer(this._baseMap.id)); },
     // How long a tile takes to fade in; a map that is never told shows it the moment it is ready. Settings > Interface
     // switches it. The engine has one length for the whole layer, so a tile that was on the device already would fade
     // like one from the network.
     setTileFade(ms) {
       this._fadeMs = ms;
       const gl = this.engine();
-      const id = this._baseMap && this._baseMap.id;
-      if (id && gl.getLayer(id)) gl.setPaintProperty(id, 'raster-fade-duration', ms);
-      return this;
+      return this.whenStyleReady(() => {
+        const id = this._baseMap && this._baseMap.id;
+        if (id && gl.getLayer(id)) gl.setPaintProperty(id, 'raster-fade-duration', this._fadeMs);
+      });
     }
   });
 

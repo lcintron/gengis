@@ -102,6 +102,7 @@ window.MB = window.MB || {};
   // How long a graphics context that was lost is given to come back before the map is called gone for good: this many
   // seconds with the page on screen.
   const ENGINE_LOST_AFTER = 4;
+  const EMPTY_STYLE = () => ({ version: 8, sources: {}, layers: [] });
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
   /* Every step of every movement, the engine lifts the camera out of the terrain it may have gone into: it copies the
@@ -146,6 +147,11 @@ window.MB = window.MB || {};
   // (the slots below), placed at the height of the pane it belongs to.
   const PANE_Z = { tilePane: 200, overlayPane: 400, shadowPane: 500, markerPane: 600, tooltipPane: 650, popupPane: 700 };
 
+  function contextLost(canvas) {
+    const gl = canvas.getContext && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    return !!(gl && gl.isContextLost && gl.isContextLost());
+  }
+
   // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, the relief
   // shading on it, what the app draws over both, and the selection glow over all of it.
   const SLOTS = ['base', 'relief', 'draw', 'top'];
@@ -181,7 +187,7 @@ window.MB = window.MB || {};
         minZoom: this._zoomLimits.min,
         maxZoom: this._zoomLimits.max,
         transformConstrain: (center, zoom) => this._constrainCamera(center, zoom), // the camera rule, ours (see below)
-        style: { version: 8, sources: {}, layers: [] },
+        style: EMPTY_STYLE(),
         attributionControl: false,       // the credits are the kit's own control (js/mapkit/control.js)
         zoomSnap: o.zoomSnap,            // a wheel notch is a quarter level
         fadeDuration: o.fadeDuration,
@@ -251,26 +257,24 @@ window.MB = window.MB || {};
        * count begins again when it is shown. And they are counted one at a time: a single wait that was running when
        * the computer went to sleep would be over the moment it woke, before the browser had done anything. */
       this._gl.on('webglcontextlost', () => {
+        this._styleGone();
         clearTimeout(this._lostTimer);
         let left = ENGINE_LOST_AFTER;
         const second = () => {
           left = container.ownerDocument.hidden ? ENGINE_LOST_AFTER : left - 1;
           this._lostTimer = left > 0 ? setTimeout(second, 1000) : 0;
-          if (!left) this.fire('enginelost');
+          if (!left) { this._engineOver = true; this.fire('enginelost'); }
         };
         this._lostTimer = setTimeout(second, 1000);
       });
-      this._gl.on('webglcontextrestored', () => { clearTimeout(this._lostTimer); this._lostTimer = 0; });
+      this._gl.on('webglcontextrestored', () => { clearTimeout(this._lostTimer); this._lostTimer = 0; this._engineOver = false; });
 
-      // Whether the engine's style is parsed, and what is waiting for it (see whenStyleReady).
+      // Whether the engine's style is up, and what is waiting for it (see whenStyleReady).
       this._styleLoaded = false;
       this._styleWaiting = [];
-      this._gl.on('load', () => {
-        this._styleLoaded = true;
-        const waiting = this._styleWaiting;
-        this._styleWaiting = [];
-        for (const fn of waiting) fn();
-      });
+      this._styleAway = null; // the engine's copy of the style, from a lost context until the style is back
+      this._gl.on('load', () => this._styleUp());
+      this._gl.on('style.load', () => { if (this._styleAway) this._styleUp(); });
 
       this._size = this._readSize();
       this._silent = 0;                // above zero while the map is resized for a picture (see _readFrame)
@@ -319,8 +323,12 @@ window.MB = window.MB || {};
      * around costs memory on every frame of every pan for the sake of the few that are ever read.
      * The density is put back whatever happens: a map left at an export's density would go on drawing four times
      * the pixels for the rest of the session. */
+    // A context lost on the way: the frame is read once the map is back and drawn again, never blank.
     frame(pixelRatio, waitMs) {
-      return this.whenDrawn(waitMs === undefined ? 10000 : waitMs).then(() => this._readFrame(pixelRatio));
+      return this._engineBack()
+        .then(() => this.whenDrawn(waitMs === undefined ? 10000 : waitMs))
+        .then(() => (this._styleLoaded ? this._readFrame(pixelRatio) : null))
+        .then(canvas => canvas || this.frame(pixelRatio, waitMs));
     },
     /* Everything the map was asked to draw, drawn. A source given new data parses it away from the page and goes on
      * drawing what it had until that comes back, so a frame read in the same breath as a change is a frame of the
@@ -334,6 +342,7 @@ window.MB = window.MB || {};
         gl.on('idle', done);
       });
     },
+    // (null: the context was lost before there was a frame)
     _readFrame(pixelRatio) {
       const gl = this._gl;
       const was = typeof gl.getPixelRatio === 'function' ? gl.getPixelRatio() : null;
@@ -349,11 +358,14 @@ window.MB = window.MB || {};
       };
       return new Promise((resolve, reject) => {
         let done = false;
+        const lost = () => { if (!done) { done = true; gl.off('render', read); resolve(null); } };
         const read = () => {
           if (done) return;
+          const canvas = gl.getCanvas();
+          if (contextLost(canvas)) { lost(); return; } // (the page is only told of it a moment later)
           done = true;
+          gl.off('webglcontextlost', lost);
           try {
-            const canvas = gl.getCanvas();
             const out = kit.DomUtil.create('canvas');
             out.width = canvas.width;
             out.height = canvas.height;
@@ -363,6 +375,7 @@ window.MB = window.MB || {};
         };
         try {
           gl.once('render', read);
+          gl.once('webglcontextlost', lost);
           if (want !== was && typeof gl.setPixelRatio === 'function') { forced = true; gl.setPixelRatio(want); }
           gl.triggerRepaint();
         } catch (e) { done = true; reject(e); }
@@ -455,16 +468,50 @@ window.MB = window.MB || {};
     // the app sets its base map before that. Done at once when the style is already up, so nothing is ever deferred
     // by a frame for no reason.
     //
-    // "Up" is the style itself being parsed, which the engine announces once and never takes back (nothing here ever
-    // replaces the style). It is not the engine's own isStyleLoaded(), which also answers no while any source still
-    // has a tile in flight - so asking that would turn the switch to another base map into a no-op whenever tiles
-    // happened to be loading, which is most of the time.
+    // "Up" is the style itself being parsed. It is not the engine's own isStyleLoaded(), which also answers no while
+    // any source still has a tile in flight - so asking that would turn the switch to another base map into a no-op
+    // whenever tiles happened to be loading, which is most of the time.
+    //
+    // It goes down again with a lost graphics context: the engine then has no style at all, and what comes back is the
+    // style of the moment of the loss. A change made to the engine meanwhile throws or is forgotten, so everything
+    // that changes it - base map, relief, drawing, labels - comes through here, waits, and is done in the order it was
+    // asked for once the style is back. Asked twice, each of them must do by then what is wanted by then.
     whenStyleReady(fn) {
       if (this._styleLoaded) fn();
       else this._styleWaiting.push(fn);
       return this;
     },
     styleReady() { return this._styleLoaded; },
+    _styleUp() {
+      this._styleLoaded = true;
+      this._styleAway = null;
+      const waiting = this._styleWaiting;
+      this._styleWaiting = [];
+      // one that fails must not cost the map the others
+      for (const fn of waiting) { try { fn(); } catch (e) { console.warn('GenGIS: a change to the map failed', e); } }
+    },
+    // The context is lost. The engine has just put a copy of its style aside, to begin again from - but lost a second
+    // time before that copy was parsed, it puts an empty one there and would never draw again. So it is given the
+    // whole one back. (tests/lostcontext.test.js looks the name up in the vendored engine)
+    _styleGone() {
+      const copy = this._gl._lostContextStyle;
+      if (copy && copy.style) this._styleAway = copy;
+      else {
+        this._styleAway = this._styleAway || { style: EMPTY_STYLE(), images: {} };
+        this._gl._lostContextStyle = this._styleAway;
+      }
+      this._styleLoaded = false;
+    },
+    // Resolves once the engine can be drawn with; rejects if its context is not coming back.
+    _engineBack() {
+      if (this._styleLoaded) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const over = () => { this.off('enginelost', over); reject(new Error('The map can no longer be drawn. Reload the page and try again.')); };
+        if (this._engineOver) { over(); return; }
+        this.on('enginelost', over);
+        this.whenStyleReady(() => { this.off('enginelost', over); resolve(); });
+      });
+    },
 
     // The class is the pane's name as a class of the kit's own: 'markerPane' is mb-marker-pane, and a pane the app
     // names itself ('mb-adsb') is mb-adsb-pane - the same names css/app.css has always styled, under this prefix.

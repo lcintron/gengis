@@ -232,7 +232,7 @@ window.MB = window.MB || {};
   // The ground as the tilt wants it. It comes off at the end of a movement only: the engine finishes an animation or a
   // drag with the ground it began it with.
   function follow(map) {
-    if (map._reliefAway) return;
+    if (!map.styleReady()) return;
     const gl = map.engine(), pitch = gl.getPitch();
     if (!map._groundWanted || !pitch) {
       if (map._ground && (!pitch || !map._groundWanted) && !gl.isMoving()) lower(map);
@@ -253,7 +253,6 @@ window.MB = window.MB || {};
     if (gl._requestedCameraState) gl._requestedCameraState.setElevation(height); // (the animation's own, which it goes on from)
   }
   function setGroundOn(map) {
-    if (map._reliefAway) return;
     if (map._groundWanted) { follow(map); return; }
     if (map._ground && map.engine().isMoving()) map.engine().stop();
     lower(map);
@@ -367,12 +366,10 @@ window.MB = window.MB || {};
   };
 
   function apply(map) {
-    if (map._reliefAway) return;
     if (!!map._reliefWanted !== !!map._relief) { if (map._reliefWanted) putOn(map); else takeOff(map); }
     setGroundOn(map);
   }
-  // A lost graphics context takes the engine's style with it, and what comes back is the style of that moment. So
-  // nothing is changed meanwhile, and what is wanted by then is applied once the style is up again.
+  // What is wanted is applied once the style is up, which it is not while the graphics context is lost (whenStyleReady).
   function watch(map) {
     if (map._reliefWatched) return;
     map._reliefWatched = true;
@@ -380,15 +377,12 @@ window.MB = window.MB || {};
     // The standing ground went with the context, but the engine goes on holding it: the frames it draws before the style
     // is back up would throw for it.
     gl.on('webglcontextlost', () => {
-      map._reliefAway = true;
       if (map._ground) { map._ground = null; gl.terrain = null; gl._elevationFreeze = false; }
       if (shaded === map) forgetAll();
-    });
-    gl.on('style.load', () => {
-      if (!map._reliefAway) return;
-      map._reliefAway = false;
-      if (gl.getTerrain && gl.getTerrain()) gl.setTerrain(null); // (as it stood then: put up again below, as it is to stand now)
-      apply(map);
+      map.whenStyleReady(() => {
+        if (gl.getTerrain && gl.getTerrain()) gl.setTerrain(null); // (as it stood then: put up again below, as it is to stand now)
+        apply(map);
+      });
     });
     const ours = e => !!e.sourceId && (e.sourceId === map._relief || e.sourceId === map._groundSource);
     gl.on('dataabort', e => { const c = ours(e) && e.coord && e.coord.canonical; if (c) unwant(c.z + '/' + c.x + '/' + c.y); });

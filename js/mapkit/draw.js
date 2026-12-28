@@ -1555,8 +1555,8 @@ window.MB = window.MB || {};
     this.pointerAt = null;         // the last pointer event, for working the hover out again after a move
     this.hlDirty = false;
     this.hlUp = false;
-    this.built = false;
-    map.whenStyleReady(() => { this.built = true; this.flush(); });
+    this.waits = false;            // for the engine's style, to draw what has changed without one
+    this._flushOnceUp();
     map.onPointer((type, e) => this._pointer(type, e));
     // The map arriving somewhere moves what is under the pointer without the pointer moving: whatever was hovered
     // is let go of properly, and what is under it now is worked out again. A zoom also changes how large a picture
@@ -1640,9 +1640,18 @@ window.MB = window.MB || {};
     },
 
     _schedule() {
-      if (this.frame || !this.built) return;
+      if (!this.map.styleReady()) { this._flushOnceUp(); return; }
+      if (this.frame) return;
       const run = () => { this.frame = 0; this.flush(); };
       this.frame = window.requestAnimationFrame ? window.requestAnimationFrame(run) : setTimeout(run, 16);
+    },
+
+    // No style, as the map starts and while its graphics context is lost: nothing is told to the engine. What
+    // changes is noted as ever (dirty), and drawn in one go as it stands when the style is there.
+    _flushOnceUp() {
+      if (this.waits) return;
+      this.waits = true;
+      this.map.whenStyleReady(() => { this.waits = false; this.flush(); });
     },
 
     /* ----- the frame ----- */
@@ -1652,7 +1661,7 @@ window.MB = window.MB || {};
      * nothing else. Left on the list it would be tried again on every frame for ever, and every pane behind it in
      * the list would never be drawn at all, so a map that met one bad object would stop drawing altogether. */
     flush() {
-      if (!this.built) return;
+      if (!this.map.styleReady()) { this._flushOnceUp(); return; }
       if (this.frame && window.cancelAnimationFrame) { window.cancelAnimationFrame(this.frame); this.frame = 0; }
       const todo = Array.from(this.dirty);
       this.dirty.clear();
@@ -1738,13 +1747,15 @@ window.MB = window.MB || {};
       const v = Math.max(0, Math.min(1, num(value, 1)));
       if (this.opacity.get(name) === v) return this;
       this.opacity.set(name, v);
-      const pane = this.panes.get(name);
-      if (!pane) return this;                       // nothing drawn there yet: it is read when something is
-      for (const spec of pane.on) {
-        const made = this._layerSpec('mb-d-' + name, spec, v);
-        if (!made.paint) continue;
-        for (const key in made.paint) { if (this.gl.getLayer(made.id)) this.gl.setPaintProperty(made.id, key, made.paint[key]); }
-      }
+      this.map.whenStyleReady(() => {
+        const pane = this.panes.get(name);
+        if (!pane) return;                          // nothing drawn there yet: it is read when something is
+        for (const spec of pane.on) {
+          const made = this._layerSpec('mb-d-' + name, spec, this.paneOpacity(name));
+          if (!made.paint) continue;
+          for (const key in made.paint) { if (this.gl.getLayer(made.id)) this.gl.setPaintProperty(made.id, key, made.paint[key]); }
+        }
+      });
       return this;
     },
     paneOpacity(name) { const v = this.opacity.get(name); return v === undefined ? 1 : v; },
@@ -1885,6 +1896,7 @@ window.MB = window.MB || {};
     },
     _think(time) {
       if (this.gl.isMoving()) return;                      // (it is asked for again when the map has arrived)
+      if (!this.map.styleReady()) { this.map.whenStyleReady(() => this._thinkSoon()); return; }
       const pane = Array.from(this.panes.values()).find(p => this._wants(p));
       const { floor } = planView(this.map.getZoom());
       let job = this.job;
@@ -2078,6 +2090,7 @@ window.MB = window.MB || {};
 
     // The data of a source is in, wherever the map shows it: the layers kept only for the data before it go.
     _dropSpent(source) {
+      if (!this.map.styleReady()) return;
       for (const pane of this.panes.values()) {
         if (!pane.spent || !pane.spent.size || (source && source !== 'mb-d-' + pane.name)) continue;
         for (const id of pane.spent.keys()) this.map.removeEngineLayer(id);
@@ -2480,7 +2493,7 @@ window.MB = window.MB || {};
       const size = this.getSize();
       const box = (b && p) ? { x: p.x + b[0], y: p.y + b[1], width: b[2], height: b[3] } : null;
       const gl = this.engine();
-      const ready = !!(b && gl && gl.hasImage && kit.pictures && gl.hasImage(pictureIdOf(this, marker)));
+      const ready = !!(b && gl && this.styleReady() && gl.hasImage && kit.pictures && gl.hasImage(pictureIdOf(this, marker)));
       const shown = !!(box && ready && box.x + box.width > 0 && box.y + box.height > 0 && box.x < size.x && box.y < size.y);
       return { by: 'engine', box, shown };
     },
@@ -2491,7 +2504,7 @@ window.MB = window.MB || {};
       if (!layer) return null;
       const pane = this.drawing().panes.get(layer._drawPane || layer.options.pane || 'overlayPane');
       const run = pane && pane.runs.find(r => r.kind === 'image' && r.layer === layer);
-      const id = run && run.layers[0].id, spec = id && this.engine().getLayer(id);
+      const id = run && run.layers[0].id, spec = id && this.styleReady() && this.engine().getLayer(id);
       if (!spec) return null;
       const src = this.engine().getSource(spec.source);
       return {

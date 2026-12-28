@@ -294,7 +294,43 @@ window.MB = window.MB || {};
       const lose = gl && gl.getExtension('WEBGL_lose_context');
       if (!lose) return false;
       lose.loseContext();
+      MB.test._lost = lose;
       return true;
+    },
+    // And given back. Resolves once the map is drawn again.
+    giveEngineContextBack() {
+      const gl = MB.map.engine();
+      return new Promise(resolve => {
+        gl.once('style.load', () => gl.once('idle', () => resolve(true)));
+        MB.test._lost.restoreContext();
+      });
+    },
+    // Given back, and taken again before the map has read what it was drawing. Resolves once it is gone again.
+    loseEngineContextAgain() {
+      const gl = MB.map.engine();
+      return new Promise(resolve => {
+        gl.once('webglcontextrestored', () => {
+          gl.once('webglcontextlost', () => setTimeout(() => resolve(true), 100));
+          MB.test.loseEngineContext();
+        });
+        MB.test._lost.restoreContext();
+      });
+    },
+    // Taken away in the very breath the next picture of the map is asked for, and given back `ms` later. How many
+    // pictures were asked for in all is in MB.test.framesAsked.
+    loseEngineContextInFrame(ms) {
+      const read = MB.map._readFrame;
+      MB.test.framesAsked = 0;
+      MB.map._readFrame = function (ratio) {
+        const frame = read.call(this, ratio);
+        if (!MB.test.framesAsked++) { MB.test.loseEngineContext(); setTimeout(() => MB.test.giveEngineContextBack(), ms); }
+        return frame;
+      };
+    },
+    // A shape moved by so many pixels, straight on the map: no tool, no undo step.
+    shiftShape(id, dx, dy) {
+      const l = at(id);
+      l.setLatLngs([MB.test.ring(id).map(p => { const q = MB.test.toPoint(p.lat, p.lng); return MB.test.toLatLng(q.x + dx, q.y + dy); })]);
     },
 
     // What the map's own label shop is holding: how many pictures, how many attempts at ones it could not draw,

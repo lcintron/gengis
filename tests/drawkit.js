@@ -69,6 +69,35 @@ function fakeEngine(container, options) {
   gl.keyboard.disableRotation = () => {};
   gl.touchZoomRotate.disableRotation = () => {};
   function handler() { let on = true; return { enable() { on = true; }, disable() { on = false; }, isEnabled: () => on }; }
+
+  /* The graphics context lost and given back, as the engine goes about it: its style is gone at once (asked anything
+   * about it, it throws), and is built again from the copy it put aside at that moment - some frames after the context
+   * is back (`parsed`), and from nothing if the style was not there yet to be copied. */
+  let style = 'up';
+  gl._lostContextStyle = { style: null, images: null };
+  for (const name of ['addSource', 'removeSource', 'getSource', 'addLayer', 'removeLayer', 'getLayer', 'setPaintProperty', 'getPaintProperty', 'addImage', 'hasImage', 'removeImage']) {
+    const real = gl[name] || (id => { if (name === 'removeImage') delete gl.images[id]; });
+    gl[name] = (...a) => { if (style !== 'up') throw new Error('the engine has no style: ' + name); return real(...a); };
+  }
+  gl.lose = () => {
+    const { sources, layers, order, images } = gl;
+    gl._lostContextStyle = { style: style === 'up' ? JSON.stringify({ sources, layers, order }) : undefined, images: Object.assign({}, images) };
+    style = 'gone';
+    Object.assign(gl, { sources: {}, layers: {}, order: [] });
+    gl.fire('webglcontextlost');
+  };
+  let copy = null;
+  gl.giveBack = () => { copy = gl._lostContextStyle; gl._lostContextStyle = { style: null, images: null }; gl.fire('webglcontextrestored'); };
+  gl.parsed = () => {
+    if (!copy || !copy.style) return;                     // (a style that is none is never parsed)
+    const was = typeof copy.style === 'string' ? JSON.parse(copy.style) : Object.assign({ order: [] }, copy.style, { layers: {} });
+    style = 'up';
+    gl.images = copy.images;
+    Object.assign(gl, { sources: {}, layers: was.layers, order: was.order });
+    for (const id in was.sources) gl.addSource(id, was.sources[id]);
+    gl.fire('style.load');
+  };
+  gl.back = () => { gl.giveBack(); gl.parsed(); };
   return gl;
 }
 
@@ -115,7 +144,7 @@ function loadDraw(options, prepare) {
   engine.getCanvasContainer().clientWidth = container.clientWidth;
   engine.getCanvasContainer().clientHeight = container.clientHeight;
   map.invalidateSize();
-  engine.fire('load');                       // the engine announcing that its style is parsed
+  if (!options || !options.notYet) engine.fire('load'); // the engine announcing that its style is parsed
   // The screen drawing a frame: what the renderer waits for before it works out what is under the pointer.
   const frame = () => { const todo = frames.splice(0, frames.length); for (const fn of todo) if (fn) fn(); };
   // Nobody touching the map for a while: every timer that waits runs, and every one those set. Answers how many.

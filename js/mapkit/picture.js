@@ -482,8 +482,15 @@ window.MB = window.MB || {};
   function addToEngine(map, rec, pixels) {
     const gl = map.engine && map.engine();
     rec.map = map;
-    if (!gl || !gl.addImage || gl.hasImage(rec.id)) return;
-    gl.addImage(rec.id, { width: rec.width, height: rec.height, data: new Uint8Array(pixels.data) }, { pixelRatio: rec.pixelRatio });
+    if (!gl || !gl.addImage) return;
+    map.whenStyleReady(() => {
+      if (gl.hasImage(rec.id)) return;
+      gl.addImage(rec.id, { width: rec.width, height: rec.height, data: new Uint8Array(pixels.data) }, { pixelRatio: rec.pixelRatio });
+    });
+  }
+  function takeFromEngine(rec) {
+    const map = rec.map, gl = map && map.engine && map.engine();
+    if (gl && rec.id) map.whenStyleReady(() => { if (gl.hasImage(rec.id)) gl.removeImage(rec.id); });
   }
 
   // Pictures nothing has asked for in a while are given back, oldest first - never in the frame they went unused,
@@ -508,8 +515,7 @@ window.MB = window.MB || {};
     idle.sort((a, b) => a.idleAt - b.idleAt);
     for (const rec of idle.slice(0, idle.length - IDLE_KEEP)) {
       if (rec.idleAt === now) continue; // it only fell idle in this pass
-      const gl = rec.map && rec.map.engine && rec.map.engine();
-      if (gl && gl.hasImage(rec.id)) gl.removeImage(rec.id);
+      takeFromEngine(rec);
       byKey.delete(rec.key);
     }
   }
@@ -524,10 +530,7 @@ window.MB = window.MB || {};
   // Everything measured again: the screen's pixel density changed (a window moved to another monitor), or the
   // stylesheet did. Whoever draws them is told to draw them again.
   function restyle() {
-    byKey.forEach(rec => {
-      const gl = rec.map && rec.map.engine && rec.map.engine();
-      if (gl && rec.id && gl.hasImage(rec.id)) gl.removeImage(rec.id);
-    });
+    byKey.forEach(takeFromEngine);
     byKey.clear();
     usedBy.clear();
     pending = [];       // what a frame had asked for is about to be asked for again, at the new size

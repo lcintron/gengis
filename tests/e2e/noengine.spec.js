@@ -133,6 +133,8 @@ test('a graphics context that never comes back says so, and the open project can
 
   // the context really taken away, as a driver reset takes it (the map is given its own time to get it back)
   expect(await page.evaluate(() => MB.test.loseEngineContext()), 'the context can be taken away here').toBe(true);
+  // what is done meanwhile throws nothing, and is in what is saved
+  await page.evaluate(() => { MB.setBasemap('esriSat'); MB.restoreFeature({ type: 'line', name: 'Drawn without a map', style: Object.assign({}, MB.currentStyle), latlngs: [[40, -100], [40.01, -100]] }); });
   const box = page.locator('#map .mb-no-map-box');
   await expect(box, 'after the wait for it to come back').toBeVisible({ timeout: 15000 });
   await expect(box).toContainText('The map stopped being drawn');
@@ -141,4 +143,5 @@ test('a graphics context that never comes back says so, and the open project can
   await page.waitForFunction(() => window.savedFiles.length > 0);
   const data = JSON.parse(await savedText(page, 0));
   expect(data.name, 'the project that was open, written from the app and not from storage').toBe('Lost context');
+  expect([data.basemap.name, data.features.map(f => f.name)]).toEqual(['Esri World Imagery', ['Drawn without a map']]);
 });

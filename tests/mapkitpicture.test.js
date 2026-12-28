@@ -43,7 +43,7 @@ function shop() {
   const { kit, pictures, doc, images, frames } = load();
   const engine = { held: new Map(), hasImage: id => engine.held.has(id), addImage: (id, img) => engine.held.set(id, img), removeImage: id => engine.held.delete(id) };
   const pane = doc.createElement('div');
-  const map = { engine: () => engine, getPane: () => pane, _htmlCorner: () => 'translate3d(0px,0px,0)' };
+  const map = { engine: () => engine, whenStyleReady: fn => fn(), getPane: () => pane, _htmlCorner: () => 'translate3d(0px,0px,0)' };
   const box = { left: 100, top: 100, right: 122, bottom: 122, width: 22, height: 22 };
   const label = html => {
     const m = marker(kit, html || '<svg viewBox="0 0 24 24"></svg>');
