@@ -310,6 +310,55 @@ test('Ctrl and drag on an object turns the map and leaves the object where it is
   expect(await steps(page), 'nothing was done to undo').toBe(was);
 });
 
+// A place inside the upright box around a turned view and yet off the screen: near that box's north-east corner.
+const boxCorner = page => page.evaluate(() => {
+  const v = MB.test.viewBox().view;
+  const ll = { lat: v.north - (v.north - v.south) * 0.04, lng: v.east - (v.east - v.west) * 0.04 };
+  const p = MB.test.toPoint(ll.lat, ll.lng), size = MB.test.size();
+  return { ll, off: p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y };
+});
+const onScreen = (page, ll) => page.evaluate(q => {
+  const p = MB.test.toPoint(q.lat, q.lng), size = MB.test.size();
+  return p.x >= 0 && p.y >= 0 && p.x <= size.x && p.y <= size.y;
+}, ll);
+
+test('an object chosen in the list, and what a search finds, is brought into view on a turned map', async ({ page }) => {
+  await start(page);
+  for (const [bearing, pitch] of [[45, 0], [30, 40]]) {
+    await page.evaluate(() => MB.test.setView(40, -100, 14));
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    const corner = await boxCorner(page);
+    expect(corner.off, 'the corner of the box is off the screen').toBe(true);
+    const id = await page.evaluate(ll => {
+      const f = MB.restoreFeature({ type: 'marker', name: 'Corner', latlng: [ll.lat, ll.lng], style: MB.deepClone(MB.currentStyle) });
+      MB.commit('add marker');
+      return f.mb.id;
+    }, corner.ll);
+    await page.locator(`#layerScroll .obj-item[data-fid="${id}"]`).click();
+    await still(page);
+    expect(await onScreen(page, corner.ll), `bearing ${bearing} pitch ${pitch}: the object is on the screen`).toBe(true);
+
+    // one that is on the screen already moves nothing
+    const was = await view(page);
+    await page.locator(`#layerScroll .obj-item[data-fid="${id}"]`).click();
+    await still(page);
+    expect(await view(page), 'and chosen again, the map stays').toEqual(was);
+
+    await page.evaluate(() => MB.test.setView(40, -100, 14));
+    await still(page);
+    await page.evaluate(async ll => { // the search itself, with an answer of our own in place of the service's
+      MB.search.overpass = async () => ({ elements: [ll, { lat: 40, lng: -100 }].map((p, i) => ({ type: 'node', id: i + 1, lat: p.lat, lon: p.lng, tags: { name: 'Cafe ' + i } })) });
+      MB.ui.showTab('places');
+      await MB.ui.runPoiSearch('amenity=cafe');
+    }, corner.ll);
+    await expect(page.locator('.poi-item')).toHaveCount(2);
+    await still(page);
+    expect(await onScreen(page, corner.ll), `bearing ${bearing} pitch ${pitch}: every result is on the screen`).toBe(true);
+    await page.evaluate(() => { MB.ui.clearPoiResults(); MB.ui.showTab('layers'); });
+  }
+});
+
 test('undoing a change leaves the camera where the user put it', async ({ page }) => {
   await start(page);
   await addFeature(page, { type: 'line', name: 'Route', points: [{ x: 300, y: 250 }, { x: 420, y: 250 }] });
@@ -492,7 +541,12 @@ async function dragScaleHandle(page, h, dx, dy, hold) {
   return asked;
 }
 const scaleBox = page => page.evaluate(() => { const s = MB.scaler.box.style; return { w: parseFloat(s.width), h: parseFloat(s.height) }; });
-const pickForScaling = (page, id) => page.evaluate(i => { MB.tools.set('select'); MB.selectFeature(MB.featureLayers[i]); MB.tools.set('scale'); }, id);
+async function pickForScaling(page, id) {
+  await tool(page, 'select');
+  await click(page, await hitPoint(page, id));
+  await tool(page, 'scale');
+  await expect(page.locator('.mb-scale-box')).toBeVisible();
+}
 
 test('the Scale box of a circle is as big as the circle on a turned map, and pulls it by its handles', async ({ page }) => {
   await start(page);

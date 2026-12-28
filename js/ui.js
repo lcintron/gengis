@@ -987,6 +987,15 @@ window.MB = window.MB || {};
     }
   }
 
+  // Whether a place is on the screen now. North-up and flat that is the box the view covers; a turned or tilted view
+  // does not fill the box around it, whose corners are off the screen.
+  function onScreen(latlng) {
+    const map = MB.map;
+    if (!map.getBearing() && !map.getPitch()) return map.getBounds().contains(latlng);
+    const p = map.toScreen(latlng), size = map.getSize();
+    return p.x >= 0 && p.y >= 0 && p.x <= size.x && p.y <= size.y;
+  }
+
   function objectClick(e, item) {
     const fid = item.dataset.fid, f = MB.featureLayers[fid];
     if (!f) return;
@@ -1002,7 +1011,7 @@ window.MB = window.MB || {};
       if (e.shiftKey) { selectFromList(f, true); return; }
       selectFromList(f);
       const c = MB.featureCenter(f);
-      if (c && !MB.map.getBounds().contains(c)) MB.zoomToFeature(f);
+      if (c && !onScreen(c)) MB.zoomToFeature(f);
     }
   }
 
@@ -1931,7 +1940,7 @@ window.MB = window.MB || {};
       });
       out.appendChild(all);
       out.appendChild(list);
-      if (g.getBounds().isValid() && !MB.map.getBounds().contains(g.getBounds())) MB.map.fitBounds(g.getBounds().pad(0.1));
+      if (g.getBounds().isValid() && !pois.every(p => onScreen(p.latlng))) MB.map.fitBounds(g.getBounds().pad(0.1));
     }
     function addPoi(p, silent) {
       const f = MB.restoreFeature({ type: 'marker', latlng: [p.latlng.lat, p.latlng.lng], name: p.name, style: MB.newShapeStyle(true) });
