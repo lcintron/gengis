@@ -187,6 +187,31 @@ test('changed in both places: conflict, and nothing is overwritten on either sid
   assert.ok(app.toasts.some(t => /edited in two places/.test(t)));
 });
 
+test('a text emptied and not left yet is this device\'s own change: the cloud copy does not replace it unasked', async () => {
+  const { server, app } = await connected();
+  app.open('p1');
+  server.writeRemote(fileOf(server, 'Alpha.gengis.json').id, JSON.stringify(project('p1', 'Alpha', 6)));
+  // the window is behind another one, with the caret still in a box whose words are gone: leaving it removes the text
+  app.onLeave = () => { app.P.dirtyFlag = true; };
+  await app.C.pull(true); await app.settle();
+  assert.equal(app.loaded.length, 0);
+  assert.equal(linkOf(app, 'p1').state, 'conflict', 'the user decides');
+});
+
+test('a box being typed in is not left for a cloud change', async () => {
+  const { server, app } = await connected();
+  app.open('p1');
+  server.writeRemote(fileOf(server, 'Alpha.gengis.json').id, JSON.stringify(project('p1', 'Alpha', 6)));
+  // the user goes into the box while the copy is on its way
+  const fetch = app.C.env.fetch;
+  app.C.env.fetch = async (url, o) => { const r = await fetch(url, o); if (/\/content/.test(String(url))) app.typing = true; return r; };
+  await app.C.pull(true); await app.settle();
+  app.C.env.fetch = fetch;
+  assert.equal(app.typing, true, 'the copy was fetched');
+  assert.equal(app.loaded.length, 0);
+  assert.equal(app.left, 0, 'the caret stays where it is');
+});
+
 async function inConflict() {
   const r = await connected();
   const f = fileOf(r.server, 'Alpha.gengis.json');
@@ -213,6 +238,17 @@ test('conflict → use the cloud copy: this version is kept as a recovery copy',
   assert.equal(linkOf(app, 'p1').state, 'synced');
   assert.ok(app.toasts.some(t => /^Using the OneDrive version\. Yours is in earlier copies\.$/.test(t)));
 });
+
+for (const choice of ['cloud', 'mine']) {
+  test('conflict → ' + choice + ', with a text emptied and not left yet: it is left before anything is kept or uploaded', async () => {
+    const { server, app } = await inConflict();
+    app.device.locksHeld.set('p1', app.tabId); app.open('p1');
+    app.onLeave = () => app.save(project('p1', 'Alpha', 4)); // the emptied text goes, and that is saved
+    await app.C.resolve('p1', choice); await app.settle();
+    const kept = choice === 'cloud' ? app.device.projects.copies.map(c => c.data).pop() : content(server, 'Alpha.gengis.json');
+    assert.equal(kept.features.length, 4, 'without the text that was emptied');
+  });
+}
 
 test('conflict → use the cloud copy in the open project with undo steps: says the history was cleared', async () => {
   const { app } = await inConflict();

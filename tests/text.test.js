@@ -1085,7 +1085,7 @@ test('every path that saves, closes or replaces the project commits pending typi
   assert.match(desktop, /D\.onFlush\(async \(\) => \{ MB\.flushEdits\(\);/, 'the desktop window closing');
   assert.match(desktop, /addEventListener\('pagehide', \(\) => \{\n    MB\.flushEdits\(\);/, 'and the file written as the page goes');
   const cloud = read('js/cloudsync.js');
-  assert.match(cloud, /if \(open\) MB\.flushEdits\(\);[\s\S]*?const localChanged =/, 'before a cloud copy decides whether this device has changes');
+  assert.match(cloud, /if \(open\) \{ if \(!MB\.features\.textFocused\(\)\) MB\.features\.leaveText\(\); MB\.flushEdits\(\); \}[\s\S]*?const localChanged =/, 'before a cloud copy decides whether this device has changes');
   assert.match(cloud, /if \(mine && MB\.features\.textFocused\(\)\) continue;/, 'and no cloud copy replaces the project while a text is being typed in');
   // the copy is fetched before it replaces anything: typing is checked again, and the pending commit taken, before
   // the first thing of that copy is written (tests/cloudsync.test.js drives the round itself)
