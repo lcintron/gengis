@@ -153,37 +153,49 @@ test('a PNG at 1x is the size of the map, with the shape\'s own fill on it and t
 });
 
 // A pan is taken by the box the pins are in, not by each pin (js/mapkit/html.js), and the picture is made from a copy
-// of the page: a pin has to be in it where the map has been dragged to.
-test('after a pan a pin is in the picture where it is on the map', async ({ page }) => {
-  await start(page, { tiles: true });
-  const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 }, style: { color: '#ff00ff', fillColor: '#ff00ff' } });
-  await catchSaves(page);
-  // The middle of everything magenta in the picture, from the place the pin stands on.
-  const inkFrom = async at => {
-    const ink = await page.evaluate(async i => {
-      const bitmap = await createImageBitmap(window.savedFiles[i].blob);
-      const el = document.createElement('canvas');
-      el.width = bitmap.width; el.height = bitmap.height;
-      const ctx = el.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(bitmap, 0, 0);
-      const px = ctx.getImageData(0, 0, el.width, el.height).data;
-      let n = 0, x = 0, y = 0;
-      for (let k = 0; k < px.length; k += 4) if (px[k] > 200 && px[k + 1] < 60 && px[k + 2] > 200) { n++; x += (k / 4) % el.width; y += Math.floor(k / 4 / el.width); }
-      return { n, x: x / n, y: y / n };
-    }, at);
-    const pin = await center(page, id);
-    return { n: ink.n, x: ink.x - pin.x, y: ink.y - pin.y, pin };
-  };
-  try {
-    const before = await inkFrom((await exportMap(page, 'png', 1)).at);
-    expect(before.n, 'the pin is in the picture').toBeGreaterThan(50);
-    await drag(page, { x: 600, y: 450 }, { x: 687, y: 511 });
-    await still(page);
-    const after = await inkFrom((await exportMap(page, 'png', 1)).at);
-    expect(Math.hypot(after.pin.x - before.pin.x, after.pin.y - before.pin.y), 'the map was dragged').toBeGreaterThan(80);
-    expect(Math.hypot(after.x - before.x, after.y - before.y), 'and the pin stands on its place in the picture as before').toBeLessThanOrEqual(1);
-  } finally { await letSaveAgain(page); }
-});
+// of the page: a pin has to be in it where the map has been dragged to. A drag leaves the map between two pixels, so
+// both sides are read finer than one: the place from the engine's own projection (MB.test.center is on whole
+// pixels), and the pin as the middle of its ink, each pixel counted for as much of the pin as is in it - a pixel on
+// its edge that counts whole or not at all moves the middle by a good part of a pixel.
+for (const scale of [1, 2]) {
+  test(`after a pan a pin is in the picture where it is on the map, at ${scale}x`, async ({ page }) => {
+    await start(page, { tiles: true });
+    const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 }, style: { color: '#ff00ff', fillColor: '#ff00ff' } });
+    await catchSaves(page);
+    // Where the middle of the ink is in the picture, seen from the pin's place, in pixels of the map.
+    const inkFrom = async at => {
+      const ink = await page.evaluate(async ([i, k]) => {
+        const bitmap = await createImageBitmap(window.savedFiles[i].blob);
+        const el = document.createElement('canvas');
+        el.width = bitmap.width; el.height = bitmap.height;
+        const ctx = el.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(bitmap, 0, 0);
+        const px = ctx.getImageData(0, 0, el.width, el.height).data;
+        let sum = 0, x = 0, y = 0;
+        for (let p = 0; p < px.length; p += 4) {
+          const magenta = Math.min(px[p], px[p + 2]) - px[p + 1];   // none in white, in the shadow or in the green tiles
+          if (magenta <= 0) continue;
+          sum += magenta;
+          x += magenta * ((p / 4) % el.width + 0.5);
+          y += magenta * (Math.floor(p / 4 / el.width) + 0.5);
+        }
+        return { much: sum / 255 / k / k, x: x / sum / k, y: y / sum / k };
+      }, [at, scale]);
+      const pin = await page.evaluate(i => { const ll = MB.test.ring(i)[0]; return MB.test.enginePoint(ll.lat, ll.lng); }, id);
+      return { much: ink.much, x: ink.x - pin.x, y: ink.y - pin.y, pin };
+    };
+    try {
+      const before = await inkFrom((await exportMap(page, 'png', scale)).at);
+      expect(before.much, 'the pin is in the picture').toBeGreaterThan(50);
+      expect(Math.abs(before.x), 'standing straight up from its place').toBeLessThanOrEqual(0.25);
+      await drag(page, { x: 600, y: 450 }, { x: 687, y: 511 });
+      await still(page);
+      const after = await inkFrom((await exportMap(page, 'png', scale)).at);
+      expect(Math.hypot(after.pin.x - before.pin.x, after.pin.y - before.pin.y), 'the map was dragged').toBeGreaterThan(80);
+      expect(Math.hypot(after.x - before.x, after.y - before.y), 'and the pin stands on its place in the picture as before').toBeLessThanOrEqual(0.25);
+    } finally { await letSaveAgain(page); }
+  });
+}
 
 test('at 2x the picture is twice the map in each direction, and the shape is where it belongs in it', async ({ page }) => {
   await start(page, { tiles: true });
