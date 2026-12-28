@@ -18,6 +18,31 @@ async function connected(o) {
   return { server, app };
 }
 
+test('a project an earlier version stored with a credential in it is uploaded without, once, and is no change of its own', async () => {
+  const source = { id: 'w', name: 'Ours', type: 'wms', url: 'https://w.example.com/wms?token=SECRET', layers: 'a', wmsParams: { token: 'SECRET', MAP: 'a' } };
+  const { server, app } = await connected({ projects: [project('p1', 'Alpha', 3, { tileProviders: [source] })] });
+  assert.ok(!server.live().some(f => f.content.toString().includes('SECRET')), 'the cloud never gets it');
+  assert.deepEqual(content(server, 'Alpha.gengis.json').tileProviders, [Object.assign({}, source, { url: 'https://w.example.com/wms?token={key}', wmsParams: { MAP: 'a' } })]);
+  assert.equal(linkOf(app, 'p1').state, 'synced');
+  const etag = linkOf(app, 'p1').etag;
+  app.MB.emit('saved', 'p1'); await app.settle();
+  await app.C.pull(true); await app.settle();
+  assert.equal(linkOf(app, 'p1').etag, etag, 'not uploaded again');
+  assert.equal(linkOf(app, 'p1').state, 'synced', 'and no conflict with itself');
+
+  // connected anew, its file is found in the folder and taken for its own
+  const again = makeApp({ server });
+  again.device.projects.put(project('p1', 'Alpha', 3, { tileProviders: [source] }), true);
+  await again.connect(); await again.settle();
+  assert.equal(linkOf(again, 'p1').state, 'synced');
+  assert.equal(server.live().length, 1);
+
+  // edited, it goes up again, and again without
+  again.save(project('p1', 'Alpha', 4, { tileProviders: [source] })); await again.settle();
+  assert.equal(content(server, 'Alpha.gengis.json').features.length, 4);
+  assert.ok(!server.live().some(f => f.content.toString().includes('SECRET')));
+});
+
 test('connecting uploads every named project, never drafts', async () => {
   const { server, app } = await connected({ projects: [project('p1', 'Alpha', 3), project('p2', 'Beta', 1), project('d1', 'Untitled map', 2)] });
   assert.equal(app.C.accounts.length, 1);
