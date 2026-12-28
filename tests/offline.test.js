@@ -2869,8 +2869,8 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   app.MB.data = {
     catalog: () => sets, minZoomOf: () => 8, levelFor: def => ({ idx: 0, whole: false, cellSize: def.size }),
     cellsFor(b, size, max) { // as js/datalayers.js: 24 unless told otherwise, and it stops just past the limit
-      const out = [];
-      for (let lat = b.getSouth(); lat < b.getNorth() - 1e-9; lat += size) for (let lng = b.getWest(); lng < b.getEast() - 1e-9; lng += size) if (out.length < (max || 24) + 2) out.push({ key: lat.toFixed(2) + '_' + lng.toFixed(2) });
+      const out = [], from = v => Math.floor(v / size + 1e-6) * size;
+      for (let lat = from(b.getSouth()); lat < b.getNorth() - 1e-9; lat += size) for (let lng = from(b.getWest()); lng < b.getEast() - 1e-9; lng += size) if (out.length < (max || 24) + 2) out.push({ key: lat.toFixed(2) + '_' + lng.toFixed(2), bounds: { getCenter: () => ({ lat: lat + size / 2, lng: lng + size / 2 }) } });
       return out;
     },
     loadCell: async (ds, cell) => { loaded.push(ds.def.id + ' ' + cell.key); }
@@ -2888,4 +2888,20 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   assert.deepEqual([n('fine'), n('coarse')], [200, 100]);
   assert.deepEqual(cut(large), ['fine'], 'the layer stored in part is the one the dialog names');
   assert.equal(O.areas[O.areas.length - 1].dataCells, 300, 'and the record counts what is held');
+
+  // what is kept of that layer is the ground around the middle of the view, wherever in the area that is
+  const box = app.L.latLngBounds(large);
+  const away = (c, m) => { const p = c.bounds.getCenter(); return Math.hypot(p.lat - m.lat, (p.lng - m.lng) * Math.cos(m.lat * Math.PI / 180)); };
+  for (const middle of [{ lat: 40.3, lng: -74.5 }, { lat: 40.05, lng: -74.95 }]) {
+    const all = app.MB.data.cellsFor(box, 0.05, Infinity).map(c => away(c, middle)).sort((a, b) => a - b);
+    const kept = O.dataParts(box, 10, 10, middle).find(p => p.ds.def.id === 'fine').cells;
+    assert.equal(new Set(kept.map(c => c.key)).size, 200);
+    assert.ok(Math.max(...kept.map(c => away(c, middle))) <= all[199] + 1e-6, 'no cell left out is nearer than one kept');
+  }
+  // an area far too large is looked at around the middle only
+  let made = 0;
+  const cellsFor = app.MB.data.cellsFor;
+  app.MB.data.cellsFor = (b, size, max) => { const cells = cellsFor(b, size, max); made += cells.length; return cells; };
+  assert.equal(O.dataParts(app.L.latLngBounds([[-60, -170], [70, 170]]), 10, 10, { lat: 40, lng: -100 })[0].cells.length, 200);
+  assert.ok(made < 5000, made + ' cells of more than ten million looked at');
 });

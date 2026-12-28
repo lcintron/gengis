@@ -21,6 +21,22 @@ window.MB = window.MB || {};
   // no flag). True whether it lost all of them or some.
   const STALE_NOTE = '<span class="warn">Download again: some tiles are missing</span>';
 
+  // Of the data cells over an area with more of them than a download takes, those nearest a place. They are looked for
+  // in a box around it that grows until it holds enough: a wide area has hundreds of thousands.
+  function nearestCells(bounds, size, middle) {
+    const s = bounds.getSouth(), w = bounds.getWest(), n = bounds.getNorth(), e = bounds.getEast();
+    const lat = middle ? middle.lat : (s + n) / 2, lng = middle ? middle.lng : (w + e) / 2;
+    const narrow = Math.max(0.1, Math.cos(lat * Math.PI / 180)); // a degree east, in degrees north
+    const away = c => { const m = c.bounds.getCenter(); return Math.hypot(m.lat - lat, (m.lng - lng) * narrow); };
+    for (let reach = 8 * size; ; reach *= 2) {
+      const box = [[Math.max(s, lat - reach), Math.max(w, lng - reach / narrow)], [Math.min(n, lat + reach), Math.min(e, lng + reach / narrow)]];
+      const all = box[0][0] === s && box[0][1] === w && box[1][0] === n && box[1][1] === e;
+      const cells = MB.data.cellsFor(L.latLngBounds(box), size, Infinity).map(cell => ({ cell, away: away(cell) })).sort((a, b) => a.away - b.away).slice(0, MAX_DATA_CELLS);
+      // (past the reach of the box there may be nearer ones than its corners)
+      if (all || (cells.length === MAX_DATA_CELLS && cells[MAX_DATA_CELLS - 1].away <= reach)) return cells.map(c => c.cell);
+    }
+  }
+
   MB.offline = {
     areas: [], job: null, listUnread: false, lock: Promise.resolve(), looking: null,
 
@@ -198,8 +214,9 @@ window.MB = window.MB || {};
     capFor(basemapKey) { return COMMUNITY[basemapKey] || MAX_TILES; },
 
     // The cells of each enabled data layer that an area holds: for every level of detail its zooms show, those over
-    // the area. `cut`: there are more than a download asks a service for, and the rest is left out.
-    dataParts(bounds, zMin, zMax) {
+    // the area. `cut`: there are more than a download asks a service for, and only those nearest `middle` (the middle
+    // of the view; the area's own without one) are taken.
+    dataParts(bounds, zMin, zMax, middle) {
       const parts = [];
       MB.data.catalog().filter(ds => ds.enabled).forEach(ds => {
         const seen = new Set();
@@ -209,7 +226,8 @@ window.MB = window.MB || {};
           if (seen.has(level.idx)) continue;
           seen.add(level.idx);
           const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : MB.data.cellsFor(bounds, level.cellSize, MAX_DATA_CELLS);
-          parts.push({ ds, level, cells: cells.slice(0, MAX_DATA_CELLS), cut: cells.length > MAX_DATA_CELLS });
+          const cut = cells.length > MAX_DATA_CELLS;
+          parts.push({ ds, level, cells: cut ? nearestCells(bounds, level.cellSize, middle) : cells, cut });
         }
       });
       return parts;
@@ -307,7 +325,7 @@ window.MB = window.MB || {};
       // data layers
       job.dataCells = 0;
       if (opts.includeData && !job.cancelled) {
-        for (const { ds, level, cells } of this.dataParts(bounds, opts.zMin, opts.zMax)) {
+        for (const { ds, level, cells } of this.dataParts(bounds, opts.zMin, opts.zMax, opts.middle)) {
           for (const cell of cells) {
             if (job.cancelled || !ds.enabled) break;
             await MB.data.loadCell(ds, cell, level); job.dataCells++;
@@ -557,8 +575,8 @@ window.MB = window.MB || {};
     openDialog(existing) {
       // The upright box around what is on screen: tiles and data cells are squares of a north-up grid, so a turned or
       // tilted view is downloaded as the box it fits in - everything the screen shows and the ground around it, never
-      // less. (A data layer with too many cells there is stored in part, and the estimate names it.)
-      const bounds = MB.map.viewBounds();
+      // less. (A data layer with too many cells there is stored around the middle of the view, and the estimate names it.)
+      const bounds = MB.map.viewBounds(), middle = MB.map.getCenter();
       const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
       const zNow = Math.round(MB.map.getZoom());
@@ -586,9 +604,9 @@ window.MB = window.MB || {};
         $('#oaMinVal').textContent = zMin; $('#oaMaxVal').textContent = zMax;
         const tiles = A.can(spec) ? A.count(spec, box, zMin, zMax) : 0; // exactly the addresses the download will store
         const over = tiles > cap;
-        const part = anyData && $('#oaData').checked ? Array.from(new Set(this.dataParts(bounds, zMin, zMax).filter(p => p.cut).map(p => p.ds.def.name))) : [];
+        const part = anyData && $('#oaData').checked ? Array.from(new Set(this.dataParts(bounds, zMin, zMax, middle).filter(p => p.cut).map(p => p.ds.def.name))) : [];
         $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`
-          + (part.length ? `<div><span>Data</span><span class="warn">Stored only in part, zoom in for a smaller area: ${esc(part.join(', '))}</span></div>` : '');
+          + (part.length ? `<div><span>Data</span><span class="warn">Stored only around the middle, zoom in for a smaller area: ${esc(part.join(', '))}</span></div>` : '');
         $('#oaStart').disabled = over || tiles === 0;
         return { zMin, zMax, tiles };
       };
@@ -604,7 +622,7 @@ window.MB = window.MB || {};
         const t0 = Date.now();
         const includeData = anyData && $('#oaData').checked;
         try {
-          const started = this.download({ id: existing && existing.id, name: $('#oaName').value.trim(), bounds, zMin, zMax, includeData }, j => {
+          const started = this.download({ id: existing && existing.id, name: $('#oaName').value.trim(), bounds, middle, zMin, zMax, includeData }, j => {
             const pct = Math.round((j.done + j.failed) / j.total * 100);
             $('#oaBar').style.width = pct + '%';
             $('#oaStatus').textContent = `${(j.done + j.failed).toLocaleString()} / ${j.total.toLocaleString()} tiles · ${(j.bytes / 1048576).toFixed(1)} MB` + (j.failed ? ` · ${j.failed} failed` : '') + (j.dataCells ? ` · data cells ${j.dataCells}` : '');

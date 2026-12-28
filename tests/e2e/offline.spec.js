@@ -461,7 +461,21 @@ test('an area of a tilted view holds the data of everything on the screen, and s
   await still(page);
   await openDialog(page);
   await levels(page, 8, 8);
-  expect((await promised(page)).Data).toBe('Stored only in part, zoom in for a smaller area: Pads <b>');
+  expect((await promised(page)).Data).toBe('Stored only around the middle, zoom in for a smaller area: Pads <b>');
   await page.locator('#oaData').uncheck();
   expect(Object.keys(await promised(page))).not.toContain('Data');
+
+  // what is stored of it is the ground around the middle of the view, not the south end of the box
+  await page.locator('#oaData').check();
+  await page.evaluate(() => {
+    window.stored = [];
+    const load = MB.data.loadCell;
+    MB.data.loadCell = function (ds, cell, level) { if (MB.offline.job) window.stored.push(cell.bounds.getCenter()); return load.call(this, ds, cell, level); };
+  });
+  await page.locator('#oaStart').click();
+  await expect(page.locator('#oaStart')).toHaveCount(0);
+  const far = await page.evaluate(() => window.stored.map(c => Math.hypot(c.lat - 40, (c.lng + 100) * Math.cos(40 * Math.PI / 180))));
+  expect(far.length).toBe(200);
+  // (200 half-degree cells there are a disc of 3.5 degrees around it; the box cuts a little off its foot)
+  expect(Math.max(...far), 'none of them is far from the middle').toBeLessThan(5);
 });
