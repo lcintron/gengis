@@ -103,18 +103,16 @@ window.MB = window.MB || {};
    * A sublayer that will not load is left out rather than taking the tile down with it, which is what the previous
    * library's own per-tile blending did; a tile none of them loads for is no tile.
    */
-  function blend(parts, abort, short, whole) {
+  function blend(parts, abort, short) {
     return Promise.all(parts.map(p => loadImage(p.url, abort).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
       .then(loaded => {
+        // The map moved on while part of it was still on its way: nobody will draw it, and it is short of nothing.
+        if (loaded.some(g => g && g.canceled)) { const e = new Error('tile request canceled'); e.canceled = true; throw e; }
         const got = loaded.filter(g => g && g.img);
-        if (!got.length) {
-          if (loaded.some(g => g && g.canceled)) { const e = new Error('tile request canceled'); e.canceled = true; throw e; }
-          throw new Error('tile not loaded');
-        }
+        if (!got.length) throw new Error('tile not loaded');
         // A sublayer short of its picture: the tile is drawn with what there is, and the caller is told, because the
         // engine keeps what it is handed and would show that gap until the base map was switched.
-        if (got.length < parts.length) { if (typeof short === 'function') short(); }
-        else if (typeof whole === 'function') whole();
+        if (got.length < parts.length && typeof short === 'function') short();
         const top = got[got.length - 1].img;
         if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return { data: top };
         let w = 0, h = 0;
@@ -157,11 +155,8 @@ window.MB = window.MB || {};
     }
     if (t) t.asked++;
     const short = () => { if (t) t.partial++; askForTheRestLater(gen); };
-    // A tile that came back with every one of its sublayers on it, after one was missing: the sublayer is up again,
-    // and this base map has its full allowance of asking back.
-    const whole = () => { if (t && t.tries && !t.partial) t.tries = 0; };
     const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort)
-      : blend(parts, abort, short, whole);
+      : blend(parts, abort, short);
     if (!t) return tile;
     return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) t.canceled++; else t.failed++; throw e; });
   }
@@ -170,7 +165,8 @@ window.MB = window.MB || {};
    * without this the gap would stay until the base map was switched, where the previous library drew the sublayer
    * again the next time the view came back. So the base map is asked for its tiles again a little later - twice,
    * further apart each time, and never again, because a sublayer that is really gone must not turn into a stream
-   * of requests.
+   * of requests. That includes one that simply has nothing for this piece of ground (a regional overlay past its
+   * edge, answered with a 404): an <img> says only that it did not load, never why, so it has its two asks as well.
    */
   const RETRY_MS = [4000, 12000]; // (the tests shorten these through kit.baseMapProtocol.retryMs)
   // And the allowance comes back after this long: a sublayer that goes down again an hour later is worth asking
@@ -195,6 +191,15 @@ window.MB = window.MB || {};
       // another chance.
       if (src && typeof src.setTiles === 'function') { try { src.setTiles([tileTemplate(base)]); } catch (e) { /* the source has gone */ } }
     }, protocol.retryMs[t.tries]);
+  }
+
+  // The allowance comes back when a whole round ended with nothing short: every tile asked for has been answered (the
+  // engine's idle alone does not say so - after a tile that failed it can fall idle with others still on their way),
+  // and none lacked a sublayer. One whole tile is no sign of that: beside a piece of ground the overlay has nothing
+  // for there are always whole ones, and taking the first of them for one asked for the view again without end.
+  function endOfRound(base) {
+    const t = tallies.get(base._gen);
+    if (t && t.tries && !t.partial && t.got + t.failed + t.canceled === t.asked) t.tries = 0;
   }
 
   let added = false;
@@ -330,7 +335,7 @@ window.MB = window.MB || {};
         if (map._baseMap && e.sourceId === map._baseMap.id && e.dataType === 'source') map._baseMap.fire('loading');
       });
       gl.on('idle', () => {
-        if (map._baseMap) map._baseMap.fire('load');
+        if (map._baseMap) { endOfRound(map._baseMap); map._baseMap.fire('load'); }
         closeDrawnBitmaps(); // the tiles the engine has finished drawing with (see keepBitmap)
       });
     }

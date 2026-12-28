@@ -28,6 +28,7 @@ async function blendedMap(page, opts) {
     asked.push(u);
     dest.push(r.resourceType());
     if (opts.failOver && u.includes('/over/')) return route.abort();
+    if (opts.missing && opts.missing(u)) return route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' });
     if (!/\.png/.test(u)) return route.abort();
     return route.fulfill({
       status: 200, contentType: 'image/png',
@@ -37,6 +38,7 @@ async function blendedMap(page, opts) {
   });
   await page.goto('/');
   await page.waitForFunction(() => window.MB && MB.test && MB.test.ready());
+  if (opts.retryMs) await page.evaluate(ms => { MB.kit.baseMapProtocol.retryMs = ms; }, opts.retryMs);
   await page.evaluate(() => {
     MB.settings.providers = [{
       id: 'bl', name: 'Blend', type: 'multi', key: '', maxZoom: 18, tileSize: 256, format: 'image/png',
@@ -90,6 +92,21 @@ test('a sublayer that will not load leaves the rest of the tile drawn', async ({
   const middle = await page.evaluate(() => { const s = MB.test.size(); return MB.test.mapPixel(s.x / 2, s.y / 2); });
   expect(middle[0], 'the sublayer that loaded is drawn').toBeGreaterThan(60);
   expect(middle[2], 'and the one that did not is simply not there').toBeLessThan(60);
+});
+
+// A regional overlay has nothing past its edge, and answers 404 there for ever. The view is asked for twice more, in
+// case the overlay was only down for a moment, and then left alone.
+test('an overlay with nothing for part of the view does not have the view asked for again and again', async ({ page }) => {
+  const column = u => +(/\/\d+\/(\d+)\/\d+\.png/.exec(u) || [])[1];
+  const { asked } = await blendedMap(page, {
+    retryMs: [100, 200], // (4 and 12 seconds in the app)
+    // every other column has no overlay, and one (1206, in the middle of the view) has nothing at all
+    missing: u => column(u) === 1206 || (u.includes('/over/') && column(u) % 2 === 0)
+  });
+  const most = () => { const n = {}; for (const u of asked) if (/\/12\/\d+\/\d+\.png/.test(u)) n[u] = (n[u] || 0) + 1; return Math.max(...Object.values(n)); };
+  await page.waitForTimeout(2500); // room for a dozen rounds, were there no end to them
+  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'part of the view is short of the overlay').toBeGreaterThan(0);
+  expect(most(), 'each tile once, and twice more').toBe(3);
 });
 
 test('an offline download of a blended base map stores every sublayer, and the map finds them again', async ({ page }) => {
