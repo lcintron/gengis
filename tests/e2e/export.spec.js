@@ -456,22 +456,18 @@ test('a picture at the deepest resolution offered really has that many pixels in
   } finally { await letSaveAgain(page); }
 });
 
-// A blended base map whose overlay stops short of the deeper level: every tile comes back, each one short of the
-// overlay. "Loaded" and "nothing failed" are both true of that, and the picture lost the overlay without a word.
-test('a sharper base map whose overlay does not reach it is not used either', async ({ page }) => {
-  await start(page);
-  const over = [];
+// A blended base map of two sublayers, whose overlay is answered or refused address by address: over(z, x, y) says
+// whether that tile of the overlay is there. The view is put at level 12, all of its tiles in.
+async function blendedMap(page, over, at) {
   await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
     const u = route.request().url();
     const head = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
     if (!/\.(png|jpe?g|webp)(\?|$)/i.test(u)) return route.abort();
-    if (u.includes('/over/')) {
-      over.push(u);
-      if (/\/13\/\d+\/\d+/.test(u)) return route.fulfill({ status: 404, headers: head, body: '' }); // only at the deeper level
-    }
+    const m = /\/over\/(\d+)\/(\d+)\/(\d+)\.png/.exec(u);
+    if (m && !over(+m[1], +m[2], +m[3])) return route.fulfill({ status: 404, headers: head, body: '' });
     return route.fulfill({ status: 200, contentType: 'image/png', headers: head, body: TILE_PNG });
   });
-  await page.evaluate(() => {
+  await page.evaluate(([lat, lng]) => {
     MB.settings.providers = [{
       id: 'bl', name: 'Blend', type: 'multi', key: '', maxZoom: 18, tileSize: 256, format: 'image/png',
       url: 'https://tiles.example.com/under/{z}/{x}/{y}.png', attribution: 'Blend fixture', alphas: [1, 0.5],
@@ -480,19 +476,66 @@ test('a sharper base map whose overlay does not reach it is not used either', as
         { type: 'xyz', url: 'https://tiles.example.com/over/{z}/{x}/{y}.png', minZoom: 0, maxZoom: 18, tileSize: 256 }
       ]
     }];
+    MB.test.setView(lat, lng, 12);
     MB.setBasemap('custom:bl');
-    MB.test.setView(40.7128, -74.006, 12);
-  });
+  }, at || [40.7128, -74.006]);
+  await tilesIn(page);
+}
+async function tilesIn(page) {
   await page.waitForFunction(() => !MB.test.moving());
-  await expect.poll(() => page.evaluate(() => MB.test.baseMapTally().got), 'the view\'s own tiles are in').toBeGreaterThan(3);
-  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'and whole: the overlay answers at this level').toBe(0);
-
+  // (every tile asked for has been answered, and nothing more was asked for since the last look)
+  let last = '';
+  await expect.poll(async () => {
+    const t = await page.evaluate(() => MB.test.baseMapTally()), was = last;
+    last = JSON.stringify(t);
+    return t.got > 3 && t.asked === t.got + t.failed + t.canceled && last === was;
+  }, { message: 'the tiles of the view are in', intervals: [250] }).toBe(true);
+}
+// What the export says once a 2x picture of the map as it is has been written.
+async function statusOfExport(page) {
   await catchSaves(page);
   try {
     await exportMap(page, 'png', 2);
-    const status = await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
-    expect(status, 'the picture is at screen detail, where the overlay is in it').toContain('screen detail');
+    return await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
   } finally { await letSaveAgain(page); }
+}
+
+// A blended base map whose overlay stops short of the deeper level: every tile comes back, each one short of the
+// overlay. "Loaded" and "nothing failed" are both true of that, and the picture lost the overlay without a word.
+test('a sharper base map whose overlay does not reach it is not used either', async ({ page }) => {
+  await start(page);
+  await blendedMap(page, z => z !== 13); // only at the deeper level
+  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'whole on screen: the overlay answers at this level').toBe(0);
+  expect(await statusOfExport(page), 'the picture is at screen detail, where the overlay is in it').toContain('screen detail');
+});
+
+// One tile of the overlay missing on screen is not the overlay being down.
+test('one short tile on screen does not let a sharper base map lose the whole overlay', async ({ page }) => {
+  await start(page);
+  const hole = await page.evaluate(() => { MB.test.setView(40.7128, -74.006, 12); return MB.test.tileCover(40.7128, -74.006); });
+  await blendedMap(page, (z, x, y) => z !== 13 && !(z === 12 && x === hole.x && y === hole.y));
+  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'one tile of the view is short of the overlay').toBe(1);
+  expect(await statusOfExport(page), 'the picture is at screen detail, with the overlay on all but that tile').toContain('screen detail');
+  const now = await page.evaluate(() => ({ deeper: MB.test.sharperBaseMap(2).zoomOffset, maps: MB.test.baseMapTold().length }));
+  expect(now, 'and the map is left with the one base map it had').toEqual({ deeper: 1, maps: 1 });
+});
+
+// The counts of the base map on screen are of everywhere it has been, and only this view is in the picture.
+test('tiles that were short somewhere else say nothing about this view', async ({ page }) => {
+  await start(page);
+  const west = await page.evaluate(() => { MB.test.setView(40.7128, -74.006, 12); return MB.test.tileCover(40.7128, -74.006).x - 20; });
+  await blendedMap(page, (z, x) => (z === 12 ? x > west : z !== 13), [40.7128, -77]); // nothing of the overlay out west
+  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'every tile is short of the overlay there').toBeGreaterThan(3);
+  await page.evaluate(() => MB.test.setView(40.7128, -74.006, 12));
+  await tilesIn(page);
+  expect(await statusOfExport(page), 'here the overlay is whole on screen and gone a level deeper').toContain('screen detail');
+});
+
+// And where the overlay really is down, falling back would lose the detail and win nothing.
+test('a sharper base map is still used when the overlay is just as absent on screen', async ({ page }) => {
+  await start(page);
+  await blendedMap(page, () => false);
+  expect(await statusOfExport(page), 'the sharper map is no worse than the one on screen').not.toContain('screen detail');
 });
 
 // A project opened while the picture waits for tiles puts another map on screen. The picture would be of that one,
