@@ -147,7 +147,6 @@ window.MB = window.MB || {};
   let pending = [];             // what this frame has asked for
   let frame = 0;
   let warned = false;
-  let era = 0;                  // bumped when every picture is thrown away (restyle): older jobs are dropped
   let tried = 0, idleAtSweep = 0;   // what a test reads to see that the shop is not spinning (stats)
 
   /* A picture for this marker: its record when it is ready, null while it is being made (the pane is drawn again
@@ -179,7 +178,7 @@ window.MB = window.MB || {};
     rec.waiting.set(paneName + '\u0000' + kit.stamp(marker._map), onReady);
     if (rec.queued) return;
     rec.queued = true;
-    pending.push({ marker, rec, era });
+    pending.push({ marker, rec });
     if (!frame) frame = window.requestAnimationFrame ? window.requestAnimationFrame(measureBatch) : setTimeout(measureBatch, 0);
   }
 
@@ -199,9 +198,9 @@ window.MB = window.MB || {};
     const built = [];
     for (const job of batch) {
       const marker = job.marker, map = marker._map;
-      // The marker went before its picture was made, or everything was thrown away while this batch waited: the
-      // record is given up, so the next marker that wants this label asks for it afresh.
-      if (job.era !== era || job.rec.id) continue;
+      // The marker went before its picture was made: the record is given up, so the next marker that wants this
+      // label asks for it afresh.
+      if (job.rec.id) continue;
       if (!map) { forget(job.rec); continue; }
       const pane = map.getPane(marker.options.pane) || map.getPane('overlayPane');
       if (!pane) { forget(job.rec); continue; }
@@ -224,9 +223,6 @@ window.MB = window.MB || {};
     const waiting = new Map();
     for (const b of built) {
       const job = b.job;
-      // Everything was thrown away while the drawings were being decoded: this one is of a size nobody wants now,
-      // and handed to the engine it would stay there for good.
-      if (job.era !== era) continue;
       job.rec.queued = false;   // (and not a moment earlier: a pane planned in the meantime must not ask for it twice)
       try {
         const made = b.shot && paint(b.shot);
@@ -527,19 +523,9 @@ window.MB = window.MB || {};
     else usedBy.delete(paneKey);
   }
 
-  // Everything measured again: the screen's pixel density changed (a window moved to another monitor), or the
-  // stylesheet did. Whoever draws them is told to draw them again.
-  function restyle() {
-    byKey.forEach(takeFromEngine);
-    byKey.clear();
-    usedBy.clear();
-    pending = [];       // what a frame had asked for is about to be asked for again, at the new size
-    era++;              // and what is still in flight from before belongs to nothing now
-    said.clear();
-    warned = false;
-  }
-
-  // A screen of another density: everything is drawn again at the new one.
+  // A screen of another density (the window moved to another monitor, the page zoomed): everything is drawn again at
+  // the new one. The pictures of the old one stay until nothing shows them (sweep): taken away here, the tiles still
+  // drawing with them would ask for what is gone.
   if (window.matchMedia) {
     let watch = null;
     const listen = () => {
@@ -547,7 +533,7 @@ window.MB = window.MB || {};
       watch = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
       if (watch.addEventListener) watch.addEventListener('change', onChange);
     };
-    const onChange = () => { restyle(); listen(); if (MB.map && MB.map.drawing) MB.map.drawing().touchAll(); };
+    const onChange = () => { listen(); if (MB.map && MB.map.drawing) MB.map.drawing().touchAll(); };
     listen();
   }
 
@@ -558,7 +544,7 @@ window.MB = window.MB || {};
   }
 
   kit.pictures = {
-    takes, keyOf, need, inUse, recordOfMarker, restyle,
+    takes, keyOf, need, inUse, recordOfMarker,
     parse: { shadows, filterShadows, ring, splitTop },
     count: () => byKey.size,
     // What the shop is holding and how hard it is working: a test reads this to see that a label nobody can draw

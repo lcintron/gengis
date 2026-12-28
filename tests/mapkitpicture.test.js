@@ -19,7 +19,8 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 function load() {
   const doc = makeDocument(['map']);
   const images = [], frames = [];   // the drawings being decoded, and what waits for the next frame
-  const win = makeWindow(doc, { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.push(fn); return 1; }, cancelAnimationFrame() {} });
+  const screens = [];               // what waits to be told of a screen of another density
+  const win = makeWindow(doc, { devicePixelRatio: 2, matchMedia: () => ({ matches: false, addEventListener: (type, fn) => screens.push(fn), removeEventListener() {} }), requestAnimationFrame(fn) { frames.push(fn); return 1; }, cancelAnimationFrame() {} });
   const ctx = Object.assign({
     Math, Date, JSON, Number, isNaN, parseFloat, parseInt, Array, Object, String, WeakMap, Set, Map, Promise, Error,
     URL, console, Image: function () { images.push(this); }, XMLSerializer: function () { this.serializeToString = () => '<svg/>'; },
@@ -29,7 +30,8 @@ function load() {
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js', 'js/mapkit/picture.js']) {
     vm.runInContext(read(f), ctx, { filename: f });
   }
-  return { kit: ctx.window.MB.kit, pictures: ctx.window.MB.kit.pictures, doc, images, frames };
+  return { kit: ctx.window.MB.kit, pictures: ctx.window.MB.kit.pictures, doc, images, frames,
+    density(ratio) { ctx.window.devicePixelRatio = ratio; screens.splice(0).forEach(fn => fn()); } };
 }
 
 // Values made inside the sandbox are of its own realm, so they are compared by their contents.
@@ -40,7 +42,7 @@ const marker = (kit, html, extra) => kit.marker([0, 0], Object.assign({ icon: ki
 /* The shop at work: labels that stand on a map, pictures that arrive when the test says so, and an engine that
  * keeps what it is given. `plan` is what the renderer does with a pane - it asks for each marker's picture. */
 function shop() {
-  const { kit, pictures, doc, images, frames } = load();
+  const { kit, pictures, doc, images, frames, density } = load();
   const engine = { held: new Map(), hasImage: id => engine.held.has(id), addImage: (id, img) => engine.held.set(id, img), removeImage: id => engine.held.delete(id) };
   const pane = doc.createElement('div');
   const map = { engine: () => engine, whenStyleReady: fn => fn(), getPane: () => pane, _htmlCorner: () => 'translate3d(0px,0px,0)' };
@@ -64,7 +66,7 @@ function shop() {
   doc.createElement = tag => (tag === 'canvas' ? Object.assign({}, canvas) : make(tag));
   const settle = () => new Promise(r => setImmediate(r));
   return {
-    pictures, engine, label, images,
+    pictures, engine, label, images, density,
     plan(markers, pane) { let again = 0; const got = markers.map(m => pictures.need(m, pane || 'mb-places', () => { again++; })); return { got, told: () => again }; },
     // the next frame: what was asked for is measured, and its drawings are on their way
     async frame() { frames.splice(0).forEach(fn => fn()); await settle(); },
@@ -192,21 +194,27 @@ test('a label asked for again while its drawing is on its way is not made a seco
   assert.ok(rec && s.engine.held.has(rec.id), 'which is the one the label is drawn with');
 });
 
-test('a drawing that arrives after the screen has changed its density leaves nothing behind', async () => {
+test('a screen of another density: drawn again at the new one, and what the tiles still draw with stays', async () => {
   const s = shop();
-  const a = s.label();
+  const a = s.label(), late = s.label('<svg viewBox="0 0 9 9"></svg>');
+  const make = async () => { await s.frame(); await s.arrive(); };
   s.plan([a]);
-  await s.frame();
-  s.pictures.restyle();      // every picture is thrown away, and the panes are drawn again
-  const again = s.plan([a]);
+  await make();
+  const [two] = s.plan([a]).got;
+  s.density(1.5);
+  assert.equal(s.plan([a]).got[0], two, 'drawn at the same scale on both: the same picture, nothing made again');
+
+  s.plan([late]);
+  await s.frame();           // one is on its way as the density changes
+  s.density(3);
+  assert.ok(s.engine.held.has(two.id), 'not taken from under the tiles that show it');
+  assert.equal(s.plan([a, late]).got.filter(Boolean).length, 0, 'the labels ask for sharper ones');
   await s.arrive();
-  assert.equal(s.engine.held.size, 0, 'the old one is not handed to the engine: nobody would ever take it back');
-  assert.equal(again.told(), 0);
-  await s.frame();
-  await s.arrive();
-  assert.equal(s.engine.held.size, 1, 'the new one is');
-  assert.equal(again.told(), 1, 'and the pane is told');
-  assert.ok(s.engine.held.has(s.plan([a]).got[0].id));
+  await make();
+  const [three, other] = s.plan([a, late]).got;
+  assert.ok(three.id !== two.id && s.engine.held.has(three.id) && s.engine.held.has(other.id));
+  s.density(2);
+  assert.equal(s.plan([a]).got[0], two, 'back on the first screen: its picture is still there');
 });
 
 test('every pane that waits for a picture is told when it is there, whichever of them asked first', async () => {
