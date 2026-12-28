@@ -188,7 +188,7 @@ window.MB = window.MB || {};
       if (!this.active() || !MB.edit.canStart(e) || e.target.closest('.mb-control, #toolbar, #shapePalette, #rectPalette, .mb-popup')) return;
       e.preventDefault();
       this.down = { p: MB.map.mouseEventToContainerPoint(e), id: e.pointerId };
-      if (MB.map.holdGround) MB.map.holdGround(true); // (both ends of the box are read off the same ground)
+      if (MB.map.holdGround) MB.map.holdGround(true, 'shape'); // (both ends of the box are read off the same ground)
       try { MB.map.getContainer().setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     },
     onMove(e) {
@@ -214,7 +214,7 @@ window.MB = window.MB || {};
     },
     cancel() {
       if (this.preview) { MB.map.removeLayer(this.preview); this.preview = null; }
-      if (this.down && MB.map.holdGround) MB.map.holdGround(false);
+      if (this.down && MB.map.holdGround) MB.map.holdGround(false, 'shape');
       this.down = null;
     },
 

@@ -279,7 +279,7 @@ window.MB = window.MB || {};
   const pointerPlane = (e, level) => planeOf(pointerPx(e), level);
   const levelOf = r => (MB.map.hasTerrain && MB.map.hasTerrain() ? ll(L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) : null);
   const onePoint = l => l.mb.type === 'marker' || l.mb.type === 'text';
-  const holdGround = on => { if (MB.map.holdGround) MB.map.holdGround(on); }; // (no heights arrive under what is being changed)
+  const holdGround = on => { if (MB.map.holdGround) MB.map.holdGround(on, 'scale'); }; // (no heights arrive under what is being changed)
 
   MB.scaler = {
     targets: [], box: null, drag: null,

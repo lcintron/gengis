@@ -751,7 +751,7 @@ test('a scale handle whose pointer is lost, or a window that loses the keyboard,
   MB.scaler.attach(shape);
 
   const held = [];
-  MB.map.holdGround = on => held.push(on);
+  MB.map.holdGround = (on, who) => held.push(who === 'scale' ? on : who);
   for (const [what, lost] of [['the pointer is lost', () => win.fire('pointercancel', { pointerId: 1 })],
     ['the window loses the keyboard', () => win.fire('blur', {})]]) {
     const was = shape.getLatLngs().map(p => p.lng);

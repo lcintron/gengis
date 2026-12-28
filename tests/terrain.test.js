@@ -427,6 +427,58 @@ test('an animation carries the middle over the ground; a drag and its glide are 
   assert.deepEqual(held({}, { freezeElevation: true }), [true, 7]);
 });
 
+test('heights that change under a drag or its glide take the middle along by as much; what is passed over does not', () => {
+  const a = standing(() => 0, 1), tr = a.gl.transform, drag = { _terrainMovement: true };
+  let high = 0;
+  a.engineTerrain = { getElevationForLngLatZoom: at => (high + (at.lng ? 300 : 0)) * a.gl.terrain.exaggeration };
+  a.map.setGround(true);
+  a.moving = true;
+  a.tilt(40);
+  const came = () => a.gl.fire('data', { sourceId: a.map._groundSource, tile: {} });
+  for (const [handlers, ease] of [[drag, {}], [{}, { freezeElevation: true }]]) {
+    high = 0;
+    a.gl.handlers = {}; a.gl._easeOptions = {}; a.gl._easeFrameId = 1;
+    tr.center = { lng: 0, lat: 0 };
+    a.gl.fire('move');
+    a.gl.handlers = handlers; a.gl._easeOptions = ease;
+    a.gl._requestedCameraState = { center: tr.center, tileZoom: 1, elevation: 0, zoom: tr.zoom, setElevation(e) { this.elevation = e; }, setZoom() {} };
+    a.gl.fire('move');
+    high = 1200;
+    came();
+    assert.deepEqual([tr.elevation, a.gl._requestedCameraState.elevation], [1200, 1200], 'the heights arrive');
+    a.gl._requestedCameraState.center = { lng: 1, lat: 0 };
+    a.gl.fire('move');
+    assert.equal(tr.elevation, 1200, 'a hill 300 m higher is passed over');
+    a.tilt(10);
+    assert.ok(Math.abs(tr.elevation - (1200 - 1500 * (1 - a.gl.terrain.exaggeration))) < 1e-9, 'it sinks with the tilt, by what the ground there does');
+    a.gl._requestedCameraState = null;
+    a.tilt(40);
+  }
+});
+
+test('the zoom of a camera pushed out of a hill is never the chosen one, nor what the engine reckons from there', () => {
+  const a = standing(() => 0, 1), gl = a.gl;
+  let push = null;
+  gl._updateElevation = () => {};
+  gl._elevateCameraIfInsideTerrain = () => (push === null ? {} : { zoom: push, pitch: 30 });
+  a.map.setGround(true);
+  a.tilt(40);
+  const chosen = gl._zoom;
+  // a drag: asked for the zoom it had, pushed out to another, and the engine reckons a third from that one at its end
+  gl._requestedCameraState = { center: { lng: 0, lat: 0 }, tileZoom: 1, zoom: chosen, setZoom(z) { this.zoom = z; }, setElevation() {} };
+  push = chosen - 0.67;
+  gl._elevateCameraIfInsideTerrain(gl._requestedCameraState);
+  gl._zoom = push;
+  a.hill = -3.15;
+  gl.transform.recalculateZoomAndCenter(gl.terrain);
+  gl._requestedCameraState = null;
+  gl.fire('moveend');
+  assert.ok(Math.abs(gl._zoom - (chosen - 3.82)) < 1e-9);
+  assert.ok(Math.abs(a.map.flatZoom() - (chosen + 1)) < 1e-9, 'what + and - count from');
+  a.tilt(0);
+  assert.ok(Math.abs(gl._zoom - chosen) < 1e-9);
+});
+
 test('the two share what is wanted: a tile comes to both, and one switched off leaves the other its own', async () => {
   const a = standing(() => 0, 1);
   a.map.setRelief(true);
@@ -632,6 +684,22 @@ test('heights that arrive while something is held on the ground are let in when 
   a.map.holdGround(false);
 });
 
+test('each lets go of the ground for itself only: heights wait until the last one has', async () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  a.stored.set('11/7/7', TILE);
+  let given = false;
+  a.map.holdGround(true, 'scale');
+  a.map.holdGround(true, 'edit');
+  a.map.holdGround(true, 'edit');
+  const from = a.tile(11, 7, 7).then(() => { given = true; });
+  for (const who of ['draw', 'edit']) { a.map.holdGround(false, who); await a.tick(50); assert.equal(given, false, who); }
+  a.map.holdGround(false, 'scale');
+  await from;
+  assert.equal(given, true);
+});
+
 // A tile of the engine's own, and what it is given when its heights are here. `over`: the coarser one it has meanwhile.
 function late(a) {
   a.gl.terrain.tileManager.findTileInCaches = key => a.over && a.over.tileID.key === key ? a.over : undefined;
@@ -765,7 +833,7 @@ test('the map\'s own zoom is saved beside the chosen one in 3D only, and taken f
   const open = (view, terrain) => { set.length = 0; a.MB.loadProject(plain(Object.assign({}, p, { view: Object.assign({}, p.view, { pitch: 50 }, view) }, terrain))); return set.length; };
   assert.equal(open({}), 1);
   assert.deepEqual(set, [5.02]);
-  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
+  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 6.01 }, { groundZoom: 3.99 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
   assert.equal(open({}, { terrain: { relief: true } }), 0, 'nor without 3D');
 });
 

@@ -269,6 +269,58 @@ test('heights that come late raise the ground little by little, and the middle o
   expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(12, 5);
 });
 
+// Close to the ground the middle of the map is a few hundred meters below the camera, and heights of more than that come
+// while the camera is turned: before the drag, in the middle of it, and in the glide after it.
+for (const zoom of [16, 17, 18]) {
+  for (const how of ['little by little', 'at once']) {
+    test('at zoom ' + zoom + ' heights that come ' + how + ' around a Ctrl+drag change neither the zoom nor the tilt', async ({ page }) => {
+      await start(page, { tiles: true });
+      if (how === 'at once') await page.evaluate(() => { L.terrain.riseMs = 1; });
+      let give = null, waits = null;
+      await page.route(HOST, async r => { await waits; return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }); });
+      const moments = ['before', 'during', 'after'];
+      for (const when of moments) {
+        waits = new Promise(r => { give = r; });
+        await page.evaluate(([lng, z]) => { MB.terrain.setThreeD(false); MB.test.setCamera(0, 0); MB.test.setView(40, lng, z); MB.terrain.setThreeD(true); MB.test.setCamera(0, 45); }, [-100 + 90 * moments.indexOf(when), zoom]);
+        await page.waitForTimeout(400); // (all are asked for, and none is here)
+        expect(await ground(page)).toMatchObject({ up: true, middle: 0 });
+        const a = await at(page, { x: 520, y: 380 });
+        if (when === 'before') { give(); await page.waitForTimeout(60); }
+        await page.keyboard.down('Control');
+        await page.mouse.move(a.x, a.y);
+        await page.mouse.down();
+        for (let i = 1; i <= 8; i++) { await page.mouse.move(a.x + i * 8, a.y - i * 3); await page.waitForTimeout(16); if (when === 'during' && i === 6) give(); }
+        await page.mouse.up();
+        await page.keyboard.up('Control');
+        if (when === 'after') give();
+        await expect.poll(async () => Math.round((await ground(page)).middle), when).toBe(1500);
+        await still(page);
+        expect(await page.evaluate(() => MB.test.view().zoom), when + ', as it is shown').toBeCloseTo(zoom, 5);
+        expect((await page.evaluate(() => MB.test.camera())).pitch, when).toBeGreaterThan(50);
+        await camera(page, 0, 0);
+        await still(page);
+        expect(await page.evaluate(() => MB.test.view().zoom), when + ', flat').toBeCloseTo(zoom, 5);
+      }
+    });
+  }
+}
+
+test('a map dragged on and on gets its heights meanwhile, and its zoom stays', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.route(HOST, r => r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }));
+  await page.evaluate(() => MB.test.setView(40, -100, 17));
+  const a = await at(page, { x: 420, y: 300 });
+  await page.evaluate(() => { MB.terrain.setThreeD(true); MB.test.setCamera(0, 45); });
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  let high = 0;
+  for (let i = 1; i <= 100 && high < 1499; i++) { await page.mouse.move(a.x + i, a.y + i); await page.waitForTimeout(30); high = (await ground(page)).middle; }
+  expect(Math.round(high), 'with the button still down').toBe(1500);
+  await page.mouse.up();
+  await still(page);
+  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(17, 5);
+});
+
 test('the scale bar says the scale of the map, not of the slope across the middle of it', async ({ page }) => {
   await hills(page, z => hillPng(512, 3000, z));
   await up(page, 30, 60);

@@ -779,6 +779,9 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   assert.match(d, /MB\.map\.on\('zoomstart', \(\) => this\.cancel\(\)\)/);
   assert.match(tools, /if \(MB\.drawDrag\.g\) MB\.drawDrag\.g\.created = true;/, 'a shape made mid-gesture (a typed radius) ends it');
   assert.match(d, /classList\.add\('mb-shape-draw'\)/);
+  // the ground is held by each tool in its own name: letting go of it, one leaves the others theirs (js/mapkit/terrain.js)
+  const names = ['tools', 'ink', 'shapes', 'scaletool', 'edit/core'].map(f => [...read('js/' + f + '.js').matchAll(/\.holdGround\((\w+)(?:, '(\w+)')?\)/g)].map(m => m[2]));
+  assert.deepEqual(names.map(n => [...new Set(n)]), [['draw'], ['ink'], ['shape'], ['scale'], ['edit']]);
   assert.match(tools, /if \(name === 'rectangle' \|\| name === 'circle'\) MB\.drawDrag\.start\(\)/);
   assert.match(tools, /MB\.drawDrag\.stop\(\);/);
   assert.match(read('css/app.css'), /#map\.mb-shape-draw, #map\.mb-move \{ touch-action: none; \}/);

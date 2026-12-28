@@ -209,7 +209,7 @@ window.MB = window.MB || {};
     // that got through before the pen), back as they were after.
     hold(on) {
       const m = MB.map;
-      if (m.holdGround) m.holdGround(on); // (nor do heights arrive: the stroke is points of the screen until it is done)
+      if (m.holdGround) m.holdGround(on, 'ink'); // (nor do heights arrive: the stroke is points of the screen until it is done)
       if (on) { this.held = ['dragging', 'touchZoom'].filter(h => m[h] && m[h].enabled()); this.held.forEach(h => m[h].disable()); }
       else if (this.held) { this.held.forEach(h => m[h].enable()); this.held = null; }
     },

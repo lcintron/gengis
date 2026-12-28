@@ -135,17 +135,19 @@ window.MB = window.MB || {};
   }
 
   /* While something on standing ground is held under the pointer, the ground stays as it is: heights that arrive are given
-   * to the engine when it is let go. Else the pixel it was taken at is another place, and it is put down that far off. */
+   * to the engine when it is let go. Else the pixel it was taken at is another place, and it is put down that far off.
+   * `who`: what holds it (a tool). Each lets go of its own hold only, and the last one lets the heights in. */
   let held = null;
-  function hold(map) {
+  function hold(map, who) {
+    if (held) held.by.add(who);
     if (held || !map._ground) return;
     if (map._groundRise > 0 && map._groundRise < 1) glide(map, map._groundWanted ? 1 : 0, true);
     map._ground.rise(true);
-    held = { tiles: [] };
+    held = { tiles: [], by: new Set([who]) };
     held.over = new Promise(done => { held.done = done; });
   }
-  function letIn() {
-    if (!held) return;
+  function letIn(who) {
+    if (!held || !held.by.delete(who) || held.by.size) return;
     const h = held;
     held = null;
     h.done();
@@ -245,6 +247,7 @@ window.MB = window.MB || {};
     ownTiles(map);
     layFloor(map);
     map._groundTold = map._groundTold || { zoom: gl.getZoom() };
+    map._groundMiddle = null;
     map._ground = new Ground(map);
   }
   /* Where no base map is drawn - its tiles are still coming, or this device has none of them - standing ground would be
@@ -338,6 +341,10 @@ window.MB = window.MB || {};
     proto.recalculateZoomAndCenter.mbDrift = true;
   }
   function drifted(map, from, to) {
+    // the engine reckons from where it has pushed the camera out of a hill to: nobody chose that zoom, but the one before it
+    const lift = map._groundLift;
+    map._groundLift = null;
+    if (lift && same(lift.to, from)) drifted(map, lift.from, lift.to);
     let d = map._groundDrift;
     if (!d || !same(d.at, from)) d = map._groundDrift = { flat: from, by: 0, at: from };
     d.by += (to - from) / Math.max(0.05, share(map));
@@ -364,8 +371,10 @@ window.MB = window.MB || {};
    * valley as an animation passes them. The engine keeps a height of its own for it, taken when a movement began. In an
    * animation that began on the flat map that is one left over from an earlier one, and in a drag that tilts the map it
    * is the flat map's: the camera is then thought to be inside the ground and is moved out of it, up to four zoom levels.
-   * (A drag that moves the map holds the middle where it was, and rightly: it ends without a jump, and so does the
-   * glide after it.) */
+   * A drag that moves the map holds the middle at the height it had, whatever it passes over, and so does the glide after
+   * any drag: it ends without a jump. That height is still one above the ground: where the ground itself changes under
+   * the middle - its heights arrive, or it grows with the tilt - the middle goes with it by as much. Else the ground
+   * rises into the camera, and the engine pushes it out by whole zoom levels. */
   function ownCamera(map) {
     const gl = map.engine(), update = gl._updateElevation, lift = gl._elevateCameraIfInsideTerrain;
     if (map._groundCamera || !update || !lift) return;
@@ -374,16 +383,21 @@ window.MB = window.MB || {};
     // out of a hill it is really in: the zoom that costs is the hill's too (drifted)
     gl._elevateCameraIfInsideTerrain = function (state) {
       const out = lift.call(this, state), lifted = map._ground && out.zoom !== undefined && !same(out.zoom, state.zoom);
-      map._groundLift = lifted ? { from: state.zoom, to: out.zoom } : null;
-      if (lifted && !this._requestedCameraState) { drifted(map, state.zoom, out.zoom); map._groundLift = null; } // (it is not asked again from where it was)
+      map._groundLift = null;
+      if (lifted && !this._requestedCameraState) drifted(map, state.zoom, out.zoom); // (it is not asked again from where it was)
+      else if (lifted) map._groundLift = { from: state.zoom, to: out.zoom };
       return out;
     };
   }
   function carryMiddle(map) {
-    const gl = map.engine();
-    if ((gl.handlers && gl.handlers._terrainMovement) || (gl._easeFrameId && gl._easeOptions && gl._easeOptions.freezeElevation)) return;
-    const tr = gl.transform, asked = gl._requestedCameraState, at = asked || tr;
-    const height = gl.terrain.getElevationForLngLatZoom(at.center, at.tileZoom);
+    const gl = map.engine(), tr = gl.transform, asked = gl._requestedCameraState, at = asked || tr;
+    const height = gl.terrain.getElevationForLngLatZoom(at.center, at.tileZoom), was = map._groundMiddle;
+    map._groundMiddle = { lng: at.center.lng, lat: at.center.lat, height };
+    if ((gl.handlers && gl.handlers._terrainMovement) || (gl._easeFrameId && gl._easeOptions && gl._easeOptions.freezeElevation)) {
+      const by = was && was.lng === at.center.lng && was.lat === at.center.lat ? height - was.height : 0;
+      if (by) for (const state of asked ? [tr, asked] : [tr]) state.setElevation(state.elevation + by);
+      return;
+    }
     gl._elevationFreeze = false;
     tr.setElevation(height);
     if (asked) asked.setElevation(height); // (what the movement goes on from)
@@ -428,9 +442,11 @@ window.MB = window.MB || {};
     grow(share) {
       const gl = this._map.engine(), t = gl.terrain;
       if (!t || t.exaggeration === share) return;
+      carryMiddle(this._map);
       t.exaggeration = share;
       if (t.options) t.options.exaggeration = share;
       this.redrawn();
+      carryMiddle(this._map);
     },
     // The engine's own picture of the ground (its zoom about the pointer goes by it) is out of date: tiles that come
     // while the camera is still are not noticed by it.
@@ -618,11 +634,12 @@ window.MB = window.MB || {};
     });
     gl.on('render', () => { if (map._ground) { map._ground.changed(); lookBehind(map); } });
     gl.on('zoomend', () => { if (map._groundTold) map._groundTold.zoom = gl.getZoom(); });
-    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); restSoon(map); } });
+    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); carryMiddle(map); restSoon(map); } });
     // (zoomed out, a coarser tile may be needed that was only asked for meanwhile, or that failed while it was not)
     gl.on('moveend', () => {
-      if (map._groundLift && map._ground) drifted(map, map._groundLift.from, map._groundLift.to);
+      const lift = map._groundLift;
       map._groundLift = null;
+      if (lift && map._ground) drifted(map, lift.from, lift.to);
       if (map._ground) { carryMiddle(map); follow(map); }
       tellZoom(map);
       download();
@@ -648,7 +665,7 @@ window.MB = window.MB || {};
       return this;
     },
     // Something on it is held under the pointer, or let go of (js/edit/core.js).
-    holdGround(on) { if (on) hold(this); else letIn(); },
+    holdGround(on, who) { if (on) hold(this, who); else letIn(who); },
     // What is drawn on the page has changed while the map stands still: one more or moved (js/mapkit/html.js), or another
     // one selected (js/terrainui.js). Which of it is behind a hill is looked at again.
     lookBehind() { if (this._ground) lookBehind(this); },
