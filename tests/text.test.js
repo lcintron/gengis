@@ -706,7 +706,15 @@ test('clicking inside a text just written in still leaves the blur rule to the a
   MB.commitDebounced.flush();
   // A click inside the box selects the text and puts it back into edit mode: Geoman announces a blur although the
   // box never lost the keyboard, and no blur of its own ever follows it.
-  text.pm.enable();
+  // (The click has to reach the text for that: a box that keeps its clicks is one js/mapkit/html.js asks nobody about.)
+  const ta = text.pm.textArea;
+  assert.equal(MB.selected, null, 'written in, and not picked');
+  assert.equal(ta._mbDisableClick, false, 'so the click in the box is let through to the text');
+  MB.tools.current = 'select'; // "Keep drawing tool active" off: the Text tool has handed over
+  text.fire('click', { originalEvent: {} });
+  assert.equal(MB.selected, text, 'which picks it, with the first click');
+  assert.equal(ta._mbDisableClick, true, 'and from then on a click in the box is the caret\'s alone');
+  assert.equal(text.pm.hasFocus(), true, 'the keyboard never left it');
   assert.equal(MB.featureLayers[text.mb.id], text, 'the text is still there, with its words');
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['abc']);
   text.pm.type('');

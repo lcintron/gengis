@@ -11,7 +11,7 @@
  *     for the project - a draft that holds nothing leaves no trace, words typed are one undo step, a text emptied
  *     on purpose is removed and says so.
  *   - while it is open the press in it is the caret's: the map neither pans nor draws from it, a click in it is not
- *     a click on the map, and a double-click picks a word instead of zooming. While it is closed the press goes on
+ *     a click on the map (it picks the text, if that is not picked already), and a double-click picks a word instead of zooming. While it is closed the press goes on
  *     to the map, which is what picks the object.
  *
  * The box is sized to its words on every keystroke, and the words sit around the text's own point whatever that
@@ -69,7 +69,10 @@ window.MB = window.MB || {};
     ta.readOnly = false;
     ta.classList.remove('pm-disabled');
     ta.style.userSelect = '';
-    ta._mbDisableClick = true; // js/mapkit/html.js: a click in it never reaches the map
+    // A click in the box of the picked text is the caret's and goes no further (js/mapkit/html.js reads this). Open
+    // but not picked - a text just placed with the Text tool, once that tool has handed over to Select - the click is
+    // still what picks it, so it is let through to the object (which keeps it from the map, as it does any click).
+    ta._mbDisableClick = MB.selected === marker;
     // The keyboard stays where it is. A text is picked in many ways - the Layers list, a search, the attribute table,
     // Ctrl+D, a layer unlocked - and with the caret in its words Backspace would take a letter and not the object,
     // and the letter that arms a tool would be written into the text. Who means to write says so: a click in the

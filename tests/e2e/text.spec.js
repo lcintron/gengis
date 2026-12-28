@@ -3,7 +3,7 @@
 // (never kept as an object off the map). (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, steps, addFeature, tool } = require('./support/app');
+const { guard, start, steps, addFeature, selected, tool } = require('./support/app');
 
 guard(test);
 
@@ -150,7 +150,9 @@ test('clicking inside a text just written in still leaves the blur rule to the a
   await page.keyboard.type('abc');
   await page.waitForFunction(() => MB.history.undo.some(h => h.label === 'text'));
 
-  await box(page).click(); // a click inside the box: the text goes back into edit mode, keyboard and all
+  expect(await selected(page), 'just written, and not picked').toBe(null);
+  await box(page).click(); // a click inside the box: the text is picked and stays in edit mode, keyboard and all
+  expect(await selected(page), 'the first click picks it').toMatchObject({ type: 'text' });
   await expect(box(page)).toBeFocused();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Backspace');
@@ -318,4 +320,17 @@ test('a text being written in is still written in after a switch to another wind
   await page.keyboard.type('lo');
   await tool(page, 'select');
   expect(await texts(page), 'the letters went into the words, not to the tools').toEqual(['Hello']);
+});
+
+test('with the Text tool still in hand, a click in the box being written in is the caret\'s: no second text', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => { MB.state.continueDrawing = true; });
+  await tool(page, 'text');
+  await page.locator('#map').click({ position: { x: 320, y: 240 } });
+  await page.keyboard.type('Hello there');
+  await page.waitForTimeout(500);
+  await box(page).click();
+  await expect(box(page)).toBeFocused();
+  expect(await objects(page), 'the click placed nothing').toBe(1);
+  expect(await selected(page), 'and picked nothing: the tool draws').toBe(null);
 });
