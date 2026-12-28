@@ -109,13 +109,94 @@ test('a file of an earlier version that still carries one opens with it, and is 
   for (const odd of [null, {}, { tileProviders: 'x' }, { tileProviders: [null, 1] }]) assert.deepEqual(plain(MB.withoutCredentials(odd)), odd);
 });
 
-test('two sources told apart only by who asks: the project opens with the one it was saved with', () => {
-  const of = (id, user) => ({ id, name: id, type: 'wms', url: 'https://w.example.com/wms?user=' + user, layers: 'a', format: 'image/png', tileSize: 256 });
-  const MB = page([of('one', 'ann'), of('two', 'bob')]);
-  MB.state.basemap = 'custom:two';
-  const p = plain(MB.serializeProject());
+// A source of the kind these come as, told from the others by its address.
+const source = (id, query, more) => Object.assign({ id, name: id, type: 'wms', url: 'https://w.example.com/wms?' + query, layers: 'a', format: 'image/png', tileSize: 256 }, more);
+const saved = (def, tiles) => ({ format: 'gengis-project', schema: 2, id: 'p2', name: 'Theirs', basemap: Object.assign(plain(def), { tiles: tiles || def.url, options: {} }), tileProviders: [def] });
+// The source in use once a project is open on a device with these.
+function opens(providers, project) {
+  const MB = page(plain(providers));
   MB.state.basemap = 'osm';
-  MB.loadProject(p);
-  assert.equal(MB.state.basemap, 'custom:two');
-  assert.equal(MB.settings.providers.length, 2);
+  MB.loadProject(plain(project));
+  return { MB, used: MB.getProvider(MB.state.basemap.slice(7)), count: MB.settings.providers.length };
+}
+
+test('every address in a project is cleaned, in a save and in a copy an earlier version stored alike', () => {
+  const bad = at => 'https://' + at + '.example.com/a?map=x&authkey=SECRET&ticket=SECRET', good = at => 'https://' + at + '.example.com/a?map=x&authkey={key}&ticket={key}';
+  const every = url => ({
+    basemap: { name: 'Mine', tiles: url('t'), options: {}, type: 'multi' },
+    tileProviders: [{ id: 'm', name: 'Mine', type: 'multi', url: url('t'), sublayers: [{ url: url('t') }, { url: url('u') }] }],
+    dataSources: [{ uri: url('d'), name: 'Pads', enabled: true, hidden: [], custom: true }],
+    customDataSources: [{ id: 'c', name: 'Pads', url: url('d') }],
+    liveTraffic: { sources: [{ kind: 'receiver', uri: url('rx'), enabled: true, refreshSeconds: 1 }, { uri: 'https://adsb.fi', enabled: false, refreshSeconds: 5 }], hiddenTypes: [], labels: true, ground: true },
+    vesselTraffic: { sources: [{ kind: 'receiver', uri: url('sea'), enabled: true, refreshSeconds: 1 }], hiddenTypes: [], labels: true, stationary: true },
+    drones: { connection: 'ws', uri: url('dr'), enabled: true, labels: true, trails: true }
+  });
+  const stored = Object.assign({ format: 'gengis-project', schema: 2, id: 'p1', name: 'Mine', features: [{ id: 'f', name: 'token=mine' }] }, every(bad));
+  const before = plain(stored), MB = page();
+  assert.deepEqual(plain(MB.withoutCredentials(stored)), Object.assign(plain(stored), every(good)));
+  assert.deepEqual(stored, before, 'the stored copy is as it was');
+
+  // the same places, filled by the app itself
+  const d = before.customDataSources[0], live = (id, uri) => ({ sources: [{ id, kind: 'receiver' }], srcConf: () => ({ url: uri, on: true, interval: 1 }), conf: () => ({ off: [], labels: true, ground: true, stationary: true }) });
+  const own = page(before.tileProviders);
+  own.settings.dataServices = [d];
+  own.state.dataLayers = { 'custom:c': { on: true, off: [] } };
+  own.adsb = live('rx', bad('rx')); own.ais = live('sea', bad('sea'));
+  own.mavlink = { conf: () => ({ kind: 'ws', url: bad('dr'), on: true, labels: true, trails: true }) };
+  const p = plain(own.serializeProject()), want = every(good);
+  for (const k of ['dataSources', 'customDataSources', 'tileProviders', 'drones', 'vesselTraffic']) assert.deepEqual(p[k], want[k], k);
+  assert.equal(p.basemap.tiles, good('t'));
+  assert.equal(p.liveTraffic.sources[0].uri, good('rx'));
+  assert.ok(!JSON.stringify([p, own.serializeProject({ noView: true })]).includes('SECRET'));
+  assert.equal(own.settings.dataServices[0].url, d.url, 'and the device keeps its own');
+});
+
+test('a file of an earlier version opens with the address as it stands in it, and no save writes that', () => {
+  for (const q of ['authkey=SECRET', 'map=a&ticket=SECRET', 'token=SECRET']) {
+    const { MB, used } = opens([], saved(source('w', q)));
+    assert.equal(used.url, 'https://w.example.com/wms?' + q);
+    assert.ok(!JSON.stringify(MB.serializeProject()).includes('SECRET'));
+  }
+  const blended = { id: 'm', name: 'm', type: 'multi', url: 'https://a.example.com/{z}/{x}/{y}?authkey=SECRET', sublayers: [{ url: 'https://a.example.com/{z}/{x}/{y}?authkey=SECRET' }, { url: 'https://b.example.com/{z}/{x}/{y}?ticket=SECRET' }] };
+  assert.deepEqual(plain(opens([], saved(blended)).used.sublayers), blended.sublayers);
+  const data = Object.assign(saved(source('w', 'map=a')), { customDataSources: [{ id: 'c', name: 'Pads', url: 'https://d.example.com/FeatureServer/0?authkey=SECRET' }] });
+  assert.equal(opens([], data).MB.settings.dataServices[0].url, 'https://d.example.com/FeatureServer/0?authkey=SECRET');
+
+  // a file never brings a key field, nor a name and password the browser would refuse the address for
+  const { used } = opens([], saved(source('w', 'map=a', { key: 'PLANTED', url: ' https://me:pw@w.example.com/wms?map=a ' })));
+  assert.equal(used.url, 'https://w.example.com/wms?map=a');
+  assert.equal('key' in used, false);
+});
+
+test('of sources that read the same, a project opens with the very address, then the one it was saved with, then the first', () => {
+  const one = source('one', 'ticket=1'), two = source('two', 'ticket=2'), three = source('three', 'ticket=3');
+  const as = (id, q) => saved(source(id, q || 'ticket={key}'));
+  assert.equal(opens([one, two, three], as('one', 'ticket=2')).used.id, 'two', 'the address before the id');
+  assert.equal(opens([one, two, three], as('two')).used.id, 'two', 'the id');
+  assert.equal(opens([one, two, three], as('elsewhere')).used.id, 'one', 'the first');
+  assert.equal(opens([one, two], as('elsewhere')).count, 2, 'and none is added');
+
+  // the same address, and only what it is asked with besides differs: the id again
+  const roads = source('roads', 'a=1', { wmsParams: { MAP: 'roads' } }), rail = source('rail', 'a=1', { wmsParams: { MAP: 'rail' } });
+  assert.equal(opens([roads, rail], saved(rail)).used.id, 'rail');
+
+  // sources told apart by who asks are different ones, as they always were
+  const ann = source('ann', 'user=ann'), bob = source('bob', 'user=bob');
+  assert.equal(opens([ann], saved(bob)).used.url, bob.url);
+  assert.equal(opens([ann, bob], saved(source('x', 'user=bob'))).used.id, 'bob');
+});
+
+test('a source still waiting for its key never takes the place of one that has its own', () => {
+  const broken = source('broken', 'ticket={key}'), whole = source('whole', 'ticket=1'), keyed = source('keyed', 'ticket={key}', { key: 'K' });
+  // (the copy a device not updated yet made of its own source, and saved the project with)
+  assert.equal(opens([whole, broken], saved(broken)).used.id, 'whole');
+  assert.equal(opens([broken, whole], saved(broken)).used.id, 'whole');
+  assert.equal(opens([broken, keyed], saved(broken)).used.id, 'keyed');
+  // nor does it keep out one a file brings
+  const r = opens([broken], saved(source('broken', 'ticket=9')));
+  assert.equal(r.used.url, 'https://w.example.com/wms?ticket=9');
+  assert.equal(r.count, 2);
+  // alone, it is the one there is
+  assert.equal(opens([broken], saved(broken)).used.id, 'broken');
+  assert.equal(opens([broken], saved(broken)).count, 1);
 });

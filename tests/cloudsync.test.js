@@ -43,6 +43,18 @@ test('a project an earlier version stored with a credential in it is uploaded wi
   assert.ok(!server.live().some(f => f.content.toString().includes('SECRET')));
 });
 
+test('every address of a stored project is uploaded without its credential, not only the base map\'s', async () => {
+  const url = 'https://a.example.com/x?map=a&authkey=SECRET', clean = 'https://a.example.com/x?map=a&authkey={key}', at = u => ({ sources: [{ kind: 'receiver', uri: u, enabled: true }] });
+  const every = u => ({ basemap: { name: 'Ours', tiles: u }, tileProviders: [{ id: 'w', url: u }], customDataSources: [{ id: 'c', url: u }], dataSources: [{ uri: u, custom: true }],
+    liveTraffic: at(u), vesselTraffic: at(u), drones: { connection: 'ws', uri: u } });
+  const { server, app } = await connected({ projects: [project('p1', 'Alpha', 1, every(url))] });
+  const up = content(server, 'Alpha.gengis.json'), want = every(clean);
+  for (const k of Object.keys(want)) assert.deepEqual(up[k], want[k], k);
+  assert.ok(!server.live()[0].content.toString().includes('SECRET'));
+  assert.equal(linkOf(app, 'p1').state, 'synced');
+  assert.ok(JSON.stringify(app.device.projects.recs.get('p1').data).includes('SECRET'), 'what is stored here is left as it is');
+});
+
 test('connecting uploads every named project, never drafts', async () => {
   const { server, app } = await connected({ projects: [project('p1', 'Alpha', 3), project('p2', 'Beta', 1), project('d1', 'Untitled map', 2)] });
   assert.equal(app.C.accounts.length, 1);
