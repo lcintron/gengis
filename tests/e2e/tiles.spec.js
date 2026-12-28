@@ -202,6 +202,9 @@ let elsewhere = 0;
 async function askedAtAView(page, watch, key, keep) {
   await page.evaluate(k => MB.setBasemap(k), key);
   await still(page);
+  // It asks for the view it was put on over as well, and a map that stands still may not have got to that yet: those
+  // tiles have to be in before the count starts, or they would be taken for the new view's.
+  await page.waitForFunction(() => MB.test.baseMapIn());
   const spot = ELSEWHERE[elsewhere++ % ELSEWHERE.length];
   const at = watch.mark();
   await page.evaluate(s => MB.test.setView(s.lat, s.lng, s.zoom), spot);

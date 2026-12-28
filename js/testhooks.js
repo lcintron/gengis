@@ -476,6 +476,9 @@ window.MB = window.MB || {};
     },
     // What became of the tiles the base map on screen asked for: asked, got, failed, canceled, partial.
     baseMapTally() { return MB.map.baseMapTally(); },
+    // Whether the base map on screen has asked for the tiles of this view and has every one of them: nothing it was
+    // asked for before is still on its way.
+    baseMapIn() { return MB.map.baseMapTally().asked > 0 && MB.map.baseMapLoaded(); },
     // Whether a density is being forced on the map: a picture is read at one for a frame, and the map has to follow
     // the screen it is on again afterwards.
     densityForced() { return MB.map.engine()._overridePixelRatio !== undefined; },
