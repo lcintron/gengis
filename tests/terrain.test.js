@@ -885,7 +885,7 @@ function app() {
     autosave: () => saves.push(1), multi: new Set(), selected: null, toast() {}, featureLayers: {}, flushEdits: () => false,
     currentStyle: {}, measureStyle: {}, features: { draft: () => null, settleDraft() {}, leaveText() {}, rebuild: fn => fn() }, applyZOrder() {}, dropFromSelection() {},
     clearAll() { MB.state.layers = []; MB.groups = {}; MB.state.activeLayerId = null; },
-    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {}, setRelief: on => shaded.push(on), setGround: on => stood.push(on), getPitch: () => (cameras.length ? cameras[cameras.length - 1].pitch : 0), setCamera: c => cameras.push(c), refreshRelief: () => shaded.push('again'),
+    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, getMinZoom: () => 1, getMaxZoom: () => 19, setView() {}, setRelief: on => shaded.push(on), setGround: on => stood.push(on), getPitch: () => (cameras.length ? cameras[cameras.length - 1].pitch : 0), setCamera: c => cameras.push(c), refreshRelief: () => shaded.push('again'),
       attributionControl: { addAttribution: t => credits.push('+' + t), removeAttribution: t => credits.push('-' + t) } }
   });
   MB.newProject();
@@ -932,9 +932,11 @@ test('the map\'s own zoom is saved beside the chosen one in 3D only, and taken f
   const open = (view, terrain) => { set.length = 0; a.MB.loadProject(plain(Object.assign({}, p, { view: Object.assign({}, p.view, { pitch: 50 }, view) }, terrain))); return set.length; };
   assert.equal(open({}), 1);
   assert.deepEqual(set, [5.02]);
-  assert.equal(open({ zoom: 17, groundZoom: 18.36 }), 1, 'a hill close before the middle');
-  assert.deepEqual(set, [18.36]);
-  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 7.01 }, { groundZoom: 2.99 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
+  for (const [zoom, groundZoom, what] of [[17, 18.36, 'a hill close before the middle'], [14, 18.118, 'a mountainside'], [15.25, 12.85, 'a valley'], [5, 1, 'the shallowest'], [5, 19, 'the deepest']]) {
+    assert.equal(open({ zoom, groundZoom }), 1, what);
+    assert.deepEqual(set, [groundZoom]);
+  }
+  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 19.01 }, { groundZoom: 0.99 }, { groundZoom: -5 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
   assert.equal(open({}, { terrain: { relief: true } }), 0, 'nor without 3D');
 });
 

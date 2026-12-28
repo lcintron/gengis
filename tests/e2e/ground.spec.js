@@ -490,19 +490,21 @@ for (const zoom of [12, 15]) {
   });
 }
 
+// The middle of a tile of level 12: the top of a hill (hillPng).
+const TOP = { lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * 1550.5 / 4096))) * 180 / Math.PI, lng: 910.5 / 4096 * 360 - 180 };
+const SPOTS = [{ x: 200, y: 330 }, { x: 420, y: 330 }, { x: 700, y: 600 }, { x: 200, y: 600 }];
 // Tilted by Ctrl+drag until the hill before it covers the middle, the map looks at that hill: more than a level nearer.
 test('a view of a hill that came before the middle is the view it opens with', async ({ page }) => {
   await hills(page, () => hillPng(512, 3000, 12));
-  // (a little down the far side of the top, which is the middle of a tile)
-  const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * 1550.5 / 4096))) * 180 / Math.PI + 850 / 111320, lng = 910.5 / 4096 * 360 - 180;
-  await page.evaluate(([lat, lng]) => MB.test.setView(lat, lng, 17), [lat, lng]);
+  // (a little down the far side of the top)
+  await page.evaluate(([lat, lng]) => MB.test.setView(lat, lng, 17), [TOP.lat + 850 / 111320, TOP.lng]);
   await up(page, 0, 45);
   await page.keyboard.down('Control');
   await pull(page, { x: 420, y: 330 }, { x: 420, y: 230 });
   await page.keyboard.up('Control');
   await pull(page, { x: 420, y: 330 }, { x: 460, y: 330 }); // (what the map looks at is reckoned at the end of a drag, or of a glide)
   await settled(page);
-  const spots = [{ x: 200, y: 330 }, { x: 420, y: 330 }, { x: 700, y: 600 }, { x: 200, y: 600 }], there = await Promise.all(spots.map(p => place(page, p)));
+  const there = await Promise.all(SPOTS.map(p => place(page, p)));
   const saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
   expect(saved.view.zoom).toBe(17);
   expect(saved.view.groundZoom - 17, 'nearer by').toBeGreaterThan(1.1);
@@ -511,7 +513,46 @@ test('a view of a hill that came before the middle is the view it opens with', a
   await page.evaluate(p => MB.loadProject(p), saved);
   await settled(page);
   expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(saved.view.groundZoom, 5);
-  for (const [i, ll] of there.entries()) expect(off(await point(page, ll), spots[i]), 'spot ' + i).toBeLessThan(2);
+  for (const [i, ll] of there.entries()) expect(off(await point(page, ll), SPOTS[i]), 'spot ' + i).toBeLessThan(2);
+});
+
+// Turned in a deep valley until a mountain stands before the camera, the map looks at its side: levels nearer.
+test('a view turned to face a mountainside is the view it opens with, and flat it has the zoom that was chosen', async ({ page }) => {
+  await hills(page, () => hillPng(512, 3500, 12));
+  // (four kilometers north and as many east of the top, and the camera behind it once turned to the northeast)
+  await page.evaluate(([lat, lng]) => MB.test.setView(lat, lng, 14), [TOP.lat + 4000 / 111320, TOP.lng + 4000 / 111320 / Math.cos(40 * Math.PI / 180)]);
+  await up(page, 5, 60);
+  await page.keyboard.down('Control');
+  await pull(page, { x: 420, y: 330 }, { x: 553, y: 330 });
+  await page.keyboard.up('Control');
+  await pull(page, { x: 420, y: 330 }, { x: 440, y: 330 });
+  await settled(page);
+  const there = await Promise.all(SPOTS.map(p => place(page, p)));
+  const saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
+  expect(saved.view.zoom).toBeCloseTo(14, 9);
+  expect(saved.view.groundZoom - 14, 'nearer by').toBeGreaterThan(2.3);
+  const open = async groundZoom => {
+    await page.evaluate(() => { MB.newProject(); MB.test.setCamera(0, 0); MB.test.setView(41, -99, 9); });
+    await gone(page);
+    await page.evaluate(p => MB.loadProject(p), Object.assign({}, saved, { view: Object.assign({}, saved.view, { groundZoom }) }));
+    await settled(page);
+  };
+  const flat = async () => {
+    await page.evaluate(() => MB.test.tiltTo(0));
+    await page.waitForFunction(() => !MB.test.camera().pitch);
+    await still(page);
+    return page.evaluate(() => MB.test.view().zoom);
+  };
+  await open(saved.view.groundZoom);
+  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(saved.view.groundZoom, 5);
+  for (const [i, ll] of there.entries()) expect(off(await point(page, ll), SPOTS[i]), 'spot ' + i).toBeLessThan(2);
+  expect(await flat()).toBeCloseTo(14, 9);
+  // a value that was damaged is made good by a flat map
+  for (const wrong of [1, 19]) {
+    await open(wrong);
+    expect(await flat(), 'opened with ' + wrong).toBeCloseTo(14, 9);
+    expect(await page.evaluate(() => MB.serializeProject().view.zoom)).toBeCloseTo(14, 9);
+  }
 });
 
 test('switched off while tilted, the ground sinks and the camera goes down with it evenly', async ({ page }) => {
@@ -539,6 +580,15 @@ const BY_HAND = {
   'the wheel out': async (page, p) => { await page.mouse.move(p.x, p.y); for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(40); } },
   'the wheel in, a notch at a time': async (page, p) => { await page.mouse.move(p.x, p.y); for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, -120); await page.waitForTimeout(700); } },
   'a double click': async (page, p) => { await page.mouse.dblclick(p.x, p.y); },
+  'a double tap': async (page, p) => {
+    const cdp = await page.context().newCDPSession(page);
+    for (let i = 0; i < 2; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p.x, y: p.y, id: 0 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForTimeout(80);
+    }
+    await cdp.detach();
+  },
   'two fingers': async (page, p) => {
     const cdp = await page.context().newCDPSession(page), touch = (type, half) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [-half, half].map((d, id) => ({ x: p.x + d, y: p.y, id })) });
     await touch('touchStart', 60);

@@ -547,8 +547,8 @@ window.MB = window.MB || {};
         // A view that says nothing about the camera is a flat north-up one: a project saved before the map could
         // turn, and every project of a map that was not turned.
         if (MB.map.setCamera) MB.map.setCamera({ bearing: Number.isFinite(v.bearing) ? v.bearing : 0, pitch: Number.isFinite(v.pitch) ? v.pitch : 0 });
-        // (hills change a zoom by a few tenths, and one that comes to lie before the middle by more than a level: anything further off is no zoom of this view)
-        if (v.pitch > 0 && Number.isFinite(v.groundZoom) && MB.state.terrain.threeD && Math.abs(v.groundZoom - v.zoom) <= 2) MB.map.setGroundZoom(v.groundZoom);
+        // (however far from the chosen zoom: a map turned to face a mountainside close by is levels nearer. Flat again it has the chosen one)
+        if (v.pitch > 0 && Number.isFinite(v.groundZoom) && MB.state.terrain.threeD && v.groundZoom >= MB.map.getMinZoom() && v.groundZoom <= MB.map.getMaxZoom()) MB.map.setGroundZoom(v.groundZoom);
       }
     });
     MB.emit('units', MB.state.units);
