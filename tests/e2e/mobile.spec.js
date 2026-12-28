@@ -201,6 +201,33 @@ test('the long-press menu has rows for a finger and stays on the screen, the lay
   expect(await page.evaluate(() => { const p = MB.serializeProject(); return p.layers.find(l => l.id === p.features[0].layerId).name; })).toBe('Layer 3');
 });
 
+test('a text stays in sight when the keyboard takes the lower half of the page, wherever it was placed', async ({ page }) => {
+  await start(page);
+  const view = page.viewportSize();
+  for (const [y, pitch] of [[130, 0], [620, 0], [620, 60]]) { // (tilted, the near ground leaves the smaller page altogether)
+    await page.evaluate(p => MB.test.setCamera(0, p), pitch);
+    await page.evaluate(() => MB.tools.set('text'));
+    const map = await boxOf(page, '#map');
+    await page.touchscreen.tap(map.x + 220, map.y + y);
+    const box = page.locator('#map textarea[data-mb-text]').last();
+    await expect(box).toBeFocused();
+    await page.keyboard.type('Harbor');
+    await page.setViewportSize({ width: view.width, height: Math.round(view.height * 0.62) }); // (what the keyboard does in the app)
+    await expect.poll(async () => {
+      const b = await box.boundingBox(), m = await boxOf(page, '#map'), h = await boxOf(page, '#toolHint');
+      return b.y >= Math.max(m.y, h ? h.y + h.height : 0) && b.y + b.height <= m.y + m.height;
+    }, { message: `placed at ${y}, tilted ${pitch}` }).toBe(true);
+    // moved by what was missing and no further: just inside the edge it had gone over
+    const b = await box.boundingBox(), m = await boxOf(page, '#map'), h = await boxOf(page, '#toolHint');
+    const edge = y < 300 ? b.y - (h ? h.y + h.height : m.y) : m.y + m.height - (b.y + b.height);
+    if (!pitch) expect(edge, 'placed at ' + y).toBeLessThan(y < 300 ? 20 : 110); // (above the credits at the lower edge)
+    await expect(box, 'and is still written in').toBeFocused();
+    await page.evaluate(() => MB.tools.set('select'));
+    await page.setViewportSize(view);
+    await expect.poll(() => fits(page)).toBe(true);
+  }
+});
+
 test('the menu that hangs from a button is closed by what the Android back button asks', async ({ page }) => {
   await start(page);
   await page.locator('#terrainBtn').tap();

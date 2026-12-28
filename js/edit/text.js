@@ -115,6 +115,44 @@ window.MB = window.MB || {};
     return marker.pm;
   }
 
+  /* The box being written in stays in sight when the map gets smaller: a phone's keyboard takes the lower half of the
+   * page, and the map keeps its center, which would leave a text from its upper part above the edge and one from its
+   * lower part behind the keyboard. The map is moved by what is missing, clear of the tool's hint and the credits.
+   * What is missing is measured on the ground, not in pixels: on a tilted map a place near the camera moves many times
+   * as far as the middle does. (Again if need be: on standing ground the camera's height changes with the place.) */
+  const EDGE = 8; // px of air around the box
+  let watched = null, frame = 0;
+  function keepInSight() {
+    const ta = typeof document !== 'undefined' && document.activeElement, m = MB.map;
+    if (!ta || !ta._mbWired || ta.readOnly) return;
+    const ll = ta._mbText.getLatLng(), box = ta.getBoundingClientRect(), map = m.getContainer().getBoundingClientRect();
+    const edge = (el, side) => { const r = el && el.getBoundingClientRect(); return r && r.height ? r[side] - map.top : null; }; // (no height while it is hidden)
+    const hint = edge(document.getElementById('toolHint'), 'bottom');
+    const feet = Array.from(m.getContainer().querySelectorAll('.mb-bottom'), el => edge(el, 'top')).filter(y => y !== null);
+    const top = (hint || 0) + EDGE, bottom = Math.min(map.height, ...feet) - EDGE;
+    // the box around its own point, and where the point may stand so that all of the box shows (the top of a tall one)
+    const at = m.toScreen(ll), left = at.x - (box.left - map.left), up = at.y - (box.top - map.top);
+    const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const world = p => m.project(p);
+    for (let i = 0; i < 4; i++) {
+      const p = m.toScreen(ll);
+      const to = { x: within(p.x, EDGE + left, map.width - EDGE - (box.width - left)), y: within(p.y, top + up, bottom - (box.height - up)) };
+      // (a place behind the camera has a pixel too, but the ground there is another: the text is brought to the lower edge)
+      if (world(m.fromLevel(p, ll)).distanceTo(world(ll)) > map.width) { to.x = map.width / 2; to.y = bottom - (box.height - up); }
+      if (Math.abs(to.x - p.x) < 1 && Math.abs(to.y - p.y) < 1) return;
+      const by = world(ll).subtract(world(m.fromLevel(to, ll)));
+      m.setView(m.unproject(world(m.getCenter()).add(by)));
+    }
+  }
+  function watchSize() {
+    if (watched === MB.map || !MB.map || !MB.map.on) return;
+    watched = MB.map;
+    watched.on('resize', () => { // two frames on, when the boxes have been put on their new places
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(keepInSight); });
+    });
+  }
+
   // Everything the box tells the app, and everything it keeps to itself. Set up once per box: the map gives a text
   // that was hidden and shown again the same box back (js/mapkit/html.js), so the listeners are still on it.
   function wire(marker) {
@@ -129,7 +167,7 @@ window.MB = window.MB || {};
       try { marker.pm.setText(text); } catch (err) { /* no box of its own yet */ }
       marker.fire('pm:textchange', { text });
     });
-    ta.addEventListener('focus', () => marker.fire('pm:textfocus'));
+    ta.addEventListener('focus', () => { watchSize(); marker.fire('pm:textfocus'); });
     ta.addEventListener('blur', () => {
       marker.fire('pm:textblur');
       // The keyboard has left a box nobody has picked: it is a plain box again. A text placed with the Text tool is

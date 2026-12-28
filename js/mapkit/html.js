@@ -642,7 +642,9 @@ window.MB = window.MB || {};
       const el = this._icon;
       if (!el) return;
       const p = project(this._latlng), box = view.box;
-      const off = p.x < box.left || p.y < box.top || p.x > box.right || p.y > box.bottom;
+      let off = p.x < box.left || p.y < box.top || p.x > box.right || p.y > box.bottom;
+      // (never the one being written in: a hidden element loses the keyboard)
+      if (off && !this._mbOff && typeof document !== 'undefined' && document.activeElement && el.contains && el.contains(document.activeElement)) off = false;
       // Hidden, not taken out of the page: an element with display:none has no size, and a text's box is sized from
       // the words in it the moment it is styled - which happens on every project load, for every object outside the
       // view. Hidden it still lays out and still measures, and it still takes no pointer and paints nothing.
