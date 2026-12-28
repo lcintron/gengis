@@ -853,15 +853,18 @@ test('one frame of a movement is left out once a few have been quick after a lat
   const quick = times(12, 6), late = 20;
 
   const { seen, drawn, gl, go } = run([...quick, late, ...quick]);
-  assert.equal(drawn, '............' + '.' + '.....x......', 'after five quick ones in a row, and once');
-  assert.equal(seen.asked, 1, 'and the next is asked for, so nothing the finger did is lost');
+  assert.equal(drawn, '.....x......' + '.' + '.....x......', 'after five quick ones in a row, and once');
+  assert.equal(seen.asked, 2, 'and the next is asked for, so nothing the finger did is lost');
   assert.equal(go([late, 6, 6, 12, 6, 6, 6, 6, 6, 6]), '.........x', 'not while frames are still slow');
 
   // the start of a movement is late by itself, on all but a fast device
   const rest = r => { r.gl.moving = false; const was = r.go([6]); r.gl.moving = true; return was; };
   assert.equal(rest({ gl, go }), '.', 'the movement is over: drawn, always');
   assert.equal(go(times(8, 6), 500), '.....x..', 'the next one');
-  const fast = run([...times(12, 2)]);
+  // on a fresh page too, where no frame is known yet when it starts: only then is a fast device told from another
+  assert.equal(run([14, 9, ...times(10, 6)]).drawn, '......x.....', 'a page just opened');
+  const fast = run([9, ...times(11, 2)]);
+  assert.equal(fast.drawn, '............', 'a page just opened on a fast device');
   rest(fast);
   assert.equal(fast.go(times(12, 2), 500), '............', 'a fast device');
   assert.equal(fast.go([late, ...times(8, 2)]), '......x..', 'unless a frame of it was late');
@@ -891,7 +894,7 @@ test('one frame of a movement is left out once a few have been quick after a lat
 
   const all = (frames, how) => assert.doesNotMatch(run(frames, how).drawn, /x/);
   const often = [...quick, late, ...quick, late, ...quick];
-  all([6, 6, 6, 6, 6, ...times(40, 13)]);                      // a device that is mostly late
+  all([...times(30, 13), ...times(8, 6)]);                     // a device that is mostly late
   all([].concat(...times(12, 0).map(() => [12, 13, 14, 6, 6, 6, 20])));
   all(often, { step: 2 * REFRESH });                           // every other refresh only: a battery saver
   assert.match(run([...times(12, 4), 14, ...times(12, 4)], { step: 1000 / 90 }).drawn, /x/, 'and at 90 Hz as at 60');

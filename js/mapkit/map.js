@@ -158,31 +158,33 @@ window.MB = window.MB || {};
     const over = new MessageChannel(), took = [], steps = [];
     const know = (list, ms) => { list.push(ms); if (list.length > FRAMES_KNOWN) list.shift(); };
     const of = (list, part) => [...list].sort((a, b) => a - b)[Math.floor((list.length - 1) * part)];
-    // The time of the last frame drawn, how long it took, how many have been quick since one was not, and whether the
-    // map was led in it, not moving by itself.
-    let refresh = REFRESH_MS, at = 0, last = 0, quick = 0, behind = false, led = false;
+    // The time of the last frame drawn, how long it took, and how many have been quick since one was not. Then what the
+    // map may be behind by, a late frame or the start of a movement, and whether it was led, not moving by itself.
+    let refresh = REFRESH_MS, at = 0, last = 0, quick = 0, late = false, begun = false, led = false;
     // The browser comes to this once it has done everything else of the frame.
     over.port1.onmessage = () => {
       last = performance.now() - at;
       know(took, last);
       quick = last < refresh * QUICK ? quick + 1 : 0;
-      if (last > refresh * LATE) behind = true;
+      if (last > refresh * LATE) late = true;
     };
     gl._render = function (now) { // (the time of the frame; none for a picture that is asked for at once: redraw)
       if (!now) return draw.call(this, now);
       const step = now - at, still = step - last > 2.5 * refresh; // nothing drawn for a while: nothing waits any more
       if (step > 1.5 * refresh) quick = 0;
-      if (still || !this.isMoving()) behind = false;
-      if (behind && !this.isEasing() && quick >= QUICK_FRAMES &&
+      if (still || !this.isMoving()) late = begun = false;
+      // asked only here: at the first movement of a page no frame is known yet to tell a fast device by
+      if (begun && quick >= QUICK_FRAMES && of(took, 0.5) <= refresh * FAST) begun = false;
+      if ((late || begun) && !this.isEasing() && quick >= QUICK_FRAMES &&
           of(took, 0.5) < refresh * QUICK && of(steps, 0.25) < 1.5 * REFRESH_MS) {
-        behind = false;
+        late = begun = false;
         this.triggerRepaint();
         return this;
       }
       const drawn = draw.call(this, now), before = led;
       led = this.isMoving() && !this.isEasing();
       if (this.isMoving()) {
-        if (led && !before && of(took, 0.5) > refresh * FAST) behind = true;
+        if (led && !before) begun = true;
         if (step > 0 && !still) {
           know(steps, step);
           refresh = Math.min(REFRESH_MS, step);
