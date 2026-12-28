@@ -148,6 +148,10 @@ window.MB = window.MB || {};
       this._targets = this._targets || {};
       // One listener for every element there will ever be. The engine fires this once a frame while anything moves.
       this.engine().on('render', () => this._placeHtml());
+      // A movement that is stopped where it is has no frame after it: one is asked for, for the panes to rest in.
+      const over = () => { for (const pane of this._htmlPanes.keys()) if (pane._mbSlide) { this.engine().triggerRepaint(); return; } };
+      this.engine().on('dragend', over);
+      this.engine().on('moveend', over);
       this._htmlEvents();
     },
 

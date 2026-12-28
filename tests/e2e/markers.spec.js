@@ -131,6 +131,18 @@ test('a pan writes to the style of no pane until the map has arrived, and leaves
   expect(seen.written, 'its style is written once it is over').toBeLessThanOrEqual(3);
   expect(seen.held, 'nothing holds it at rest').toBe(0);
   await agrees(page, id, 'after the pan');
+
+  // Held still before it is let go, so that no glide and no last step comes after: it rests all the same.
+  const held = () => page.evaluate(() => document.querySelector('#map .mb-marker-pane').getAnimations().length);
+  const box = await page.locator('#map').boundingBox();
+  await page.mouse.move(box.x + 480, box.y + 330);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 560, box.y + 270, { steps: 10 });
+  await page.waitForTimeout(500);
+  expect(await held(), 'held while the button is down').toBeGreaterThan(0);
+  await page.mouse.up();
+  await expect.poll(held, 'and let go with it').toBe(0);
+  await agrees(page, id, 'after a drag that ended standing still');
 });
 
 test('a click picks a marker and is not also a click on the map', async ({ page }) => {
