@@ -363,6 +363,24 @@ test('an object across the antimeridian is clicked where the map draws it', asyn
   expect((await selected(page)).id, 'a real click selects it too').toBe(id);
 });
 
+test('a line drawn on past the antimeridian is clicked beyond it, on a turned map too', async ({ page }) => {
+  await start(page);
+  // from 179.9 to 180.6, seen from half a degree east of the line: the view is all on that side of it
+  const id = await page.evaluate(() => {
+    MB.test.setView(10, -179.55, 12);
+    const f = MB.restoreFeature({ type: 'line', style: Object.assign(MB.deepClone(MB.currentStyle), { weight: 8 }), latlngs: [[10, 179.9], [10, 180.6]] });
+    MB.commit('add line');
+    return f.mb.id;
+  });
+  const size = await page.locator('#map').boundingBox();
+  const middle = { x: Math.round(size.width / 2), y: Math.round(size.height / 2) };
+  for (const [bearing, pitch] of [[0, 0], [45, 0], [45, 50]]) {
+    await page.evaluate(c => MB.test.setCamera(c[0], c[1]), [bearing, pitch]);
+    await still(page);
+    expect(await pickAt(page, middle), `turned ${bearing}, tilted ${pitch}`).toBe(id);
+  }
+});
+
 // A picture on the ground belongs to the object that holds it, not to the place in the pane that object happens to
 // have. An undo builds every object of the project again, so after one the picture at a place is a new object.
 const pictureOf = (page, id) => page.evaluate(i => MB.test.pictureOf(i), id);

@@ -1280,6 +1280,33 @@ test('an object is asked for in each copy the view shows, and found in the one i
   assert.equal(kit.hitTest.at(shape, kit.point(1000 + 179 + 1, 2000 - 40), look), false, 'and nowhere else');
 });
 
+test('turned, an object stored past the antimeridian is hit in a view that does not reach it', () => {
+  const { kit, map, gl } = loadDraw();
+  const line = kit.polyline([[0, 179.9], [0, 180.6]], { weight: 6 }).addTo(map);
+  const west = kit.polyline([[5, -180.6], [5, -179.9]], { weight: 6 }).addTo(map);
+  const dot = kit.circleMarker([10, 180.5], { radius: 0.02, weight: 0, stroke: false }).addTo(map);
+  const plain = kit.polyline([[0, 178], [0, 179]], { weight: 6 }).addTo(map);
+  gl._bearing = 30;
+  gl.project = ll => ({ x: ll[0] * 1000, y: ll[1] * 1000 });
+  const view = (from, to) => { gl.unproject = p => ({ lng: from + (to - from) * p[0] / 1280, lat: 0 }); return kit.draw.lookAt(map); };
+  const on = (layer, lng, lat, look) => [look, undefined].map(l => kit.hitTest.at(layer, kit.point(lng * 1000, lat * 1000), l));
+
+  let look = view(-179.9, -179.2);
+  assert.deepEqual(Array.from(look.shifts), [], 'the view is all on this side of the line');
+  assert.deepEqual(on(line, -179.5, 0, look), [true, true], 'and the line is drawn there, a world west of its numbers');
+  assert.deepEqual(on(line, -179.3, 0, look), [false, false], 'as far as it goes');
+  assert.deepEqual(on(dot, -179.5, 10, look), [true, true], 'a dot as well');
+  look = view(179.2, 179.95);
+  assert.deepEqual(on(west, 179.5, 5, look), [true, true], 'and the other way round');
+
+  // what every other object costs is what it did: the place it is at, and no more
+  let asked = 0;
+  const project = gl.project;
+  gl.project = ll => { asked++; return project(ll); };
+  assert.equal(kit.hitTest.at(plain, kit.point(0, 0), look), false);
+  assert.equal(asked, 4, 'the four corners of its box, once');
+});
+
 // A camera as the engine has one: a perspective from above the ground, turned and tilted, that answers for a place
 // behind it with the pixel mirrored through the eye.
 function tilt(kit, map, gl, bearing, pitch) {

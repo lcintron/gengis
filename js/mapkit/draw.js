@@ -960,7 +960,21 @@ window.MB = window.MB || {};
     }
     return out.length ? out : NO_SHIFTS;
   }
-  const shiftsOf = (map, look) => (look ? (look.shifts || NO_SHIFTS) : copyShifts(map));
+  /* The same for one object. One whose own longitudes run past the antimeridian (a line drawn across it from 179.9
+   * to 180.6) is drawn a world away from where they put it in any view this side of the line, whether or not that
+   * view reaches it: such a one is asked for in every copy that is in the view. */
+  function shiftsOf(layer, map, look) {
+    const usual = look ? (look.shifts || NO_SHIFTS) : copyShifts(map);
+    if (look ? look.flat : !(map.getBearing() || map.getPitch())) return usual;
+    const at = layer.getLatLng && !(layer instanceof Circle) ? layer.getLatLng() : null;
+    const box = at ? null : boxOf(layer), west = at ? at.lng : box ? box[0] : 0, east = at ? at.lng : box ? box[2] : 0;
+    if (west >= -180 && east <= 180) return usual;
+    const b = map.getBounds(), out = [];
+    if (!b || !b.isValid()) return usual;
+    // (the engine draws nothing further than a world away from the one a place is in)
+    for (let k = Math.max(-3, Math.ceil((b.getWest() - east) / 360)); k <= Math.min(3, Math.floor((b.getEast() - west) / 360)); k++) if (k) out.push(360 * k);
+    return out;
+  }
 
   /* The world repeats across the screen: the map draws a copy of it every so many pixels (renderWorldCopies), so a
    * line a little west of the antimeridian is also drawn a whole world to the east of where its longitude puts it,
@@ -1134,7 +1148,7 @@ window.MB = window.MB || {};
       if (!map) return false;
       const here = point(p);
       if (this._hitAt(layer, map, here, look, 0)) return true;
-      for (const shift of shiftsOf(map, look)) if (this._hitAt(layer, map, here, look, shift)) return true;
+      for (const shift of shiftsOf(layer, map, look)) if (this._hitAt(layer, map, here, look, shift)) return true;
       return false;
     },
     _hitAt(layer, map, here, look, shift) {
@@ -1176,7 +1190,7 @@ window.MB = window.MB || {};
       const map = layer._map;
       if (!map) return false;
       const here = point(p);
-      for (const shift of [0].concat(shiftsOf(map, look))) {
+      for (const shift of [0].concat(shiftsOf(layer, map, look))) {
         const box = this.box(layer, look, shift);
         if (!box) continue;
         for (const dx of copiesOf(map, look)) {
