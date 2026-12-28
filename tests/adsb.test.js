@@ -25,7 +25,7 @@ function makeAdsb() {
   const layers = new Set();
   const wrap = { classList: classes() }; // the map's wrapper: "narrow" says which corner the overlays dock in (ui.js fitDock)
   const map = {
-    createPane: () => node(), getPane: () => node(), on() {}, getZoom: () => 9,
+    createPane: () => node(), getPane: () => node(), on() {}, getZoom: () => 9, getBearing: () => 0, getPitch: () => 0,
     getCenter: () => ({ wrap: () => ({ lat: 40.64, lng: -73.78, distanceTo: () => 30000 }) }),
     getBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }),
     viewBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }), // flat, the view itself
@@ -429,4 +429,56 @@ test('a receiver address with a long run of ? in it is read through once, for ai
     assert.deepEqual(list('http://rx.test:8080/data/aircraft.json?x=1'), ['http://rx.test:8080/data/aircraft.json'], what + ': a file is asked for as it is');
     assert.deepEqual(list(''), [], what + ': and nothing at all is no address');
   }
+});
+
+/* ---------------------------------------------------------------- what a community network is asked for */
+
+// The ground in NM east and north of the map center, on a screen of 1000 x 800: tilted, its edge at the top is `far`
+// NM away and as much wider, the one at the bottom `near` NM; flat it is a rectangle of 100 x 80.
+function ground(app, { bearing = 0, pitch = 0, near = 40, far = 40 }) {
+  const at = (x, y) => ({ x, y, lat: 40 + y / 60, lng: -100 + x / 60, wrap() { return this; }, distanceTo: o => Math.hypot(o.x - x, o.y - y) * 1852 });
+  const r = bearing * Math.PI / 180, turn = (x, y) => at(x * Math.cos(r) + y * Math.sin(r), y * Math.cos(r) - x * Math.sin(r));
+  Object.assign(app.MB.map, {
+    getBearing: () => bearing, getPitch: () => pitch, getSize: () => ({ x: 1000, y: 800 }), getCenter: () => at(0, 0),
+    containerPointToLatLng: ([x, y]) => { // seen in perspective: `far` at the top, `near` at the bottom, 0 in the middle
+      const v = 1 - y / 400, k = (far - near) / (far + near), d = v * far * (1 - k) / (1 - v * k);
+      return turn((x / 500 - 1) * 50 * (1 + d / 80), d);
+    }
+  });
+  app.MB.map.viewBounds = () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => at(50, 40) });
+  const corners = [[0, 0], [1000, 0], [0, 800], [1000, 800]].map(p => app.MB.map.containerPointToLatLng(p));
+  return { corners, at: q => at((q.lng + 100) * 60, (q.lat - 40) * 60) };
+}
+async function asks(app) {
+  let url = '';
+  app.feeds.adsbfi = u => { url = u; return { now: app.clock.t / 1000, aircraft: [] }; };
+  if (!app.A.rt.adsbfi.on) app.on('adsbfi');
+  await app.poll('adsbfi');
+  const m = /\/lat\/([-\d.]+)\/lon\/([-\d.]+)\/dist\/(\d+)$/.exec(url);
+  return { url, lat: +m[1], lng: +m[2], nm: +m[3], note: app.A.rt.adsbfi.note };
+}
+
+test('ADS-B: flat and north-up, a network is asked around the map center out to the corner of the view', async () => {
+  const app = makeAdsb();
+  ground(app, {});
+  const q = await asks(app);
+  assert.equal(q.url, 'https://opendata.adsb.fi/api/v2/lat/40.0000/lon/-100.0000/dist/65');
+  assert.equal(q.note, '');
+});
+
+test('ADS-B: turned and tilted, the circle asked for holds all four corners of the screen, and is the smaller one', async () => {
+  for (const bearing of [0, 90, 180, -90]) {
+    const app = makeAdsb(), g = ground(app, { bearing, pitch: 60, near: 40, far: 150 }), q = await asks(app);
+    const reach = p => Math.max(...g.corners.map(c => p.distanceTo(c))) / 1852;
+    assert.ok(reach(g.at(q)) <= q.nm + 0.05, `bearing ${bearing}: ${q.nm} NM reaches the farthest corner, ${reach(g.at(q)).toFixed(1)}`);
+    assert.ok(q.nm < reach(g.at({ lat: 40, lng: -100 })) - 10, `bearing ${bearing}: less than around the map center`);
+    assert.equal(q.note, '');
+  }
+});
+
+test('ADS-B: a view larger than a network answers for keeps its near corners and says what is asked for', async () => {
+  const app = makeAdsb(), g = ground(app, { pitch: 60, near: 100, far: 900 }), q = await asks(app);
+  assert.equal(q.nm, 250);
+  g.corners.slice(2).forEach(c => assert.ok(g.at(q).distanceTo(c) / 1852 <= 250.05, 'a near corner is inside'));
+  assert.equal(q.note, '250 NM around the near part of the view');
 });

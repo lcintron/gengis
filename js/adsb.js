@@ -264,6 +264,25 @@ window.MB = window.MB || {};
     return (err && err.message) || 'Request failed';
   }
 
+  /* The circle a community network is asked for: around `at`, `need` NM out to the farthest corner of the screen.
+   * North-up and flat it is the map center and the distance to a corner of the view. Tilted, the far edge of the
+   * screen is several times as far from the center as the near one, and a point farther up the screen (`ahead`) has
+   * all of the view in a smaller circle: the point as far from the near corners as from the far ones. It never goes
+   * so far up that the near corners fall outside what a request covers (MAX_NM): what is left out is the far edge. */
+  function areaAsked() {
+    const map = MB.map, c = map.getCenter().wrap(), nm = m => Math.ceil(m / 1852);
+    if (!map.getBearing() && !map.getPitch()) return { at: c, need: nm(c.distanceTo(map.viewBounds().getNorthEast())), ahead: false };
+    const s = map.getSize(), ground = (x, y) => map.containerPointToLatLng([x, y]);
+    const corners = [[0, 0], [s.x, 0], [0, s.y], [s.x, s.y]].map(([x, y]) => ground(x, y));
+    const reach = (p, from) => Math.max(p.distanceTo(corners[from]), p.distanceTo(corners[from + 1])); // 0: the far edge, 2: the near one
+    let at = c, up = 0, down = s.y / 2;
+    for (let i = 0; map.getPitch() && i < 12; i++) { // up the middle of the screen, halving
+      const y = (up + down) / 2, p = ground(s.x / 2, y), near = reach(p, 2);
+      if (near <= Math.min(reach(p, 0), MAX_NM * 1852)) { at = p; down = y; } else up = y;
+    }
+    return { at: at.wrap(), need: nm(Math.max(reach(at, 0), reach(at, 2))), ahead: at !== c };
+  }
+
   /* ---------- module ---------- */
   MB.adsb = {
     sources: SOURCES, types: TYPES, altColor, parseFeed, receiverUrls: receiverCandidates,
@@ -431,11 +450,10 @@ window.MB = window.MB || {};
           }
           if (!list) { failedUrl = bestUrl; throw best || new Error('No receiver address'); }
         } else {
-          const c = MB.map.getCenter().wrap(), b = MB.map.viewBounds();
-          const need = Math.ceil(c.distanceTo(b.getNorthEast()) / 1852);
+          const { at, need, ahead } = areaAsked();
           const nm = Math.max(5, Math.min(MAX_NM, need));
-          rt.note = need > MAX_NM ? MAX_NM + ' NM around the map center' : '';
-          failedUrl = src.query(c.lat.toFixed(4), c.lng.toFixed(4), nm);
+          rt.note = need > MAX_NM ? MAX_NM + ' NM around the ' + (ahead ? 'near part of the view' : 'map center') : '';
+          failedUrl = src.query(at.lat.toFixed(4), at.lng.toFixed(4), nm);
           list = parseFeed(await getJson(failedUrl), rt.clock);
         }
         if (gen !== rt.gen) return;

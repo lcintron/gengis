@@ -519,3 +519,91 @@ test('what a bubble says can be selected, and selecting it never pans the map', 
   expect((await page.evaluate(() => String(getSelection()))).length, 'the drag selected the words').toBeGreaterThan(0);
   expect(await page.evaluate(() => MB.test.view()), 'and the map stayed where it was').toEqual(view);
 });
+
+/* ---------- what a community network is asked for ---------- */
+
+const NM = 1852;
+const metersApart = (a, b) => { // meters over the ground
+  const r = Math.PI / 180, h = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2;
+  return 6371000 * 2 * Math.asin(Math.sqrt(h));
+};
+// A sky with an aircraft every half degree, answered as adsb.fi would: those inside the circle it is asked for. The
+// network itself is never reached. (The networks are offered in the native app only, which is what the page is told
+// it is.) Returns what was asked, newest last.
+const SKY = [];
+for (let lat = 34; lat <= 46; lat += 0.5) for (let lng = -108; lng <= -92; lng += 0.5) SKY.push({ hex: (0xa00000 + SKY.length).toString(16), lat, lng });
+async function routeNetwork(page) {
+  const asked = [];
+  await page.route('https://opendata.adsb.fi/**', route => {
+    const [, lat, lng, nm] = /\/lat\/([-\d.]+)\/lon\/([-\d.]+)\/dist\/(\d+)$/.exec(route.request().url()).map(Number);
+    asked.push({ url: route.request().url(), at: { lat, lng }, nm });
+    const list = SKY.filter(a => metersApart(a, { lat, lng }) <= nm * NM);
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({ now: Date.now() / 1000, aircraft: list.map(a => ({ hex: a.hex, flight: a.hex.toUpperCase(), lat: a.lat, lon: a.lng, alt_baro: 10000, gs: 300, track: 90, category: 'A3', seen: 0, seen_pos: 0 })) }) });
+  });
+  await page.evaluate(() => { window.gengisDesktop = window.gengisDesktop || {}; MB.adsb.enable('adsbfi'); });
+  return asked;
+}
+// The next request made after the map came to rest where the test put it.
+async function askedAt(page, asked, zoom, bearing, pitch) {
+  await page.evaluate(([z, b, p]) => { MB.test.setView(40, -100, z); MB.test.setCamera(b, p); }, [zoom, bearing, pitch]);
+  await still(page);
+  const n = asked.length;
+  await expect.poll(() => asked.length, { message: 'the network is asked again' }).toBeGreaterThan(n);
+  return asked[asked.length - 1];
+}
+const screenPoints = page => page.evaluate(() => {
+  const s = MB.test.size(), out = [];
+  for (let i = 0; i <= 10; i++) for (let j = 0; j <= 10; j++) out.push(Object.assign({ row: j / 10 }, MB.test.toLatLng(s.x * i / 10, s.y * j / 10)));
+  return out;
+});
+
+test('a community network is asked for all the ground on the screen, whichever way the map is turned and tilted', async ({ page }) => {
+  test.setTimeout(120000);
+  await start(page);
+  await page.evaluate(() => MB.test.setView(40, -100, 9));
+  const asked = await routeNetwork(page);
+  for (const pitch of [0, 45, 60]) {
+    for (const bearing of [0, 90, 180, -90]) {
+      const what = `bearing ${bearing} pitch ${pitch}`;
+      const q = await askedAt(page, asked, 9, bearing, pitch);
+      if (!bearing && !pitch) expect(q.url, 'flat and north-up, the request it always was').toBe('https://opendata.adsb.fi/api/v2/lat/40.0000/lon/-100.0000/dist/76');
+      const points = await screenPoints(page);
+      // (flat and north-up the distance is to the northern corners, a mile less here than to the southern ones)
+      const slack = !bearing && !pitch ? 1 : 0.1;
+      const out = points.filter(p => metersApart(p, q.at) > (q.nm + slack) * NM);
+      expect(out, `${what}: ${q.nm} NM around ${q.at.lat}, ${q.at.lng} holds the whole screen`).toEqual([]);
+      // and hardly more than it needs: a circle cannot hold two places further metersApart than it is wide
+      const widest = Math.max(...points.map(a => Math.max(...points.map(b => metersApart(a, b)))));
+      expect(q.nm * NM, `${what}: and is not much larger than the view`).toBeLessThan(widest / 2 * 1.2 + NM);
+
+      // the aircraft on the screen are drawn, each where it was reported
+      const calls = await page.evaluate(sky => {
+        const s = MB.test.size(), m = 20;
+        return sky.map(a => Object.assign({ call: a.hex.toUpperCase() }, MB.test.toPoint(a.lat, a.lng))).filter(p => p.x > m && p.y > m && p.x < s.x - m && p.y < s.y - m);
+      }, SKY);
+      expect(calls.length, what + ': there are aircraft on the screen').toBeGreaterThan(2);
+      const places = () => page.locator('#map .mb-ac').evaluateAll(els => {
+        const m = document.getElementById('map').getBoundingClientRect();
+        return Object.fromEntries(els.map(e => { const r = e.querySelector('.mb-ac-rot').getBoundingClientRect(); return [e.querySelector('.mb-ac-label').textContent.trim(), { x: r.left - m.left + r.width / 2, y: r.top - m.top + r.height / 2 }]; }));
+      });
+      await expect.poll(async () => { const at = await places(); return calls.filter(c => !at[c.call]).map(c => c.call); }, { message: what + ': every one of them is drawn' }).toEqual([]);
+      const at = await places();
+      for (const c of calls) expect(Math.hypot(at[c.call].x - c.x, at[c.call].y - c.y), `${what}: ${c.call} stands where it was reported`).toBeLessThan(2);
+    }
+  }
+});
+
+test('a view larger than a community network answers for leaves out the far edge, never the near one', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => MB.test.setView(40, -100, 8));
+  const asked = await routeNetwork(page);
+  for (const bearing of [0, 180]) {
+    const q = await askedAt(page, asked, 8, bearing, 60);
+    expect(q.nm, 'as much as one request may ask for').toBe(250);
+    const out = (await screenPoints(page)).filter(p => metersApart(p, q.at) > (q.nm + 0.1) * NM);
+    expect(out.length, 'the view is larger than that').toBeGreaterThan(0);
+    out.forEach(p => expect(p.row, `bearing ${bearing}: only the top of the screen is left out`).toBeLessThan(0.25));
+    await expect.poll(() => page.evaluate(() => MB.adsb.statusText('adsbfi')), { message: 'and the panel says so' }).toContain('250 NM around the near part of the view');
+  }
+});
