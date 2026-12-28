@@ -49,6 +49,8 @@ window.MB = window.MB || {};
    * three pixels against a menu the engine drops the moment any handler has run gave: a twitch and no menu.
    */
   const CLICK_PX = 5;
+  // How far a drag sideways turns the map, in degrees for every pixel: a quarter turn in 300 px.
+  const TURN_PER_PX = 0.3;
   const DEG = Math.PI / 180;
   // A screen vector turned by so many degrees clockwise on screen (y counts downwards, which is why this is the
   // usual matrix with the sign of the angle flipped where it shows).
@@ -156,6 +158,13 @@ window.MB = window.MB || {};
         // The camera orbits the flat map: Ctrl+drag and right-drag turn and tilt it, two fingers twist and tilt it,
         // Shift+arrows turn and tilt it. Never rolled, and never past the horizon (MAX_PITCH).
         rollEnabled: false, maxPitch: MAX_PITCH,
+        // A drag to the right turns the map the same way wherever the pointer is. Left to itself the engine goes
+        // around the middle of the screen, so one drag across the middle row turned the map both ways. Neither
+        // option is in the engine's documentation: its mouse rotate handler reads them from this same object, beside
+        // clickTolerance (`rotateDegreesPerPixelMoved` in vendor/maplibre/maplibre-gl-csp.js, one place;
+        // tests/mapkitmap.test.js and tests/e2e/camera.spec.js fail if a later engine no longer does). They are the
+        // mouse's alone: two fingers and Shift+arrows turn the map as they always did.
+        aroundCenter: false, rotateDegreesPerPixelMoved: TURN_PER_PX,
         refreshExpiredTiles: false,      // a tile is refreshed by the service worker's own rules, not by the engine
         // As large a picture as this device will draw, rather than the engine's own 4096: a picture asked for at
         // three or four times the screen's pixels must be drawn at that size, not drawn smaller and stretched.

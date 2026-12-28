@@ -752,6 +752,18 @@ test('the camera is turned and tilted as a move of its own, and never past the h
   assert.deepEqual([last.bearing, last.pitch], [0, 0]);
 });
 
+// Neither option is in the engine's documentation, so the vendored file itself is asked: its mouse rotate handler must
+// still take both of them, under these names, from the options the map is built with. (What they do to a drag is
+// measured in a real engine, tests/e2e/camera.spec.js.)
+test('a drag turns the map the same way wherever the pointer is, a quarter turn in 300 px', () => {
+  const o = loadMap(VIEW).gl.options;
+  assert.equal(o.aroundCenter, false, 'not around the middle of the screen, where the direction changes sides');
+  assert.equal(o.rotateDegreesPerPixelMoved * 300, 90);
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.match(engine, /function\(\{enable:\w+,clickTolerance:\w+,aroundCenter:\w+=!0,minPixelCenterThreshold:\w+=100,rotateDegreesPerPixelMoved:\w+=\.8\},/,
+    'the engine no longer reads aroundCenter and rotateDegreesPerPixelMoved: find what turns the map by the mouse now (js/mapkit/map.js)');
+});
+
 test('the bearing is on the map\'s own element, for what the page draws on the ground to turn by', () => {
   const { map, container } = loadMap(VIEW);
   assert.equal(container.style['--mb-bearing'], '0deg', 'north-up to begin with');

@@ -43,6 +43,46 @@ test('Ctrl and drag turns and tilts the map; the same drag on its own pans it', 
   expect(Math.abs(panned.lat - home.lat) > 1e-6 || Math.abs(panned.lng - home.lng) > 1e-6).toBe(true);
 });
 
+// The engine's own rule goes around the middle of the screen, so a drag across the middle row turned the map first one
+// way and then the other. The same movement of the hand turns it the same way everywhere, at the same speed.
+for (const how of ['Ctrl', 'the right button']) {
+  test(`a drag across the middle of the map turns it one way only, with ${how}`, async ({ page }) => {
+    await start(page);
+    // The bearing after every step of a drag, counted on past 180 so that a long turn is not read as a jump back.
+    const turn = async (from, to) => {
+      await setCamera(page, 0, 0);
+      await still(page);
+      const a = await at(page, from), b = await at(page, to), steps = 15, seen = [0];
+      const button = how === 'Ctrl' ? 'left' : 'right';
+      await page.mouse.move(a.x, a.y);
+      if (how === 'Ctrl') await page.keyboard.down('Control');
+      await page.mouse.down({ button });
+      for (let i = 1; i <= steps; i++) {
+        await page.mouse.move(a.x + (b.x - a.x) * i / steps, a.y + (b.y - a.y) * i / steps);
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const now = (await camera(page)).bearing, was = seen[seen.length - 1];
+        seen.push(now + 360 * Math.round((was - now) / 360));
+      }
+      await page.mouse.up({ button });
+      if (how === 'Ctrl') await page.keyboard.up('Control');
+      await still(page);
+      return seen;
+    };
+    const across = [[{ x: 350, y: 200 }, { x: 650, y: 500 }], [{ x: 350, y: 500 }, { x: 650, y: 200 }],
+      [{ x: 350, y: 200 }, { x: 650, y: 200 }], [{ x: 350, y: 500 }, { x: 650, y: 500 }]];
+    for (const [from, to] of across) {
+      const right = await turn(from, to), left = await turn(to, from);
+      const say = `${JSON.stringify(from)} to ${JSON.stringify(to)}`;
+      // each step is 20 px across, which is 6 degrees: none turns the map back, and none jumps
+      for (let i = 1; i < right.length; i++) {
+        expect(right[i] - right[i - 1], `${say}: step ${i} of ${right.map(Math.round)}`).toBeCloseTo(6, 0);
+        expect(left[i] - left[i - 1], `${say}, back: step ${i} of ${left.map(Math.round)}`).toBeCloseTo(-6, 0);
+      }
+      expect(right[right.length - 1], `${say}: 300 px is a quarter turn`).toBeCloseTo(90, 0);
+    }
+  });
+}
+
 test('the right button turns the map, and the press that turned it opens no menu', async ({ page }) => {
   await start(page);
   await rightDrag(page, { x: 480, y: 360 }, { x: 620, y: 360 });
@@ -96,9 +136,9 @@ test('a right-drag that starts on a pin turns the map and opens no menu either',
   expect((await camera(page)).bearing, 'the map turned').not.toBe(0);
   await expect(page.locator('.mb-ctx'), 'and the pin opened no menu at the end of it').toHaveCount(0);
 
-  // and a right-click that stands still on it still opens its menu
-  await rightClick(page, on);
-  await expect(page.locator('.mb-ctx'), 'the object\'s own menu').toHaveCount(1);
+  // and a right-click that stands still on it, where the turn has put it, still opens its menu
+  await rightClick(page, await hitPoint(page, pin));
+  await expect(page.locator('.mb-ctx:not(.sub)'), 'the object\'s own menu').toContainText('Properties');
   await page.keyboard.press('Escape');
 });
 
