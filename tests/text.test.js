@@ -1102,3 +1102,86 @@ test('a draft text is only taken into the project by a commit, never by a save',
   assert.match(project, /const draft = MB\.features\.draft\(\);/, 'a save leaves a draft out rather than settling it');
   assert.doesNotMatch(project, /settleDraft/);
 });
+
+/* ---------------------------------------------------------------- a text being written in stays in sight
+ * js/edit/text.js alone, on a map that is a plane of pixels 400 wide: a resize keeps its center, and a box is put on
+ * its new place with the next frame, as in the app. (With a real keyboard's sizes: tests/e2e/mobile.spec.js.) */
+
+function onSmallerMap({ at, lines = 1, turn = 0, caret }) {
+  const P = (x, y) => ({ x, y, add: b => P(x + b.x, y + b.y), subtract: b => P(x - b.x, y - b.y), distanceTo: b => Math.hypot(x - b.x, y - b.y) });
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const words = Array.from({ length: lines }, (_, i) => 'Line ' + (i + 1)).join('\n'), a = turn * Math.PI / 180;
+  let height = 600, center = P(0, 0), drawn = { height, center }, frames = [], told = null, moves = 0;
+  const place = P(0, at - 300), on = {};
+  const screen = (c, h) => P(place.x - c.x + 200, place.y - c.y + h / 2);
+  const map = {
+    on(type, fn) { told = fn; }, getSize: () => ({ x: 400, y: height }), getCenter: () => center,
+    getContainer: () => ({ getBoundingClientRect: () => rect(0, 0, 400, height), querySelectorAll: () => [] }),
+    toScreen: () => screen(center, height), fromLevel: p => P(p.x + center.x - 200, p.y + center.y - height / 2),
+    project: p => p, unproject: p => p, setView(c) { center = c; moves++; frames.unshift({ fn: draw }); }
+  };
+  const draw = () => { drawn = { height, center }; };
+  const ta = {
+    value: words, readOnly: true, selectionEnd: caret === 'start' ? 0 : words.length, offsetWidth: 60, offsetHeight: lines * 20,
+    style: {}, classList: { add() {}, remove() {} }, addEventListener(type, fn) { (on[type] = on[type] || []).push(fn); },
+    getBoundingClientRect() {
+      const c = screen(drawn.center, drawn.height), w = Math.abs(60 * Math.cos(a)) + Math.abs(lines * 20 * Math.sin(a));
+      const h = Math.abs(60 * Math.sin(a)) + Math.abs(lines * 20 * Math.cos(a));
+      return rect(c.x - w / 2, c.y - h / 2, w, h);
+    }
+  };
+  const ctx = {
+    window: {}, document: { activeElement: ta, getElementById: () => null }, getComputedStyle: () => ({ transform: '' }),
+    DOMMatrix: function () { Object.assign(this, { a: Math.cos(a), b: Math.sin(a), c: -Math.sin(a), d: Math.cos(a) }); },
+    requestAnimationFrame(fn) { const f = { fn }; frames.push(f); return f; },
+    cancelAnimationFrame(f) { frames = frames.filter(x => x !== f); }
+  };
+  const marker = { textBox: { area: ta }, fire() {}, getLatLng: () => place };
+  ctx.window.MB = { map };
+  vm.runInNewContext(read('js/edit/text.js'), ctx);
+  ctx.window.MB.edit.text.attach(marker);
+  marker.textBox.enable();
+  on.focus.forEach(fn => fn());
+  return {
+    resize(h) { height = h; frames.unshift({ fn: draw }); told(); },
+    frame() { const now = frames; frames = []; now.forEach(f => f.fn()); },
+    settle() { for (let i = 0; i < 8; i++) this.frame(); },
+    look(c) { center = P(center.x, center.y + c); frames.unshift({ fn: draw }); },
+    box: () => { const b = ta.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; },
+    moves: () => moves
+  };
+}
+
+test('a map that gets smaller again just after it was moved for the text is moved again', () => {
+  const g = onSmallerMap({ at: 580 });
+  g.resize(400);
+  g.frame(); g.frame(); // moved here, and the box still stands where it was, under the edge
+  assert.equal(g.moves(), 1);
+  assert.ok(g.box()[1] > 400, 'not put on its new place yet');
+  g.resize(300);
+  g.settle();
+  assert.ok(g.box()[0] >= 0 && g.box()[1] <= 292, 'in sight at the end: ' + g.box());
+  // and once the boxes stand where they belong the map is the user's again
+  const before = g.moves();
+  g.look(900);
+  g.settle();
+  g.resize(250);
+  g.settle();
+  assert.equal(g.moves(), before, 'a text the map was moved away from does not pull it back');
+});
+
+test('of a turned text taller than the map, the line being written is where its lines really are', () => {
+  const end = (turn, caret) => { const g = onSmallerMap({ at: 300, lines: 20, turn, caret }); g.resize(200); g.settle(); return g; };
+  assert.deepEqual(end(0, 'start').box(), [8, 408], 'upright, the first line: from the top');
+  assert.deepEqual(end(0).box(), [-208, 192], 'the last one: to the bottom');
+  assert.deepEqual(end(180).box(), [8, 408], 'upside down the last line is at the top');
+  assert.deepEqual(end(180, 'start').box(), [-208, 192], 'and the first at the bottom');
+  const g = onSmallerMap({ at: 300, lines: 1, turn: 90 }), tall = onSmallerMap({ at: 160, lines: 1, turn: 90 });
+  g.resize(200); g.settle();
+  assert.equal(g.moves(), 0, 'a standing one that fits and is in sight stays');
+  tall.resize(200); tall.settle(); // (its middle comes to stand at the edge of the smaller map)
+  assert.ok(tall.box()[0] >= 8, 'and is brought into sight where it is not: ' + tall.box());
+  const low = onSmallerMap({ at: 300, lines: 1, turn: 90 });
+  low.resize(50); low.settle();
+  assert.equal(low.moves(), 0, 'one taller than the map leaves it alone');
+});

@@ -314,6 +314,30 @@ test('of a text taller than the room the keyboard leaves, the line being written
   await page.setViewportSize(phone);
 });
 
+test('of a text turned upside down, taller than the room, the line being written is in sight', async ({ page }) => {
+  await start(page);
+  const phone = page.viewportSize();
+  await page.setViewportSize({ width: 412, height: 839 });
+  await expect.poll(() => fits(page)).toBe(true);
+  await page.evaluate(() => {
+    const s = MB.test.size(), ll = MB.test.toLatLng(s.x / 2, s.y / 2), text = Array.from({ length: 24 }, (_, i) => 'Line ' + (i + 1)).join('\n');
+    const f = MB.restoreFeature({ type: 'text', latlng: [ll.lat, ll.lng], text, rotation: 180, style: MB.deepClone(MB.currentStyle) });
+    MB.commit('add');
+    MB.test.focusText(f.mb.id);
+  });
+  const box = page.locator('#map textarea[data-mb-text]');
+  await expect(box).toBeFocused();
+  await box.evaluate(t => t.setSelectionRange(t.value.length, t.value.length));
+  await settled(page);
+  await page.setViewportSize({ width: 412, height: 509 });
+  await expect.poll(() => fits(page)).toBe(true);
+  await settled(page);
+  const p = await placed(page, box, 24);
+  expect(p.top, 'the last line, which is at the top').toBeGreaterThanOrEqual(p.hint - 1);
+  expect(p.top + p.line).toBeLessThanOrEqual(p.map);
+  await page.setViewportSize(phone);
+});
+
 test('a text the map was moved away from does not pull it back when the page changes size', async ({ page }) => {
   await start(page);
   const phone = page.viewportSize(), small = { width: phone.width, height: Math.round(phone.height * 0.62) };

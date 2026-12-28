@@ -124,13 +124,19 @@ window.MB = window.MB || {};
    * as far as the middle does. (Again if need be: on standing ground the camera's height changes with the place.) */
   const EDGE = 8; // px of air around the box
   let watched = null, frame = 0;
-  // The box being written in, or null, and the height of a line of it and which line the caret is in (from 1).
+  // The box being written in, or null.
   const writing = () => {
     const ta = typeof document !== 'undefined' && document.activeElement;
     return ta && ta._mbWired && !ta.readOnly ? ta : null;
   };
   const linesIn = words => words.split('\n').length;
-  const lineOf = (ta, box) => ({ high: box.height / linesIn(ta.value), at: linesIn(ta.value.slice(0, ta.selectionEnd)) });
+  // The line the caret is in, on the page: its middle from the middle of the box, how far it reaches up and down from
+  // there, and whether it stands more than it lies. (The lines of a turned text are turned with it.)
+  const lineOf = ta => {
+    const t = new DOMMatrix(getComputedStyle(ta).transform), all = ta.offsetHeight, high = all / linesIn(ta.value);
+    const off = (linesIn(ta.value.slice(0, ta.selectionEnd)) - 0.5) * high - all / 2;
+    return { x: t.c * off, y: t.d * off, half: (Math.abs(t.d) * high + Math.abs(t.b) * ta.offsetWidth) / 2, stands: Math.abs(t.b) > Math.abs(t.d) };
+  };
   function keepInSight() {
     const ta = writing(), m = MB.map;
     if (!ta) return;
@@ -141,8 +147,9 @@ window.MB = window.MB || {};
     const top = (hint || 0) + EDGE, bottom = Math.min(map.height, ...feet) - EDGE;
     // How far up a tall box goes, out at the top: not at all while the line being written is on the map, else until that
     // line is clear of the credits (where not even a line has room between them and the hint, just on the map).
-    const line = lineOf(ta, box), down = line.at * line.high, foot = map.height - EDGE;
-    const lift = top + down <= foot ? 0 : top + down - (bottom - top >= line.high ? bottom : foot);
+    const line = lineOf(ta), down = box.height / 2 + line.y + line.half, foot = map.height - EDGE;
+    if (line.stands && box.height > bottom - top) return; // (which end of such a line is written at is not known here)
+    const lift = top + down <= foot ? 0 : top + down - (bottom - top >= 2 * line.half ? bottom : foot);
     // the box around its own point, and where the point may stand so that all of the box shows, or that much of it
     const at = m.toScreen(ll), left = at.x - (box.left - map.left), up = at.y - (box.top - map.top);
     const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -163,8 +170,8 @@ window.MB = window.MB || {};
   function inView(size) {
     const ta = writing();
     if (!ta) return false;
-    const box = ta.getBoundingClientRect(), map = MB.map.getContainer().getBoundingClientRect(), line = lineOf(ta, box);
-    const x = box.left - map.left + box.width / 2, y = box.top - map.top + (line.at - 0.5) * line.high;
+    const box = ta.getBoundingClientRect(), map = MB.map.getContainer().getBoundingClientRect(), line = lineOf(ta);
+    const x = box.left - map.left + box.width / 2 + line.x, y = box.top - map.top + box.height / 2 + line.y;
     return x >= 0 && y >= 0 && x <= size.x && y <= size.y;
   }
   // Only a map that got smaller is moved, and only for a text that was in view: one the user has moved the map away
@@ -177,7 +184,10 @@ window.MB = window.MB || {};
       const old = was, now = was = watched.getSize();
       if (!frame && !((now.x < old.x || now.y < old.y) && inView(old))) return;
       cancelAnimationFrame(frame); // two frames on, when the boxes have been put on their new places
-      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { frame = 0; keepInSight(); }); });
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => { frame = 0; }); // (moved, they stand at the old ones for one frame more)
+        keepInSight();
+      }); });
     });
   }
 
