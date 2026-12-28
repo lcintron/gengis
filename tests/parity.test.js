@@ -30,12 +30,10 @@ function filesUnder(dir) {
   return out;
 }
 
-// The libraries' names. A line that asks the engine what it is called may say one (a spec can skip a scenario that
-// only applies to one engine), so these are checked apart from the rest.
+// The library's name. A line that asks the engine what it is called may say it (a spec can skip a scenario that
+// only applies to one engine), so it is checked apart from the rest.
 const NAMES = [
-  [/leaflet/i, 'the map library by name'],
-  [/geoman/i, 'the drawing library by name'],
-  [/maplibre/i, 'the next map library by name']
+  [/maplibre/i, 'the map library by name']
 ];
 const ASKS_THE_ENGINE = /MB\s*\.\s*test\s*\.\s*engine\b/;
 
@@ -79,7 +77,7 @@ const RULES = [
   [new RegExp(`(querySelector(All)?|locator|\\$\\$?)\\(\\s*['"](${ELEMENTS})['"]`), 'an element of the library\'s own drawing'],
   [new RegExp(`['"](${ELEMENTS})\\s*[.#[:]`), 'a selector on an element of the library\'s own drawing'],
   [/cursor-marker/, 'the draw cursor\'s own class'],
-  [/\[[^\]]*=\s*['"][^'"\]]*(leaflet|geoman|maplibre)/i, 'an attribute selector naming the library']
+  [/\[[^\]]*=\s*['"][^'"\]]*maplibre/i, 'an attribute selector naming the library']
 ];
 
 // The first rule a line breaks, or null.
@@ -112,9 +110,9 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     "page.locator('#map').locator('path')",
     "page.locator('path.mb-selected')",
     "document.querySelectorAll('path')",
-    'page.locator(\'[class*="leaflet"]\')',
-    "page.locator('.leaflet-control-zoom-in')",
-    "page.locator('.leaflet-marker-icon')",
+    'page.locator(\'[class*="maplibre"]\')',
+    "page.locator('.maplibregl-canvas')",
+    "page.locator('.maplibregl-canvas-container')",
     "page.locator('#map .cursor-marker')",
     // the map and its layers, however they are reached
     'MB.map.setView([40, -100], 14)',
@@ -172,7 +170,7 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.restoreFeature({ type: \'marker\', latlng: [ll.lat, ll.lng] });',
     'const ll = MB.test.toLatLng(p.x, p.y); return ll.lat;',
     'MB.rectRing(MB.test.ring(id))',
-    "test.skip(await page.evaluate(() => MB.test.engine) !== 'leaflet');",
+    "test.skip(await page.evaluate(() => MB.test.engine) !== 'maplibre');",
     // names that only read like the library's
     '{ rpm: 90, alt: 100 }',
     'const L = points.length;',

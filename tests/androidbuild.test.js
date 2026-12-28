@@ -286,8 +286,8 @@ test('arguments for cmd.exe are quoted when they need it', () => {
 
 /* ---------------------------------------------------------------- what the two packages carry */
 
-// The files electron-builder takes by package.json's build.files, whose patterns are all of three kinds: a file,
-// everything under a folder, and either of those left out again.
+// The files electron-builder takes by package.json's build.files, whose patterns are all of two kinds: a file, and
+// everything under a folder.
 function desktopFiles() {
   const { build } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const all = [];
@@ -296,15 +296,10 @@ function desktopFiles() {
       if (e.isDirectory()) walk(dir + '/' + e.name); else all.push(dir + '/' + e.name);
     }
   };
-  const top = build.files.filter(p => !p.startsWith('!'));
-  for (const p of top) {
-    if (p.endsWith('/**')) walk(p.slice(0, -3)); else { assert.ok(!/[*{]/.test(p), 'a pattern this reads: ' + p); all.push(p); }
+  for (const p of build.files) {
+    if (p.endsWith('/**')) walk(p.slice(0, -3)); else { assert.ok(!/[*{!]/.test(p), 'a pattern this reads: ' + p); all.push(p); }
   }
-  const out = build.files.filter(p => p.startsWith('!')).map(p => {
-    assert.match(p, /^![\w/-]+\/\*\*$/, 'a pattern this reads: ' + p);
-    return p.slice(1, -2);
-  });
-  return all.filter(f => !out.some(dir => f.startsWith(dir)));
+  return all;
 }
 
 test('both packages carry everything the app loads, and no library it does not', () => {

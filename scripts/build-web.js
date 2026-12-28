@@ -11,14 +11,10 @@ const OUT = path.join(ROOT, 'www');
 const FILES = ['index.html', 'sw.js', 'manifest.webmanifest', 'LICENSE'];
 const DIRS = ['css', 'js', 'vendor', 'data', 'icons']; // (the splash images go in as Android resources: android-prepare.js)
 
-// Libraries the app no longer loads, kept in the tree for the tests alone (package.json build.files leaves them out too).
-const LEFT_OUT = ['vendor/leaflet', 'vendor/geoman'];
-
 // Every file that goes in, by its path from the root.
 function webFiles() {
   const out = FILES.slice();
   const walk = dir => {
-    if (LEFT_OUT.includes(dir)) return;
     for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
       if (e.isDirectory()) walk(dir + '/' + e.name); else out.push(dir + '/' + e.name);
     }

@@ -25,7 +25,7 @@
   "build": {
     "appId": "local.gengis",
     "productName": "GenGIS",
-    "files": ["LICENSE", "index.html", "sw.js", "manifest.webmanifest", "css/**", "js/**", "vendor/**", "!vendor/leaflet/**", "!vendor/geoman/**", "data/**", "icons/**", "branding/splash/**", "electron/**"],
+    "files": ["LICENSE", "index.html", "sw.js", "manifest.webmanifest", "css/**", "js/**", "vendor/**", "data/**", "icons/**", "branding/splash/**", "electron/**"],
     "directories": { "output": "dist" },
     "artifactName": "GenGIS-${version}-${os}-${arch}.${ext}",
     "icon": "icons/icon-512.png",

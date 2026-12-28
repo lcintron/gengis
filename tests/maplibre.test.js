@@ -1,10 +1,9 @@
 'use strict';
-// The next map library, as it is vendored. vendor/maplibre/ holds the files of the npm package maplibre-gl@5.24.2,
+// The map library, as it is vendored. vendor/maplibre/ holds the files of the npm package maplibre-gl@5.24.2,
 // unedited: the CSP build (which loads its worker from a file of its own instead of a blob, so the app needs no
 // script-src blob:), that worker, the stylesheet and the license.
 //
-// Nothing loads them yet - index.html does not, and the service worker's shell does not list them - so this test is
-// all that holds them to being the right files: the version each one says it is, and the digest of the copy that was
+// What holds them to being the right files: the version each one says it is, and the digest of the copy that was
 // fetched from the registry, checked against the package's own integrity (sha512-DDk/s+91kHQ7FTz967meLpVdb1+H0g8Sn6
 // izPaT7Mlm2LUcOk+VqcMjiTxoMuWsnvTnrkcIEgDSx7hIVAcqWWQ==) before it was committed. Replacing a vendored library
 // means changing the digest here, in the same commit, which is where a reviewer is asked to look.
@@ -30,7 +29,7 @@ const FILES = {
   LICENSE: { bytes: 5984, sha256: 'ee5fc05a0677eaf69601d2c7db0d9ecd6cc27c3abc1d0733bc9ed34707cf8ef2' }
 };
 
-test('the next map library is vendored, file for file, as the package published it', () => {
+test('the map library is vendored, file for file, as the package published it', () => {
   assert.deepEqual(fs.readdirSync(DIR).sort(), Object.keys(FILES).sort(),
     'vendor/maplibre holds these files and nothing else');
   for (const [name, want] of Object.entries(FILES)) {

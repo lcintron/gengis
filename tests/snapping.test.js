@@ -218,17 +218,3 @@ test('"Keep drawing tool active" is read where a shape is finished, and copied n
     'which reads the setting as it is, for a closed outline and for everything else');
   assert.match(read('js/ui.js'), /#setContinue[\s\S]{0,160}MB\.tools\.refreshDraw\(\)/, 'the setting tells the tools when it changes');
 });
-
-/* ---------------------------------------------------------------- the vendored drawing plugin these fixes read
- * What is left of it: the editing of an object that is already there still goes through the plugin's shape until
- * js/edit/handles.js lands (js/features.js). The drawing tools no longer touch it at all. */
-
-test('the plugin a whole-object drag still goes through takes no options of its own, and ends the edit mode', () => {
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('this._layer instanceof L.Marker&&(this.options.snappable&&!t&&!r?this._initSnappableMarkers():this._disableSnapping())'),
-    'a whole-object drag reads snappable off the object when the drag starts');
-  assert.ok(geoman.includes('enableLayerDrag(){if(!this.options.draggable||!this._layer._map)return;this.disable()'),
-    'enableLayerDrag still takes no options, and still ends the edit mode the object was in');
-  assert.ok(geoman.includes('applyGlobalOptions(){L.PM.Utils.findLayers(this.map).forEach(t=>{t.pm.enabled()&&t.pm.applyOptions()})'),
-    'which is why the selected object is told on its own, never through the global options');
-});

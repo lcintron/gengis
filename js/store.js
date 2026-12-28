@@ -91,8 +91,7 @@ window.MB = window.MB || {};
 
   // A base map as plain data: its kind, the address template with the key filled in, the options the map library is
   // given, its coverage as plain corners, and what a blended or WMS source needs besides. Nothing of the library is
-  // in it, so a tile's address can be worked out without building a layer - which is what the offline areas and the
-  // move to the next map library need. buildBaseLayer below is its only caller in the app for now.
+  // in it, so a tile's address can be worked out without building a layer - which is what the offline areas need.
   MB.baseMapSpec = function (key) {
     if (key && key.startsWith('custom:')) {
       const p = MB.getProvider && MB.getProvider(key.slice(7));
@@ -121,7 +120,7 @@ window.MB = window.MB || {};
         spec.kind = 'wms';
         Object.assign(options, { layers: p.layers || '', format: p.format || 'image/png', transparent: !!p.transparent, version: p.version || '1.1.1' });
         if (p.styles) options.styles = p.styles;
-        spec.crs = p.crs === 'EPSG:4326' ? 'EPSG:4326' : ''; // the projection by name: the library's own object is made in buildBaseLayer
+        spec.crs = p.crs === 'EPSG:4326' ? 'EPSG:4326' : ''; // the projection, by name
         const extra = MB.mapSources ? MB.mapSources.safeWmsParams(p.wmsParams) : null;
         if (extra) spec.params = extra; // the extra parameters the provider asks with, already sifted (mapsources.js)
         return spec;
