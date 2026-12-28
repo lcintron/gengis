@@ -6,12 +6,13 @@
  *        npm start -- "gengis://open?q=Eiffel%20Tower"   (gengis:// links: electron/links.js)
  *        npm start -- "C:\Maps\Trip.gengis"              (a project file, as double-clicking one does)
  */
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron');
 const path = require('path');
 const files = require('./files');
 const mavlink = require('./mavlink');
 const cloudauth = require('./cloudauth');
 const links = require('./links');
+const editmenu = require('./editmenu');
 
 // What a gengis:// link asks the page for: a place's parameters, or a project file or web address to open once the
 // user says yes (from: 'link'), or why it cannot (refused). Null when it is not a link.
@@ -98,6 +99,12 @@ function createWindow() {
   const stayHome = (e, url) => { if (String(url).split(/[?#]/)[0] !== files.APP_PAGE) { e.preventDefault(); external(url); } };
   win.webContents.on('will-navigate', stayHome);
   win.webContents.on('will-redirect', stayHome);
+  // A right-click on text: undo, copy, paste and the like (electron/editmenu.js). Where the page opens a menu of its
+  // own it prevents the browser's, and this event does not come.
+  win.webContents.on('context-menu', (e, params) => {
+    const items = editmenu.items(params);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win, x: params.x, y: params.y });
+  });
 }
 
 // Windows can report the window as covered (the page then counts as hidden, and live traffic pauses) while it is in
