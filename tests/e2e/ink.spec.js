@@ -127,6 +127,25 @@ test('the eraser cuts a stroke it crosses in two, as one step', async ({ page })
   expect((await inks(page)).length, 'what the eraser passed along the whole of is gone').toBe(1);
 });
 
+test('the eraser wipes what it passes over whichever way the map is turned', async ({ page }) => {
+  await start(page);
+  await tool(page, 'annotate');
+  for (const [bearing, pitch] of [[90, 0], [180, 0], [-90, 0], [40, 40]]) {
+    await page.evaluate(c => MB.test.setCamera(c[0], c[1]), [bearing, pitch]);
+    await still(page);
+    await tip(page, 'pen').click();
+    await write(page, { x: 380, y: 280 }, { x: 580, y: 400 });
+    await page.waitForFunction(() => MB.serializeProject().features.length === 1);
+    await tip(page, 'eraser').click();
+    await write(page, { x: 480, y: 290 }, { x: 480, y: 390 }); // across the middle of the stroke
+    expect((await inks(page)).length, `bearing ${bearing} pitch ${pitch}: cut in two`).toBe(2);
+    // and a wipe that passes nowhere near them leaves both alone
+    await write(page, { x: 600, y: 280 }, { x: 600, y: 330 });
+    expect((await inks(page)).length, `bearing ${bearing} pitch ${pitch}: the pieces are left alone`).toBe(2);
+    await page.evaluate(() => MB.serializeProject().features.forEach(f => MB.removeFeature(f.id)));
+  }
+});
+
 test('two quick marks in one place never zoom the map, and a plain double-click still does', async ({ page }) => {
   await start(page);
   await tool(page, 'annotate');

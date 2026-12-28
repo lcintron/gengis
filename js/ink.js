@@ -276,14 +276,18 @@ window.MB = window.MB || {};
       s.last = path[path.length - 1];
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       centers.forEach(c => { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y); });
-      const map = MB.map, hit = [];
+      const map = MB.map, hit = [], px = ll => map.latLngToContainerPoint(ll);
+      const turned = !!(map.getBearing() || map.getPitch());
       Object.values(MB.featureLayers).forEach(f => {
         const m = f.mb;
         if (m.type !== 'ink' || !map.hasLayer(f) || MB.isFeatureLocked(f)) return;
         const reach = r + (+m.style.weight || 2) / 2, b = f.getBounds();
-        const p0 = map.latLngToContainerPoint(b.getNorthWest()), p1 = map.latLngToContainerPoint(b.getSouthEast());
-        if (p1.x < x0 - reach || p0.x > x1 + reach || p1.y < y0 - reach || p0.y > y1 + reach) return; // nowhere near
-        const pts = densify(f.getLatLngs().map(ll => map.latLngToContainerPoint(ll)), step), r2 = reach * reach;
+        // The box it covers on screen: north-up two corners of its bounds say it, turned or tilted only its points do.
+        const box = turned ? f.getLatLngs().map(px) : [px(b.getNorthWest()), px(b.getSouthEast())];
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+        box.forEach(q => { bx0 = Math.min(bx0, q.x); by0 = Math.min(by0, q.y); bx1 = Math.max(bx1, q.x); by1 = Math.max(by1, q.y); });
+        if (bx1 < x0 - reach || bx0 > x1 + reach || by1 < y0 - reach || by0 > y1 + reach) return; // nowhere near
+        const pts = densify(turned ? box : f.getLatLngs().map(px), step), r2 = reach * reach;
         const gone = pts.map(q => centers.some(c => (c.x - q.x) * (c.x - q.x) + (c.y - q.y) * (c.y - q.y) <= r2));
         if (!gone.some(Boolean)) return;
         const runs = []; let run = [];
