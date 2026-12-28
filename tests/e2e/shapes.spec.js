@@ -248,6 +248,74 @@ test('a line of one dash over a line of another is drawn over it, whatever order
   expect(b, 'the plain fill is in a later run than the hatched shape it covers').toBeGreaterThan(a);
 });
 
+// The drawing puts as many objects as it can into one layer of the engine's, so which of them ends up over which is
+// worked out and not simply the order they were sent in. Seen from outside: at every pixel the color of the object a
+// click there would pick, close up and from further out, where strokes that were clear of one another meet.
+test('sixty objects thrown over one another show in the order they were put down, at every zoom', async ({ page }) => {
+  await start(page);
+  const colors = await page.evaluate(() => {
+    const colors = {};
+    let s = 20260102;
+    const next = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+    const at = (x, y) => { const ll = MB.test.toLatLng(x, y); return [ll.lat, ll.lng]; };
+    for (let i = 0; i < 60; i++) {
+      // opaque, each in a color of its own, and no stroke so thin that it slips between the pixels looked at
+      const color = '#' + [40 + (i % 5) * 50, 40 + (Math.floor(i / 5) % 5) * 50, 40 + Math.floor(i / 25) * 90].map(v => v.toString(16).padStart(2, '0')).join('');
+      const x = 420 + next() * 300, y = 240 + next() * 260;
+      const near = () => at(x + (next() - 0.5) * 160, y + (next() - 0.5) * 160);
+      const style = Object.assign(MB.deepClone(MB.currentStyle), { color, fillColor: color, weight: 5 + Math.floor(next() * 8), opacity: 1, fill: true, fillOpacity: 1, fillPattern: 'solid', dash: 'solid' });
+      const kind = i % 3;
+      let made;
+      if (kind === 0) made = MB.restoreFeature({ type: 'line', style, latlngs: [near(), near(), near()] });
+      else if (kind === 1) {
+        // its corners in turn around a middle, so that no side crosses another: what is inside is then no question
+        const mx = x + (next() - 0.5) * 80, my = y + (next() - 0.5) * 80;
+        const ring = [0, 1, 2, 3].map(k => { const a = (k + next() * 0.8) * Math.PI / 2, r = 20 + next() * 70; return at(mx + r * Math.cos(a), my + r * Math.sin(a)); });
+        made = MB.restoreFeature({ type: 'polygon', style, latlngs: [ring] });
+      }
+      else made = MB.restoreFeature({ type: 'circle', style, latlng: near(), radius: 100 + next() * 500 });
+      colors[made.mb.id] = color;
+    }
+    MB.commit('add');
+    return colors;
+  });
+  expect(Object.keys(colors).length).toBe(60);
+  const zoom = (await page.evaluate(() => MB.test.view())).zoom;
+  for (const by of [0, -1, -2, -3, 1.5]) {
+    await page.evaluate(z => { const v = MB.test.view(); MB.test.setView(v.lat, v.lng, z); }, zoom + by);
+    await still(page);
+    await page.waitForTimeout(400);                      // (the tiles of a new zoom are cut up in a worker)
+    const box = await page.locator('#map').boundingBox();
+    const shot = (await page.screenshot({ clip: box })).toString('base64');
+    const got = await page.evaluate(async ([png, step, clear, colors]) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + png;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      const map = document.getElementById('map');
+      const out = { looked: 0, wrong: [] };
+      for (let y = 100; y < c.height - 100; y += step) for (let x = 100; x < c.width - 100; x += step) {
+        const id = MB.test.pickAt(x, y);
+        // well inside what is seen of that object: a pick is a few pixels wider than the ink
+        if (!id || [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]].some(d => MB.test.pickAt(x + d[0] * clear, y + d[1] * clear) !== id)) continue;
+        const r = map.getBoundingClientRect(), over = document.elementFromPoint(r.left + x, r.top + y);
+        if (!over || over.tagName !== 'CANVAS') continue;           // (a button or a panel lies over the map there)
+        const i = (y * c.width + x) * 4, seen = [data[i], data[i + 1], data[i + 2]];
+        const want = colors[id].match(/[0-9a-f]{2}/g).map(v => parseInt(v, 16));
+        out.looked++;
+        if (seen.some((v, k) => Math.abs(v - want[k]) > 6)) out.wrong.push(`${x},${y}: ${seen} instead of ${want}`);
+      }
+      return out;
+    }, by < -1 ? [shot, 3, 4, colors] : [shot, 7, 7, colors]);
+    expect(got.looked, `there was something to look at, ${by} zooms away`).toBeGreaterThan(20);
+    expect(got.wrong.slice(0, 5), `${by} zooms away`).toEqual([]);
+  }
+});
+
 test('an object across the antimeridian is clicked where the map draws it', async ({ page }) => {
   await start(page);
   await page.evaluate(() => MB.test.setView(0, 179.99, 14));

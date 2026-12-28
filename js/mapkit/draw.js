@@ -8,10 +8,10 @@
  * How it is drawn
  *   Every object becomes one GeoJSON feature in the one source its pane has, and the engine's own fill, line and
  *   circle layers draw them. Color, opacity, width, the sort key inside a layer and the fill pattern are all read off
- *   the feature (data-driven paint), so a style change is new feature properties and not a new layer. A dash is the
- *   one thing that cannot be: the engine takes a dash in line widths, and the app writes its dashes in pixels scaled
- *   by the stroke's own width (MB.dashArrayFor), so the same dash is the same array of widths at every weight - which
- *   is why the dash can be a layer of its own (one per dash, cap and join) instead of a value per object.
+ *   the feature (data-driven paint), so a style change is new feature properties and not a new layer. A dash is, too,
+ *   with the ends and the corners of the stroke: the engine takes it in line widths, and the app writes its dashes in
+ *   pixels scaled by the stroke's own width (MB.dashArrayFor), so the same dash is the same array at every weight.
+ *   (A few dashes cannot be read off an object without changing their length: those have a layer each, see ownDash.)
  *   A picture on the ground has a source of its own, because the engine draws one from an image and not from points.
  *
  * Draw order, exactly
@@ -20,14 +20,21 @@
  *   drawn in list order (MB.drawOrder for the user's own, the order they were added for everything else).
  *
  *   One engine layer draws many objects at once, which is what makes 2,000 of them cheap - but a layer is a layer:
- *   every fill in it is under every line in it. So the objects of a pane are cut into runs, and a run is one fill
- *   layer (plus one for patterned fills), one line layer per dash, and one circle layer, in that order. A run is cut
- *   only where keeping the objects together would really draw one in the wrong order: an object that is filled, over
- *   an object it overlaps that is stroked, cannot share a run with it, because the fill would land under that
- *   stroke. Bounding boxes decide the overlap - an inner edge drawn a pixel wrong is not worth a second layer. Which
- *   run an object is in is a property it carries, and each layer draws the one run it is for, so a pane with sixty
- *   runs is still one source: a source is a grid of tiles of its own, and sixty of them over the same ground is
- *   sixty times the indexing and the memory for the same objects.
+ *   every fill in it is under every line in it. So the objects of a pane are put into runs, and a run is one layer of
+ *   plain fills, one of patterned ones, one of solid strokes, one of dashed ones and one of dots, in that order (and
+ *   only those it has something for). A layer costs a draw for every tile on every frame, so the runs are as few as
+ *   they can be: an object goes into the lowest run that leaves it over everything it was put over and really
+ *   touches - and where two objects do not touch, neither is over the other, whatever the list says.
+ *
+ *   Whether two of them touch is a question of their ink: the paths themselves, and how wide the strokes along them
+ *   are drawn. A stroke is so many pixels wide whatever the zoom, so what lies clear of it close up is under it from
+ *   further out. A plan is therefore made for a zoom two below the one on screen, where everything that touches in
+ *   the zooms above it touches as well, and holds for six; it is looked at again only when the view leaves those
+ *   (_checkFloor), and nothing is sent unless it comes out different.
+ *
+ *   Which run an object is in is a property it carries, and each layer draws the one run it is for, so a pane is
+ *   one source however many runs it has: a source is a grid of tiles of its own, and sixty of them over the same
+ *   ground is sixty times the indexing and the memory for the same objects.
  *
  * What is left to the renderer, and why it is here and not above it
  *   - a circle in meters is a ring of points: the engine draws no circle on the ground;
@@ -109,6 +116,26 @@ window.MB = window.MB || {};
     const cap = options.lineCap === 'butt' || options.lineCap === 'square' ? options.lineCap : 'round';
     const join = options.lineJoin === 'bevel' || options.lineJoin === 'miter' ? options.lineJoin : 'round';
     return { array, cap, join, key: (array ? array.join(',') : '-') + '|' + cap + '|' + join };
+  }
+
+  /* The same dash for a layer that reads it off each object, or null where one of those cannot draw it. The engine
+   * hands an object's dash on with its length as a whole number of line widths: a dotted line, a dot every 2.2
+   * widths, would have one every 2. Written out five times over it is 11 long, and the very same line. (It is drawn
+   * from a strip 256 texels long, so a dash that would have to be written out for longer than this many widths
+   * would come out coarse, and is better off in a layer of its own.) */
+  const SHARED_DASH_MAX = 24;
+  function sharedDash(array) {
+    const length = array.reduce((sum, v) => sum + v, 0);
+    if (!(length > 0)) return null;
+    for (let times = 1; times === 1 || times * length <= SHARED_DASH_MAX; times++) {
+      const whole = Math.round(length * times);
+      if (Math.abs(length * times - whole) > 0.004 * times || (times > 1 && array.length % 2)) continue;
+      const out = [];
+      for (let n = 0; n < times; n++) out.push(...array);
+      out[out.length - 1] += whole - length * times + 1e-6;    // never a hair under the whole number: it is cut, not rounded
+      return out[out.length - 1] >= 0 ? out : null;
+    }
+    return null;
   }
 
   /* ---------------------------------------------------------------- geometry as GeoJSON */
@@ -217,6 +244,17 @@ window.MB = window.MB || {};
 
   const num = (v, fallback) => { const n = +v; return isNaN(n) ? fallback : n; };
 
+  // The object as the engine is given it, kept with the object until it changes: which run it is in and where in the
+  // order are the plan's to say, and are written into it as each plan is made.
+  function featureFor(layer) {
+    const c = cacheOf(layer);
+    if (!('f' in c)) {
+      const geometry = geometryFor(layer);
+      c.f = geometry && { type: 'Feature', id: kit.stamp(layer), geometry, properties: propsOf(layer, 0) };
+    }
+    return c.f;
+  }
+
   function propsOf(layer, index) {
     const o = layer.options;
     const dash = dashOf(o);
@@ -226,6 +264,7 @@ window.MB = window.MB || {};
     const pattern = fill && o.fillPattern && o.fillPattern !== 'solid' ? String(o.fillPattern) : '';
     return {
       i: index,                                   // where it is in the order: the sort key inside a layer
+      run: 0,                                     // which run it is in
       k: dot ? 'dot' : 'path',
       st: stroke ? 1 : 0,
       fl: fill ? 1 : 0,
@@ -235,7 +274,13 @@ window.MB = window.MB || {};
       fc: String(o.fillColor || o.color || '#3388ff'),
       fo: num(o.fillOpacity, 0.2),
       r: num(o.radius, 10),
-      dk: dash.key,
+      // Which stroke layer it is in, and the dash, in line widths, with the ends and the corners of the stroke. The
+      // engine reads all three off the object, so the dashed strokes of a run are one layer (but see ownDash); the
+      // solid ones are another, because they are drawn without looking a dash up and sharper for it.
+      ds: strokeSlot(drawParts(layer)),
+      da: (dash.array && sharedDash(dash.array)) || [],
+      cap: dash.cap,
+      jn: dash.join,
       // How far the stroke is drawn beside the line rather than on it, in px: positive to the right of the way the
       // line runs, as the engine measures it. The app's chart band symbols are drawn with it (js/datalayers.js);
       // everything else leaves it at 0, and a run in which every object does costs nothing for it.
@@ -245,52 +290,371 @@ window.MB = window.MB || {};
     };
   }
 
-  /* ---------------------------------------------------------------- the runs
-   * Which objects of a pane can share a set of layers. Pure arithmetic over boxes and the heights an object draws
-   * at, so it can be read and tested without a map (tests/mapkitdraw.test.js).
-   *
-   * The heights are the run's own layers, in the order they are built: the solid fill, then the patterned fill,
-   * then a line layer per dash (in the order the dashes first appear in the run), then the dots. Which height a
-   * dash gets therefore belongs to the run and not to the object - two lines of different dashes are in different
-   * layers, and the one whose dash appeared later is drawn over the other whatever the draw order says. That is
-   * what a cut has to know, and getting it wrong drew a long-dashed line over a solid one above it. */
+  /* ---------------------------------------------------------------- the ink of an object
+   * What the cut needs to know of an object to say whether it touches another: its paths in the projection the map
+   * draws in (the whole world one unit across, y running down), the box they fill, how far its ink reaches from
+   * them in pixels, and which of a run's layers it is drawn in. */
 
   // The pane the user's own objects are drawn in: a marker in a pane below this is drawn by the engine.
   const OVER_SHAPES = 400;
   // A longitude in the one copy of the world a place is written in, so the same label in two copies is sent once.
   const wrapLng = lng => { const x = (lng + 180) % 360; return (x < 0 ? x + 360 : x) - 180; };
 
-  const SLOT_FILL = 0, SLOT_PATTERN = 1, SLOT_LINE = 2, SLOT_DOT = 1e6;
+  // The run the markers the engine draws are said to be in: over every other of their pane, however many it has.
+  const SYMBOLS_RUN = 1e6;
 
-  // What an object draws: a fill (plain or patterned), a stroke of some dash, a dot. This is the whole of what the
-  // cut and the layers of a run are decided by.
+  // The layers of a run, bottom to top. NONE: an object draws nothing of that kind.
+  const NONE = -9;
+  const SLOT_NAMES = ['fill', 'pat', 'line', 'dash', 'dot'];
+  const SLOT_IMAGE = -1, SLOT_FILL = 0, SLOT_PATTERN = 1, SLOT_LINE = 2, SLOT_DASH = 3, SLOT_DOT = 4;
+
+  // A dash no shared layer can draw (sharedDash) has one of its own in every run it is in, between the shared one
+  // and the dots: its slot says which, and never changes.
+  const ownDashes = new Map();         // slot -> { array, cap, name }
+  const ownSlots = new Map();          // the dash and its ends, in one string -> its slot
+  function ownDash(dash) {
+    const key = dash.array.join(',') + '|' + dash.cap;
+    let slot = ownSlots.get(key);
+    if (!slot) {
+      const n = ownSlots.size + 1;
+      ownSlots.set(key, slot = SLOT_DASH + 1 - 1 / (n + 1));
+      ownDashes.set(slot, { array: dash.array, cap: dash.cap, name: 'dash' + n });
+    }
+    return slot;
+  }
+
+  // What an object draws: a fill (plain or patterned), a stroke (solid or dashed), a dot. This is the whole of what
+  // the cut and the layers of a run are decided by.
   function drawParts(layer) {
     const o = layer.options;
     if (layer instanceof CircleMarker && !(layer instanceof Circle)) return { fill: null, dash: null, dot: true };
     const stroke = o.stroke !== false && num(o.weight, 3) > 0;
     const pattern = !!(o.fill && o.fillPattern && o.fillPattern !== 'solid');
-    return { fill: o.fill ? (pattern ? 'pattern' : 'solid') : null, dash: stroke ? dashOf(o).key : null, dot: false };
+    const parts = { fill: o.fill ? (pattern ? 'pattern' : 'solid') : null, dash: stroke ? 'solid' : null, dot: false };
+    const dash = stroke && o.dashArray ? dashOf(o) : null;
+    if (dash && dash.array) { parts.dash = 'dashed'; if (!sharedDash(dash.array)) parts.slot = ownDash(dash); }
+    return parts;
   }
 
-  // The lowest and the highest layer of this run that the object draws in. A dash the run has not met yet would be
-  // given a layer of its own at the top of its lines, which is where it is counted.
-  function slotsOf(parts, keys) {
-    let lo = Infinity, hi = -Infinity;
-    const take = s => { if (s < lo) lo = s; if (s > hi) hi = s; };
-    if (parts.fill) take(parts.fill === 'pattern' ? SLOT_PATTERN : SLOT_FILL);
-    if (parts.dash !== null) {
-      const at = keys.indexOf(parts.dash);
-      take(SLOT_LINE + (at < 0 ? keys.length : at));
+  // The layer its fill is drawn in, and the layer its stroke is (a dot is ink around a place, as a stroke is ink
+  // along a path).
+  const fillSlot = parts => (parts.fill === 'pattern' ? SLOT_PATTERN : parts.fill ? SLOT_FILL : NONE);
+  const strokeSlot = parts => (parts.dot ? SLOT_DOT : parts.dash === null ? NONE : parts.dash === 'solid' ? SLOT_LINE : parts.slot || SLOT_DASH);
+
+  // Half a pixel of every edge is drawn half see-through, to smooth it: that much further out there is still ink.
+  const EDGE = 0.5;
+  // A path of more points than this is boxed in pieces, so that what is nowhere near most of it says so at once.
+  const PIECE = 24;
+
+  function inkOf(layer) {
+    const c = cacheOf(layer);
+    if ('ink' in c) return c.ink;
+    const o = layer.options, g = geometryFor(layer);
+    let ink = null;
+    if (g) {
+      const parts = drawParts(layer), polygon = g.type === 'Polygon' || g.type === 'MultiPolygon';
+      const paths = g.type === 'Point' ? [[g.coordinates, g.coordinates]]
+        : g.type === 'LineString' ? [g.coordinates]
+          : g.type === 'MultiPolygon' ? [].concat(...g.coordinates) : g.coordinates;
+      const w = parts.dash !== null || (parts.dot && o.stroke !== false) ? num(o.weight, 3) : 0;
+      const beside = num(o.lineOffset, 0);
+      let reach = w / 2;
+      // A dot stands upright on the map, so on a tilted one it lies over twice the ground its radius says (the
+      // steepest tilt there is, js/mapkit/map.js).
+      if (parts.dot) reach = (num(o.radius, 10) + w) * 2;
+      // A corner that is not rounded, a square end and a stroke beside its line reach further than half the width:
+      // twice as far at the most, which is where the engine cuts a mitered corner off.
+      else if (beside || o.lineJoin === 'miter' || o.lineCap === 'square') reach = (reach + Math.abs(beside)) * 2;
+      ink = pathsInk(paths, !!parts.fill && !polygon);
+      ink.reach = reach;
+      ink.fill = fillSlot(parts);
+      ink.stroke = strokeSlot(parts);
+      // How far to either side of its own outline a shape's stroke hides everything under it.
+      ink.cover = polygon && parts.dash === 'solid' && !beside && num(o.opacity, 1) >= 1 ? w / 2 : 0;
+      // The engine smooths the edges of a fill layer once all of its fills are drawn, so the edge of a shape with no
+      // stroke over it is ink of its own, half a step above the fills.
+      ink.edge = ink.stroke === NONE && ink.fill !== NONE;
+      if (ink.edge) { ink.stroke = ink.fill + 0.5; ink.reach = EDGE; }
     }
-    if (parts.dot) take(SLOT_DOT);
-    return [lo, hi];
+    c.ink = ink;
+    return ink;
   }
+  // A picture's: the four corners it is drawn between, filled. Worked out afresh every time, because how far it is
+  // turned is held beside the object and not in it (js/features.js).
+  function pictureInk(layer) {
+    const corners = groundCorners(layer);
+    if (!corners) return null;
+    const ring = corners.map(ll => [ll.lng, ll.lat]);
+    return Object.assign(pathsInk([ring], true), { reach: 0, fill: SLOT_IMAGE, stroke: NONE, cover: 0, edge: false });
+  }
+
+  // The paths themselves. `xy` is every point of every path, one after another; a piece is a stretch of one path and
+  // its box: [first point, last point, west, north, east, south].
+  let inks = 0;
+  function pathsInk(paths, close) {
+    const xy = [], pieces = [], starts = [];
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    let at = 0;
+    for (const path of paths) {
+      if (path.length < 2) continue;
+      const from = at;
+      for (let k = 0; k < path.length; k++) {
+        const c = path[k], sin = Math.sin(c[1] * DEG);
+        const y = 0.5 - 0.25 * Math.log((1 + sin) / (1 - sin)) / Math.PI;
+        xy.push((c[0] + 180) / 360, y < 0 ? 0 : y > 1 ? 1 : y);
+        at++;
+      }
+      if (close) { xy.push(xy[2 * from], xy[2 * from + 1]); at++; }
+      starts.push(from);
+      for (let a = from; a < at - 1; a += PIECE) {
+        const b = Math.min(a + PIECE, at - 1);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let k = a; k <= b; k++) {
+          const x = xy[2 * k], y = xy[2 * k + 1];
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+        pieces.push([a, b, x0, y0, x1, y1]);
+        if (x0 < box[0]) box[0] = x0;
+        if (y0 < box[1]) box[1] = y0;
+        if (x1 > box[2]) box[2] = x1;
+        if (y1 > box[3]) box[3] = y1;
+      }
+    }
+    return { id: ++inks, xy, pieces, starts, box: pieces.length ? box : null, metAt: NaN, met: null };
+  }
+
+  /* Everything below asks about two objects, `a` and `b`, with `a` moved `dx` to the east (a whole world, where one
+   * of them lies across the antimeridian). `work` counts the steps taken, for the bound on them (WORK_MAX). */
+  let work = 0;
+
+  // How far the point is from the segment, squared.
+  function sqToSeg(px, py, ax, ay, bx, by) {
+    let dx = bx - ax, dy = by - ay;
+    const len = dx * dx + dy * dy;
+    if (len > 0) {
+      let t = ((px - ax) * dx + (py - ay) * dy) / len;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      ax += dx * t; ay += dy * t;
+    }
+    dx = px - ax; dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+
+  // How close the two come to one another, path to path: CLOSE within `close`, NEAR within `m`, 0 not even that. With
+  // an `eps` it goes on looking past the first of those, for more: TOUCH where they come within that of one another,
+  // CROSS where one plainly goes across the other by more than that.
+  const NEAR = 1, CLOSE = 2, TOUCH = 3, CROSS = 4;
+  function pathsNear(a, b, dx, m, close, eps) {
+    const A = a.xy, B = b.xy, far = m * m, sq = close < 0 ? -1 : close * close, least = eps * eps;
+    let near = 0;
+    const bx0 = b.box[0] - m - dx, by0 = b.box[1] - m, bx1 = b.box[2] + m - dx, by1 = b.box[3] + m;
+    for (const p of a.pieces) {
+      if (p[4] < bx0 || p[2] > bx1 || p[5] < by0 || p[3] > by1) continue;
+      for (const q of b.pieces) {
+        work++;
+        const x0 = q[2] - m, y0 = q[3] - m, x1 = q[4] + m, y1 = q[5] + m;
+        if (p[4] + dx < x0 || p[2] + dx > x1 || p[5] < y0 || p[3] > y1) continue;
+        for (let k = p[0]; k < p[1]; k++) {
+          const ax = A[2 * k] + dx, ay = A[2 * k + 1], cx = A[2 * k + 2] + dx, cy = A[2 * k + 3];
+          const sx0 = ax < cx ? ax : cx, sx1 = ax < cx ? cx : ax, sy0 = ay < cy ? ay : cy, sy1 = ay < cy ? cy : ay;
+          if (sx1 < x0 || sx0 > x1 || sy1 < y0 || sy0 > y1) continue;
+          work += q[1] - q[0];
+          for (let l = q[0]; l < q[1]; l++) {
+            const ex = B[2 * l], ey = B[2 * l + 1], fx = B[2 * l + 2], fy = B[2 * l + 3];
+            if ((ex < fx ? fx : ex) + m < sx0 || (ex < fx ? ex : fx) - m > sx1 ||
+              (ey < fy ? fy : ey) + m < sy0 || (ey < fy ? ey : fy) - m > sy1) continue;
+            // crossing one another
+            const s1 = (cx - ax) * (ey - ay) - (cy - ay) * (ex - ax), s2 = (cx - ax) * (fy - ay) - (cy - ay) * (fx - ax);
+            if ((s1 > 0) !== (s2 > 0)) {
+              const s3 = (fx - ex) * (ay - ey) - (fy - ey) * (ax - ex), s4 = (fx - ex) * (cy - ey) - (fy - ey) * (cx - ex);
+              if ((s3 > 0) !== (s4 > 0)) {
+                const la = eps * Math.sqrt((cx - ax) * (cx - ax) + (cy - ay) * (cy - ay)), lb = eps * Math.sqrt((fx - ex) * (fx - ex) + (fy - ey) * (fy - ey));
+                if (!eps) return CLOSE;
+                if (Math.min(Math.abs(s1), Math.abs(s2)) > la && Math.min(Math.abs(s3), Math.abs(s4)) > lb) return CROSS;
+                near = TOUCH;
+                continue;
+              }
+            }
+            // or not, and then an end of one of them is where they come closest
+            const d = Math.min(sqToSeg(ex, ey, ax, ay, cx, cy), sqToSeg(fx, fy, ax, ay, cx, cy),
+              sqToSeg(ax, ay, ex, ey, fx, fy), sqToSeg(cx, cy, ex, ey, fx, fy));
+            if (d <= sq) {
+              if (!eps) return CLOSE;
+              if (d <= least) near = TOUCH; else if (near < CLOSE) near = CLOSE;
+            } else if (!near && d <= far) near = NEAR;
+          }
+        }
+      }
+    }
+    return near;
+  }
+
+  // Whether the point is inside the shape, by the even-odd rule the shapes are filled with; and, where `by` is
+  // given, that much inside it at the least.
+  function insideInk(x, y, b, by) {
+    const B = b.xy;
+    if (x < b.box[0] || x > b.box[2] || y < b.box[1] || y > b.box[3]) return false;
+    let into = false;
+    for (const q of b.pieces) {
+      work += q[1] - q[0];
+      for (let l = q[0]; l < q[1]; l++) {
+        const ex = B[2 * l], ey = B[2 * l + 1], fx = B[2 * l + 2], fy = B[2 * l + 3];
+        if (by && sqToSeg(x, y, ex, ey, fx, fy) <= by * by) return false;
+        if ((ey > y) !== (fy > y) && x < (fx - ex) * (y - ey) / (fy - ey) + ex) into = !into;
+      }
+    }
+    return into;
+  }
+  // Whether one whole path of `a` is inside `b`, for two that come nowhere near one another's outlines: one point of
+  // the path answers for all of it.
+  function pathWithin(a, b, dx) {
+    for (const at of a.starts) {
+      const x = a.xy[2 * at] + dx, y = a.xy[2 * at + 1];
+      if (x < b.box[0] || x > b.box[2] || y < b.box[1] || y > b.box[3]) continue;
+      if (insideInk(x, y, b, 0) || crossesItself(b)) return true;
+    }
+    return false;
+  }
+  // Whether the outline goes across itself. What the engine fills of such a shape is not what the even-odd rule says
+  // is inside it, so anywhere in its box counts as inside. Asked of few, and answered once.
+  function crossesItself(a) {
+    if (a.crosses !== undefined) return a.crosses;
+    const A = a.xy;
+    const side = (o, p, q) => (A[2 * p] - A[2 * o]) * (A[2 * q + 1] - A[2 * o + 1]) - (A[2 * p + 1] - A[2 * o + 1]) * (A[2 * q] - A[2 * o]);
+    for (let m = 0; m < a.pieces.length; m++) for (let n = m; n < a.pieces.length; n++) {
+      const p = a.pieces[m], q = a.pieces[n];
+      if (p[4] < q[2] || p[2] > q[4] || p[5] < q[3] || p[3] > q[5]) continue;
+      work += (p[1] - p[0]) * (q[1] - q[0]);
+      for (let k = p[0]; k < p[1]; k++) for (let l = m === n ? k + 2 : q[0]; l < q[1]; l++) {
+        if (side(k, k + 1, l) * side(k, k + 1, l + 1) < 0 && side(l, l + 1, k) * side(l, l + 1, k + 1) < 0) return (a.crosses = true);
+      }
+    }
+    return (a.crosses = false);
+  }
+
+  // Whether a path of `a` goes into the shape `b`, further than `eps`: running along its outline, or up to it, is
+  // not going in.
+  function goesInto(a, b, dx, eps) {
+    const A = a.xy, B = b.xy, stops = [];
+    for (const p of a.pieces) {
+      if (p[4] + dx < b.box[0] || p[2] + dx > b.box[2] || p[5] < b.box[1] || p[3] > b.box[3]) continue;
+      for (let k = p[0]; k < p[1]; k++) {
+        const ax = A[2 * k] + dx, ay = A[2 * k + 1], cx = A[2 * k + 2] + dx, cy = A[2 * k + 3];
+        if (Math.max(ax, cx) < b.box[0] || Math.min(ax, cx) > b.box[2] || Math.max(ay, cy) < b.box[1] || Math.min(ay, cy) > b.box[3]) continue;
+        const ux = cx - ax, uy = cy - ay, len = Math.sqrt(ux * ux + uy * uy);
+        if (!len) { if (insideInk(ax, ay, b, eps)) return true; continue; }
+        // Where along this segment it meets a corner of the outline: between two such places, and its own two ends,
+        // it is either in or out the whole way.
+        stops.length = 0; stops.push(0, 1);
+        for (const q of b.pieces) {
+          work += q[1] - q[0];
+          for (let l = q[0]; l < q[1]; l++) {
+            const ex = B[2 * l], ey = B[2 * l + 1], fx = B[2 * l + 2], fy = B[2 * l + 3];
+            const dc = (ux * (ey - ay) - uy * (ex - ax)) / len, dd = (ux * (fy - ay) - uy * (fx - ax)) / len;
+            if (Math.abs(dc) <= eps) { const t = ((ex - ax) * ux + (ey - ay) * uy) / (len * len); if (t > 0 && t < 1) stops.push(t); }
+            if (!(dc > eps && dd < -eps) && !(dc < -eps && dd > eps)) continue;
+            const wx = fx - ex, wy = fy - ey, wide = Math.sqrt(wx * wx + wy * wy);
+            const da = (wx * (ay - ey) - wy * (ax - ex)) / wide, db = (wx * (cy - ey) - wy * (cx - ex)) / wide;
+            if ((da > eps && db < -eps) || (da < -eps && db > eps)) return true;       // straight across the outline
+          }
+        }
+        if (insideInk(ax, ay, b, eps)) return true;
+        stops.sort((x, y) => x - y);
+        for (let n = 1; n < stops.length; n++) {
+          const t = (stops[n - 1] + stops[n]) / 2;
+          if (stops[n] > stops[n - 1] && insideInk(ax + ux * t, ay + uy * t, b, eps)) return true;
+        }
+      }
+    }
+    return false;
+  }
+  // A place inside the shape: half way along the widest stretch of it at some height that no corner is at.
+  function placeInside(a) {
+    const A = a.xy, xs = [];
+    const y0 = a.box[1], h = a.box[3] - y0;
+    for (const f of [0.4871, 0.2713, 0.7391, 0.0917, 0.9133]) {
+      const y = y0 + h * f;
+      xs.length = 0;
+      for (const p of a.pieces) for (let k = p[0]; k < p[1]; k++) {
+        const ay = A[2 * k + 1], cy = A[2 * k + 3];
+        if ((ay > y) !== (cy > y)) xs.push(A[2 * k] + (A[2 * k + 2] - A[2 * k]) * (y - ay) / (cy - ay));
+      }
+      xs.sort((p, q) => p - q);
+      let wide = 0, x = 0;
+      for (let n = 1; n < xs.length; n += 2) if (xs[n] - xs[n - 1] > wide) { wide = xs[n] - xs[n - 1]; x = (xs[n] + xs[n - 1]) / 2; }
+      if (wide > 0) return [x, y];
+    }
+    return null;
+  }
+  // Whether the two lie beside one another: they may share a border, but no ground.
+  function areBeside(a, b, dx, eps) {
+    // Their boxes no more than touch: nothing of one can be in the other.
+    if (a.box[2] + dx - b.box[0] <= eps || b.box[2] - a.box[0] - dx <= eps || a.box[3] - b.box[1] <= eps || b.box[3] - a.box[1] <= eps) return true;
+    if (goesInto(a, b, dx, eps) || (b.fill !== NONE && crossesItself(b))) return false;
+    if (a.fill === NONE) return true;
+    if (crossesItself(a)) return false;
+    if (goesInto(b, a, -dx, eps)) return false;
+    const at = placeInside(a);
+    return !at || !insideInk(at[0] + dx, at[1], b, 0);
+  }
+
+  /* What two objects are to one another at `px` pixels to the width of the world, `b` being the upper of the two in
+   * the user's order. 0: their ink meets nowhere. 1: it meets, and in one run it would be in the right order there.
+   * 2: something of `a` is in a higher layer than something of `b` and those two meet, so in one run `b` would come
+   * out under `a`.
+   *
+   * One meeting does not count as the last: two objects that lie beside one another and share a border, as parcels
+   * do, where the stroke of the upper one runs along that border and is wide and opaque enough to hide it. The lower
+   * one's stroke then comes no further into the upper one's fill than the upper one's own stroke covers, and which
+   * of those two is over the other is nowhere to be seen. */
+  function meeting(a, b, dx, px, eps) {
+    const strokes = a.stroke > b.stroke && b.stroke !== NONE;
+    const over = b.fill !== NONE && a.stroke > b.fill;            // a stroke of a's, a fill of b's
+    const fills = b.fill !== NONE && a.fill > b.fill;
+    const any = a.reach + b.reach + 2 * EDGE;
+    const wrong = strokes ? any : over ? a.reach + 2 * EDGE : fills ? 2 * EDGE : -1;
+    // That close, and there is nothing more to ask - but the bare edge of a shape is nothing to the one beside it.
+    const settled = !a.edge && (strokes || (over && a.reach > b.cover));
+    const near = pathsNear(a, b, dx, any / px, wrong / px, settled ? 0 : eps);
+    if (near >= CLOSE && (settled || (near === CROSS && wrong >= 0))) return 2;
+    if (near >= TOUCH) return wrong >= 0 && !areBeside(a, b, dx, eps) ? 2 : 1;
+    // Their outlines meet nowhere: one may still lie wholly inside the other.
+    if (b.fill !== NONE && pathWithin(a, b, dx)) return over || fills ? 2 : 1;
+    if (a.fill !== NONE && pathWithin(b, a, -dx)) return fills ? 2 : 1;
+    return near ? 1 : 0;
+  }
+
+  /* The same, remembered with the upper object for as long as neither of the two changes (an object that does has a
+   * new ink): while one object of thousands is being edited, only what it lies over or under is measured again. */
+  function meetingOf(a, b, view) {
+    if (b.metAt !== view.floor) { b.metAt = view.floor; b.met = []; }
+    let met = b.met;
+    if (met instanceof Map) {
+      const how = met.get(a.id);
+      if (how !== undefined) return how;
+    } else for (let k = 0; k < met.length; k += 2) if (met[k] === a.id) return met[k + 1];
+    const how = meeting(a, b, 0, view.px, view.eps);
+    if (met.length === 64 || met.size > 4096) {         // a few are looked through faster than looked up
+      b.met = met = new Map(met.length ? met.flatMap((id, k) => (k % 2 ? [] : [[id, met[k + 1]]])) : []);
+    }
+    if (met instanceof Map) met.set(a.id, how); else met.push(a.id, how);
+    return how;
+  }
+
+  /* ---------------------------------------------------------------- the runs
+   * Which objects of a pane share a set of layers: pure arithmetic, so it can be read and tested without a map
+   * (tests/mapkitdraw.test.js).
+   *
+   * An object goes into the lowest run it can: not below any object under it that it meets, and above the ones
+   * whose ink would come out over it if they shared a run. What it does not meet is no reason for anything, however
+   * far apart in the list the two are - so a pane has as many runs as its deepest pile of objects needs, and not as
+   * many as there are places in the list where a fill follows a stroke. */
 
   /* Whether two boxes of ground share any ground. Boxes that only touch - along an edge, at a corner - share no
-   * area, so nothing in one of them can be drawn over anything in the other: a map of parcels, thousands of shapes
-   * laid against one another with every box touching its neighbours', needs no cut at all. Taking a touch for an
-   * overlap cut a run at every parcel, ran the cap out at once, and left one run holding everything anyway - after
-   * a scan per object to get there.
+   * area, so nothing in one of them can be drawn over anything in the other.
    * A straight line's box is flat (no height, or no width), and a flat box has no area to share: it shares all the
    * ground it has with whatever it meets, so for one of those meeting is enough. */
   const boxesOverlap = (a, b) => {
@@ -298,66 +662,178 @@ window.MB = window.MB || {};
     if (a[2] > b[0] && a[0] < b[2] && a[3] > b[1] && a[1] < b[3]) return true;    // ground in common
     return a[0] === a[2] || a[1] === a[3] || b[0] === b[2] || b[1] === b[3];      // touching, and one of them flat
   };
-  const growBox = (box, b) => {
-    if (!box) return b.slice();
-    box[0] = Math.min(box[0], b[0]); box[1] = Math.min(box[1], b[1]);
-    box[2] = Math.max(box[2], b[2]); box[3] = Math.max(box[3], b[3]);
-    return box;
-  };
 
-  // A run never grows past this many objects, and a pane never past this many runs: both are there so that a pane
-  // full of objects that all overlap cannot turn into a layer per object (which the engine would not survive) or
-  // into a scan per object (which the processor would not). Past the run cap an object joins the last run, where the
-  // sort keys still keep fill under fill and line under line and only a fill over a stroke can come out wrong.
-  // The run cap is what a layer costs per frame: measured here with a drawing of 10,000 objects that all overlap,
-  // 150 runs (696 layers) panned at 36 ms a frame and 64 runs (283 layers) at 23 ms, and 2,000 objects pan at the
-  // screen's own rate either way.
-  // The cap on a run's size is what keeps the scan above bounded, so it is never given up: a run holds RUN_MAX and
-  // then a new one is cut whatever the cap on runs says. A pane can therefore end up with a few more runs than
-  // RUNS_MAX, which is cheaper than a scan of every object against every other.
-  const RUN_MAX = 512;
+  // A pane never has more runs than this (a picture on the ground adds one of its own): a pile of many hundreds of
+  // filled shapes, each over the one before it, would otherwise be a layer per object, which the engine would not
+  // survive. Past it an object joins the last run, where the sort keys still keep fill under fill and line under
+  // line and only a fill over a stroke can come out wrong. The cap is what a layer costs per frame: measured with
+  // 10,000 objects that all overlap, 150 runs panned at 36 ms a frame and 64 at 23 ms.
   const RUNS_MAX = 64;
+  // How many steps of geometry one plan may take. Past them the boxes answer, which can only cut a run too many.
+  const WORK_MAX = 4e6;
+  // An object over more squares of the index than this is looked at by everything instead.
+  const CELLS_MAX = 16;
+  // Where else an object is drawn: once, or (across the antimeridian) a whole world to either side as well.
+  const ONE_WORLD = [0], THREE_WORLDS = [0, 1, -1];
 
-  // items: [{ box: [w, s, e, n], parts, solo }] in draw order, bottom first. Answers one run per entry:
-  // { items, keys } - what is in it, and the dashes its line layers are for, in the order those layers are built.
-  // Drawing each run's layers in that order draws every object in the order asked for (apart from what the two caps
-  // above give up, and only where objects overlap).
-  function planRuns(items) {
-    const runs = [];
-    let cur = null;
-    const start = () => { cur = { items: [], keys: [], top: -Infinity, union: null }; runs.push(cur); };
-    for (const item of items) {
-      // A picture on the ground is a source of its own, so it always ends the run it meets and starts the next one.
-      if (item.solo) { runs.push({ items: [item], keys: [], top: -Infinity, union: null }); cur = null; continue; }
-      const parts = item.parts;
-      const full = !!cur && cur.items.length >= RUN_MAX;
-      let cut = !cur || full;
-      if (!cut) {
-        const slots = slotsOf(parts, cur.keys);
-        if (item.box && slots[0] < cur.top && cur.union && boxesOverlap(item.box, cur.union)) {
-          // Something in the run draws above this object would, and their boxes share some ground: only then is it
-          // worth asking which of them it is. The two tests above answer "no" for a pane of grid lines, or of
-          // shapes laid side by side, without a scan at all - which is the usual answer.
-          for (const other of cur.items) {
-            if (other.box && other.top > slots[0] && boxesOverlap(item.box, other.box)) { cut = true; break; }
+  /* The zooms one plan is for: from two below the one on screen (`floor`) up to four above that. It is made at the
+   * lowest of them, where a pixel covers the most ground, and what counts as no depth at all is a quarter of a pixel
+   * at the highest. */
+  const PLAN_ZOOMS = 6;
+  function planView(zoom) {
+    const floor = Math.floor(zoom) - 2;
+    return { floor, px: kit.scale(floor), eps: 0.25 / kit.scale(floor + PLAN_ZOOMS) };
+  }
+
+  // Which layers an entry of the list below is drawn in: its ink says, or else what it is said to draw.
+  const fillOf = it => (it.solo ? SLOT_IMAGE : it.ink ? it.ink.fill : fillSlot(it.parts));
+  const strokeOf = it => (it.solo ? NONE : it.ink ? (it.ink.edge ? NONE : it.ink.stroke) : strokeSlot(it.parts));
+
+  /* The run each object is in, 0 at the bottom.
+   *   items: [{ ink, solo }] in draw order, or [{ box, parts, solo }] without a `view`: then two of them meet where
+   *          their boxes do.
+   *   view:  { px, eps } - the pixels to the width of the world the plan is made for, and what is no depth at all. */
+  function runsOf(items, view) {
+    const n = items.length, exact = !!view;
+    const runs = new Int32Array(n);
+    const low = new Float64Array(n), top = new Float64Array(n);
+    let lowest = Infinity, highest = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const f = fillOf(items[i]), s = exact && items[i].ink ? items[i].ink.stroke : strokeOf(items[i]);
+      low[i] = f !== NONE ? f : s; top[i] = s !== NONE ? s : f;
+      if (low[i] < lowest) lowest = low[i];
+      if (top[i] > highest) highest = top[i];
+    }
+    // One kind of thing only (the grids, a pane of tracks, a pane of dots): one layer, in the order of its sort keys.
+    if (n < 2 || lowest === highest) return runs;
+    work = 0;
+
+    // Every box (west, north, east, south), as wide as its ink is drawn, and the size most of them are about.
+    const pad = exact ? 1 / view.px : 0;
+    const sides = new Float64Array(n * 4);
+    const sizes = [], step = Math.max(1, Math.floor(n / 255));
+    let shifts = ONE_WORLD;
+    for (let i = 0; i < n; i++) {
+      const it = items[i], box = exact ? it.ink && it.ink.box : it.box;
+      if (!box) { sides[4 * i] = NaN; continue; }
+      const m = exact ? (it.ink.reach + EDGE) * pad : 0;
+      const x0 = sides[4 * i] = box[0] - m, y0 = sides[4 * i + 1] = box[1] - m, x1 = sides[4 * i + 2] = box[2] + m, y1 = sides[4 * i + 3] = box[3] + m;
+      if (exact && (x0 < 0 || x1 > 1)) shifts = THREE_WORLDS;
+      if (i % step === 0) sizes.push(Math.max(x1 - x0, y1 - y0));
+    }
+    sizes.sort((p, q) => p - q);
+    const cell = sizes[sizes.length >> 1] || sizes[sizes.length - 1] || 1;
+
+    // The index: which of the objects so far lie over each square, one after another in `who` from first[square] on,
+    // and the highest run there. The squares of every object are counted before any is put in.
+    let size = 1024;
+    while (size < n * 4) size *= 2;
+    const mask = size - 1;
+    const first = new Int32Array(size + 1), filled = new Int32Array(size), high = new Int32Array(size).fill(-1);
+    const cellAt = (cx, cy) => (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & mask;
+    const cells = new Int32Array(n * 4), isWide = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (sides[4 * i] !== sides[4 * i]) continue;
+      const cx0 = Math.floor(sides[4 * i] / cell), cy0 = Math.floor(sides[4 * i + 1] / cell);
+      const cx1 = Math.floor(sides[4 * i + 2] / cell), cy1 = Math.floor(sides[4 * i + 3] / cell);
+      if (!((cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= CELLS_MAX)) { isWide[i] = 1; continue; }
+      cells[4 * i] = cx0; cells[4 * i + 1] = cy0; cells[4 * i + 2] = cx1; cells[4 * i + 3] = cy1;
+      for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) first[cellAt(cx, cy) + 1]++;
+    }
+    for (let c = 0; c < size; c++) first[c + 1] += first[c];
+    const who = new Int32Array(first[size]);
+    const wide = [];
+    let wideHigh = -1;
+    const seen = new Int32Array(n).fill(-1);
+
+    // What lies under one object is looked at from the highest run down: the first of it that lifts the object
+    // settles where it goes, and nothing below that is looked at at all. The first few to come up are tried on the
+    // spot: the index gives the last one drawn first, which is as often as not one of the highest, and with a run to
+    // beat most of the rest need not even be sorted out.
+    let j = 0, dx = 0, mark = 0, run = 0, tries = 0, peak = -1;
+    let x0 = 0, y0 = 0, x1 = 0, y1 = 0;      // the box of the one being placed
+    const byRun = [], after = new Int32Array(n);
+    const rise = i => {
+      const at = runs[i], sinks = top[i] > low[j];
+      if (at < run || (at === run && !sinks)) return;
+      let how = 0;
+      if (!exact) how = boxesOverlap(items[i].box, items[j].box) ? 2 : 0;
+      else if (work > WORK_MAX) how = 2;
+      else how = dx ? meeting(items[i].ink, items[j].ink, dx, view.px, view.eps) : meetingOf(items[i].ink, items[j].ink, view);
+      const to = how === 0 ? -1 : sinks && how === 2 ? at + 1 : at;
+      if (to > run) run = to;
+    };
+    const under = i => {
+      const at = runs[i];
+      if (at < run || seen[i] === mark) return;
+      seen[i] = mark;
+      const p = 4 * i;
+      if (sides[p + 2] + dx < x0 || sides[p] + dx > x1 || sides[p + 3] < y0 || sides[p + 1] > y1) return;
+      if (tries < 4 && !run) { tries++; rise(i); return; }
+      while (byRun.length <= at) byRun.push(-1);
+      after[i] = byRun[at]; byRun[at] = i;
+      if (at > peak) peak = at;
+    };
+    const settle = () => {
+      for (let at = peak; at >= 0; at--) {
+        if (at >= run) for (let i = byRun[at]; i >= 0 && run <= at; i = after[i]) rise(i);
+        byRun[at] = -1;
+      }
+      peak = -1;
+    };
+
+    let most = RUNS_MAX - 1;                 // the highest run there may be
+    for (j = 0; j < n; j++) {
+      x0 = sides[4 * j]; y0 = sides[4 * j + 1]; x1 = sides[4 * j + 2]; y1 = sides[4 * j + 3];
+      if (x0 !== x0) continue;               // an object with no box is nowhere: it shares ground with nothing
+      run = 0; tries = 0;
+      for (let w = 0; w < shifts.length; w++) {
+        dx = shifts[w]; mark = j * 3 + w;
+        if (wideHigh >= run) for (let k = wide.length - 1; k >= 0; k--) under(wide[k]);
+        if (isWide[j]) for (let i = j - 1; i >= 0; i--) under(i);
+        else {
+          const cx0 = Math.floor((x0 - dx) / cell), cx1 = Math.floor((x1 - dx) / cell);
+          for (let cx = cx0; cx <= cx1; cx++) for (let cy = cells[4 * j + 1]; cy <= cells[4 * j + 3]; cy++) {
+            const c = cellAt(cx, cy);
+            if (high[c] >= run) for (let e = first[c] + filled[c] - 1; e >= first[c]; e--) under(who[e]);
           }
         }
+        settle();
       }
-      // Past the cap on runs an object joins the last one rather than make a layer of its own: the sort keys still
-      // keep fill under fill and line under line, and only a fill over a stroke it overlaps comes out wrong. A run
-      // that is already full is never joined even so: the run cap is what keeps the scan above bounded, and giving
-      // it up would make a pane of many thousands a scan per object.
-      if (cut && cur && !full && runs.length >= RUNS_MAX) cut = false;
-      if (cut) start();
-      // Worked out against the run it really joins, which is the one that now exists.
-      const slots = slotsOf(parts, cur.keys);
-      if (parts.dash !== null && cur.keys.indexOf(parts.dash) < 0) cur.keys.push(parts.dash);
-      item.top = slots[1];
-      cur.items.push(item);
-      if (slots[1] > cur.top) cur.top = slots[1];
-      if (item.box) cur.union = growBox(cur.union, item.box);
+      if (items[j].solo) most = Math.max(most, run) + 1;
+      else if (run > most) run = most;
+      runs[j] = run;
+      if (isWide[j]) { wide.push(j); if (run > wideHigh) wideHigh = run; continue; }
+      for (let cx = cells[4 * j]; cx <= cells[4 * j + 2]; cx++) for (let cy = cells[4 * j + 1]; cy <= cells[4 * j + 3]; cy++) {
+        const c = cellAt(cx, cy);
+        who[first[c] + filled[c]++] = j;
+        if (run > high[c]) high[c] = run;
+      }
     }
-    return runs.map(r => ({ items: r.items, keys: r.keys }));
+    return runs;
+  }
+
+  // The same, as what is built from it: one entry per run, bottom first, { items, slots, run } - the objects in it
+  // and the layers it needs, bottom to top. A picture on the ground has a source of its own and so an entry of its
+  // own (`solo`), under the rest of the run it is in. Drawn in that order, every object is over exactly the objects
+  // it was put over, wherever they meet (apart from what the cap above gives up).
+  function planRuns(items, view) {
+    const at = runsOf(items, view), runs = [], pictures = [];
+    items.forEach((item, i) => {
+      const n = at[i];
+      while (runs.length <= n) { pictures.push([]); runs.push({ items: [], slots: [], run: runs.length }); }
+      if (item.solo) { pictures[n].push({ items: [item], slots: [SLOT_IMAGE], run: n, solo: true }); return; }
+      const run = runs[n], fill = fillOf(item), stroke = strokeOf(item);
+      run.items.push(item);
+      if (fill !== NONE && run.slots.indexOf(fill) < 0) run.slots.push(fill);
+      if (stroke !== NONE && run.slots.indexOf(stroke) < 0) run.slots.push(stroke);
+    });
+    const out = [];
+    runs.forEach((r, n) => {
+      out.push(...pictures[n]);
+      if (r.items.length) { r.slots.sort((p, q) => p - q); out.push(r); }
+    });
+    return out;
   }
 
   /* ---------------------------------------------------------------- fill patterns
@@ -801,6 +1277,7 @@ window.MB = window.MB || {};
     // The map arriving somewhere moves what is under the pointer without the pointer moving: whatever was hovered
     // is let go of properly, and what is under it now is worked out again. A zoom also changes how large a picture
     // on the ground is drawn, which is the size it is rasterized at.
+    map.on('zoom', () => this._checkFloor());
     map.on('moveend', () => {
       this._checkPictures();
       if (this.hover) this._setHover(null, this.pointerAt || {});
@@ -829,6 +1306,7 @@ window.MB = window.MB || {};
       const i = pane.objs.indexOf(layer);
       if (i >= 0) pane.objs.splice(i, 1);
       pane.sorted = null;
+      layer._drawRun = undefined;
       // The object the pointer was over is going: it is let go of properly, so the hand cursor goes with it.
       if (this.hover === layer) this._setHover(null, this.pointerAt || {});
       if (layer._drawHl) { layer._drawHl = null; this.hlDirty = true; }
@@ -1012,50 +1490,71 @@ window.MB = window.MB || {};
     _planOf(pane) {
       // The markers the engine draws are not part of the run planning: they are one run of their own, over the
       // rest of the pane (see _symbols).
-      const objs = this._objsOf(pane).filter(l => !l._sunk);
-      const items = objs.map((layer, i) => ({
-        layer, index: i, parts: drawParts(layer),
-        solo: layer instanceof ImageOverlay,
-        box: boxOf(layer)
-      }));
-      const groups = planRuns(items);
+      const { items, view } = this._itemsOf(pane);
+      const groups = planRuns(items, view);
       const features = [];
       const runs = [];
-      const runOf = new Map();   // which run each object ended up in, for a test to read (js/testhooks.js)
       let patterns = false;
-      groups.forEach((group, n) => {
-        if (group.items.length === 1 && group.items[0].solo) { runs.push(this._imageRun(pane, group.items[0].layer)); return; }
-        let hasFill = false, hasPattern = false, hasDot = false;
+      for (const group of groups) {
+        const n = group.run;
+        if (group.solo) { runs.push(this._imageRun(pane, group.items[0].layer)); group.items[0].layer._drawRun = n; continue; }
         let hasOffset = false;
         for (const item of group.items) {
-          const geometry = geometryFor(item.layer);
-          if (!geometry) continue;
-          const props = propsOf(item.layer, item.index);
+          const feature = featureFor(item.layer);
+          if (!feature) continue;
+          const props = feature.properties;
+          props.i = item.index;
           props.run = n;
-          features.push({ type: 'Feature', id: kit.stamp(item.layer), geometry, properties: props });
-          runOf.set(kit.stamp(item.layer), n);
-          if (props.k === 'dot') { hasDot = true; continue; }
+          features.push(feature);
+          item.layer._drawRun = n;      // for a test to read (js/testhooks.js), and to see whether a plan changed
           if (props.lo) hasOffset = true;
-          if (props.fl) { if (props.pat) { hasPattern = patterns = true; } else hasFill = true; }
+          if (props.pat) patterns = true;
         }
-        // In the order the planner counted on: the plain fill, the patterned one, a line layer per dash in the
-        // order the dashes first appeared in this run, and the dots over all of them.
+        // In the order the planner counted on (SLOT_*).
         const id = 'mb-d-' + pane.name + '-' + n;
-        const layers = [];
-        if (hasFill) layers.push({ id: id + '-fill', kind: 'fill', run: n });
-        if (hasPattern) layers.push({ id: id + '-pat', kind: 'pat', run: n });
-        group.keys.forEach((key, at) => layers.push({ id: id + '-l' + at, kind: 'line', dash: key, run: n, off: hasOffset }));
-        if (hasDot) layers.push({ id: id + '-dot', kind: 'dot', run: n });
-        runs.push({ kind: 'geo', layers, sig: layers.map(l => l.kind + (l.dash || '') + (l.off ? '+o' : '')).join(',') });
-      });
+        const layers = group.slots.map(slot => {
+          const own = ownDashes.get(slot), kind = own ? 'dash' : SLOT_NAMES[slot];
+          return { id: id + '-' + (own ? own.name : kind), kind, run: n, slot, off: hasOffset && (kind === 'line' || kind === 'dash') };
+        });
+        runs.push({ kind: 'geo', layers, sig: n + ':' + layers.map(l => l.slot + (l.off ? '+o' : '')).join(',') });
+      }
       // The markers the engine draws for this pane, as one last run over everything else in it - which is where
       // they sat when they were elements over the pane's own canvas.
-      const sym = this._symbols(pane, features, runs.length);
-      if (sym) { runs.push(sym.run); sym.ids.forEach((n, id) => runOf.set(id, n)); }
+      const sym = this._symbols(pane, features);
+      if (sym) runs.push(sym);
       // Every pattern the pane asks for, registered with the engine, and each feature told what its tile is called
       // there. Done as the plan is made, so it holds whether the layers are built afresh or only the data replaced.
       if (patterns) this._needPatterns(features);
-      return { runs, runOf, source: 'mb-d-' + pane.name, data: { type: 'FeatureCollection', features } };
+      return { runs, floor: view.floor, source: 'mb-d-' + pane.name, data: { type: 'FeatureCollection', features } };
+    },
+
+    // What the planner is given: the pane's objects in order (the markers the engine draws are no part of it, see
+    // _symbols), and the zoom to plan for.
+    _itemsOf(pane) {
+      const items = [];
+      for (const layer of this._objsOf(pane)) {
+        if (layer._sunk) continue;
+        const solo = layer instanceof ImageOverlay;
+        items.push({ layer, index: items.length, solo, ink: solo ? pictureInk(layer) : inkOf(layer) });
+      }
+      return { items, view: planView(this.map.getZoom()) };
+    },
+
+    /* A zoom has changed how much ground a stroke covers, and with it what touches what. A plan is made for a zoom
+     * well below the one on screen (planView), where a stroke covers more: whatever touches further in touches there
+     * too, so it holds for several zooms, and only a view that leaves them has it made again. Where that comes out
+     * the same - it does, wherever nothing lies closer together than its strokes are wide - nothing is sent. */
+    _checkFloor() {
+      const floor = planView(this.map.getZoom()).floor, zoom = Math.floor(this.map.getZoom());
+      for (const pane of this.panes.values()) {
+        if (pane.floor === undefined || (zoom >= pane.floor && zoom < pane.floor + PLAN_ZOOMS)) continue;
+        if (this.dirty.has(pane.name)) continue;            // it is about to be planned anyway
+        const { items, view } = this._itemsOf(pane);
+        const runs = runsOf(items, view);
+        pane.floor = floor;
+        if (items.some((it, i) => it.layer._drawRun !== runs[i])) this.touch(pane.name);
+      }
+      if (this.dirty.size) this.flush();
     },
 
     /* The pane's markers, as point features of the one source the pane already has.
@@ -1066,12 +1565,11 @@ window.MB = window.MB || {};
      *
      * The same label in two copies of the world is sent once: js/mgrs.js hands out one label per copy, and the
      * engine draws every copy of what it is given by itself. */
-    _symbols(pane, features, n) {
+    _symbols(pane, features) {
       if (!kit.pictures) return null;
       const paneKey = pane.name + '\u0000' + kit.stamp(this.map);
       const markers = this._objsOf(pane).filter(l => l._sunk);
       if (!markers.length) { kit.pictures.inUse(paneKey, null); return null; }
-      const ids = new Map();
       const seen = new Set();
       const using = new Set();   // the labels this pane draws with, so none of them is given back while it rests
       let any = false;
@@ -1087,20 +1585,19 @@ window.MB = window.MB || {};
         marker._drawBox = rec.box;
         const lng = wrapLng(ll.lng);
         const key = rec.id + '\u0000' + lng.toFixed(6) + '\u0000' + ll.lat.toFixed(6);
-        ids.set(kit.stamp(marker), n);
+        marker._drawRun = SYMBOLS_RUN;
         if (seen.has(key)) continue;
         seen.add(key);
         features.push({
           type: 'Feature', id: kit.stamp(marker),
           geometry: { type: 'Point', coordinates: [lng, ll.lat] },
-          properties: { k: 'sym', run: n, i, img: rec.id, off: rec.offset, op: num(marker.options.opacity, 1) }
+          properties: { k: 'sym', run: SYMBOLS_RUN, i, img: rec.id, off: rec.offset, op: num(marker.options.opacity, 1) }
         });
         any = true;
       }
       kit.pictures.inUse(paneKey, using);
       if (!any) return null;
-      const id = 'mb-d-' + pane.name + '-' + n;
-      return { run: { kind: 'geo', layers: [{ id: id + '-sym', kind: 'sym', run: n }], sig: 'sym' }, ids };
+      return { kind: 'geo', layers: [{ id: 'mb-d-' + pane.name + '-sym', kind: 'sym', run: SYMBOLS_RUN }], sig: 'sym' };
     },
 
     /* A picture on the ground: the engine's own image source, laid on the four corners it is drawn between.
@@ -1138,21 +1635,82 @@ window.MB = window.MB || {};
       const pane = this.panes.get(name);
       if (!pane) return;
       const plan = this._planOf(pane);
-      pane.runOf = plan.runOf;
+      pane.floor = plan.floor;
       const sig = plan.runs.map(r => r.kind + '[' + r.sig + ']').join('|');
       if (sig === pane.sig) { this._update(pane, plan); return; }
-      // Which picture each source that survives the rebuild is holding, so that one that is to change is told and
-      // one that is not is left alone.
-      const had = new Map();
-      for (const run of pane.runs) if (run.kind === 'image') had.set(run.id, run.url);
-      this._teardown(pane, plan);
-      pane.runs = plan.runs;
-      pane.sig = sig;
-      // A build that does not finish leaves the pane half on the engine, and the signature would say it was whole:
+      // A change that does not finish leaves the pane half on the engine, and the signature would say it was whole:
       // every later change would then take the "only the data changed" road and draw into layers that are not
       // there, so the pane would stay empty until its signature happened to change. What was half built comes off
       // and the signature goes with it, which is what makes the next change to this pane build it again.
-      try { this._build(pane, plan, had); } catch (e) { this._teardown(pane); throw e; }
+      try { this._rebuild(pane, plan); } catch (e) { this._teardown(pane); throw e; }
+      pane.sig = sig;
+    },
+
+    /* A pane whose layers are to be others: only the ones that differ are taken off or added. A layer of the pane's
+     * own source is the same layer wherever its name is the same, and names come in the order they are drawn in; a
+     * picture's is, too, and stays only where it follows the same layer as before. Everything else goes on being
+     * drawn while the change is made, so an edit that needs one layer more does not blank the pane. */
+    _rebuild(pane, plan) {
+      const keyOf = l => l.id + (l.off ? '+o' : '');
+      const was = new Map();
+      let last = '';
+      for (const run of pane.runs) for (const l of run.layers) { was.set(keyOf(l), last); last = keyOf(l); }
+      const keep = new Set(), keptBefore = { '': true };
+      last = '';
+      for (const run of plan.runs) for (const l of run.layers) {
+        const key = keyOf(l);
+        const stays = was.has(key) && (run.kind !== 'image' || (was.get(key) === last && keptBefore[last]));
+        if (stays) keep.add(l.id);
+        keptBefore[key] = stays;
+        last = key;
+      }
+      for (const run of pane.runs) for (const l of run.layers) if (!keep.has(l.id)) this.map.removeEngineLayer(l.id);
+
+      // The pictures no longer wanted, and the pane's source where nothing is left to draw from it.
+      const wanted = new Set(plan.runs.filter(r => r.kind === 'image').map(r => r.id));
+      for (const id of Array.from(pane.images || [])) if (!wanted.has(id)) this._dropPicture(pane, id);
+      const src = this.gl.getSource(plan.source);
+      if (src && !plan.data.features.length) this.gl.removeSource(plan.source);
+      else if (src) src.setData(plan.data);
+      else if (plan.data.features.length) this.gl.addSource(plan.source, SOURCE_OPTIONS(plan.data));
+
+      // From the top down, each new layer under the one that comes after it.
+      const had = new Map();
+      for (const run of pane.runs) if (run.kind === 'image') had.set(run.id, run);
+      pane.runs = plan.runs;
+      let before = this._beforeOf(pane);
+      for (let r = plan.runs.length - 1; r >= 0; r--) {
+        const run = plan.runs[r];
+        if (run.kind === 'image' && !this._placePicture(pane, run, had.get(run.id))) continue;
+        for (let k = run.layers.length - 1; k >= 0; k--) {
+          const l = run.layers[k];
+          if (!keep.has(l.id)) {
+            this.map.addEngineLayer(run.kind === 'image' ? {
+              id: l.id, type: 'raster', source: run.id,
+              paint: { 'raster-opacity': run.opacity, 'raster-fade-duration': 0 }
+            } : this._layerSpec(plan.source, l, this.paneOpacity(pane.name)), 'draw', before);
+          }
+          before = l.id;
+        }
+      }
+    },
+
+    // A picture's own source, where the plan says and holding what it says. False: it has no place on the ground.
+    _placePicture(pane, run, had) {
+      if (!run.coordinates) return false;
+      const src = this.gl.getSource(run.id);
+      if (!src) this.gl.addSource(run.id, { type: 'image', url: run.url, coordinates: run.coordinates });
+      // Only a different picture, or the same one wanted at a different size, is loaded again.
+      else if (had && had.url !== run.url) src.updateImage({ url: run.url, coordinates: run.coordinates });
+      else src.setCoordinates(run.coordinates);
+      pane.images = pane.images || new Set();
+      pane.images.add(run.id);
+      if (had && had.opacity !== run.opacity && this.gl.getLayer(run.layers[0].id)) this.gl.setPaintProperty(run.layers[0].id, 'raster-opacity', run.opacity);
+      return true;
+    },
+    _dropPicture(pane, id) {
+      if (this.gl.getSource(id)) this.gl.removeSource(id);
+      pane.images.delete(id);
     },
 
     // A pane whose layers are already right: only what they draw changes. A picture is looked up by the object it
@@ -1162,32 +1720,14 @@ window.MB = window.MB || {};
       if (src) src.setData(plan.data);
       const was = new Map();
       for (const run of pane.runs) if (run.kind === 'image') was.set(run.id, run);
-      for (const run of plan.runs) {
-        if (run.kind !== 'image' || !run.coordinates) continue;
-        const img = this.gl.getSource(run.id), before = was.get(run.id);
-        if (!img || !before) continue;
-        // Only a different picture, or the same one wanted at a different size, is loaded again.
-        if (run.url !== before.url) img.updateImage({ url: run.url, coordinates: run.coordinates });
-        else img.setCoordinates(run.coordinates);
-        if (run.opacity !== before.opacity) this.gl.setPaintProperty(run.layers[0].id, 'raster-opacity', run.opacity);
-      }
+      for (const run of plan.runs) if (run.kind === 'image' && was.has(run.id)) this._placePicture(pane, run, was.get(run.id));
       pane.runs = plan.runs;
     },
 
-    // Everything of this pane off the engine. A picture the plan about to be built still wants is left where it is:
-    // taking its source away would have the engine load and decode the file again for nothing.
-    _teardown(pane, plan) {
-      const keep = new Set();
-      if (plan) for (const run of plan.runs) if (run.kind === 'image') keep.add(run.id);
+    // Everything of this pane off the engine: its layers, every picture it ever put there, and its source.
+    _teardown(pane) {
       for (const run of pane.runs) for (const l of run.layers) this.map.removeEngineLayer(l.id);
-      // Every picture this pane ever put on the engine that the plan about to be built does not want goes, whether
-      // or not the run it came from is still in the list: a source nobody draws from is a picture held in memory
-      // for nothing, and one left behind under an object that no longer exists is a picture of the wrong place.
-      for (const id of Array.from(pane.images || [])) {
-        if (keep.has(id)) continue;
-        if (this.gl.getSource(id)) this.gl.removeSource(id);
-        pane.images.delete(id);
-      }
+      for (const id of Array.from(pane.images || [])) this._dropPicture(pane, id);
       const src = 'mb-d-' + pane.name;
       if (this.gl.getSource(src)) this.gl.removeSource(src);
       pane.runs = [];
@@ -1205,28 +1745,6 @@ window.MB = window.MB || {};
         for (const run of other.runs) for (const l of run.layers) if (this.gl.getLayer(l.id)) return l.id;
       }
       return undefined;
-    },
-
-    _build(pane, plan, had) {
-      const before = this._beforeOf(pane);
-      if (plan.data.features.length) this.gl.addSource(plan.source, SOURCE_OPTIONS(plan.data));
-      for (const run of pane.runs) {
-        if (run.kind === 'image') {
-          if (!run.coordinates) continue;
-          const src = this.gl.getSource(run.id);
-          if (!src) this.gl.addSource(run.id, { type: 'image', url: run.url, coordinates: run.coordinates });
-          else if (had && had.get(run.id) !== run.url) src.updateImage({ url: run.url, coordinates: run.coordinates });
-          else src.setCoordinates(run.coordinates);
-          pane.images = pane.images || new Set();
-          pane.images.add(run.id);
-          this.map.addEngineLayer({
-            id: run.layers[0].id, type: 'raster', source: run.id,
-            paint: { 'raster-opacity': run.opacity, 'raster-fade-duration': 0 }
-          }, 'draw', before);
-          continue;
-        }
-        for (const spec of run.layers) this.map.addEngineLayer(this._layerSpec(plan.source, spec, this.paneOpacity(pane.name)), 'draw', before);
-      }
     },
 
     // One layer: which of the pane's features it draws (its run, and the part of an object it is for), and how.
@@ -1289,24 +1807,23 @@ window.MB = window.MB || {};
           paint: { 'icon-opacity': dim(['get', 'op']) }
         });
       }
-      const dash = spec.dash.split('|');
-      const array = dash[0] === '-' ? null : dash[0].split(',').map(Number);
       const paint = {
         'line-color': ['to-color', ['get', 'c']],
         'line-opacity': dim(['get', 'o']),
         'line-width': ['get', 'w']
       };
-      if (array) paint['line-dasharray'] = array;
+      const own = ownDashes.get(spec.slot);
+      if (spec.kind === 'dash') paint['line-dasharray'] = own ? own.array : ['array', 'number', ['get', 'da']];
       // Only where a run really holds an offset stroke: a layer that asks for none is one expression less to read.
       if (spec.off) paint['line-offset'] = ['get', 'lo'];
-      const layout = { 'line-cap': dash[1], 'line-join': dash[2], 'line-sort-key': ['get', 'i'] };
+      const layout = { 'line-cap': own ? own.cap : ['get', 'cap'], 'line-join': ['get', 'jn'], 'line-sort-key': ['get', 'i'] };
       // A stroke drawn beside its line (a chart band) runs outside the corner it turns, and a mitered corner
       // sharper than a right angle would run a long spike out of it. Past twice the width the corner is cut off
       // instead, which is what a chart band's corner looks like on paper.
-      if (spec.off && layout['line-join'] === 'miter') layout['line-miter-limit'] = 2;
+      if (spec.off) layout['line-miter-limit'] = 2;
       return Object.assign(base, {
         type: 'line',
-        filter: mine([['==', ['get', 'st'], 1], ['==', ['get', 'dk'], spec.dash], ['!=', ['get', 'k'], 'dot']]),
+        filter: mine([['==', ['get', 'st'], 1], ['==', ['get', 'ds'], spec.slot], ['!=', ['get', 'k'], 'dot']]),
         layout,
         paint
       });
@@ -1602,9 +2119,7 @@ window.MB = window.MB || {};
     // layers, so where two of them must not be drawn in that set's order, they are in different runs.
     drawRunOf(layer) {
       if (!layer) return null;
-      const pane = this.drawing().panes.get(layer._drawPane || layer.options.pane || 'overlayPane');
-      const run = pane && pane.runOf && pane.runOf.get(kit.stamp(layer));
-      return run === undefined ? null : run;
+      return layer._drawRun === undefined ? null : layer._drawRun;
     },
     // Everything waiting for the next frame, drawn now: what a test and a screenshot wait on.
     drawNow() { this.drawing().flush(); return this; }
@@ -1625,7 +2140,6 @@ window.MB = window.MB || {};
   kit.bounds = (a, b) => (a instanceof Bounds ? a : new Bounds(a, b));
   kit.hitTest = hitTest;
   // The pure parts, for the tests and for whoever reads them: object to GeoJSON, object to paint, and the cut.
-  kit.draw = { geometryOf, boxOf, propsOf, drawParts, slotsOf, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt, copyShifts,
-    imageAddress, pictureStep, worldCopies, RUN_MAX, RUNS_MAX,
-    SLOT_FILL, SLOT_PATTERN, SLOT_LINE, SLOT_DOT };
+  kit.draw = { geometryOf, boxOf, propsOf, drawParts, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt, copyShifts,
+    imageAddress, pictureStep, worldCopies, runsOf, inkOf, pictureInk, planView, RUNS_MAX, PLAN_ZOOMS };
 })(window.MB);

@@ -10,116 +10,8 @@
 // in the browser (tests/e2e/layers.spec.js, fixtures.spec.js, edit.spec.js).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
 const vm = require('vm');
-const { makeDocument, makeWindow } = require('./fakedom');
-
-const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
-const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-
-/* ---------------------------------------------------------------- the engine, faked
- * Only what the drawing says to it: sources, layers, their order, and the images a pattern is registered as. */
-
-function fakeEngine(container, options) {
-  const listeners = {};
-  const gl = {
-    options,
-    sources: {}, layers: {}, order: [], images: {},
-    _center: { lng: options.center[0], lat: options.center[1] },
-    _zoom: options.zoom, _min: options.minZoom, _max: options.maxZoom,
-    _canvasContainer: container.ownerDocument.createElement('div'),
-
-    on(type, fn) { (listeners[type] = listeners[type] || []).push(fn); return gl; },
-    once(type, fn) { const wrap = e => { gl.off(type, wrap); fn(e); }; return gl.on(type, wrap); },
-    off(type, fn) { const l = listeners[type]; if (l) l.splice(l.indexOf(fn), 1); return gl; },
-    fire(type, data) { for (const fn of (listeners[type] || []).slice()) fn(Object.assign({ type }, data)); return gl; },
-
-    getCenter: () => ({ lng: gl._center.lng, lat: gl._center.lat }),
-    getZoom: () => gl._zoom,
-    getMinZoom: () => gl._min,
-    getMaxZoom: () => gl._max,
-    setMinZoom(z) { gl._min = z; }, setMaxZoom(z) { gl._max = z; },
-    getBearing: () => gl._bearing || 0,
-    getPitch: () => gl._pitch || 0,
-    project: ll => ({ x: 1000 + ll[0], y: 2000 - ll[1] }),   // only reached when the camera is turned or tilted
-    unproject: p => ({ lng: p[0] - 1000, lat: 2000 - p[1] }), // (the same, the other way round: the view's own box)
-    isMoving: () => false, isZooming: () => false, isRotating: () => false, isStyleLoaded: () => true,
-    getContainer: () => container,
-    getCanvasContainer: () => gl._canvasContainer,
-    resize() { gl.fire('resize'); }, remove() {}, triggerRepaint() {},
-    jumpTo(to) { gl._apply(to); }, easeTo(to) { gl._apply(to); }, flyTo(to) { gl._apply(to); },
-    fitBounds() {}, cameraForBounds: () => ({ zoom: 9 }),
-    _apply(to) {
-      if (to.center) gl._center = { lng: to.center[0], lat: to.center[1] };
-      if (to.zoom !== undefined) gl._zoom = Math.max(gl._min, Math.min(gl._max, to.zoom));
-    },
-
-    addSource(id, src) { gl.sources[id] = Object.assign({}, src, { setData(d) { gl.sources[id].data = d; }, setCoordinates(c) { gl.sources[id].coordinates = c; }, updateImage(o) { Object.assign(gl.sources[id], o); } }); },
-    removeSource(id) { delete gl.sources[id]; },
-    getSource: id => gl.sources[id] || null,
-    addLayer(l, before) {
-      gl.layers[l.id] = l;
-      const at = before ? gl.order.indexOf(before) : -1;
-      if (at < 0) gl.order.push(l.id); else gl.order.splice(at, 0, l.id);
-    },
-    removeLayer(id) { delete gl.layers[id]; const i = gl.order.indexOf(id); if (i >= 0) gl.order.splice(i, 1); },
-    getLayer: id => gl.layers[id] || null,
-    setPaintProperty(id, k, v) { if (gl.layers[id]) (gl.layers[id].paint = gl.layers[id].paint || {})[k] = v; },
-    addImage(id, data, opts) { gl.images[id] = { data, opts }; },
-    hasImage: id => !!gl.images[id],
-
-    keyboard: handler(), scrollZoom: handler(), dragPan: handler(),
-    doubleClickZoom: handler(), boxZoom: handler(), touchZoomRotate: handler()
-  };
-  gl.keyboard.disableRotation = () => {};
-  gl.touchZoomRotate.disableRotation = () => {};
-  function handler() { let on = true; return { enable() { on = true; }, disable() { on = false; }, isEnabled: () => on }; }
-  return gl;
-}
-
-// The kit as the page loads it, with that engine under it, and a map ready to draw on.
-function loadDraw(options) {
-  const doc = makeDocument(['map']);
-  const container = doc.getElementById('map');
-  container.clientWidth = 1280;
-  container.clientHeight = 800;
-  let engine = null;
-  const maplibregl = {
-    setWorkerUrl() {},
-    Map: function (opts) { engine = fakeEngine(container, opts); return engine; },
-    addProtocol() {}, removeProtocol() {}
-  };
-  const frames = [];
-  const win = makeWindow(doc, {
-    maplibregl,
-    devicePixelRatio: 1,
-    requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
-    cancelAnimationFrame(i) { frames[i - 1] = null; }
-  });
-  // A console of its own, so a case can read what the kit said rather than let it reach this run's output.
-  const said = [];
-  const ctx = Object.assign({ Math, Date, JSON, Number, isNaN, Array, Object, String, WeakMap, Set, Map, Promise, Error, URL,
-    Image: function () {}, console: { warn: (...a) => said.push(String(a[0])), log() {}, error: (...a) => said.push(String(a[0])) } }, win);
-  vm.createContext(ctx);
-  // html.js too: a marker asks the renderer whether it takes it over, and that answer is part of what is drawn.
-  for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js',
-    'js/mapkit/map.js', 'js/mapkit/html.js', 'js/mapkit/basemap.js', 'js/mapkit/draw.js']) {
-    vm.runInContext(read(f), ctx, { filename: f });
-  }
-  // What a base map asks the app for, which is tile addresses and nothing else (js/tiles.js); the stack a base map
-  // lands in is what is being tested here, and tests/mapkitbasemap.test.js is where the addresses are.
-  ctx.window.MB.tileAddress = { level: (spec, z) => z, urlsAt: () => [] };
-  const kit = ctx.window.MB.kit;
-  const map = kit.map('map', Object.assign({ center: [0, 0], zoom: 5, minZoom: 0, maxZoom: 19 }, options));
-  engine.getCanvasContainer().clientWidth = container.clientWidth;
-  engine.getCanvasContainer().clientHeight = container.clientHeight;
-  map.invalidateSize();
-  engine.fire('load');                       // the engine announcing that its style is parsed
-  // The screen drawing a frame: what the renderer waits for before it works out what is under the pointer.
-  const frame = () => { const todo = frames.splice(0, frames.length); for (const fn of todo) if (fn) fn(); };
-  return { kit, map, gl: engine, doc, container, frame, said, MB: ctx.window.MB };
-}
+const { loadDraw, read } = require('./drawkit');
 
 const plain = v => JSON.parse(JSON.stringify(v));
 // The one source and the one layer of a pane with a single run, which is most of these cases.
@@ -220,8 +112,9 @@ test('a style becomes the properties the engine\'s layers read, and a dash becom
   assert.equal(p.fo, 0.25);
   assert.equal(p.st, 1);
   assert.equal(p.fl, 1);
-  // 18 px and 12 px at weight 6 is 3 widths and 2: the same dash at every weight, which is why it can be a layer
-  assert.equal(p.dk, '3,2|butt|round');
+  // 18 px and 12 px at weight 6 is 3 widths and 2: the same dash at every weight
+  assert.deepEqual(plain(p.da).map(Math.round), [3, 2]);
+  assert.deepEqual([p.cap, p.jn], ['butt', 'round'], 'with its own ends and corners');
   assert.equal(kit.draw.dashOf({ weight: 3, dashArray: '9 6' }).key, '3,2|round|round', 'the same dash at weight 3');
   assert.equal(kit.draw.dashOf({ weight: 3 }).key, '-|round|round', 'no dash at all');
 });
@@ -289,24 +182,29 @@ test('a filled object over a stroke it overlaps starts a run of its own, and onl
   assert.deepEqual(runSizes(plan([line([5, 5, 15, 15]), dot([5, 5, 6, 6])])), [2], 'and a dot over a line needs nothing');
 });
 
-/* The run's layers are the heights the planner has to count in: a line layer per dash, in the order the dashes
- * first appear in the run, and the patterned fill over the plain one. Taking a line to be a line whatever its dash
- * drew a long-dashed line over a solid one that was above it, and a patterned square over a plain one. */
+/* The run's layers are the heights the planner has to count in: the plain fills, the patterned ones, the solid
+ * strokes, the dashed ones, the dots. Taking a line to be a line whatever its dash drew a dashed line over a solid
+ * one that was above it, and a patterned square over a plain one. */
 
-test('a dash the run met earlier draws under one it met later, so the cut knows which line layer each is in', () => {
+test('a dashed stroke is over the solid ones of its run, so a solid line over a dashed one starts another', () => {
   const { kit } = loadDraw();
   const box = [0, 0, 10, 10]; // all of them over one another
-  const runs = kit.draw.planRuns([
-    line(box, 'dashed'), line(box, 'solid'), line(box, 'solid'), line(box, 'longdash'), line(box, 'solid')
-  ]);
-  // dashed, solid and long-dash each get a layer, in that order; the solid line after the long-dash one would be
-  // drawn under it, so it starts a run
-  assert.deepEqual(runSizes(runs), [4, 1]);
-  assert.deepEqual(Array.from(runs[0].keys), ['dashed', 'solid', 'longdash'], 'the order the line layers are built in');
-  assert.deepEqual(Array.from(runs[1].keys), ['solid']);
+  const list = ['dashed', 'solid', 'solid', 'longdash', 'solid'];
+  const runs = kit.draw.planRuns(list.map(d => line(box, d)));
+  // the first solid one would come out under the dashed one, and the last under the long-dashed one
+  assert.deepEqual(runSizes(runs), [1, 3, 1]);
+  assert.deepEqual(Array.from(runs[1].slots).length, 2, 'every dash there is shares one layer, and the solid ones another');
   // the same five laid out side by side share one run: only an overlap can force a cut
-  const apart = ['dashed', 'solid', 'solid', 'longdash', 'solid'].map((d, i) => line([i * 20, 0, i * 20 + 10, 10], d));
-  assert.deepEqual(runSizes(kit.draw.planRuns(apart)), [5]);
+  assert.deepEqual(runSizes(kit.draw.planRuns(list.map((d, i) => line([i * 20, 0, i * 20 + 10, 10], d)))), [5]);
+});
+
+test('only what an object really lies over lifts it, wherever in the list the two are', () => {
+  const { kit } = loadDraw();
+  // five separate piles of three, dealt out a layer at a time: one after another every shape is over a stroke, and
+  // no pile is more than three deep
+  const items = [];
+  for (let deep = 0; deep < 3; deep++) for (let i = 0; i < 5; i++) items.push(shape([i * 20, deep, i * 20 + 10, deep + 10]));
+  assert.deepEqual(runSizes(kit.draw.planRuns(items)), [5, 5, 5]);
 });
 
 test('a patterned fill is over the plain one, so a plain fill over a patterned shape starts a run', () => {
@@ -319,28 +217,22 @@ test('a patterned fill is over the plain one, so a plain fill over a patterned s
   assert.deepEqual(runSizes(kit.draw.planRuns([item(box, { fill: 'solid' }), item(box, { fill: 'pattern' })])), [2]);
 });
 
-test('what an object draws, and which of a run\'s layers that puts it in', () => {
+test('what an object draws, which is what its layers in a run are decided by', () => {
   const { kit } = loadDraw();
-  const { drawParts, slotsOf, SLOT_FILL, SLOT_PATTERN, SLOT_LINE, SLOT_DOT } = kit.draw;
+  const { drawParts } = kit.draw;
   const parts = o => plain(drawParts(kit.polygon([[0, 0], [0, 1], [1, 1]], o)));
-  assert.deepEqual(parts({ fill: true, weight: 2 }), { fill: 'solid', dash: '-|round|round', dot: false });
-  assert.deepEqual(parts({ fill: true, fillPattern: 'hachure', weight: 2 }).fill, 'pattern');
+  assert.deepEqual(parts({ fill: true, weight: 2 }), { fill: 'solid', dash: 'solid', dot: false });
+  assert.deepEqual(parts({ fill: true, fillPattern: 'hachure', weight: 2, dashArray: '6 4' }), { fill: 'pattern', dash: 'dashed', dot: false });
   assert.deepEqual(parts({ fill: false, weight: 0 }), { fill: null, dash: null, dot: false }, 'nothing at all is drawn');
   assert.equal(plain(drawParts(kit.circleMarker([0, 0]))).dot, true);
   assert.equal(plain(drawParts(kit.circle([0, 0], { radius: 50 }))).dot, false, 'a circle of meters is a shape');
-
-  // a stroke's layer is the one its dash already has in the run, or a new one above every line layer there is
-  assert.deepEqual(Array.from(slotsOf({ fill: 'solid', dash: 'b', dot: false }, ['a', 'b'])), [SLOT_FILL, SLOT_LINE + 1]);
-  assert.deepEqual(Array.from(slotsOf({ fill: null, dash: 'c', dot: false }, ['a', 'b'])), [SLOT_LINE + 2, SLOT_LINE + 2]);
-  assert.deepEqual(Array.from(slotsOf({ fill: 'pattern', dash: null, dot: false }, [])), [SLOT_PATTERN, SLOT_PATTERN]);
-  assert.deepEqual(Array.from(slotsOf({ fill: null, dash: null, dot: true }, [])), [SLOT_DOT, SLOT_DOT]);
 });
 
-test('a run and the number of runs are both capped, so one pane can never become one layer per object', () => {
+test('a run holds any number of objects, and the number of runs is capped: a pane is never a layer per object', () => {
   const { kit } = loadDraw();
-  const big = [];
-  for (let i = 0; i < kit.draw.RUN_MAX + 10; i++) big.push(line([i * 10, 0, i * 10 + 1, 1]));
-  assert.deepEqual(runSizes(kit.draw.planRuns(big)), [kit.draw.RUN_MAX, 10], 'a run holds so many and no more');
+  const big = [shape([-10, 0, -9, 1])];
+  for (let i = 0; i < 3000; i++) big.push(line([i * 10, 0, i * 10 + 1, 1]));
+  assert.deepEqual(runSizes(kit.draw.planRuns(big)), [3001], 'thousands of them share one run');
 
   // every one of these overlaps the one before it and is filled: without the cap it would be a run each
   const stack = [];
@@ -348,6 +240,7 @@ test('a run and the number of runs are both capped, so one pane can never become
   const runs = kit.draw.planRuns(stack);
   assert.equal(runs.length, kit.draw.RUNS_MAX, 'the cap holds');
   assert.equal(runSizes(runs).reduce((n, r) => n + r, 0), stack.length, 'and every object is still drawn');
+  assert.equal(runs[5].items[0], stack[5], 'in the order it was put in, as far as the cap reaches');
 });
 
 test('a picture on the ground is a source of its own, between the objects it sits between', () => {
@@ -370,7 +263,7 @@ test('a shape put on the map becomes one source and the layers that draw it', ()
   assert.equal(src.type, 'geojson');
   assert.equal(src.data.features.length, 1);
   assert.equal(src.data.features[0].properties.c, '#ff0000');
-  const fill = layerOf(gl, 'fill'), line = layerOf(gl, 'l0');
+  const fill = layerOf(gl, 'fill'), line = layerOf(gl, 'line');
   assert.ok(fill && line, 'a fill layer and a line layer');
   assert.equal(fill.type, 'fill');
   assert.equal(line.type, 'line');
@@ -401,10 +294,33 @@ test('a dash of its own is a line layer of its own, and the dash is in line widt
   kit.polyline([[5, 5], [5, 6]], { weight: 2 }).addTo(map);
   map.drawNow();
   const lines = Object.values(gl.layers).filter(l => l.type === 'line');
-  assert.equal(lines.length, 2, 'one line layer per dash');
-  const dashed = lines.find(l => l.paint['line-dasharray']);
-  assert.deepEqual(plain(dashed.paint['line-dasharray']), [3, 2], 'twelve pixels at weight four is three widths');
+  assert.equal(lines.length, 2, 'the solid strokes are one line layer and the dashed ones another');
+  const dashed = lines.find(l => l.id.endsWith('-dash'));
+  assert.deepEqual(plain(dashed.paint['line-dasharray']), ['array', 'number', ['get', 'da']], 'read off the object');
+  const f = onlySource(gl).data.features.find(x => x.properties.da.length);
+  assert.deepEqual(plain(f.properties.da).map(Math.round), [3, 2], 'twelve pixels at weight four is three widths');
   assert.ok(!lines.find(l => l !== dashed).paint['line-dasharray'], 'the solid one has none');
+});
+
+test('a dash the engine would shorten is written out until it is a whole number of widths, or has a layer of its own', () => {
+  const { kit, map, gl } = loadDraw();
+  // The engine hands an object's own dash on with its length cut to a whole number: dots 2.2 widths apart would be
+  // drawn 2 apart. Five of them are 11 long, and that is what it is told.
+  const dotted = kit.draw.propsOf(kit.polyline([[0, 0], [0, 1]], { weight: 3, dashArray: '0 6.6' }), 0).da;
+  assert.equal(dotted.length, 10);
+  const length = dotted.reduce((sum, v) => sum + v, 0);
+  assert.equal(Math.floor(length), 11);
+  assert.ok(length - 11 < 1e-4);
+
+  // 8.4 widths would have to be written out five times over, too many for the strip it is drawn from
+  kit.polyline([[0, 0], [0, 1]], { weight: 2, dashArray: '8 4.4 0 4.4' }).addTo(map);
+  kit.polyline([[5, 5], [5, 6]], { weight: 5, dashArray: '20 11 0 11' }).addTo(map);
+  kit.polyline([[8, 5], [8, 6]], { weight: 2, dashArray: '6 4' }).addTo(map);
+  map.drawNow();
+  const lines = gl.order.map(id => gl.layers[id]);
+  assert.equal(lines.length, 2, 'one layer for that dash at any width, over the shared one');
+  assert.deepEqual(plain(lines[1].paint['line-dasharray']), [4, 2.2, 0, 2.2]);
+  assert.equal(lines[1].layout['line-cap'], 'round', 'which needs its ends to be the layer\'s too');
 });
 
 test('an object taken off the map stops being drawn', () => {
@@ -927,15 +843,15 @@ test('a pane the app never named is not sorted or drawn again when the order of 
 
 /* ---------------------------------------------------------------- a pane large enough to meet both caps */
 
-test('a pane whose last run is full and whose runs are capped still plans, and draws', () => {
+test('a pane whose runs are capped still plans, and draws every object of it', () => {
   const { kit } = loadDraw();
   // Every one of these is filled, stroked, and over the one before it, so each wants a run of its own: past the cap
-  // on runs they join the last one until that run is full, and then a run has to be cut whatever the cap says.
+  // on runs they join the last one.
   const many = [];
-  for (let i = 0; i < kit.draw.RUNS_MAX + kit.draw.RUN_MAX + 70; i++) many.push(shape([0, 0, 10, 10]));
+  for (let i = 0; i < kit.draw.RUNS_MAX + 600; i++) many.push(shape([0, 0, 10, 10]));
   const runs = kit.draw.planRuns(many);
+  assert.equal(runs.length, kit.draw.RUNS_MAX);
   assert.equal(runSizes(runs).reduce((n, r) => n + r, 0), many.length, 'every object is in a run');
-  for (const r of runs) assert.ok(r.items.length <= kit.draw.RUN_MAX, 'and no run is over the cap on its size');
 });
 
 test('a pane of hundreds of overlapping shapes is drawn, not thrown over', () => {
@@ -979,12 +895,11 @@ test('shapes laid against one another share a run: boxes that only touch share n
   const parcels = [];
   for (let i = 0; i < 400; i++) parcels.push(shape([i, 0, i + 1, 1]));
   assert.deepEqual(runSizes(plan(parcels)), [400], 'one run for the whole row: no cut at a shared edge');
-  // and a grid of them, every box touching its neighbours on four sides. The only cuts are the cap on a run's
-  // size, never one for the order they are drawn in.
+  // and a grid of them, every box touching its neighbors on four sides
   const grid = [];
   for (let x = 0; x < 40; x++) for (let y = 0; y < 40; y++) grid.push(shape([x, y, x + 1, y + 1]));
   const runs = plan(grid);
-  assert.equal(runs.length, Math.ceil(1600 / kit.draw.RUN_MAX), 'as many runs as the size cap makes, and no more');
+  assert.equal(runs.length, 1, 'no cut there either');
   // a shape that really lies over another still cuts one
   assert.deepEqual(runSizes(plan([shape([0, 0, 2, 2]), shape([1, 1, 3, 3])])), [1, 1]);
 });
@@ -1162,7 +1077,7 @@ test('a shape drawn over a dot covers it: a dot has a box of its own', () => {
   assert.deepEqual(runSizes(kit.draw.planRuns([over, below])), [2], 'a dot over a shape needs no cut');
 });
 
-test('a pane of dots alone is one run, however they lie, and thousands of them cut only by the size cap', () => {
+test('a pane of dots alone is one run, however they lie and however many of them there are', () => {
   const { kit, map, gl } = loadDraw();
   map.setView([0, 0], 10);
   // four hundred of them, many right on top of one another: a dot is never drawn over a dot in the wrong order
@@ -1174,12 +1089,12 @@ test('a pane of dots alone is one run, however they lie, and thousands of them c
   assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, 1, 'one run');
   assert.equal(Object.values(gl.layers).filter(l => l.type === 'circle').length, 1, 'and one layer draws them all');
 
-  // and past the cap on a run's size the only cuts are that cap's
+  // and thousands are, too
   for (let i = 0; i < 1600; i++) kit.circleMarker([(i % 9) * 0.001, (i % 6) * 0.001], { radius: 4 }).addTo(map);
   map.drawNow();
   src = onlySource(gl);
   assert.equal(src.data.features.length, 2000);
-  assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, Math.ceil(2000 / kit.draw.RUN_MAX));
+  assert.equal(new Set(src.data.features.map(f => f.properties.run)).size, 1);
 });
 
 /* ---------------------------------------------------------------- the labels of the low panes
@@ -1225,9 +1140,9 @@ test('a marker in a pane below the shapes is one symbol of that pane, in a run o
   assert.deepEqual(plain(sym[0].properties.off), [-10, -6], 'offset so the picture sits where the element did');
   assert.equal(sym[0].properties.op, 1);
 
-  const ids = Object.keys(gl.layers);
+  const ids = gl.order;
   assert.ok(ids.some(id => id.endsWith('-sym')), 'and one symbol layer');
-  const line = ids.findIndex(id => /mb-places-\d+-l0$/.test(id)), symAt = ids.findIndex(id => id.endsWith('-sym'));
+  const line = ids.findIndex(id => /mb-places-\d+-line$/.test(id)), symAt = ids.findIndex(id => id.endsWith('-sym'));
   assert.ok(symAt > line, 'over the pane\'s own lines, where an element over the pane\'s canvas used to be');
   const spec = gl.layers[ids[symAt]];
   assert.equal(spec.type, 'symbol');
@@ -1300,7 +1215,7 @@ test('how see-through a pane is drawn is the map\'s now, not the pane element\'s
   kit.polygon([[0, 0], [0, 1], [1, 1]], { pane: 'mb-data', fill: true, fillOpacity: 0.4, weight: 2 }).addTo(map);
   map.drawNow();
   const fill = () => Object.values(gl.layers).find(l => l.id.endsWith('-fill'));
-  const line = () => Object.values(gl.layers).find(l => /-l\d+$/.test(l.id));
+  const line = () => Object.values(gl.layers).find(l => /-line$/.test(l.id));
   assert.deepEqual(plain(fill().paint['fill-opacity']), ['get', 'fo'], 'each object asks for its own, to begin with');
 
   map.setPaneOpacity('mb-data', 0.5);
@@ -1320,14 +1235,14 @@ test('a stroke drawn beside its line has its corners cut, so an acute one cannot
   const { kit, map, gl } = loadDraw();
   kit.polygon([[0, 0], [0, 1], [0.02, 0.5]], { fill: false, weight: 7, lineJoin: 'miter', lineCap: 'butt', lineOffset: 3.5 }).addTo(map);
   map.drawNow();
-  const line = Object.values(gl.layers).find(l => /-l\d+$/.test(l.id));
+  const line = Object.values(gl.layers).find(l => /-line$/.test(l.id));
   assert.deepEqual(plain(line.paint['line-offset']), ['get', 'lo'], 'the stroke is drawn beside the line');
   assert.equal(line.layout['line-miter-limit'], 2, 'and a corner sharper than that is cut off instead of run out');
 
   const plainLine = loadDraw();
   plainLine.kit.polygon([[0, 0], [0, 1], [0.02, 0.5]], { fill: false, weight: 7, lineJoin: 'miter' }).addTo(plainLine.map);
   plainLine.map.drawNow();
-  const normal = Object.values(plainLine.gl.layers).find(l => /-l\d+$/.test(l.id));
+  const normal = Object.values(plainLine.gl.layers).find(l => /-line$/.test(l.id));
   assert.equal(normal.layout['line-miter-limit'], undefined, 'a line drawn on its own corner keeps the engine\'s own rule');
 });
 

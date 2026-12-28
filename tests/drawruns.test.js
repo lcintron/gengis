@@ -1,0 +1,271 @@
+'use strict';
+// The one promise the cut into runs makes (js/mapkit/draw.js): what is drawn over what is what the user put over
+// what, wherever two objects really touch - at every zoom a plan is used for.
+//
+// Hundreds of random drawings are planned as the map plans them, and looked at pixel by pixel. What covers a pixel is
+// worked out here on its own, from the objects' own paths and widths and from nothing the planner says about them;
+// drawn one object at a time and drawn as the runs draw them, the same things have to show there, in the same order.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadDraw } = require('./drawkit');
+
+// A seeded generator (xorshift32), so a drawing that fails can be made again from its number.
+function rng(seed) {
+  let s = (seed * 2654435761) >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+
+/* ---------------------------------------------------------------- a drawing */
+
+const DASHES = [null, null, w => `${w * 3} ${w * 2}`, w => `0 ${w * 2.2}`, w => `${w * 7} ${w * 3}`];
+const PATTERNS = [null, null, null, 'hachure', 'dots'];
+
+// Lines, shapes with holes and without, circles, dots, pictures and a block of parcels sharing their borders, in no
+// order, over a few hundred pixels of ground at `zoom` around `middle`.
+function drawing(kit, seed, zoom, middle) {
+  const next = rng(seed), pick = list => list[Math.floor(next() * list.length)];
+  const deg = 360 / kit.scale(zoom);                    // a pixel, in degrees of longitude
+  const spread = 120 + next() * 500;
+  const at = (dx, dy) => [middle[0] + dy * deg * Math.cos(middle[0] * Math.PI / 180), middle[1] + dx * deg];
+  const place = () => [(next() - 0.5) * spread, (next() - 0.5) * spread];
+  const style = () => {
+    const weight = pick([1, 2, 3, 3, 6, 12]), dash = pick(DASHES);
+    return {
+      weight, dashArray: dash && dash(weight), stroke: next() > 0.12, opacity: pick([1, 1, 1, 0.5]),
+      lineCap: pick(['round', 'round', 'butt', 'square']), lineJoin: pick(['round', 'round', 'miter', 'bevel']),
+      fill: next() > 0.15, fillOpacity: pick([0.2, 0.5, 1]), fillPattern: pick(PATTERNS)
+    };
+  };
+  const plainStyle = style();
+  const out = [];
+  const count = 8 + Math.floor(next() * 40);
+  for (let i = 0; i < count; i++) {
+    const [x, y] = place(), kind = next(), size = 10 + next() * next() * 200;
+    const near = () => at(x + (next() - 0.5) * size, y + (next() - 0.5) * size);
+    if (kind < 0.35) out.push(kit.polyline(Array.from({ length: 2 + Math.floor(next() * 40) }, near), Object.assign(style(), { fill: false })));
+    else if (kind < 0.65) out.push(kit.polygon(Array.from({ length: 3 + Math.floor(next() * 5) }, near), style()));
+    else if (kind < 0.72) {                             // a square with a square hole in it
+      const ring = r => [at(x - r, y - r), at(x + r, y - r), at(x + r, y + r), at(x - r, y + r)];
+      out.push(kit.polygon([ring(size / 2), ring(size / 4)], style()));
+    } else if (kind < 0.8) out.push(kit.circle(at(x, y), Object.assign(style(), { radius: size * deg * 111320 / 2 * Math.cos(middle[0] * Math.PI / 180) })));
+    else if (kind < 0.9) out.push(kit.circleMarker(at(x, y), Object.assign(style(), { radius: 3 + next() * 12 })));
+    else if (kind < 0.93) out.push(kit.imageOverlay('data:image/png;base64,AAAA', [at(x, y), at(x + size, y + size)]));
+    else if (out.length) {                              // something put down again exactly over an earlier one
+      const was = pick(out);
+      if (was instanceof kit.Polygon && !(was instanceof kit.Circle)) out.push(kit.polygon(was.getLatLngs(), style()));
+    }
+  }
+  if (next() > 0.4) {                                    // the parcels, all in one style or each in its own
+    const [x, y] = place(), wide = 8 + next() * 30, own = next() > 0.6;
+    const cells = [];
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) cells.push([i, j]);
+    for (const [i, j] of next() > 0.5 ? cells : cells.sort(() => next() - 0.5)) {
+      const c = (a, b) => at(x + (i + a) * wide, y + (j + b) * wide);
+      out.push(kit.polygon([c(0, 0), c(1, 0), c(1, 1), c(0, 1)], own ? style() : plainStyle));
+    }
+  }
+  return out.sort(() => next() - 0.5);
+}
+
+/* ---------------------------------------------------------------- what covers a pixel */
+
+// The object's paths in pixels at this zoom, straight from its own geometry.
+function pathsOf(kit, layer, zoom) {
+  if (layer instanceof kit.ImageOverlay) return [kit.draw.groundCorners(layer).concat([kit.draw.groundCorners(layer)[0]]).map(ll => kit.project(ll, zoom))];
+  const g = kit.draw.geometryOf(layer);
+  if (!g) return [];
+  const paths = g.type === 'Point' ? [[g.coordinates, g.coordinates]] : g.type === 'LineString' ? [g.coordinates] : g.coordinates;
+  return paths.map(path => path.map(c => kit.project([c[1], c[0]], zoom)));
+}
+function distance(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0;
+  return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+}
+// The parts of an object that cover the pixel, bottom first: its fill, and its stroke or its dot. A dash counts as
+// covering its gaps, since where they fall is the engine's to say; and it hides nothing.
+function covering(kit, it, p) {
+  const o = it.layer.options, out = [];
+  if (it.layer instanceof kit.ImageOverlay) return inside(it.paths, p) ? [{ slot: -1, hides: false }] : out;
+  if (it.layer instanceof kit.CircleMarker && !(it.layer instanceof kit.Circle)) {
+    const c = it.paths[0][0];
+    return Math.hypot(p.x - c.x, p.y - c.y) < o.radius + (o.stroke === false ? 0 : o.weight) ? [{ slot: 4, hides: false }] : out;
+  }
+  if (o.fill && inside(it.paths, p)) out.push({ slot: o.fillPattern ? 1 : 0, hides: !o.fillPattern && o.fillOpacity >= 1 });
+  if (o.stroke !== false) {
+    let near = Infinity;
+    for (const path of it.paths) for (let i = 1; i < path.length; i++) near = Math.min(near, distance(p, path[i - 1], path[i]));
+    if (near < o.weight / 2) out.push({ slot: o.dashArray ? 3 : 2, hides: !o.dashArray && o.opacity >= 1 });
+  }
+  return out;
+}
+function inside(paths, p) {
+  let into = false;
+  for (const path of paths) for (let i = 1; i < path.length; i++) {
+    const a = path[i], b = path[i - 1];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) into = !into;
+  }
+  return into;
+}
+
+// What is seen of a pile: the topmost thing that hides what is under it, and everything over that.
+function seen(pile) {
+  let from = 0;
+  pile.forEach((part, i) => { if (part.hides) from = i; });
+  return pile.slice(from).map(part => part.at + ':' + part.slot).join(' ');
+}
+
+/* Every pixel where something could be drawn in the wrong order: points along the strokes and to either side of
+ * them, and places inside the shapes, of every object. Answers how many of them really had two objects on them, and
+ * the first few at which the runs show something else than one object after another does. */
+function lookOver(kit, layers, runs, zoom, next) {
+  const world = kit.scale(zoom);
+  const its = layers.map((layer, at) => ({ layer, at, run: runs[at], paths: pathsOf(kit, layer, zoom) }));
+  for (const it of its) {
+    const all = [].concat(...it.paths), m = 30;
+    it.box = [Math.min(...all.map(p => p.x)) - m, Math.min(...all.map(p => p.y)) - m, Math.max(...all.map(p => p.x)) + m, Math.max(...all.map(p => p.y)) + m];
+  }
+  // (and in the copies of the world beside it, where something reaches into one)
+  const shifts = its.some(it => it.box[0] < 0 || it.box[2] > world) ? [0, world, -world] : [0];
+  const wrong = [];
+  let met = 0;
+  const look = p => {
+    const pile = [];
+    for (const it of its) for (const shift of shifts) {
+      const q = { x: p.x + shift, y: p.y };
+      if (q.x < it.box[0] || q.x > it.box[2] || q.y < it.box[1] || q.y > it.box[3]) continue;
+      for (const part of covering(kit, it, q)) pile.push(Object.assign(part, { at: it.at, run: it.run }));
+    }
+    if (pile.length < 2 || pile[0].at === pile[pile.length - 1].at) return;
+    met++;
+    const byRuns = pile.slice().sort((a, b) => (a.run - b.run) || (a.slot - b.slot) || (a.at - b.at));
+    if (seen(byRuns) !== seen(pile) && wrong.length < 3) wrong.push(`one by one ${seen(pile)}, in runs ${seen(byRuns)}`);
+  };
+  for (const it of its) {
+    const w = it.layer.options.stroke === false ? 1 : it.layer.options.weight || 1;
+    for (const path of it.paths) for (let n = 0; n < 9; n++) {
+      const i = 1 + Math.floor(next() * (path.length - 1)), a = path[i - 1], b = path[i], t = next();
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, r = (next() - 0.5) * (w + 1.5), turn = next() * 7;
+      look({ x: x + r * Math.cos(turn), y: y + r * Math.sin(turn) });
+    }
+    for (let n = 0; n < 6; n++) look({ x: it.box[0] + (it.box[2] - it.box[0]) * next(), y: it.box[1] + (it.box[3] - it.box[1]) * next() });
+  }
+  return { met, wrong };
+}
+
+/* ---------------------------------------------------------------- */
+
+const itemsOf = (kit, layers) => layers.map(layer => (layer instanceof kit.ImageOverlay
+  ? { solo: true, ink: kit.draw.pictureInk(layer) } : { solo: false, ink: kit.draw.inkOf(layer) }));
+
+for (const [where, middle] of [['in the middle of the map', [40, -100]], ['across the antimeridian', [12, 179.9995]]]) {
+  test('four hundred random drawings show the order they were made in, at every zoom of a plan: ' + where, () => {
+    const { kit } = loadDraw();
+    let met = 0, least = 0, together = 0;
+    const count = middle[1] > 0 ? 100 : 300, first = +process.env.GENGIS_SEED || 1;     // (another number: other drawings)
+    for (let seed = first; seed < first + count; seed++) {
+      const at = 9 + (seed % 9), layers = drawing(kit, seed, at, middle), next = rng(seed + 7);
+      // the plan the map makes at the zoom the drawing was made at, looked at from the bottom of its zooms to the top
+      const view = kit.draw.planView(at + 0.5);
+      const items = itemsOf(kit, layers), runs = kit.draw.runsOf(items, view);
+      const zooms = [view.floor, at - 1, at, at + 0.5, view.floor + kit.draw.PLAN_ZOOMS - 0.1];
+      for (const zoom of [zooms[seed % 5], zooms[(seed + 2) % 5]]) {
+        const got = lookOver(kit, layers, runs, zoom, next);
+        met += got.met;
+        assert.deepEqual(got.wrong, [], `drawing ${seed}, planned at zoom ${view.floor} and seen at ${zoom}`);
+      }
+      least += Math.max(...runs) + 1;
+      if (lookOver(kit, layers, layers.map(() => 0), at, next).wrong.length) together++;
+    }
+    assert.ok(met > count * 60, `there was enough to look at (${met} pixels under more than one object)`);
+    // and the look itself can tell: put all in one run, most of these drawings come out wrong
+    assert.ok(together > count * 0.8, `one run would have been wrong in ${together} of ${count}`);
+    assert.ok(least < count * 14, `and they take ${(least / count).toFixed(1)} runs each`);
+  });
+}
+
+test('parcels that share their borders need one run, unless a border would show it', () => {
+  const { kit } = loadDraw();
+  const parcels = style => {
+    const out = [];
+    for (let i = 0; i < 12; i++) for (let j = 0; j < 12; j++) {
+      const x = -100 + i * 0.001, y = 40 + j * 0.001;
+      out.push(kit.polygon([[y, x], [y, x + 0.001], [y + 0.001, x + 0.001], [y + 0.001, x]], Object.assign({ fill: true, weight: 2 }, style)));
+    }
+    return out;
+  };
+  const runs = list => Math.max(...kit.draw.runsOf(itemsOf(kit, list), kit.draw.planView(15))) + 1;
+  assert.equal(runs(parcels({})), 1, 'the next one\'s stroke covers all there is of the last one\'s in it');
+  assert.ok(runs(parcels({ opacity: 0.5 })) > 1, 'a stroke seen through does not');
+  assert.ok(runs(parcels({ dashArray: '6 4' })) > 1, 'nor does a dashed one');
+  const mixed = parcels({});
+  mixed[0].setStyle({ weight: 8 });
+  assert.ok(runs(mixed) > 1, 'nor one narrower than what it lies over');
+  // and one of them moved a little way into the next is over it
+  const moved = parcels({});
+  moved[1].setLatLngs(moved[1].getLatLngs()[0].map(ll => [ll.lat - 0.0003, ll.lng]));
+  assert.equal(runs(moved), 2);
+});
+
+test('an object in the box of a shape whose outline crosses itself is over that shape', () => {
+  const { kit } = loadDraw();
+  const m = 0.001, at = (x, y) => [40 + y * m, -100 + x * m];
+  const inTheNotch = [at(4.5, 1), at(5.5, 1), at(5.5, 2), at(4.5, 2)];     // under where the two sides cross
+  const runs = ring => Array.from(kit.draw.runsOf(itemsOf(kit, [kit.polygon(ring, { fill: true, fillPattern: 'hachure', weight: 1 }),
+    kit.polygon(inTheNotch, { fill: true, weight: 1 })]), kit.draw.planView(15)));
+  assert.deepEqual(runs([at(0, 0), at(10, 10), at(10, 0), at(0, 10)]), [0, 1], 'what the engine fills there is its own to say');
+  assert.deepEqual(runs([at(0, 0), at(5, 5), at(10, 0), at(10, 10), at(0, 10)]), [0, 0], 'a plain notch is not in the shape');
+});
+
+test('a plan holds for several zooms: it is made again only where the view leaves them, and sent only if it differs', () => {
+  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const px = 360 / kit.scale(14);
+  // a wide stroke, and a filled shape five pixels clear of it with a thinner one of its own
+  kit.polyline([[40, -100], [40.001, -100]], { weight: 8 }).addTo(map);
+  kit.polygon([[40, -100 + 30 * px], [40.001, -100 + 30 * px], [40.0005, -100 + 60 * px]], { fill: true, weight: 1 }).addTo(map);
+  map.drawNow();
+  const source = Object.keys(gl.sources)[0], runs = () => Array.from(gl.sources[source].data.features, f => f.properties.run);
+  let sent = 0;
+  const set = gl.sources[source].setData;
+  gl.sources[source].setData = d => { sent++; set(d); };
+  const zoomTo = z => { gl._zoom = z - 1; gl.fire('zoom'); };     // (the engine counts from one lower than the app)
+  assert.deepEqual(runs(), [0, 0], 'they do not touch, so they share a run');
+  let plans = 0;
+  const itemsWere = map.drawing()._itemsOf;
+  map.drawing()._itemsOf = function (pane) { plans++; return itemsWere.call(this, pane); };
+  for (let z = 14; z >= 12; z -= 0.25) zoomTo(z);
+  for (let z = 12; z <= 17.75; z += 0.25) zoomTo(z);
+  assert.equal(plans, 0, 'three zooms out and six in, and nothing was planned again');
+  zoomTo(11);
+  assert.equal(plans, 2, 'past the last of them it is, once to see and once to draw');
+  assert.equal(sent, 1);
+  assert.deepEqual(runs(), [0, 1], 'and there the stroke does reach the shape, which is over it');
+});
+
+test('an edit that needs one run more adds its layers and leaves the others where they are', () => {
+  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const square = (x, options) => kit.polygon([[40, x], [40.001, x], [40.001, x + 0.001], [40, x + 0.001]], Object.assign({ fill: true, weight: 2 }, options)).addTo(map);
+  square(-100); const second = square(-99.99); square(-99.98);
+  const picture = kit.imageOverlay('data:image/png;base64,AAAA', [[40.0002, -99.9798], [40.0008, -99.9792]]).addTo(map);
+  map.drawNow();
+  const source = gl.getSource('mb-d-overlayPane'), before = gl.order.slice();
+  assert.equal(before.length, 3, 'one fill layer, one of lines, and the picture over them');
+  assert.ok(/^mb-i-/.test(before[2]));
+
+  const removed = [];
+  const was = gl.removeLayer;
+  gl.removeLayer = id => { removed.push(id); was(id); };
+  second.setLatLngs([[40.0005, -99.9995], [40.0015, -99.9995], [40.0015, -99.9985], [40.0005, -99.9985]]);   // onto the first
+  map.drawNow();
+  assert.equal(gl.getSource('mb-d-overlayPane'), source, 'the source is the same one, told its new contents');
+  assert.deepEqual(removed.filter(id => !/^mb-i-/.test(id)), [], 'nothing that is still wanted was taken off');
+  assert.deepEqual(gl.order.filter(id => !/^mb-i-/.test(id)),
+    ['mb-d-overlayPane-0-fill', 'mb-d-overlayPane-0-line', 'mb-d-overlayPane-1-fill', 'mb-d-overlayPane-1-line']);
+  assert.equal(map.drawRunOf(second), 1);
+  assert.equal(map.drawRunOf(picture), 1, 'the picture is over the strokes under it');
+  assert.ok(gl.order.findIndex(id => /^mb-i-/.test(id)) > gl.order.indexOf('mb-d-overlayPane-0-line'));
+
+  second.remove();
+  map.drawNow();
+  assert.deepEqual(gl.order, before, 'and gone again with the overlap');
+});
