@@ -1414,7 +1414,7 @@ window.MB = window.MB || {};
     if (!highlighted) return;
     if (highlighted.own) { // the user's object: drawn over it, so its own style is never touched
       if (highlighted.layer.setHighlight) highlighted.layer.setHighlight(false);
-      const el = highlighted.layer.getElement ? highlighted.layer.getElement() : highlighted.layer._path;
+      const el = highlighted.layer.getElement && highlighted.layer.getElement();
       if (el) L.DomUtil.removeClass(el, 'mb-ident-hl');
       highlighted = null;
       return;
@@ -1432,7 +1432,7 @@ window.MB = window.MB || {};
     clearHighlight();
     if (h.own) {
       if (h.layer.setHighlight) h.layer.setHighlight(true);
-      const el = h.layer.getElement ? h.layer.getElement() : h.layer._path;
+      const el = h.layer.getElement && h.layer.getElement();
       if (el) L.DomUtil.addClass(el, 'mb-ident-hl');
       highlighted = h;
       return;

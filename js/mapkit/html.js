@@ -507,7 +507,7 @@ window.MB = window.MB || {};
     },
     onRemove(map) {
       if (this._sunk) { map.drawing().drop(this); this._sunk = false; this._drawBox = null; return; }
-      if (this.dragging && this.dragging.enabled()) { this.options.draggable = true; this.dragging.removeHooks(); }
+      if (this.dragging && this.dragging.enabled()) { this.options.draggable = true; this.dragging.disable(); }
       delete this.dragging;
       map._htmlRemove(this);
       this._removeIcon();
@@ -770,8 +770,6 @@ window.MB = window.MB || {};
       }
       return this;
     },
-    addHooks() { return this.enable(); },
-    removeHooks() { return this.disable(); },
 
     _onDown(e) {
       const marker = this._marker, map = marker._map;
@@ -1200,10 +1198,6 @@ window.MB = window.MB || {};
         this.openTooltip();
       }, this);
       DomEvent.on(el, 'blur', function () { if (this._tooltip && !this._tooltip.options.permanent) this.closeTooltip(); }, this);
-    },
-    _setAriaDescribedByOnLayer(layer) {
-      const el = typeof layer.getElement === 'function' && layer.getElement();
-      if (el && this._tooltip && this._tooltip._container) el.setAttribute('aria-describedby', this._tooltip._container.id);
     },
 
     _openTooltip(e) {

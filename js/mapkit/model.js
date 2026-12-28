@@ -158,7 +158,6 @@ window.MB = window.MB || {};
       return this;
     },
     closeTooltip() { if (this._tooltip) return this._tooltip.close(); },
-    toggleTooltip() { if (this._tooltip) this._tooltip.toggle(this); return this; },
     // As the library: an object with no tip at all is not asked whether its tip is open.
     isTooltipOpen() { return this._tooltip.isOpen(); },
 
@@ -191,7 +190,6 @@ window.MB = window.MB || {};
       return this;
     },
     closePopup() { if (this._popup) this._popup.close(); return this; },
-    togglePopup() { if (this._popup) this._popup.toggle(this); return this; },
     isPopupOpen() { return !!this._popup && this._popup.isOpen(); },
 
     // Nothing of the object's own is drawn, so these do nothing; the map calls them all the same, and a tip, a
@@ -220,15 +218,6 @@ window.MB = window.MB || {};
       return this;
     },
     close() { if (this._map) this._map.removeLayer(this); return this; },
-    toggle(source) {
-      if (this._map) this.close();
-      else {
-        if (arguments.length) this._source = source; else source = this._source;
-        this._prepareOpen();
-        this.openOn(source._map);
-      }
-      return this;
-    },
     getLatLng() { return this._latlng; },
     setLatLng(latlng) { this._latlng = latLng(latlng); if (this._map) this.update(); return this; },
     getContent() { return this._content; },

@@ -668,8 +668,6 @@ test('a tip is open only while it is on a map', () => {
   assert.equal(m.openTooltip(), m, 'openTooltip hands the object back');
   assert.equal(m.isTooltipOpen(), false, 'and opens nothing: the object is on no map');
   assert.equal(m.getTooltip().isOpen(), false);
-  // toggling one off the map asks a map that is not there, as the library does
-  assert.throws(() => m.toggleTooltip());
 
   // on a map it opens, and closing takes it off again
   const map = stubMap();

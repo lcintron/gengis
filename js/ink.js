@@ -149,7 +149,7 @@ window.MB = window.MB || {};
       const p = this.point(e);
       this.stroke = {
         id: e.pointerId, type: e.pointerType, style, pts: [p],
-        preview: L.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false, className: 'mb-ink mb-ink-' + style.ink })).addTo(MB.map)
+        preview: L.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false })).addTo(MB.map)
       };
     },
     move(e) {

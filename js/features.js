@@ -793,7 +793,7 @@ window.MB = window.MB || {};
     if (svg.mode === 'ground') {
       const b = MB.boundsAround(latlng, svg.width, svg.width / (lib.aspect || 1));
       return new MB.GroundImage(lib.dataUrl, b, {
-        interactive: true, opacity: svg.opacity == null ? 1 : svg.opacity, className: 'mb-svg-ground'
+        interactive: true, opacity: svg.opacity == null ? 1 : svg.opacity
       });
     }
     return L.marker(latlng, { icon: MB.svgPinIcon(lib, svg), draggable: false });
@@ -920,7 +920,7 @@ window.MB = window.MB || {};
     else if (!moveOnly && t !== 'ink' && MB.edit.handles && MB.edit.handles.attach) MB.edit.handles.attach(layer);
     if (editable && moveOnly) MB.scaler.attach(layer, { frame: true }); // what is being moved: its box, as the Scale tool's without handles
     if (layer.setSelected) layer.setSelected(true); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
-    const el = layer.getElement ? layer.getElement() : layer._path;
+    const el = layer.getElement && layer.getElement();
     if (el) L.DomUtil.addClass(el, 'mb-selected');
     MB.emit('selection', layer);
   };
@@ -936,7 +936,7 @@ window.MB = window.MB || {};
     if (MB.edit.handles && MB.edit.handles.detach) MB.edit.handles.detach();
     if (l.mb && l.mb.type === 'svg') removeGroundHandle(l);
     if (l.setSelected) l.setSelected(false);
-    const el = l.getElement ? l.getElement() : l._path;
+    const el = l.getElement && l.getElement();
     if (el) L.DomUtil.removeClass(el, 'mb-selected');
     MB.emit('selection', null);
   };
@@ -1317,7 +1317,7 @@ window.MB = window.MB || {};
       case 'marker': layer = L.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;
       case 'text': layer = L.marker(fromArr(d.latlng), { textMarker: true, text: d.text || '' }); break;
       case 'line': case 'measure-line': layer = L.polyline(fromArr(d.latlngs), st); break;
-      case 'ink': layer = L.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false, className: 'mb-ink mb-ink-' + ((d.style && d.style.ink) || 'pen') })); break; // (ink.js)
+      case 'ink': layer = L.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false })); break; // (ink.js)
       case 'polygon': case 'measure-area': layer = L.polygon(fromArr(d.latlngs), st); break;
       case 'rectangle': {
         // A turned rectangle (the drawing tool's three-point mode) is kept corner by corner: its bounding box would

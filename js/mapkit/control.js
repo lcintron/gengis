@@ -40,13 +40,10 @@ window.MB = window.MB || {};
     hasClass(el, name) { return el.classList.contains(name); },
     addClass(el, name) { for (const c of splitWords(name)) el.classList.add(c); },
     removeClass(el, name) { for (const c of splitWords(name)) el.classList.remove(c); },
-    setClass(el, name) { el.className = name; },
-    getClass(el) { return el.className; },
     setOpacity(el, value) { el.style.opacity = value; },
     remove(el) { if (el && el.parentNode) el.parentNode.removeChild(el); },
     empty(el) { while (el.firstChild) el.removeChild(el.firstChild); },
-    toFront(el) { const p = el.parentNode; if (p && p.lastChild !== el) p.appendChild(el); },
-    toBack(el) { const p = el.parentNode; if (p && p.firstChild !== el) p.insertBefore(el, p.firstChild); }
+    toFront(el) { const p = el.parentNode; if (p && p.lastChild !== el) p.appendChild(el); }
   };
 
   // An event the app has handled itself: stopped here, and marked as stopped so a handler further along the same
@@ -102,8 +99,7 @@ window.MB = window.MB || {};
       el._mbDisableClick = true;
       return DomEvent;
     },
-    disableScrollPropagation(el) { DomEvent.on(el, 'wheel', stopPropagation); return DomEvent; },
-    getPropagationPath(e) { return e.composedPath ? e.composedPath() : [e.target]; }
+    disableScrollPropagation(el) { DomEvent.on(el, 'wheel', stopPropagation); return DomEvent; }
   };
 
   const Browser = {
@@ -260,7 +256,6 @@ window.MB = window.MB || {};
       this._update();
       return this;
     },
-    setPrefix(prefix) { this.options.prefix = prefix; this._update(); return this; },
 
     // The texts that are up, in the order they were first named, joined as the map has always joined them. Each is
     // the provider's own markup, already sifted by MB.safeAttribution (js/store.js): the kit adds no second path to
@@ -282,6 +277,5 @@ window.MB = window.MB || {};
   kit.control.attribution = options => new Credits(options);
   kit.Control.Zoom = Zoom;
   kit.Control.Attribution = Credits;
-  kit.CONTROL_CORNERS = CORNERS;
   kit.makeCorners = makeCorners;
 })(window.MB);
