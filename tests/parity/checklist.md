@@ -5,7 +5,8 @@ test that covers it (`e2e:…`, `unit:…`) or the platforms it is checked on by
 app, `M` macOS app, `L` Linux app, `B` browser or PWA, `A` Android app); several are joined with `+`.
 
 The `Leaflet` and `MapLibre` columns are filled in by hand when an engine is checked: `pass`, `fail` or `n/a`, with
-the date. They stay empty until then.
+the date. They stay empty until then. (Leaflet and its drawing library are out of the tree: the tag `last-leaflet`
+is the last state that ran on them.)
 
 ## Map and camera
 
@@ -47,12 +48,8 @@ brought it in with no name. Never with the FAA's. Imported files add no credit a
 | BASE-09 | Tile fade setting | manual:W | | |
 | BASE-10 | Prefetch of the next zoom when on; never on community servers | e2e:offline.spec.js (the level below the view really is fetched once the map is still, nothing is fetched on a volunteer-run server, and nothing at all when it is off) + unit:offline.test.js (the addresses it asks for) | | |
 
-What `unit:parity.test.js` proves differs between the two fixtures it reads. `urls.json` holds the addresses
-themselves and is what the next engine is held to: the node test works every one of them out again from the
-provider definitions and plain slippy-map arithmetic, with none of the app's code in the way. `templates.json`
-holds what the app hands the map library — option names and layer kinds that are this library's own vocabulary —
-so it is a regression pin for as long as the app draws with Leaflet, and it is deleted with Leaflet, not carried
-over.
+What `unit:parity.test.js` proves: `urls.json` holds the addresses themselves, and the node test works every one of
+them out again from the provider definitions and plain slippy-map arithmetic, with none of the app's code in the way.
 
 ## Offline
 

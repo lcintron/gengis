@@ -6,7 +6,7 @@
 //   - a press with Ctrl, Meta, the right button or a second finger never starts an edit, and is left entirely alone
 //     so that the map engine still turns and pans with it;
 //   - a gesture ends exactly once, by one of its six endings, and gives the map its own handlers back every time;
-//   - a catch is the drawing plugin's own rule, which is what every project on disk was drawn with: a circle by its
+//   - a catch is by the rule every project on disk was drawn with: a circle by its
 //     center, a picture never, a vertex before the edge it sits on, and the caught vertex's own numbers.
 // The map under it is a fake with a projection a reader can do in their head (a degree is 100 px), so what is
 // checked is the rule and not the projection - which tests/mapkitmap.test.js checks on its own.
@@ -400,8 +400,7 @@ test('a marker and a text are one point each; a circle is caught by its center a
   const c = MB.edit.snap.find([305, 4]);
   assert.equal(c.kind, 'point', 'the circle, near its middle');
   assert.deepEqual([c.latlng.lat, c.latlng.lng], [0, 3], 'at its center');
-  // and out on its edge, which is the other place a circle is joined to: the drawing plugin searched a hidden ring
-  // of exactly this beside the center, and so does the ring the renderer draws
+  // and out on its edge, which is the other place a circle is joined to: the ring the renderer draws
   const edge = MB.edit.snap.find([348, 0]);
   assert.ok(edge && edge.layer.mb.id === 'c', 'the edge catches as well');
   assert.ok(Math.abs(edge.latlng.lng - 3.4492) < 0.005, 'a radius out from the center: ' + edge.latlng.lng);

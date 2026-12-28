@@ -1,7 +1,7 @@
 'use strict';
 // MAVLink: the live view (js/mavlink.js: ground stations, systems without a position, pins) and the flight logs
 // (js/mavlogs.js: DataFlash .bin, .tlog and ULog .ulg built here byte by byte) drawn by the shared track module
-// (js/tracklogs.js: cleaning, time alignment). Browser modules in a sandbox, with a small stand-in for Leaflet.
+// (js/tracklogs.js: cleaning, time alignment). Browser modules in a sandbox, with a small stand-in for the map kit.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -19,8 +19,8 @@ function haversine(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-// A map and Leaflet that only record what is added (no DOM).
-function fakeLeaflet() {
+// A map and a kit that only record what is added (no DOM).
+function fakeKit() {
   const layer = (type, opts, extra) => Object.assign({
     type, options: Object.assign({}, opts), events: {},
     on(ev, fn) { this.events[ev] = fn; return this; }, addTo(m) { m.layers.add(this); return this; },
@@ -48,7 +48,7 @@ function load(files, opts) {
   };
   const ctx = { MB, console, setTimeout, clearTimeout, setInterval: () => 0, TextDecoder, performance, Date, Math };
   ctx.window = ctx;
-  if (opts.map) { const f = fakeLeaflet(); ctx.L = f.L; MB.map = f.map; }
+  if (opts.map) { const f = fakeKit(); ctx.L = f.L; MB.map = f.map; }
   vm.createContext(ctx);
   files.forEach(f => vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f }));
   return MB;

@@ -882,8 +882,8 @@ window.MB = window.MB || {};
   }
   // The box is as large as the words in it, and never smaller than the box every text has always had. The size is
   // asked of the browser with the box taken down to a pixel, and then:
-  //   - it is never under 21 px tall or 16 px wide. The previous drawing plugin held every text to those two, so a
-  //     text of 10 or 14 px - which is most of them - has a box of 21 px to this day. Sizing one to its words
+  //   - it is never under 21 px tall or 16 px wide. Every text has always been held to those two, so one
+  //     of 10 or 14 px - which is most of them - has a box of 21 px. Sizing one to its words
   //     instead moves them: the box is placed around the text's own point (js/features.js anchors it, by default
   //     through its middle), so a box 4 px shorter draws its words 2 px lower, in every project ever made.
   //   - the content alone is sized: with box-sizing content-box the padding is added around what is set here, and

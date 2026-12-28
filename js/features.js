@@ -80,7 +80,8 @@ window.MB = window.MB || {};
     }
   };
 
-  MB.toLeafletStyle = function (style) {
+  // An object's style as the line or shape the map draws takes it.
+  MB.pathStyle = function (style) {
     const s = Object.assign({}, MB.defaultStyle, style || {});
     const capRound = s.dash !== 'dashed' && s.dash !== 'longdash';
     return {
@@ -626,7 +627,7 @@ window.MB = window.MB || {};
     if (t === 'text' && patch) textSizing(layer.mb.style, patch = Object.assign({}, patch));
     const st = Object.assign(layer.mb.style, patch || {});
     if (layer instanceof L.Path) {
-      const ls = MB.toLeafletStyle(st);
+      const ls = MB.pathStyle(st);
       if (t === 'line' || t === 'measure-line' || t === 'ink') ls.fill = false; // open lines are never filled
       layer.setStyle(ls);
       if (MB.fillPattern) MB.fillPattern.apply(layer, ls.fill ? st : null); // a hatch/dot/grid fill over the flat one
@@ -1310,7 +1311,7 @@ window.MB = window.MB || {};
   };
 
   MB.restoreFeature = function (d) {
-    const st = MB.toLeafletStyle(d.style);
+    const st = MB.pathStyle(d.style);
     let layer = null;
     switch (d.type) {
       case 'marker': layer = L.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;

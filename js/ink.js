@@ -145,7 +145,7 @@ window.MB = window.MB || {};
         this.eraseAlong(this.stroke);
         return;
       }
-      const style = strokeStyle(), ls = MB.toLeafletStyle(style);
+      const style = strokeStyle(), ls = MB.pathStyle(style);
       const p = this.point(e);
       this.stroke = {
         id: e.pointerId, type: e.pointerType, style, pts: [p],

@@ -668,7 +668,7 @@ test('with snapping off, a marker dragged with the Move tool past a line end is 
 });
 
 test('an undo elsewhere leaves the catch under the pointer where it was', async ({ page }) => {
-  // An undo draws every object afresh, which takes the plugin's catch with it. The pointer has not moved and the
+  // An undo draws every object afresh, which takes the catch with it. The pointer has not moved and the
   // object it was resting on a catch of is still there, so the indicator has to come back without a pointer move -
   // and the click after it still land on that catch.
   await start(page);
@@ -705,8 +705,8 @@ test('an undo elsewhere leaves the catch under the pointer where it was', async 
 });
 
 test('the object a catch was on being taken away takes the indicator with it', async ({ page }) => {
-  // With nothing left on the map to catch, the plugin says nothing at all - no catch, and no word that the last one
-  // is over - so the ring would stand over bare map until the pointer moved away. Whatever draws the objects afresh
+  // With nothing left on the map to catch, nothing says so - no catch, and no word that the last one
+  // is over - so the ring could stand over bare map until the pointer moved away. Whatever draws the objects afresh
   // takes the indicator down first, the way the setting does.
   await start(page);
   await tool(page, 'line');
@@ -728,9 +728,8 @@ test('the object a catch was on being taken away takes the indicator with it', a
 });
 
 test('an undo that takes away the object under the pointer leaves nothing caught', async ({ page }) => {
-  // The plugin marks its hint marker when it catches something and keeps that mark until the pointer moves again,
-  // and a click takes the marker's point while it is there: with the caught object gone, the next click would land
-  // on a point of an object that is no longer on the map, and nothing would have shown it.
+  // A catch lasts until the pointer moves again, and a click takes its point: with the caught object gone, the next
+  // click could land on a point of an object that is no longer on the map, and nothing would have shown it.
   await start(page);
   await tool(page, 'line');
   await click(page, { x: 560, y: 250 });
@@ -943,8 +942,7 @@ test('a finger put down takes away what a mouse left resting on the map', async 
 });
 
 // Chaining shapes from a shared point: a shape finished on another object's catch, with "Keep drawing tool active"
-// on, leaves the plugin holding that catch as the one it last announced - and it keeps that memory through the
-// disable and enable it does to re-arm the tool. The indicator has to come back on the next move, or the click after
+// on, must not leave that catch remembered as already shown while the tool is armed again. The indicator has to come back on the next move, or the click after
 // it lands on a catch nothing showed (js/geometry.js, MB.snap.forget).
 test('a shape finished on a catch and the tool kept active: the indicator is back on the next move', async ({ page }) => {
   await start(page); // snapping and "Keep drawing tool active" are both on, as a new project has them
@@ -967,7 +965,7 @@ test('a shape finished on a catch and the tool kept active: the indicator is bac
     await count(page, was + 1);
     expect(await current(page), shape + ': the tool is still in hand').toBe(shape);
 
-    // the pointer moved by a pixel, still on the catch: the plugin looks again, and what it finds must be shown.
+    // the pointer moved by a pixel, still on the catch: it is looked for again, and what it finds must be shown.
     // The indicator's own element stays in the map, see-through, once it has been up, so what is asked here is
     // whether it is really showing and not merely there.
     await hover(page, { x: end.x + 1, y: end.y });
@@ -999,7 +997,7 @@ test('a shape finished on a catch and the tool kept active: the indicator is bac
   expect(made.latlngs[0], 'the next line starts on the line end the indicator named').toEqual(endLL);
 });
 
-// The setting changed from the keyboard with the pointer resting where it is: the plugin looks for a catch only
+// The setting changed from the keyboard with the pointer resting where it is: a catch is looked for only
 // when the pointer moves, so the app tells the map where the pointer is. What has to hold after any such toggle: a
 // click lands where the indicator says, or under the pointer when there is no indicator, and the toggle itself
 // draws, arms and moves nothing.
@@ -1146,7 +1144,7 @@ test('toggling the setting with no tool armed draws nothing, arms nothing and mo
   await click(page, { x: 300, y: 250 });
   await dblclick(page, { x: 400, y: 250 });
   await count(page, 1);
-  await tool(page, 'select'); // nothing of the drawing plugin's is armed now
+  await tool(page, 'select'); // nothing that draws is armed now
   await hover(page, { x: 406, y: 252 }); // the pointer resting on the line's end all the same
   const coords = page.locator('.mb-status .coords');
   const reading = await coords.textContent();
@@ -1187,8 +1185,8 @@ test('the setting toggled with the pointer away from the map catches nothing whe
 });
 
 test('a circle being drawn keeps the center it was given when a setting is changed', async ({ page }) => {
-  // Every setting change refreshes the draw tools, and the plugin re-arms an armed circle when it reads its own
-  // circle options as changed - which throws away a center already placed.
+  // Every setting change refreshes the draw tools, and one that armed the circle afresh would throw away
+  // a center already placed.
   await start(page);
   await tool(page, 'circle');
   await click(page, { x: 300, y: 250 }); // the center
@@ -1242,8 +1240,7 @@ test('the Move tool snaps at the same distance as drawing: a pin let go 17 px fr
   const corner = (await vertices(page, line))[1];
   const end = (await ring(page, line))[1];
 
-  // 17 px away: farther than the app's own tolerance (15 px, as drawing and vertex edits snap at), nearer than the
-  // drawing plugin's wider default
+  // 17 px away: farther than the app's own tolerance (15 px, as drawing and vertex edits snap at)
   await dragPoint(page, pin, { x: corner.x + 17, y: corner.y });
   expect((await ring(page, pin))[0], 'too far for the magnet').not.toEqual(end);
   expect(near(await center(page, pin), { x: corner.x + 17, y: corner.y }, 3), 'the pin stands where it was let go').toBe(true);
@@ -1412,7 +1409,7 @@ test('the tool hint above the map says how to use the tool in hand', async ({ pa
 });
 
 // "Keep drawing tool active", changed with a tool already armed: the toolbar and what the next click draws have to
-// agree. (The drawing plugin keeps its own copy of the setting from when the tool was armed.)
+// agree.
 async function setContinue(page, on) {
   await page.locator('.tabs button[data-tab="settings"]').click();
   const box = page.locator('#setContinue');

@@ -526,8 +526,8 @@ window.MB = window.MB || {};
    * a click picks and a drag moves in one gesture). Everything the drag needs is MB.edit.gesture: the pointer, the
    * map's handlers, Escape, a lost pointer, a second finger, and an undo during the drag.
    *
-   * A single marker or text catches what it is dropped near; a line, a shape or a circle never does, whole-object
-   * drags having worked that way since the drawing plugin. */
+   * A single marker or text catches what it is dropped near; a line, a shape or a circle dragged whole
+   * never does. */
   MB.groupDrag = {
     drag: null,
     init() {

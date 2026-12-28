@@ -184,9 +184,9 @@ function turnedRect(lat, lng, deg, len, depth) {
 // A ring as a project file keeps it (features.js rounds every coordinate to 7 decimals on the way out).
 const lat = p => (p.lat != null ? p.lat : p[0]), lng = p => (p.lng != null ? p.lng : p[1]);
 const round7 = ring => ring.map(p => [+lat(p).toFixed(7), +lng(p).toFixed(7)]);
-// A ring as a GeoJSON file holds it: Leaflet writes 6 decimals unless told otherwise.
+// A ring as a GeoJSON file holds it: toGeoJSON writes 6 decimals unless told otherwise.
 const round6 = ring => ring.map(p => [+lat(p).toFixed(6), +lng(p).toFixed(6)]);
-// A drag, as Geoman does it: the same degrees added to every corner (which is not the same distance in the
+// A drag that adds the same degrees to every corner (which is not the same distance in the
 // projection, so the shape comes out slightly skewed).
 const dragNorth = (ring, deg) => ring.map(p => [lat(p) + deg, lng(p)]);
 
@@ -275,7 +275,7 @@ test('from the center, the corner clicked and its opposite are the same distance
   const xs = ring.map(p => p.x), ys = ring.map(p => p.y);
   assert.deepEqual([Math.min(...xs), Math.max(...xs)], [1, 9]);
   assert.deepEqual([Math.min(...ys), Math.max(...ys)], [4, 10]);
-  assert.deepEqual({ x: (ring[0].x + ring[2].x) / 2, y: (ring[0].y + ring[2].y) / 2 }, { x: 5, y: 7 }, '0 and 2 are opposite corners (what Geoman is handed)');
+  assert.deepEqual({ x: (ring[0].x + ring[2].x) / 2, y: (ring[0].y + ring[2].y) / 2 }, { x: 5, y: 7 }, '0 and 2 are opposite corners');
   ring.forEach(p => { assert.ok(p.x === 1 || p.x === 9); assert.ok(p.y === 4 || p.y === 10); });
 });
 
@@ -306,7 +306,7 @@ test('an upright rectangle is the one a bounding box can rebuild; a turned one c
   assert.equal(MB.isAxisRect(turnedRect(32.08, -81.09, 30, 0.002, 0.0008)), false);
   assert.equal(MB.isAxisRect([[10, 20], [11, 21], [11, 20]]), false);
 
-  // Geoman counts the angle from the first edge, clockwise from north (its pixels count y downwards)
+  // the angle is the first edge's, clockwise from north
   assert.equal(MB.ringAngle([[10, 20], [11, 20], [11, 21], [10, 21]]), 0, 'south-west to north-west: upright');
   assert.ok(Math.abs(MB.ringAngle([[10, 20], [10, 21], [11, 21], [11, 20]]) - 90) < 1e-6, 'first edge due east: 90');
   const ang = MB.ringAngle(turnedRect(32.08, -81.09, 30, 0.002, 0.0008));
@@ -327,7 +327,7 @@ test('a turned rectangle keeps its corners through a save, an undo, a copy and a
   const ring = round7(turnedRect(32.08, -81.09, 30, 0.002, 0.0008));
   assert.ok(far(restore(ring), ring) < 1e-9, 'saved and restored, corner for corner');
   assert.ok(far(boxOf(ring), ring) > 1e-4, 'and its bounding box is nowhere near them (what a straightening would give)');
-  // dragged north: Geoman moves every corner by the same degrees, which skews it in the projection. Past 20 km or
+  // dragged north by the same degrees at every corner, which skews it in the projection. Past 20 km or
   // so it is no longer a perfect rectangle, and it must still be kept as it is (its box would snap it upright).
   const dragged = round7(dragNorth(ring, 0.5));
   assert.equal(MB.isRectRing(dragged), false, 'the drag left it off square');
@@ -355,7 +355,7 @@ test('a drag does not skew a turned rectangle: it is squared up again when the d
   const same = MB.squareRect(ring);
   assert.ok(far(same, ring) < 1e-9, 'one that is already square comes back unchanged');
 
-  const dragged = dragNorth(ring, 0.5); // as Geoman drags it: the same degrees onto every corner
+  const dragged = dragNorth(ring, 0.5); // the same degrees onto every corner
   const sq = MB.squareRect(dragged);
   assert.equal(MB.isRectRing(sq), true, 'squared up: a rectangle again');
   assert.equal(MB.isAxisRect(sq), false, 'and still turned');
@@ -403,7 +403,6 @@ test('the rectangle button opens a menu of its three modes, and the one chosen i
   assert.match(draw, /if \(mode === 'center'\) return MB\.rectFromCenter\(px\(pts\[0\]\), px\(to\)\)\.map\(unpx\);/);
   assert.match(draw, /const ring = MB\.rectFrom3\(px\(pts\[0\]\), px\(pts\[1\]\), px\(to\)\);/);
   assert.match(draw, /const px = ll => MB\.map\.project\(ll, MB\.map\.getZoom\(\)\);/, 'in the map\'s own projection: a rectangle is a rectangle on the ground');
-  assert.doesNotMatch(shapes, /L\.PM/, 'and nothing of the drawing plugin is left in js/shapes.js');
   // the button itself: its own id, the mode's icon and name on it, and the menu it opens
   assert.match(html, /<button data-tool="rectangle" id="rectBtn" class="has-menu" title="Rectangle: Diagonal \(R\)" aria-haspopup="menu" aria-expanded="false" aria-controls="rectPalette">/);
   assert.match(html, /<button data-tool="polygon" id="shapeBtn" class="has-menu"[^>]*aria-controls="shapePalette">/, 'and the presets moved under the Polygon button');
@@ -760,12 +759,12 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   const drag = /MB\.drawDrag = \{[\s\S]*?\n  \};/.exec(tools);
   assert.ok(drag, 'js/tools.js has MB.drawDrag');
   const d = drag[0];
-  assert.match(d, /addEventListener\('pointerdown', e => this\.down\(e\), true\)/, 'the capture phase: Leaflet never pans');
+  assert.match(d, /addEventListener\('pointerdown', e => this\.down\(e\), true\)/, 'the capture phase: the map never pans');
   // and a press the map itself turns from - Ctrl or Meta held - is never a drawing of ours
   assert.match(d, /if \(e\.pointerType === 'mouse' \|\| !e\.isPrimary \|\| e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| !MB\.ink\.onMap\(e\)\) return;/);
   assert.match(d, /this\.fire\('click', g\.p0, e\)/, 'the first point where the finger went down');
-  assert.match(d, /this\.fire\('mousemove', p, e\)/, 'then the moves Geoman previews from');
-  assert.match(d, /if \(!g\.placed\) \{ this\.fire\('mousemove', p, e\); return; \}/, "a tap is left alone (Geoman snaps the point, then takes the browser's own click)");
+  assert.match(d, /this\.fire\('mousemove', p, e\)/, 'then the moves the tool previews from');
+  assert.match(d, /if \(!g\.placed\) \{ this\.fire\('mousemove', p, e\); return; \}/, "a tap is left alone (the tool snaps the point, then takes the browser's own click)");
   assert.match(d, /second: this\.started\(\)/, 'a drag with a point already down sets the next one at the lift');
   assert.match(d, /if \(this\.ended != null && this\.ended === e\.pointerId\)/, "a gesture that made its shape at once still swallows its lift's click");
   assert.match(d, /this\.swallow = Date\.now\(\) \+ 400/, "the gesture's own click is swallowed");
@@ -804,11 +803,6 @@ test('a press or a click with Ctrl or Meta held is the map\'s own, whatever tool
   // the drawing modes ask it of every click that would place a point or an object
   assert.match(read('js/edit/draw.js'), /if \(!MB\.tools\.placingClick\(e\)\) return;/);
 });
-
-/* (The rectangle and the circle were drawn by the vendored drawing plugin, patched in three places: the rectangle's
- * two other modes, the circle's center placed with a radius typed, and the line's magnet. The names those patches
- * reached into were pinned here. Nothing reaches into the plugin any more - the modes are js/edit/draw.js, which
- * tests/draw.test.js drives - so what was pinned is gone with them.) */
 
 test('the arrow keys move along a group of radio buttons that is itself the root given', () => {
   // MB.ui.radios, as it stands in js/ui.js, run against a stand-in for the buttons: before, it looked for groups
@@ -861,7 +855,7 @@ const importRect = ring => {
 };
 
 test("the app's own GeoJSON brings a small turned rectangle back as a rectangle, not a polygon", () => {
-  // About 20 x 8 m, turned: the 6 decimals Leaflet writes by default are 0.11 m, which leaves a shape this small a
+  // About 20 x 8 m, turned: the 6 decimals written by default are 0.11 m, which leaves a shape this small a
   // hair off square, and the strict test called it a polygon. Rectangles now go out with 7 decimals, and whatever
   // decimals a file holds, a near-rectangle is snapped back to exact on the way in.
   const small = [10, 30, 45, 70, 115, 200, 300].map(deg => turnedRect(32.08, -81.09, deg, 3.7e-6, 1.5e-6));

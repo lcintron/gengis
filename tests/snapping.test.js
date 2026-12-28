@@ -45,7 +45,7 @@ function loadTools() {
     groups: { L1: { id: 'group-L1' } },
     activeLayer: () => ({ id: 'L1', visible: true }),
     newShapeStyle: () => ({ color: '#ff0000' }),
-    toLeafletStyle: () => ({ color: '#ff0000', weight: 2 }),
+    pathStyle: () => ({ color: '#ff0000', weight: 2 }),
     pinIcon: () => ({ pin: true }),
     circleRadius: { color: '#abc', locked: 0, update() {}, forTool() {} },
     drawDrag: { start() {} }, // (a finger dragging out a rectangle or circle)
@@ -89,11 +89,10 @@ test('nothing takes a copy of the setting: a tool is armed without it, and every
   g.tools.refreshDraw(); // what happens after every object drawn, and on every features/layers event
   assert.equal(g.draw.restyles, 1, 'and a refresh only tells it the color the next object will have');
 
-  // the whole of js/tools.js: no option of the old drawing plugin's is set anywhere, for any tool or any object
+  // the whole of js/tools.js: no copy of the snapping setting is made anywhere, for any tool or any object
   const src = read('js/tools.js');
   assert.doesNotMatch(src, /snappable/, 'no copy of the setting is pushed at anything');
   assert.doesNotMatch(src, /snapDistance/, 'nor a snapping distance of its own');
-  assert.doesNotMatch(src, /setGlobalOptions|enableDraw\(/, 'and no tool is armed through the old plugin');
   // the one place that decides what a point catches reads the setting on every search
   assert.match(read('js/edit/core.js'), /if \(!MB\.state\.snapping \|\| opts\.alt\) return best;/);
 });
@@ -207,10 +206,8 @@ test('the checkbox and the Move tool are wired to the setting', () => {
 });
 
 /* ---------------------------------------------------------------- "Keep drawing tool active", changed while armed
- * The drawing plugin re-armed itself after a shape by its own copy of continueDrawing, taken when the tool was armed,
- * while the app switched to Select by MB.state: a change made with a tool already armed had to reach both, or the
- * toolbar and what the next click drew disagreed. Nothing copies it now - the one place a finished shape is handed
- * over reads MB.state as it is - so what is checked is that there is no copy to go stale. */
+ * A change made with a tool already armed has to reach what the next click draws as well as the toolbar. The one place
+ * a finished shape is handed over reads MB.state as it is, so what is checked is that there is no copy to go stale. */
 
 test('"Keep drawing tool active" is read where a shape is finished, and copied nowhere', () => {
   const src = read('js/tools.js');

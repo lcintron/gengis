@@ -63,7 +63,7 @@ window.MB = window.MB || {};
     // The style the object being drawn is previewed in, which is the one it will be given: the solid line through
     // the points placed, the dashed ghost from the last of them to the pointer, and a marker's pin.
     drawOptions() {
-      const st = MB.newShapeStyle(), ls = MB.toLeafletStyle(st); // the preview shows the color the object will get
+      const st = MB.newShapeStyle(), ls = MB.pathStyle(st); // the preview shows the color the object will get
       return {
         pathOptions: ls,
         templineStyle: { color: st.color, weight: ls.weight, dashArray: ls.dashArray, lineCap: ls.lineCap },
@@ -517,7 +517,7 @@ window.MB = window.MB || {};
 
     init() {
       const wrap = document.getElementById('mapwrap');
-      // the capture phase on the map's parent: the gesture's events never reach Leaflet, so the map does not pan
+      // the capture phase on the map's parent: the gesture's events never reach the map, so it does not pan
       wrap.addEventListener('pointerdown', e => this.down(e), true);
       wrap.addEventListener('pointermove', e => this.move(e), true);
       ['pointerup', 'pointercancel'].forEach(t => wrap.addEventListener(t, e => this.up(e, t === 'pointercancel'), true));
@@ -536,8 +536,8 @@ window.MB = window.MB || {};
       MB.map.getContainer().classList.remove('mb-shape-draw');
     },
 
-    // While a shape is dragged out the map stays put: its drag and pinch are off (Leaflet starts a pan from the
-    // touch event that follows the pointer one, which never reaches it), back as they were after.
+    // While a shape is dragged out the map stays put: its drag and pinch are off (the map starts a pan from the
+    // touch event that follows the pointer one, which the capture above does not stop), back as they were after.
     hold(on) {
       const m = MB.map;
       if (m.holdGround) m.holdGround(on, 'draw'); // (nor do heights arrive: the shape would be drawn on two grounds)
@@ -678,7 +678,7 @@ window.MB = window.MB || {};
 
     _tempStyle() {
       this.style = MB.newMeasureStyle(); // the color this measurement will get
-      const ms = MB.toLeafletStyle(this.style);
+      const ms = MB.pathStyle(this.style);
       return Object.assign(ms, { dashArray: ms.dashArray || '6,4', interactive: false });
     },
     _buildTemp() {

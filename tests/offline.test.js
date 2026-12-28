@@ -701,9 +701,8 @@ test('a template that names an option the map library has by default is filled i
 
 // The default tile-layer options an address template may name, written out here as the table they were copied from:
 // the three blocks Leaflet 1.9.4 makes a tile layer's options of, innermost first (the layer's, the grid layer's,
-// the tile layer's). It used to be read out of vendor/leaflet/leaflet.js; it is pinned instead so that the app's own
-// table survives the vendored library being deleted - the names are the app's side of the bargain now, not the
-// library's, and a user's address template naming one of them has to go on meaning the same thing.
+// the tile layer's). It is pinned here, the library being gone from the
+// tree: the names are the app's side of the bargain now, and a user's address template naming one of them has to go on meaning the same thing.
 const LAYER_DEFAULTS = 'options:{pane:"overlayPane",attribution:null,bubblingMouseEvents:!0}';
 const GRID_DEFAULTS = 'options:{tileSize:256,opacity:1,updateWhenIdle:b.mobile,updateWhenZooming:!0,updateInterval:200,zIndex:1,bounds:null,minZoom:0,maxZoom:void 0,maxNativeZoom:void 0,minNativeZoom:void 0,noWrap:!1,pane:"tilePane",className:"",keepBuffer:2}';
 const TILE_DEFAULTS = 'options:{minZoom:0,maxZoom:18,subdomains:"abc",errorTileUrl:"",zoomOffset:0,tms:!1,zoomReverse:!1,detectRetina:!1,crossOrigin:!1,referrerPolicy:!1}';
@@ -1925,7 +1924,7 @@ test('a failure is logged with what went wrong, and never with the address it we
     'MB.offline.remove gave up',
     'Is the cache open? It was not',
     'Quota exceeded by 12.5 per cent',
-    'vendor/leaflet/leaflet.js is missing',
+    'vendor/html-to-image/html-to-image.js is missing',
     'at 12:30 the ratio was 3:2',
     'mail user@example.com for help',
     'the host tiles.example.com answered nothing',

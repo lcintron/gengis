@@ -175,7 +175,7 @@ test('formatted values: shown made safe in popups; titles, labels and hover name
 });
 
 test('review fixes: names on hover are text; a stray row or cell stays out of the popup\'s table; no slow reading of crafted text', () => {
-  // a title that reads as markup once its entities are read (hover names are set as HTML by Leaflet)
+  // a title that reads as markup once its entities are read (hover names are set as HTML by the map)
   const tips = [];
   const layer = { feature: { properties: { name: 'x', description: '<b>t</b>&lt;img src=x onerror=alert(1)&gt;' } },
     getTooltip: () => null, bindTooltip: t => tips.push(t), setTooltipContent: t => tips.push(t), unbindTooltip() {} };

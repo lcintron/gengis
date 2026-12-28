@@ -43,7 +43,7 @@ function loadInk() {
   const MB = {
     settings: {}, state: { layers: [] }, saveSettings() {},
     escapeHtml: s => String(s),
-    toLeafletStyle: st => ({ color: st.color, weight: st.weight, opacity: st.opacity }),
+    pathStyle: st => ({ color: st.color, weight: st.weight, opacity: st.opacity }),
     containerPointToLatLng: p => p,
     toast() {}, commit() {}, restoreFeature: () => null, isFeatureLocked: () => false,
     featureLayers: {}, on() {}, emit() {}, batch(fn) { fn(); }

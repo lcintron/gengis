@@ -162,12 +162,12 @@ window.MB = window.MB || {};
   }
 
   /* ---------------------------------------------------------------- what a pixel catches
-   * The rules are the drawing plugin's, which is what every project on disk was drawn with:
+   * The rules every project on disk was drawn with:
    *   - a marker, a text and a circle are one point each (a circle by its center, never by its edge);
    *   - a line or a ring is caught at the nearest point of its nearest segment, and when that point is within the
-   *     tolerance of one of that segment's ends, the end wins (the plugin's "priority snapping");
+   *     tolerance of one of that segment's ends, the end wins;
    *   - a picture is never a target;
-   *   - Alt held suspends snapping, as it did there.
+   *   - Alt held suspends snapping.
    * The search reads the setting every time and keeps nothing: there is no list to go stale and no memory of the
    * last catch to be caught again in silence. */
 
@@ -189,8 +189,8 @@ window.MB = window.MB || {};
       else list.forEach(walk);
     };
     if (layer.getLatLngs) walk(layer.getLatLngs());
-    // A circle has no points of its own: it is searched as the ring it is drawn as, which is what the drawing
-    // plugin kept a hidden polygon of, and for the same reason - a circle's edge catches, not only its center.
+    // A circle has no points of its own: it is searched as the ring it is drawn as, so its edge catches and
+    // not only its center.
     else if (layer.getRadius && layer.getLatLng) out.push(circleRing(layer.getLatLng(), layer.getRadius()));
     return out;
   }

@@ -120,7 +120,7 @@ window.MB = window.MB || {};
     return this;
   };
   Class.mergeOptions = function (options) { extend(this.prototype.options, options); return this; };
-  // Something to run at the end of every constructor, declared after the class was (a plugin's way in).
+  // Something to run at the end of every constructor, declared after the class was.
   Class.addInitHook = function (fn) {
     const args = Array.prototype.slice.call(arguments, 1);
     const init = typeof fn === 'function' ? fn : function () { this[fn].apply(this, args); };

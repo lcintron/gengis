@@ -47,7 +47,7 @@ function makeAdsb(count) {
       return p;
     },
     // a map control: it keeps the element its onAdd returns, and setPosition re-adds that same element in the other
-    // corner, as Leaflet's does (`adds`: how many times it was added, so a needless move shows)
+    // corner, as the kit's does (`adds`: how many times it was added, so a needless move shows)
     Control: {
       extend: proto => function (options) {
         this.options = Object.assign({}, options);

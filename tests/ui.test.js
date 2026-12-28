@@ -128,7 +128,7 @@ test('my location lets the map be moved off it, with a button back (no spring ba
   assert.match(loc, /map\.on\('dragstart', \(\) => this\.unfollow\(\)\)/, 'a drag stops the following');
   assert.match(loc, /if \(this\.own\) \{ this\.own = false; return; \}/, 'its own pans do not stop it');
   assert.match(loc, /hideBack = !\(on && this\.fix && !this\.follow\)[\s\S]*?this\.back\.hidden = hideBack;/, 'the button back shows only while off the position');
-  // a live popup re-placed with every report would pan the map each time (Leaflet's autoPan on setLatLng)
+  // a live popup re-placed with every report would pan the map each time (a popup's autoPan on setLatLng)
   for (const f of ['adsb.js', 'ais.js', 'mavlink.js']) assert.match(js[f], /popup\.openOn\(MB\.map\);\r?\n\s*popup\.options\.autoPan = false;/, f + ': its popup pans only as it opens');
 });
 

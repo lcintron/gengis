@@ -903,7 +903,7 @@ test('a text styled while it is outside the view is still sized by its words', (
 });
 
 test('the box a text is written in is never smaller than the box a text has always had', () => {
-  // The previous drawing plugin held every text's box to 21 px tall and 16 px wide, so a text of 10 or 14 px -
+  // Every text's box has always been held to 21 px tall and 16 px wide, so a text of 10 or 14 px -
   // which is most of them - has a box 21 px tall in every project ever made. The box is placed around the text's own
   // point (js/features.js anchors it, by default through its middle), so sizing it to its words instead would draw
   // those words two pixels off where they have always been.

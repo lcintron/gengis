@@ -240,7 +240,7 @@ test('the magnet that closes an outline works with snapping switched off', () =>
 
 test('a line that ends within a hair of where it began is a closed outline as well, and keeps no point twice', () => {
   // The magnet above closes an outline when a click lands on its first point. This is the older rule behind it, kept
-  // from the drawing plugin for a point that reaches the line without a click of its own - so the fourth point here
+  // for a point that reaches the line without a click of its own - so the fourth point here
   // is put there rather than clicked, which is what makes the rule the only thing that can close this line.
   const g = load();
   g.MB.state.snapping = false;

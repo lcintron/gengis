@@ -11,7 +11,7 @@ const vm = require('vm');
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
-// js/util.js alone, with Leaflet's divIcon stubbed (as tests/markers.test.js) and a set of two icons.
+// js/util.js alone, with the kit's divIcon stubbed (as tests/markers.test.js) and a set of two icons.
 function loadUtil(withIcons) {
   const L = { divIcon: o => ({ options: o }) };
   const ctx = { window: {}, L, console, Math, Date };

@@ -202,8 +202,7 @@ function app() {
 
   // The Text tool placing a box, in the app's own order (js/edit/draw.js): the marker is handed over as the object
   // it is, and the box it is drawn with is asked for the keyboard the moment it is there, so the app does hear that
-  // first focus of a new box. (The drawing plugin focused its box before it said the text existed, so that focus
-  // was never heard at all - which is why an empty box remembers nothing: js/features.js, textWentIn.)
+  // first focus of a new box (an empty box remembers nothing: js/features.js, textWentIn).
   const placeText = () => {
     const layer = L.marker(L.latLng(1, 2), { textMarker: true, text: '' });
     MB.groups[MB.activeLayer().id].addLayer(layer);
@@ -1103,16 +1102,3 @@ test('a draft text is only taken into the project by a commit, never by a save',
   assert.match(project, /const draft = MB\.features\.draft\(\);/, 'a save leaves a draft out rather than settling it');
   assert.doesNotMatch(project, /settleDraft/);
 });
-
-/* ---------------------------------------------------------------- the Text tool does not re-arm itself */
-
-/* (The plugin's text tool re-armed itself on the next mouse move, which could come long after the user had moved on,
- * and js/tools.js held it to three rules from outside: not under another tool, not while the tool waits for a hidden
- * layer, and not when it is armed already. Nothing re-arms itself now - a mode is armed by the tool being chosen and
- * by nothing else (js/edit/draw.js) - so the patch and its case are gone; the hidden layer is the one rule left of
- * the three, and "the Text tool places nothing while its layer is hidden" in tests/draw.test.js keeps it.) */
-
-/* (Nothing but the app takes an empty text box off the map. That used to be said to the drawing plugin as an option
- * of its text tool; there is no plugin to tell now, and what holds it is the app's own rule for a box that is left -
- * "a text placed, written in and then emptied is removed", "a text box given up empty leaves no trace" and the other
- * draft cases above, which drive js/features.js itself.) */

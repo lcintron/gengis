@@ -19,7 +19,7 @@ const ESRI_CREDIT = 'Boundaries &copy; Esri';
 
 function makeData(opts) {
   opts = opts || {};
-  // The map's credits control: a text is shown while its count is positive (vendor/leaflet/leaflet.js,
+  // The map's credits control: a text is shown while its count is positive (js/mapkit/control.js,
   // Control.Attribution). Counting here is what proves add and remove stay balanced.
   // A remove of a text that is not up is ignored by the library and counted below zero here, so a removal too many
   // shows up: on the real control it would take a shared credit off a layer that still needs it.
