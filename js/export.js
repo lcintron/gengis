@@ -78,22 +78,24 @@ window.MB = window.MB || {};
     }
     return MB.map.baseMapLoaded();
   }
-  // How much of what a base map drew is short of a sublayer, 0 to 1. A wait that outlasted the first time the base map
-  // asks for its missing sublayers again (js/mapkit/basemap.js) has counted some tiles twice and the short ones only
-  // once: nothing can be read off that, so all of it is taken to be short.
-  function shareShort(tally, waited) {
-    const again = MB.kit.baseMapProtocol.retryMs[0];
-    return waited >= again ? 1 : tally.partial / tally.got;
-  }
-  // The same for the base map on screen, over this very view. Its own counts are of every tile since it was put on,
-  // wherever the map has been since, so it is laid over once more and counted from nothing (its tiles are in the
-  // browser's cache). 0 where that cannot be told, which keeps the picture to the screen's own detail.
-  async function shareShortOnScreen(spec) {
-    const map = MB.map, again = map.setBaseMap(spec, { over: true });
-    try {
-      const all = await whenTilesIn(5000), t = map.baseMapTally();
-      return all && t.got > 0 && !t.failed ? t.partial / t.got : 0;
-    } finally { map.dropBaseMap(again); }
+  // Whether the deeper base map lacks an overlay somewhere the one on screen has it. Both answer for their own tiles,
+  // 'z/x/y' -> drawn with every sublayer or short of one, and the deeper ones are gathered under the screen's tile
+  // they lie on, k levels up. A place whole on screen with nothing whole on it deeper has lost its overlay. Some of
+  // them short is no loss by itself: where a regional overlay ends, the screen's tile reaches past the covered ground
+  // and those of its children that lie outside have nothing to show. (So a place with only part of its children in the
+  // picture says little: the rest may be the covered ones. Those are asked only where there is no whole place.)
+  function losesOverlay(deeper, screen, k) {
+    const places = new Map();
+    deeper.forEach((whole, at) => {
+      const [z, x, y] = at.split('/').map(Number), place = [z - k, x >> k, y >> k].join('/');
+      if (!screen.get(place)) return;
+      const p = places.get(place) || { drawn: 0, whole: 0 };
+      p.drawn++;
+      if (whole) p.whole++;
+      places.set(place, p);
+    });
+    const all = Array.from(places.values()), full = all.filter(p => p.drawn === Math.pow(4, k));
+    return (full.length ? full : all).some(p => !p.whole);
   }
   // The base map's credits, as plain text (they may be links). The elevation credit is left out: it belongs to the
   // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit.
@@ -202,7 +204,7 @@ window.MB = window.MB || {};
     // gone (see theSameMap below).
     const was = { project: MB.state.projectId || MB.state.projectName || '', basemap: MB.state.basemap };
     const theSameMap = () => (MB.state.projectId || MB.state.projectName || '') === was.project && MB.state.basemap === was.basemap;
-    const onScreen = map.baseMap(), screenTally = map.baseMapTally();   // what the base map on screen has made of its own tiles so far
+    const onScreen = map.baseMap();
     let borrowed = null;   // the sharper base map, while it is lying over the one on screen
     let sharp = false;
     try {
@@ -214,14 +216,16 @@ window.MB = window.MB || {};
         // Every one of its tiles really arrived, whole. The engine calls a source loaded the moment nothing is in
         // flight, and a tile that came back 404 is not in flight either - so past the provider's deepest level, or
         // with the device offline, this was a picture with no base map in it at all, saved without a word. A tile
-        // composed one sublayer short counts as missing too: a blended map whose overlay stops here would lose the
-        // overlay and say nothing. Unless the base map on screen is as short of it over this same view, in which
-        // case the sublayer is simply down and the sharper map is no worse: there is nothing to fall back to.
-        const from = Date.now();
+        // composed one sublayer short is looked at too: a blended map whose overlay stops at this level would lose the
+        // overlay and say nothing. Where the base map on screen lacks it as well - the overlay is down, or ends
+        // there - the sharper map is no worse, and there is nothing to fall back to.
         const in20 = await whenTilesIn(20000);
-        const waited = Date.now() - from, tally = map.baseMapTally();
+        const tally = map.baseMapTally();
         sharp = in20 && tally.got > 0 && !tally.failed;
-        if (sharp && tally.partial > 0) sharp = screenTally.partial > 0 && shareShort(tally, waited) <= await shareShortOnScreen(onScreen.spec);
+        if (sharp && tally.partial > 0) {
+          const k = deeper.options.zoomOffset - (onScreen.spec.options.zoomOffset || 0);
+          sharp = !!map.baseMapWhole && !losesOverlay(map.baseMapWhole(borrowed), map.baseMapWhole(onScreen), k);
+        }
         // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
         // base map and nothing of the one it was laid over.
         if (sharp) map.coverBaseMap(borrowed);

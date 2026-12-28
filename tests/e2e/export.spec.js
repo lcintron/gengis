@@ -492,10 +492,10 @@ async function tilesIn(page) {
   }, { message: 'the tiles of the view are in', intervals: [250] }).toBe(true);
 }
 // What the export says once a 2x picture of the map as it is has been written.
-async function statusOfExport(page) {
+async function statusOfExport(page, scale) {
   await catchSaves(page);
   try {
-    await exportMap(page, 'png', 2);
+    await exportMap(page, 'png', scale || 2);
     return await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
   } finally { await letSaveAgain(page); }
 }
@@ -529,6 +529,26 @@ test('tiles that were short somewhere else say nothing about this view', async (
   await page.evaluate(() => MB.test.setView(40.7128, -74.006, 12));
   await tilesIn(page);
   expect(await statusOfExport(page), 'here the overlay is whole on screen and gone a level deeper').toContain('screen detail');
+});
+
+// Where a regional overlay ends, the tile on screen reaches past the covered ground, and of the deeper ones on it some
+// lie wholly outside: they have no overlay to lose.
+// The edge in several places of the view, near its two sides as well (at the last, every tile on screen is whole), and
+// once at four times the pixels.
+for (const [edge, scale] of [[-74.05, 2], [-73.99, 2], [-74.1, 2], [-74.15, 2], [-74.05, 4], [-73.9, 2]]) {
+  test(`the edge of a regional overlay in view is no reason to leave the sharper base map (${edge}, ${scale}x)`, async ({ page }) => {
+    await start(page);
+    await blendedMap(page, (z, x) => x / Math.pow(2, z) * 360 - 180 < edge); // the overlay covers what is west of it
+    expect(await page.evaluate(() => { const t = MB.test.baseMapTally(); return t.partial < t.got; }), 'the overlay is on some of the view, or all of it').toBe(true);
+    expect(await statusOfExport(page, scale)).not.toContain('screen detail');
+  });
+}
+
+// The same edge, and the overlay stops a level deeper: now it is lost, and the edge must not hide that.
+test('an overlay that ends in view and stops at the deeper level is still missed', async ({ page }) => {
+  await start(page);
+  await blendedMap(page, (z, x) => z !== 13 && x / Math.pow(2, z) * 360 - 180 < -74.05);
+  expect(await statusOfExport(page)).toContain('screen detail');
 });
 
 // And where the overlay really is down, falling back would lose the detail and win nothing.
