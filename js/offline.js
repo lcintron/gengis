@@ -679,7 +679,8 @@ window.MB = window.MB || {};
   // after a header name, a session id after a semicolon, an IPv6 zone, a lone "k=KEY" under a name nothing can
   // know, and a query of nothing but a key ("?KEY") - which cannot be told from "see ?help".
   // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
-  const SECRET = 'api[-_]?key|key|access[-_]?token|token|auth|authorization|signature|sig|secret|password|pass|client[-_]?secret';
+  const SECRET = '(?:x[-_]?)?api[-_]?key|auth[-_]?key|map[-_]?key|subscription[-_]?key|key|(?:access|auth|id)[-_]?token|token|auth|authorization|' +
+    'signature|sig|(?:client[-_]?)?secret|app[-_]?id|ticket|session(?:[-_]?id)?|user(?:[-_]?name)?|login|pass(?:word|wd)?|pwd|license';
   const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*', 'gi');
   const SAY = 1000; // how much of a message is read at all: a console line is 200 characters, so this is room enough
   const why = e => {

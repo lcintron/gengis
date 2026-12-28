@@ -724,6 +724,23 @@ test('a credential among what a WMS server is asked with stays on this device, w
   assert.ok(!JSON.stringify(MB.serializeProject()).includes('SECRET'));
 });
 
+test('two sources told apart only by who asks: the project opens with the one it was saved with', () => {
+  const { MB } = app();
+  MB.map = { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {}, on() {}, addLayer() {}, removeLayer() {}, hasLayer: () => false };
+  MB.basemaps = {}; MB.builtinKeyGroups = {}; MB.setBasemap = key => { MB.state.basemap = key; };
+  MB.currentStyle = MB.measureStyle = MB.defaultStyle = MB.defaultMeasureStyle = {};
+  const of = (id, user) => ({ id, name: id, type: 'wms', url: 'https://w.example.com/wms?user=' + user, layers: 'a', format: 'image/png', tileSize: 256 });
+  MB.settings.providers = [of('one', 'ann'), of('two', 'bob')];
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
+  MB.state.basemap = 'custom:two';
+  const p = plain(MB.serializeProject());
+  assert.ok(!JSON.stringify(p).includes('bob'));
+  MB.state.basemap = 'osm';
+  MB.loadProject(p);
+  assert.equal(MB.state.basemap, 'custom:two');
+  assert.equal(MB.settings.providers.length, 2);
+});
+
 test('what no save writes does not reach the file from a stored copy, wherever it is', () => {
   const { MB } = app();
   const saved = JSON.parse(read('tests/fixtures/projects/settings.gengis'));

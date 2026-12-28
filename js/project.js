@@ -24,9 +24,12 @@ window.MB = window.MB || {};
 
   // Credentials never leave the device. An API key inside a URL (a query parameter or user:password@) is replaced
   // by the {key} placeholder, which the app fills from the key stored on the device; the recipient enters their own.
-  const SECRET_PARAM = /^(api[-_]?key|key|access[-_]?token|token|auth|authorization|signature|sig|secret|password|pass|app[-_]?id|client[-_]?secret)$/i;
+  // Whole names, whatever their case and with "-", "_" or nothing between their words (mapkey: MAP_KEY, map-key...).
+  const SECRET_NAMES = new Set(['key', 'apikey', 'xapikey', 'authkey', 'mapkey', 'subscriptionkey', 'token', 'accesstoken', 'authtoken', 'idtoken',
+    'auth', 'authorization', 'signature', 'sig', 'secret', 'clientsecret', 'appid', 'ticket', 'session', 'sessionid',
+    'user', 'username', 'login', 'password', 'passwd', 'pass', 'pwd', 'license']);
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
-  const isSecret = name => SECRET_PARAM.test(decoded(name));
+  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_]/g, ''));
   function sanitizeUrl(u) {
     // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
     let s = String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
@@ -121,12 +124,14 @@ window.MB = window.MB || {};
     }
     return ref;
   }
-  // A saved reference -> the key the app uses, or null when the base map is not known here.
-  function basemapKey(ref) {
+  // A saved reference -> the key the app uses, or null when the base map is not known here. defs: the definitions saved
+  // with it. Sources told apart only by a credential read the same in a project: the one it was saved with has its id.
+  function basemapKey(ref, defs) {
     if (!ref || !ref.tiles) return null;
     const builtin = Object.keys(MB.basemaps).find(k => sameUrl(MB.basemaps[k].url, ref.tiles));
     if (builtin) return builtin;
-    const p = providerLike(Object.assign({}, ref, { url: ref.tiles }));
+    const def = Object.assign({}, ref, { url: ref.tiles });
+    const p = (defs || []).map(d => d && MB.getProvider(d.id)).find(x => x && sameProvider(x, def)) || providerLike(def);
     return p ? 'custom:' + p.id : null;
   }
 
@@ -469,7 +474,7 @@ window.MB = window.MB || {};
     // events below are what the rest of the app, the save and the title follow).
     const extra = (what, fn) => { try { fn(); } catch (e) { console.warn('Could not apply the project: ' + what, e); } };
     extra('base map', () => {
-      const key = basemapKey(p.basemap);
+      const key = basemapKey(p.basemap, p.tileProviders);
       if (key && MB.map && (rebuild || key !== MB.state.basemap)) MB.setBasemap(key);
     });
     extra('data opacity', () => {
