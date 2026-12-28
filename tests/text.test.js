@@ -124,6 +124,7 @@ function app() {
       return this;
     }
     getZoom() { return 12; }
+    getSize() { return { x: 800, y: 600 }; }
     getCenter() { return { lat: 1, lng: 2 }; }
     setView() { return this; }
     getPane() { return { appendChild() {} }; }
