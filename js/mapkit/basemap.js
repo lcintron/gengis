@@ -249,6 +249,8 @@ window.MB = window.MB || {};
     tileSize() { return this.options.tileSize || 256; },
     // The addresses of one tile of that grid.
     urlsAt(x, y, level) { return MB.tileAddress.urlsAt(this.spec, x, y, level === undefined ? this.tileLevel() : level); },
+    // The tiles short of a sublayer now, and how often each has been answered (js/export.js).
+    shortTiles() { return [...this._short].map(([url, s]) => ({ at: url.split('/').slice(-3).join('/'), answered: s.tries + 1 })); },
     forget() {
       clearTimeout(this._retry);
       this._retry = null;

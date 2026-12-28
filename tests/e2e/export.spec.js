@@ -551,6 +551,16 @@ test('an overlay that ends in view and stops at the deeper level is still missed
   expect(await statusOfExport(page)).toContain('screen detail');
 });
 
+// Only the row of tiles at the top of the view has the overlay, and the picture holds half of that row's children: no
+// place there is in it entire, and still the overlay is gone.
+test('an overlay lying only along the edge of the picture is missed as well', async ({ page }) => {
+  await start(page);
+  const row = await page.evaluate(() => { MB.test.setView(40.7128, -74.006, 12); return MB.test.tileCover(40.7128, -74.006).y - 2; });
+  await blendedMap(page, (z, x, y) => z === 12 && y === row);
+  expect(await page.evaluate(() => { const t = MB.test.baseMapTally(); return t.partial > 0 && t.partial < t.got; }), 'that row is in view').toBe(true);
+  expect(await statusOfExport(page)).toContain('screen detail');
+});
+
 // And where the overlay really is down, falling back would lose the detail and win nothing.
 test('a sharper base map is still used when the overlay is just as absent on screen', async ({ page }) => {
   await start(page);

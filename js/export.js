@@ -78,24 +78,26 @@ window.MB = window.MB || {};
     }
     return MB.map.baseMapLoaded();
   }
-  // Whether the deeper base map lacks an overlay somewhere the one on screen has it. Both answer for their own tiles,
-  // 'z/x/y' -> drawn with every sublayer or short of one, and the deeper ones are gathered under the screen's tile
-  // they lie on, k levels up. A place whole on screen with nothing whole on it deeper has lost its overlay. Some of
-  // them short is no loss by itself: where a regional overlay ends, the screen's tile reaches past the covered ground
-  // and those of its children that lie outside have nothing to show. (So a place with only part of its children in the
-  // picture says little: the rest may be the covered ones. Those are asked only where there is no whole place.)
-  function losesOverlay(deeper, screen, k) {
-    const places = new Map();
-    deeper.forEach((whole, at) => {
-      const [z, x, y] = at.split('/').map(Number), place = [z - k, x >> k, y >> k].join('/');
-      if (!screen.get(place)) return;
-      const p = places.get(place) || { drawn: 0, whole: 0 };
-      p.drawn++;
-      if (whole) p.whole++;
-      places.set(place, p);
+  /* Whether the deeper base map lacks an overlay somewhere the one on screen has it.
+   *
+   * Compared place by place, a place being a tile of the screen's and the ones k levels deeper that lie on it. One
+   * that is whole on screen with every deeper tile on it short of a sublayer has lost its overlay. Some of them short
+   * is no loss by itself: where a regional overlay ends, the screen's tile reaches past the covered ground, and those
+   * of its children that lie outside have nothing to show. A place at the picture's edge has only some of its
+   * children in it and says little (the others may be the covered ones), so those count only where not one deeper
+   * tile came whole.
+   *
+   * It relies on what a base map says of its tiles (js/mapkit/basemap.js): shortTiles() are the ones short at this
+   * moment, each with how often it has been answered, and tally.got is every answer there has been - so what is left
+   * of it without the short ones is the tiles that came whole, the asking again counted in both. */
+  function losesOverlay(deeper, tally, screen, k) {
+    const short = deeper.shortTiles(), shortHere = new Set(screen.shortTiles().map(t => t.at)), places = new Map();
+    const noneWhole = tally.got <= short.reduce((n, t) => n + t.answered, 0);
+    short.forEach(t => {
+      const [z, x, y] = t.at.split('/').map(Number), place = [z - k, x >> k, y >> k].join('/');
+      if (!shortHere.has(place)) places.set(place, (places.get(place) || 0) + 1);
     });
-    const all = Array.from(places.values()), full = all.filter(p => p.drawn === Math.pow(4, k));
-    return (full.length ? full : all).some(p => !p.whole);
+    return Array.from(places.values()).some(n => noneWhole || n === Math.pow(4, k));
   }
   // The base map's credits, as plain text (they may be links). The elevation credit is left out: it belongs to the
   // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit.
@@ -224,7 +226,7 @@ window.MB = window.MB || {};
         sharp = in20 && tally.got > 0 && !tally.failed;
         if (sharp && tally.partial > 0) {
           const k = deeper.options.zoomOffset - (onScreen.spec.options.zoomOffset || 0);
-          sharp = !!map.baseMapWhole && !losesOverlay(map.baseMapWhole(borrowed), map.baseMapWhole(onScreen), k);
+          sharp = !losesOverlay(borrowed, tally, onScreen, k);
         }
         // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
         // base map and nothing of the one it was laid over.
