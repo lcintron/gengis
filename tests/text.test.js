@@ -50,8 +50,9 @@ function app() {
     closeTooltip() { return this; }
   }
   // A textarea, as much of one as the box needs: its value, and listeners that events can be sent to.
+  const caret = { box: null, answer: x => ({ startContainer: caret.box, startOffset: x }) }; // (in the last box made)
   function textAreaEl() {
-    const ta = {
+    const ta = caret.box = {
       value: '', readOnly: true, style: {}, tagName: 'TEXTAREA', classList: classList(['pm-textarea']),
       handlers: {},
       addEventListener(t, fn) { (ta.handlers[t] = ta.handlers[t] || []).push(fn); },
@@ -63,6 +64,7 @@ function app() {
       },
       focus() { focusEl(ta); }, blur() { if (kbd.el === ta) focusEl(null); }, select() {},
       setSelectionRange(a, b) { ta.selectionStart = a; ta.selectionEnd = b; },
+      contains: n => n === ta,
       selectionStart: 0, selectionEnd: 0
     };
     return ta;
@@ -149,7 +151,7 @@ function app() {
       hasFocus: () => kbd.window,
       createElement: () => ({ style: {}, classList: classList(), appendChild() {} }),
       // where in the words a point on the page is, as the browser answers it (the x of the click here)
-      caretRangeFromPoint: x => ({ startOffset: x })
+      caretRangeFromPoint: x => caret.answer(x)
     }
   };
   vm.createContext(ctx);
@@ -212,6 +214,7 @@ function app() {
   return {
     MB, L, saves, toasts, placeText,
     windowFocused: v => { kbd.window = v; },
+    caretAnswers: fn => { caret.answer = fn; }, // what the browser says of a point on the page
     focusPanel: () => panelControl.focus(), // the keyboard moved to a Properties control
     labels: () => Array.from(MB.history.undo, h => h.label),
     history: () => Array.from(MB.history.undo, h => h.json), // every step as it was saved
@@ -424,6 +427,26 @@ test('the caret goes into a box that is only being read at the release, and only
   ta.selectionStart = ta.selectionEnd = 2;
   click({ clientX: 9 });
   assert.deepEqual([ta.selectionStart, ta.selectionEnd], [2, 2], 'the caret is left where the browser put it');
+});
+
+test('a browser that names the element around the box says nothing about the caret: it stays where it was', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Pick a place', style: MB.deepClone(MB.currentStyle) });
+  const ta = text.pm.textArea;
+  const click = () => {
+    ta.selectionStart = ta.selectionEnd = 12; // the end of the words, where the caret was last
+    ta.dispatch('mousedown', { clientX: 5, clientY: 0 });
+    ta.dispatch('click', { clientX: 5, clientY: 0 });
+    return ta.selectionStart;
+  };
+  a.caretAnswers(() => ({ startContainer: { tagName: 'DIV' }, startOffset: 0 }));
+  assert.equal(click(), 12, 'offset 0 of the element around it is not the start of the words');
+  assert.equal(text.pm.hasFocus(), true, 'and the box has the keyboard all the same');
+  a.caretAnswers(() => null);
+  assert.equal(click(), 12, 'no answer at all is the same');
+  a.caretAnswers(x => ({ startContainer: ta, startOffset: x }));
+  assert.equal(click(), 5, 'an answer in the box is where the caret goes');
 });
 
 test('a text reaching the map is filled from the model and styled again', () => {

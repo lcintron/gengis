@@ -27,13 +27,21 @@ window.MB = window.MB || {};
   const focused = ta => !!(ta && typeof document !== 'undefined' && document.activeElement === ta);
 
   // Where in the words a point on the page is, as a place in the box's text: the browser's own answer, which inside
-  // a box is an offset in what it holds. Null when the browser will not say (then the caret goes where it was last).
+  // a box is an offset in what it holds. Null when the browser will not say (then the caret goes where it was last) -
+  // and when it names something else than the box: some answer with the element around it and offset 0, which would
+  // otherwise read as the start of the words.
   function caretAt(ta, e) {
     const doc = ta.ownerDocument || document;
+    const inBox = node => !!node && (node === ta || ta.contains(node));
     let at = null;
     try {
-      if (doc.caretPositionFromPoint) { const p = doc.caretPositionFromPoint(e.clientX, e.clientY); if (p) at = p.offset; }
-      else if (doc.caretRangeFromPoint) { const r = doc.caretRangeFromPoint(e.clientX, e.clientY); if (r) at = r.startOffset; }
+      if (doc.caretPositionFromPoint) {
+        const p = doc.caretPositionFromPoint(e.clientX, e.clientY);
+        if (p && inBox(p.offsetNode)) at = p.offset;
+      } else if (doc.caretRangeFromPoint) {
+        const r = doc.caretRangeFromPoint(e.clientX, e.clientY);
+        if (r && inBox(r.startContainer)) at = r.startOffset;
+      }
     } catch (err) { at = null; }
     return typeof at === 'number' ? Math.max(0, Math.min(at, ta.value.length)) : null;
   }
