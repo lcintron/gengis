@@ -259,8 +259,10 @@ window.MB = window.MB || {};
        */
       for (let tries = 0; tries < 2; tries++) {
         const size = map.getSize();
+        // (counted before as well as after: a tile that came while the picture was being drawn is not in all of it)
+        const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing();
         const made = await capture(c, size, status);
-        const bare = map.reliefMissing ? map.reliefMissing() : 0;
+        const bare = lacked + missing();
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
         if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0 });

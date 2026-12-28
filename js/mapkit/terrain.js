@@ -61,6 +61,16 @@ window.MB = window.MB || {};
   });
   const wanted = new Map();   // 'z/x/y' -> { z, x, y, copies, failed, ctrl }: asked for by the engine and not here
   let running = 0, round = 0, timer = null;
+  // Nothing is downloaded until the view has been left alone for a moment: in a quick zoom most tiles are out of it
+  // again before they come, and the service has done the work. What this device has is shown at once all the same, and
+  // so is the first view after switching on, though that may be tilting the map.
+  const QUIET_MS = 100, FIRST_MS = 1000;
+  let quiet = null, first = null;
+  function viewChanged() {
+    clearTimeout(quiet);
+    quiet = first ? null : setTimeout(() => { quiet = null; download(); }, QUIET_MS);
+  }
+  function switchedOn() { clearTimeout(first); first = setTimeout(() => { first = null; }, FIRST_MS); }
 
   // Whether a tile is one the view is drawn from. The engine also asks for the coarser ones above a tile it was
   // refused, to show meanwhile; what is stored of those it gets, but none is downloaded for that. A tilted view is
@@ -91,7 +101,7 @@ window.MB = window.MB || {};
   }
 
   function download() {
-    if (!shaded) return;
+    if (!shaded || quiet) return;
     for (const [key, t] of wanted) {
       if (running >= (shaded.baseMapLoaded() ? AT_ONCE : BEHIND_THE_BASE)) return;
       if (t.ctrl || t.failed || !needed(t)) continue;
@@ -384,6 +394,7 @@ window.MB = window.MB || {};
     gl.on('dataabort', e => { const c = ours(e) && e.coord && e.coord.canonical; if (c) unwant(c.z + '/' + c.x + '/' + c.y); });
     // (while the map is tilted the ground follows the camera, and what is asked of it is asked of this very frame)
     gl.on('move', () => {
+      if (sources(map).length) viewChanged();
       if (!map._ground && !(map._groundWanted && gl.getPitch())) return;
       follow(map);
       if (map._ground) { carryMiddle(gl); map._ground.changed(); }
@@ -401,6 +412,7 @@ window.MB = window.MB || {};
   kit.Map.include({
     // Relief shading, on or off. Off leaves neither a layer nor a source behind.
     setRelief(on) {
+      if (on && !this._reliefWanted) switchedOn();
       this._reliefWanted = !!on;
       watch(this);
       this.whenStyleReady(() => apply(this)); // (the style is up a moment after the map: what is wanted by then counts)
@@ -408,6 +420,7 @@ window.MB = window.MB || {};
     },
     // The ground standing up while the map is tilted, on or off.
     setGround(on) {
+      if (on && !this._groundWanted) switchedOn();
       this._groundWanted = !!on;
       watch(this);
       this.whenStyleReady(() => apply(this));

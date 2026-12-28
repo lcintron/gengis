@@ -178,6 +178,27 @@ test('six downloads at a time, and two while the base map is still loading', asy
   assert.deepEqual([a.called.length, a.map.reliefMissing()], [12, 0], 'switched off, all is called off');
 });
 
+test('while the view keeps changing nothing is downloaded; what the device has is given at once, and the first view waits for nothing', async () => {
+  const a = ready();
+  a.map.setRelief(true);
+  a.gl.fire('move');
+  await a.refuse(11, 1, 1);
+  await a.tick(1);
+  assert.deepEqual(a.asked, ['11/1/1'], 'just switched on');
+  await a.tick(1000);
+  a.stored.set('11/5/5', TILE);
+  for (let i = 0; i < 5; i++) {
+    a.gl.fire('move');
+    await a.refuse(11, 2, i);
+    assert.ok((await a.tile(11, 5, 5)).data, 'from this device');
+    if (i < 4) a.letGo(11, 2, i);
+    await a.tick(60);
+  }
+  assert.deepEqual(a.asked, ['11/1/1'], 'nothing for what was passed over');
+  await a.tick(60);
+  assert.deepEqual(a.asked, ['11/1/1', '11/2/4'], 'and the last view once it is left alone');
+});
+
 test('the coarser tiles the engine asks for meanwhile come from this device or not at all, until the view needs them', async () => {
   const a = ready(never);
   a.map.setRelief(true);
