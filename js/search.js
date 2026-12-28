@@ -61,7 +61,7 @@ window.MB = window.MB || {};
       if (g) return [{ label: 'MGRS ' + g.text, latlng: g.center, bounds: L.latLngBounds(g.corners), outline: g.corners, type: 'MGRS' }];
       const ll = MB.parseCoords(q);
       if (ll) return [{ label: 'Coordinates ' + MB.formatLatLng(ll), latlng: ll, type: 'coordinates' }];
-      const res = await this.geocode(q, { viewbox: MB.map.getBounds(), bounded: false });
+      const res = await this.geocode(q, { viewbox: MB.map.viewBounds(), bounded: false });
       return res.map(r => ({
         label: r.display_name, type: (r.type || r.category || '').replace(/_/g, ' '),
         latlng: L.latLng(+r.lat, +r.lon),
@@ -79,13 +79,13 @@ window.MB = window.MB || {};
       }
       this.showMarker(res.latlng, res.label);
       if (res.outline) { // an MGRS square: its edges, until the result is dismissed
-        this.outline = L.polygon(res.outline, { color: '#ffd166', weight: 2, dashArray: '6,4', fill: true, fillOpacity: 0.06, interactive: false, pmIgnore: true }).addTo(MB.map);
+        this.outline = L.polygon(res.outline, { color: '#ffd166', weight: 2, dashArray: '6,4', fill: true, fillOpacity: 0.06, interactive: false }).addTo(MB.map);
       }
     },
 
     showMarker(latlng, label) {
       this.clearMarker();
-      const m = L.marker(latlng, { icon: MB.pinIcon('#2f80ed'), pmIgnore: true, zIndexOffset: 1500 }).addTo(MB.map);
+      const m = L.marker(latlng, { icon: MB.pinIcon('#2f80ed'), zIndexOffset: 1500 }).addTo(MB.map);
       const el = document.createElement('div');
       el.className = 'mb-popup';
       el.innerHTML = `<div class="mb-popup-title">${MB.escapeHtml(label)}</div>
@@ -133,7 +133,7 @@ window.MB = window.MB || {};
 
     // key/value: OSM tag; value '*' = any; multiple values separated by '|'. name: optional regex filter.
     async findPois(key, value, name, bounds, limit) {
-      const b = bounds || MB.map.getBounds();
+      const b = bounds || MB.map.viewBounds();
       const bbox = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(v => v.toFixed(5)).join(',');
       let filter = '';
       if (key) {

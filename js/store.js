@@ -212,7 +212,6 @@ window.MB = window.MB || {};
     if (Array.isArray(opts.fields) && opts.fields.length) layer.fields = opts.fields.map(String); // fields kept with no value yet (attrtable.js)
     MB.state.layers.push(layer);
     const g = L.featureGroup();
-    g.options.pmIgnore = true;
     MB.groups[layer.id] = g;
     if (layer.visible) g.addTo(MB.map);
     if (opts.activate !== false) MB.state.activeLayerId = layer.id;

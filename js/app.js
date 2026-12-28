@@ -36,19 +36,80 @@
     });
   }
 
-  // Without WebGL there is no map at all: the engine cannot start. The app says so in the map's own box rather than
-  // showing an empty one, and start-up goes no further - but the splash still comes down (init above), so the page
-  // is never left hidden behind it.
-  function noMapMessage(e) {
+  /* No map: what the page shows instead of an empty box.
+   *
+   * Two ways to get here, and the same answer to both: the engine cannot start at all (this device has no WebGL,
+   * or the browser turned it off), or the engine's context was lost and never came back (a graphics driver reset,
+   * a laptop switching cards, too many WebGL pages at once). Either way the map is gone and nothing can bring it
+   * back in this page.
+   *
+   * What the user is owed here is their work. Everything below the map keeps running, and the message carries the
+   * one thing that matters: a way to put the project in a file. With a project open that is the project itself;
+   * with none - the engine failed before start-up got that far - it is whatever this device has saved, read
+   * straight out of storage without a map anywhere near it. */
+  let noMapShown = false;
+  function noMapMessage(e, lost) {
     const map = document.getElementById('map');
-    if (!map) return;
+    if (!map || noMapShown) return;
+    noMapShown = true;
     map.classList.add('mb-no-map');
     map.innerHTML = '<div class="mb-no-map-box" role="alert">' + MB.ICON.warn +
-      '<h2>This device cannot draw the map</h2>' +
-      '<p>GenGIS draws its map with WebGL, which this browser or this device does not offer. ' +
-      'Everything else needs it too, so there is nothing to show.</p>' +
-      '<p class="note">Try another browser, or switch hardware acceleration on in this one\'s settings.</p></div>';
+      '<h2>' + (lost ? 'The map stopped being drawn' : 'This device cannot draw the map') + '</h2>' +
+      '<p>' + (lost
+        ? 'GenGIS draws its map with WebGL, and this device\'s graphics stopped answering. Reloading the page usually brings the map back.'
+        : 'GenGIS draws its map with WebGL, which this browser or this device does not offer. Everything the map shows needs it, so there is nothing to draw.') +
+      '</p><p class="note">' + advice(lost) + '</p>' +
+      '<div class="mb-no-map-saves"></div></div>';
+    rescue(map.querySelector('.mb-no-map-saves'), lost);
     console.warn('The map engine could not start', e);
+  }
+
+  // What to try, in the shell this is running in: a browser can be changed or set up differently, the desktop app
+  // and the Android app cannot.
+  function advice(lost) {
+    if (lost) return 'If it keeps happening, switch hardware acceleration off and on again, or update the graphics driver.';
+    if (window.gengisDesktop) return 'Update your graphics driver, then start GenGIS again. A machine with no 3D graphics at all cannot show the map.';
+    if (MB.native && MB.native.app) return 'Update Android System WebView from the Play Store, then open GenGIS again.';
+    return 'Try another browser, or switch hardware acceleration on in this one\'s settings.';
+  }
+
+  /* The way out with your work. A project that is open is written by the app's own Save (it reads the project, not
+   * the map, so it works with no map at all); with nothing open, every project this device has saved is offered,
+   * newest first, straight from storage. */
+  function rescue(box, lost) {
+    if (!box) return;
+    if (lost) {
+      box.innerHTML = '<button type="button" class="btn primary with-icon" data-act="save-open">' + MB.btnInner('save', 'Save the project as a file') + '</button>' +
+        '<p class="note">Your project is still here, and still saved on this device.</p>';
+      box.querySelector('[data-act="save-open"]').addEventListener('click', () => MB.saveToFile());
+      return;
+    }
+    const saved = MB.projects && MB.projects.list ? MB.projects.list() : Promise.resolve([]);
+    saved.then(list => {
+      if (!list.length) {
+        const kept = MB.projects && MB.projects.mirrorFile && MB.projects.mirrorFile();
+        if (!kept) return;
+        list = [{ id: kept.id, name: kept.name, savedAt: Date.parse(kept.savedAt) || 0, mirror: true }];
+      }
+      box.innerHTML = '<p>Your projects are still on this device. Save one as a file:</p><ul class="mb-no-map-list"></ul>';
+      const ul = box.querySelector('ul');
+      list.slice(0, 10).forEach(r => {
+        const li = document.createElement('li');
+        li.innerHTML = '<span>' + MB.escapeHtml(r.name || 'Untitled map') + '</span>' +
+          '<button type="button" class="btn small with-icon">' + MB.btnInner('download', 'Save as a file') + '</button>';
+        li.querySelector('button').addEventListener('click', () => saveStored(r));
+        ul.appendChild(li);
+      });
+    }, () => { /* no storage to read: the message alone */ });
+  }
+
+  // One saved project, written to a file with no map and no project model in between: the stored copy is already
+  // exactly what a project file holds.
+  async function saveStored(row) {
+    const data = row.mirror ? (MB.projects.mirrorFile && MB.projects.mirrorFile()) : await MB.projects.dataOf(row.id).catch(() => null);
+    if (!data) { MB.toast('That project could not be read'); return; }
+    const name = (data.name || 'map').replace(/[^\w\- ]+/g, '_').trim() || 'map';
+    if (await MB.download(name + MB.PROJECT_EXT, JSON.stringify(data, null, 1))) MB.toast('Project saved');
   }
 
   function start() {
@@ -67,6 +128,9 @@
     L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
     // What the end-to-end tests find the map by, so no test names the map library (js/testhooks.js).
     MB.map.getContainer().dataset.mbEngine = 'maplibre';
+    // The graphics context gone for good: the map cannot come back in this page, so say so where the map was and
+    // leave the user a way to put their project in a file. Everything else goes on running.
+    MB.map.on('enginelost', () => noMapMessage(new Error('the WebGL context was lost and did not come back'), true));
 
     // What this build has ported (js/mapkit/pending.js). An area that is not ported starts nothing at all, and
     // js/ui.js disables its tools and panels with the reason: nothing half-works, and nothing writes data it could
@@ -118,6 +182,7 @@
     // My location draws a dot and a ring of its accuracy as well as the heading beam, and the first two are drawn
     // objects: the whole feature waits for both areas rather than appearing without its dot.
     if (ported('markers') && ported('shapes')) MB.locate.init();
+    MB.compass.init(); // which way the map is facing, and the way back to north (shown only while it is turned)
     if (ported('shapes')) {
       MB.grids.init();
       MB.mgrs.init();

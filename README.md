@@ -4,7 +4,7 @@
 
 [![GenGIS Live](https://img.shields.io/badge/Live-g2.luiscintron.com-success?style=for-the-badge&logo=githubpages&logoColor=white)](https://g2.luiscintron.com)
 [![Latest release](https://img.shields.io/github/v/release/lcintron/gengis?style=for-the-badge&logo=github&label=Release)](https://github.com/lcintron/gengis/releases/latest)
-[![Leaflet](https://img.shields.io/badge/Leaflet-1.9-199900?style=for-the-badge&logo=leaflet&logoColor=white)](https://leafletjs.com/)
+[![MapLibre](https://img.shields.io/badge/MapLibre%20GL%20JS-5.24-295DAA?style=for-the-badge&logo=maplibre&logoColor=white)](https://maplibre.org/)
 [![PWA and Electron](https://img.shields.io/badge/PWA%20%2B%20Electron-Web%20%26%20Native-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://github.com/lcintron/gengis/releases/latest)
 
 Offline-first geospatial intelligence app: map, measure and annotate, overlay live or static data, and export your maps. Use built-in map services or bring your own, including ATAK/MOBAC map sources. On the web or as a native app (desktop and Android), with OneDrive and Google Drive sync.
@@ -141,7 +141,7 @@ GenGIS is **free for noncommercial use** under the [PolyForm Strict License 1.0.
 
 **Commercial use, changes and redistribution need a commercial license.** Get in touch through [github.com/lcintron](https://github.com/lcintron).
 
-Versions up to and including 0.16.2 were released under the MIT License and stay available under it. Bundled Leaflet (BSD 2-Clause), Leaflet-Geoman (MIT), polygon-clipping (MIT), html-to-image (MIT) and the Lucide icons (ISC) keep their own licenses. Live data services have their own terms of use, which apply to whoever uses them.
+Versions up to and including 0.16.2 were released under the MIT License and stay available under it. Bundled MapLibre GL JS (BSD 3-Clause), polygon-clipping (MIT), html-to-image (MIT) and the Lucide icons (ISC) keep their own licenses. Live data services have their own terms of use, which apply to whoever uses them.
 
 ## For developers
 

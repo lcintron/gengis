@@ -450,9 +450,12 @@ test('every event the app listens for arrives, in the app\'s own words', () => {
     'click', 'dblclick', 'mousemove', 'mousedown', 'mouseout', 'contextmenu'];
   map.on(types.join(' '), e => seen.push(e.type));
   for (const t of ['movestart', 'move', 'moveend', 'zoomstart', 'zoom']) gl.fire(t);
-  for (const t of ['click', 'dblclick', 'mousemove', 'mousedown', 'mouseout', 'contextmenu']) {
+  for (const t of ['click', 'dblclick', 'mousemove', 'mousedown', 'mouseout']) {
     gl.fire(t, { point: { x: 10, y: 10 }, originalEvent: {} });
   }
+  // The menu is the app's own rule on the page's own event, not the engine's (see _relayMenu).
+  gl.getCanvasContainer().dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  gl.fire('mouseup', { point: { x: 10, y: 10 }, originalEvent: {} });
   gl.fire('zoomend');
   gl.resize();
   assert.deepEqual(seen.filter(t => t === 'viewreset').length, 1, 'the end of a zoom is the redraw the app calls viewreset');
@@ -702,6 +705,72 @@ test('a press that turned the map is not a press that clicked it', () => {
   assert.equal(map.cameraDragged(), false, 'the next press starts clean');
   gl.fire('pitchstart');
   assert.equal(map.cameraDragged(), true, 'a tilt counts too');
+});
+
+test('a right-press that stayed still opens the menu, and one that turned the map opens nothing', () => {
+  const { map, gl } = loadMap(VIEW);
+  const seen = [];
+  map.on('contextmenu', e => seen.push(e.containerPoint));
+  // The press as the page reports it: the hand's own movement, which is what the kit measures (the engine stops
+  // passing moves on the moment one of its handlers has taken the press).
+  const host = gl.getCanvasContainer();
+  const press = (from, to) => {
+    host.dispatch('mousedown', { clientX: from.x, clientY: from.y, button: 2 });
+    host.dispatch('mousemove', { clientX: to.x, clientY: to.y });
+    // the page raises its menu while the button is still down on some systems, and after it on others
+    host.dispatch('contextmenu', { clientX: to.x, clientY: to.y });
+    gl.fire('mouseup', { point: to, originalEvent: {} });
+  };
+
+  press({ x: 300, y: 200 }, { x: 302, y: 203 });
+  assert.equal(seen.length, 1, 'a hand that shifted three pixels still clicked');
+  assert.deepEqual([seen[0].x, seen[0].y], [300, 200], 'and the menu is of what the button went down on');
+
+  press({ x: 300, y: 200 }, { x: 360, y: 200 });
+  assert.equal(seen.length, 1, 'a right-drag turned the map and opens no menu');
+
+  // and the menu after it is a menu again: the drag is not held against the next press
+  press({ x: 300, y: 200 }, { x: 300, y: 200 });
+  assert.equal(seen.length, 2);
+});
+
+test('a menu asked for by the keyboard or by a finger is not read against the last drag of the mouse', () => {
+  const { map, gl } = loadMap(VIEW);
+  const seen = [];
+  map.on('contextmenu', e => seen.push(e.containerPoint));
+  const host = gl.getCanvasContainer();
+
+  // a drag of the mouse, over and done with
+  host.dispatch('mousedown', { clientX: 100, clientY: 100, button: 0 });
+  host.dispatch('mousemove', { clientX: 400, clientY: 100 });
+  gl.fire('mouseup', { point: { x: 400, y: 100 }, originalEvent: {} });
+  map._press.ended = Date.now() - 5000;     // a while ago: another gesture entirely
+
+  // Shift+F10, or the menu key: no press at all, and the menu opens where the page puts it
+  host.dispatch('contextmenu', { clientX: 250, clientY: 160, button: 0 });
+  assert.equal(seen.length, 1, 'the keyboard\'s own menu opens');
+  assert.deepEqual([seen[0].x, seen[0].y], [250, 160], 'at the point the page gave');
+
+  // and a long press of a finger, which raises the menu with no mouse press before it
+  map._press = null;
+  host.dispatch('contextmenu', { clientX: 310, clientY: 220 });
+  assert.equal(seen.length, 2);
+  assert.deepEqual([seen[1].x, seen[1].y], [310, 220]);
+});
+
+test('the menu is the app\'s own, and the browser\'s never appears over the map', () => {
+  const { map, gl } = loadMap(VIEW);
+  const seen = [];
+  map.on('contextmenu', () => seen.push(1));
+  const host = gl.getCanvasContainer();
+
+  const taken = host.dispatch('contextmenu', { clientX: 10, clientY: 10, _stopped: true });
+  assert.equal(seen.length, 0, 'what an object on the map took is not the map\'s menu');
+
+  const own = host.dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  assert.equal(seen.length, 1);
+  assert.equal(own.defaultPrevented, true, 'and the browser\'s own menu is kept away');
+  assert.ok(taken);
 });
 
 test('freezing the drag for the length of an edit holds the whole camera still', () => {

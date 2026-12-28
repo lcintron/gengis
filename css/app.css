@@ -219,6 +219,24 @@ svg.mi { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentC
 .mb-no-map-box h2 { margin: 10px 0 8px; font-size: 18px; }
 .mb-no-map-box p { margin: 0 0 8px; line-height: 1.5; }
 .mb-no-map-box .note { color: var(--text-dim); }
+/* the way out with your work: the project, or every project this device has saved */
+.mb-no-map-saves { margin-top: 14px; }
+.mb-no-map-saves p { margin: 0 0 8px; }
+.mb-no-map-list { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; text-align: left; }
+.mb-no-map-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--panel-2, rgba(255,255,255,.04)); margin-bottom: 6px; }
+.mb-no-map-list li span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-no-map-list li .btn { flex: none; }
+@media (max-width: 640px), (pointer: coarse) {
+  /* On a phone the toolbar is down the left and the panel comes up as a sheet: the message starts at the top of
+     what is left of the map, clear of the toolbar, and scrolls if the list is longer than that. */
+  #map.mb-no-map { align-items: flex-start; justify-content: flex-start; overflow-y: auto; padding: 14px 14px 14px 72px; }
+  .mb-no-map-box h2 { font-size: 16px; }
+  .mb-no-map-box { text-align: left; }
+  .mb-no-map-box svg { width: 32px; height: 32px; }
+  .mb-no-map-list { max-height: none; }
+  .mb-no-map-list li { padding: 8px; }
+  .mb-no-map-list li .btn { min-height: 40px; }
+}
 #map.mb-crosshair, #map.mb-crosshair .mb-interactive { cursor: crosshair !important; }
 /* the Scale tool: a box around the selected object, a handle at each corner and side (scaletool.js) */
 .mb-scale-box { position: absolute; display: none; z-index: 650; pointer-events: none; outline: 1px dashed var(--accent); outline-offset: 3px; }
@@ -373,7 +391,7 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
   border: 0; border-radius: 6px; background: transparent; color: var(--text-dim); cursor: pointer; }
 .radius-clear:hover { background: var(--bg-3); color: var(--text); }
 .radius-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* the center mode's first point is the center, not a corner: an X there, not Geoman's corner dot */
+/* the center mode's first point is the center, not a corner: an X there, not the corner dot a corner gets */
 .mb-rect-center .rect-start-marker.visible { background: none; border: 0; border-radius: 0; }
 .mb-rect-center .rect-start-marker.visible::before, .mb-rect-center .rect-start-marker.visible::after {
   content: ''; position: absolute; left: 0; top: 6px; width: 14px; height: 2px; border-radius: 1px;
@@ -486,7 +504,7 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-bar a:focus { background: var(--bg-2); }
 .mb-bar a:focus:hover { background: var(--bg-3); }
 .mb-bar a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* at the closest or farthest zoom: the button dimmed in the dark theme (Leaflet's own is a light grey block) */
+/* at the closest or farthest zoom: the button dimmed, as the dark theme wants it */
 .mb-bar a.mb-disabled, .mb-bar a.mb-disabled:hover, .mb-bar a.mb-disabled:focus { background: var(--bg-2); color: var(--text-dim); opacity: .55; }
 /* my location */
 .mb-locate a { display: flex; align-items: center; justify-content: center; }
@@ -496,6 +514,12 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-locate.following a, .mb-locate.following a:hover { background: var(--accent); color: #06201e; }
 .mb-locate a.mb-locate-back { color: var(--accent); } /* under the location button while the map is off the position */
 .mb-locate-pinbar { margin-top: 10px; } /* drop a pin at the position: a button of its own, below the location's */
+/* the compass (js/compass.js): under the locate bar, and only there while the map is turned or tilted. The needle
+   turns back by the map's own bearing - the one variable the kit writes while the map turns - so it follows the
+   turn without a line of script per frame. */
+.mb-compass a { display: flex; align-items: center; justify-content: center; }
+.mb-compass-needle { transform-origin: 12px 12px; rotate: calc(var(--mb-bearing, 0deg) * -1); }
+.mb-compass-ctl[hidden] { display: none; }
 /* the heading beam under the location dot (locate.js) */
 .mb-heading { background: transparent; border: 0; }
 .mb-heading-rot { width: 100%; height: 100%; transition: transform .12s linear; }
@@ -506,7 +530,7 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-credits a { color: var(--accent); }
 
 /* ---------- the map's bottom corners: one column each (ui.js fitDock) ----------
-   Every readout down there is a Leaflet control in a corner. The corners stack them in a column in a set order, so
+   Every readout down there is a control of the map's, in a corner. The corners stack them in a column in a set order, so
    what shows depends on what is on, not on the order the controls happened to be added in, and nothing lands on top
    of anything else. The left column stops short of the right one (--dock-reserve) so its boxes can be capped at the
    room it has; on a narrow map (#mapwrap.narrow) the right column holds only the scale bar and the reserve goes. */
@@ -851,8 +875,8 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   .ink-note { font-size: 10px; }
   .ink-mouse { display: none; } /* one line: a phone has no mouse */
   .mb-zoomctl { display: none; }
-  .mb-locate a, .mb-present-ctl a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
-  .mb-locate a svg, .mb-present-ctl a svg { width: 22px; height: 22px; }
+  .mb-locate a, .mb-present-ctl a, .mb-compass a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
+  .mb-locate a svg, .mb-present-ctl a svg, .mb-compass a svg { width: 22px; height: 22px; }
   .mb-status { font-size: 10px; margin: 0 0 8px 8px !important; }
   .mb-clock { font-size: 10px; margin: 0 0 4px 8px !important; }
   .mb-scale { margin: 0 8px 8px 0 !important; }

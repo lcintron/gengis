@@ -216,7 +216,7 @@ window.MB = window.MB || {};
     return Math.abs(area * EARTH_R * EARTH_R / 2);
   };
 
-  // Area of Leaflet polygon latlngs (ring, polygon-with-holes, or multipolygon).
+  // Area of a polygon's latlngs (ring, polygon-with-holes, or multipolygon).
   MB.polygonArea = function (latlngs) {
     if (!latlngs || !latlngs.length) return 0;
     if (MB.isLatLng(latlngs[0])) return MB.ringArea(latlngs);
@@ -359,7 +359,8 @@ window.MB = window.MB || {};
     return [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
   };
 
-  // How far a ring is turned, in degrees [0, 360): the angle of its first edge, in Geoman's convention (0 for a
+  // How far a ring is turned, in degrees [0, 360): the angle of its first edge, in the convention the app has
+  // always used (0 for a
   // ring that starts south-west and runs north).
   MB.ringAngle = function (latlngs) {
     const pts = ringPts(latlngs);

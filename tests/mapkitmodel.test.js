@@ -63,14 +63,14 @@ const plain = v => JSON.parse(JSON.stringify(v));
 
 test('a marker keeps its place, its icon and its options', () => {
   const icon = K.divIcon({ className: 'mb-ac', iconSize: [20, 20], html: '<b>x</b>' });
-  const m = K.marker([40.5, -74.25], { icon, pane: 'mb-data-markers', pmIgnore: true, title: 'one' });
+  const m = K.marker([40.5, -74.25], { icon, pane: 'mb-data-markers', alt: 'kept', title: 'one' });
   assert.deepEqual(ll(m.getLatLng()), { lat: 40.5, lng: -74.25 });
   assert.equal(m.getIcon(), icon);
   assert.equal(m.options.icon, icon, 'and it is in the options, where the app reads it');
   assert.equal(icon.options.html, '<b>x</b>', 'the icon keeps what it was given');
   assert.equal(icon.options.className, 'mb-ac');
   assert.equal(m.options.pane, 'mb-data-markers');
-  assert.equal(m.options.pmIgnore, true);
+  assert.equal(m.options.alt, 'kept', 'an option of the app\'s own among them');
   assert.equal(m.options.title, 'one');
   assert.equal(m.options.keyboard, true, 'and the defaults of its kind');
 
@@ -328,9 +328,9 @@ test('a group holds objects, hands them back, and lets them go', () => {
   assert.equal(g.clearLayers(), g);
   assert.equal(g.getLayers().length, 0);
   // built from a list, with options of its own
-  const full = K.layerGroup([a, b], { pmIgnore: true });
+  const full = K.layerGroup([a, b], { alt: 'kept' });
   assert.equal(full.getLayers().length, 2);
-  assert.equal(full.options.pmIgnore, true);
+  assert.equal(full.options.alt, 'kept');
   // the same object twice over is held once
   const once = K.layerGroup();
   once.addLayer(a); once.addLayer(a);
@@ -539,10 +539,10 @@ test('a file of GeoJSON is read with the options the app reads it with', () => {
   const made = [];
   const g = K.geoJSON(FC, {
     pane: 'mb-data',
-    pmIgnore: true,
+    alt: 'kept',
     style: f => ({ color: f.properties.name === 'a line' ? '#f00' : '#0f0', weight: 1 }),
     pointToLayer: (f, latlng) => K.circleMarker(latlng, { radius: 2, pane: 'mb-data' }),
-    onEachFeature: (f, layer) => { made.push(f.properties.name); layer.options.pmIgnore = true; layer.bindTooltip(f.properties.name); },
+    onEachFeature: (f, layer) => { made.push(f.properties.name); layer.options.alt = 'kept'; layer.bindTooltip(f.properties.name); },
     filter: f => f.properties.name !== 'nothing'
   });
   const layers = g.getLayers();
@@ -551,7 +551,7 @@ test('a file of GeoJSON is read with the options the app reads it with', () => {
   assert.equal(layers[1].options.color, '#f00', 'a line took the style the file asks for');
   assert.equal(layers[2].options.color, '#0f0');
   assert.equal(layers[2].options.pane, 'mb-data', 'and the options the whole file was read with');
-  assert.equal(layers[2].options.pmIgnore, true);
+  assert.equal(layers[2].options.alt, 'kept');
   assert.equal(layers[1].getTooltip().getContent(), 'a line', 'the tip it was given is kept');
 
   // a filter leaves features out

@@ -187,7 +187,7 @@ window.MB = window.MB || {};
       if (!MB.map || !MB.imports) return;
       this.init();
       this.group.clearLayers();
-      const map = MB.map, zoom = map.getZoom(), view = map.getBounds().pad(0.05), placed = [];
+      const map = MB.map, zoom = map.getZoom(), view = map.viewBounds().pad(0.05), placed = [];
       const free = r => !placed.some(q => r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h);
       for (const rec of MB.imports.drawn().reverse()) {
         const look = rec.meta.look, lb = look.label;
@@ -211,7 +211,7 @@ window.MB = window.MB || {};
           placed.push(r);
           const css = `left:0;top:${-lift}px;transform:translate(-50%,${point ? 'calc(-100% - 2px)' : '-50%'});font-size:${size}px;color:${esc(lb.color || '#ffffff')};` +
             (lb.bg === false ? 'background:transparent;border-color:transparent;text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;' : '');
-          this.group.addLayer(L.marker(at, { pane: 'mb-import-labels', interactive: false, keyboard: false, pmIgnore: true,
+          this.group.addLayer(L.marker(at, { pane: 'mb-import-labels', interactive: false, keyboard: false,
             icon: L.divIcon({ className: 'mb-name-label-wrap', html: `<span class="mb-name-label" style="${css}">${esc(text)}</span>`, iconSize: [0, 0] }) }));
         });
       }

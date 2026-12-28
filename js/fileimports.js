@@ -930,7 +930,7 @@ window.MB = window.MB || {};
   };
 
   /* ---------- on the map ---------- */
-  // A feature's Leaflet style: its symbol's color (the file's own colors where it has them, in "file" mode), the
+  // A feature's style as the map takes it: its symbol's color (the file's own colors where it has them, in "file" mode), the
   // layer's line width, fill and point size.
   function styleFor(color, kind, own, opts) {
     own = own || {};
@@ -1140,16 +1140,15 @@ window.MB = window.MB || {};
       const styles = rec.styles = new WeakMap(), renderer = MB.data && MB.data.dataRenderer ? MB.data.dataRenderer() : undefined;
       const style = f => { styles.set(f.properties, f); return paint(rec, f).style; };
       rec.group = L.geoJSON(fc, {
-        pane: 'mb-data', pmIgnore: true, renderer,
+        pane: 'mb-data', renderer,
         style,
         pointToLayer: (f, ll) => {
           const p = paint(rec, f), icon = p.sym.icon && iconFor(rec, p.sym);
           styles.set(f.properties, f);
-          return icon ? L.marker(ll, { icon, pane: 'mb-data-markers', pmIgnore: true, keyboard: false })
-            : L.circleMarker(ll, Object.assign({ pane: 'mb-data', pmIgnore: true, renderer }, p.style));
+          return icon ? L.marker(ll, { icon, pane: 'mb-data-markers', keyboard: false })
+            : L.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, p.style));
         },
         onEachFeature: (f, layer) => {
-          layer.options.pmIgnore = true;
           this.tip(rec, layer);
           layer.on('click', e => {
             const t = MB.tools && MB.tools.current;
@@ -1170,7 +1169,7 @@ window.MB = window.MB || {};
     // A feature's name on hover: its title, unless its label shows it already.
     tip(rec, layer) {
       const look = rec.meta.look, title = look.label.show ? '' : S().titleOf(look, layer.feature.properties);
-      const t = title && esc(title); // (text: Leaflet sets a tooltip's string as HTML)
+      const t = title && esc(title); // (escaped: a tooltip's string is set as HTML)
       if (t) { if (layer.getTooltip()) layer.setTooltipContent(t); else layer.bindTooltip(t, { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: 0.95 }); }
       else if (layer.getTooltip()) layer.unbindTooltip();
     },

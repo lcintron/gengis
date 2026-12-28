@@ -222,9 +222,8 @@
       const course = h.src === 'course', key = (course ? 'c' : 'm') + Math.round(h.spread);
       if (!this.beam || this.beam._key !== key) {
         if (this.beam) MB.map.removeLayer(this.beam);
-        this.beam = L.marker(fix.latlng, { pane: 'mb-locate-beam', interactive: false, keyboard: false, pmIgnore: true,
+        this.beam = L.marker(fix.latlng, { pane: 'mb-locate-beam', interactive: false, keyboard: false,
           icon: L.divIcon({ className: 'mb-heading', iconSize: [96, 96], iconAnchor: [48, 48], html: `<div class="mb-heading-rot">${beamSvg(h.spread, course)}</div>` }) }).addTo(MB.map);
-        this.beam.options.pmIgnore = true;
         this.beam._key = key;
       } else this.beam.setLatLng(fix.latlng);
       const el = this.beam.getElement();
@@ -261,8 +260,8 @@
         this.setHeading(moving ? { deg: c.heading, src: 'course', spread: 16 } : null);
       } else this.setHeading(this.heading); // the beam follows the dot
       if (!this.ring) {
-        this.ring = L.circle(latlng, { radius: accuracy, pane: 'mb-locate', interactive: false, pmIgnore: true, color: BLUE, weight: 1, opacity: .6, fillColor: BLUE, fillOpacity: .12 }).addTo(MB.map);
-        this.dot = L.circleMarker(latlng, { radius: 7, pane: 'mb-locate', interactive: false, pmIgnore: true, color: '#fff', weight: 2.5, fillColor: BLUE, fillOpacity: 1 }).addTo(MB.map);
+        this.ring = L.circle(latlng, { radius: accuracy, pane: 'mb-locate', interactive: false, color: BLUE, weight: 1, opacity: .6, fillColor: BLUE, fillOpacity: .12 }).addTo(MB.map);
+        this.dot = L.circleMarker(latlng, { radius: 7, pane: 'mb-locate', interactive: false, color: '#fff', weight: 2.5, fillColor: BLUE, fillOpacity: 1 }).addTo(MB.map);
       } else {
         this.ring.setLatLng(latlng).setRadius(accuracy);
         this.dot.setLatLng(latlng);

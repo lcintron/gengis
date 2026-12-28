@@ -360,6 +360,20 @@ window.MB = window.MB || {};
   // Open a project saved here. Resolves whether it was opened: the user may call it off (what is open now cannot be
   // kept), or it may fail to open (said, never thrown), and then whoever asked stays as it was (Recent projects and
   // cloudui.js keep their dialog up).
+  /* One saved project exactly as a project file holds it, read and handed over - nothing is loaded onto the map.
+   * What the no-map message saves with (js/app.js): with no engine there is no map to load a project into, and the
+   * user still has to be able to get their work out of the device. */
+  P.dataOf = id => run('projects', 'readonly', s => done(s.get(id))).then(rec => (rec && rec.data) || null);
+
+  // And the copy localStorage keeps of the open project, for a device whose database cannot be read either.
+  P.mirrorFile = function () {
+    try {
+      const raw = MB.storedItem(MIRROR, OLD_MIRROR);
+      const p = raw && JSON.parse(raw);
+      return p && !p.inDatabase && MB.isProject(p) ? p : null;
+    } catch (e) { return null; }
+  };
+
   P.open = async function (id) {
     if (!(await P.confirmReplace('Open the other project', 'open'))) return false;
     let rec = null;

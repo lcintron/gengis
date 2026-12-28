@@ -88,7 +88,7 @@ window.MB = window.MB || {};
     render() {
       if (!this.list || !MB.map) return;
       const map = MB.map, cf = this.conf(), zoom = map.getZoom();
-      const size = map.getSize(), bounds = map.getBounds().pad(0.15);
+      const size = map.getSize(), bounds = map.viewBounds().pad(0.15);
       const cLng = map.getCenter().lng;
       const placed = [], keep = new Set();
       const CELL = 128, grid = new Map(); // placed boxes by screen cell, for the overlap test
@@ -115,10 +115,9 @@ window.MB = window.MB || {};
         let m = this.markers.get(p.id);
         if (m) { if (m._lon !== lon) { m.setLatLng([p.lat, lon]); m._lon = lon; } return; }
         m = L.marker([p.lat, lon], {
-          pane: 'mb-places', interactive: false, keyboard: false, pmIgnore: true,
+          pane: 'mb-places', interactive: false, keyboard: false,
           icon: L.divIcon({ className: 'mb-place mb-place-' + p.style, iconSize: null, html: `<span>${MB.escapeHtml(p.name)}</span>` })
         });
-        m.options.pmIgnore = true;
         m._lon = lon;
         m.addTo(map);
         this.markers.set(p.id, m);

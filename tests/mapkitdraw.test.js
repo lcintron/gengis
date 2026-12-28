@@ -1189,14 +1189,16 @@ test('a pane of dots alone is one run, however they lie, and thousands of them c
 // A picture shop that answers at once, with one picture per marker's markup.
 function stubPictures(MB, kit) {
   const made = new Map();
+  const used = new Map();   // what each pane said it is drawing with (kit.pictures.inUse)
   kit.pictures = {
     takes: marker => String((marker.options.icon && marker.options.icon.options.html) || '').indexOf('<span') === 0,
     keyOf: marker => marker.options.icon.options.html,
     need(marker) {
       const key = this.keyOf(marker);
-      if (!made.has(key)) made.set(key, { id: 'pic-' + (made.size + 1), offset: [-10, -6], box: [-10, -6, 20, 12] });
+      if (!made.has(key)) made.set(key, { key, id: 'pic-' + (made.size + 1), offset: [-10, -6], box: [-10, -6, 20, 12] });
       return made.get(key);
     },
+    inUse(paneKey, keys) { used.set(paneKey, keys); },
     recordOfMarker(marker) { return made.get(this.keyOf(marker)) || null; },
     count: () => made.size
   };
@@ -1311,4 +1313,19 @@ test('how see-through a pane is drawn is the map\'s now, not the pane element\'s
   assert.deepEqual(plain(fill().paint['fill-opacity']), ['*', ['get', 'fo'], 0.5], 'drawn again, still dimmed');
   map.setPaneOpacity('mb-data', 1);
   assert.deepEqual(plain(fill().paint['fill-opacity']), ['get', 'fo'], 'and back to the objects\' own');
+});
+
+test('a stroke drawn beside its line has its corners cut, so an acute one cannot spike out of the shape', () => {
+  const { kit, map, gl } = loadDraw();
+  kit.polygon([[0, 0], [0, 1], [0.02, 0.5]], { fill: false, weight: 7, lineJoin: 'miter', lineCap: 'butt', lineOffset: 3.5 }).addTo(map);
+  map.drawNow();
+  const line = Object.values(gl.layers).find(l => /-l\d+$/.test(l.id));
+  assert.deepEqual(plain(line.paint['line-offset']), ['get', 'lo'], 'the stroke is drawn beside the line');
+  assert.equal(line.layout['line-miter-limit'], 2, 'and a corner sharper than that is cut off instead of run out');
+
+  const plainLine = loadDraw();
+  plainLine.kit.polygon([[0, 0], [0, 1], [0.02, 0.5]], { fill: false, weight: 7, lineJoin: 'miter' }).addTo(plainLine.map);
+  plainLine.map.drawNow();
+  const normal = Object.values(plainLine.gl.layers).find(l => /-l\d+$/.test(l.id));
+  assert.equal(normal.layout['line-miter-limit'], undefined, 'a line drawn on its own corner keeps the engine\'s own rule');
 });

@@ -197,6 +197,12 @@ window.MB = window.MB || {};
       const c = MB.map.getCenter();
       p.savedAt = new Date().toISOString();
       p.view = { lat: c.lat, lng: c.lng, zoom: MB.map.getZoom() };
+      // Turned or tilted, the camera comes with the view - and only then, so a project of a flat north-up map is
+      // written exactly as it always was, to the byte.
+      const cam = MB.map.camera ? MB.map.camera() : { bearing: 0, pitch: 0 };
+      const round = v => Math.round(v * 10) / 10;
+      if (round(cam.bearing)) p.view.bearing = round(cam.bearing);
+      if (round(cam.pitch)) p.view.pitch = round(cam.pitch);
       p.basemap = basemapRef(s.basemap);
       // only the definitions this project uses, and nothing secret in them
       const prov = s.basemap && s.basemap.startsWith('custom:') ? MB.getProvider(s.basemap.slice(7)) : null;
@@ -414,7 +420,12 @@ window.MB = window.MB || {};
     extra('drones', () => { if (p.drones) applyDrones(p.drones); });
     extra('view', () => { // (a view that is not numbers is no view: the map stays where it is)
       const v = p.view;
-      if (!opts.keepView && v && MB.map && Number.isFinite(v.lat) && Number.isFinite(v.lng) && Number.isFinite(v.zoom)) MB.map.setView([v.lat, v.lng], v.zoom);
+      if (!opts.keepView && v && MB.map && Number.isFinite(v.lat) && Number.isFinite(v.lng) && Number.isFinite(v.zoom)) {
+        MB.map.setView([v.lat, v.lng], v.zoom);
+        // A view that says nothing about the camera is a flat north-up one: a project saved before the map could
+        // turn, and every project of a map that was not turned.
+        if (MB.map.setCamera) MB.map.setCamera({ bearing: Number.isFinite(v.bearing) ? v.bearing : 0, pitch: Number.isFinite(v.pitch) ? v.pitch : 0 });
+      }
     });
     MB.emit('units', MB.state.units);
     MB.emit('layers');

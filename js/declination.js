@@ -209,14 +209,14 @@ window.MB = window.MB || {};
       const placed = [];
       lines.forEach((segs, level) => {
         const color = Math.abs(level) < 1e-9 ? AGONIC : (level > 0 ? EAST : WEST);
-        L.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false, pmIgnore: true }).addTo(this.group);
+        L.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false }).addTo(this.group);
         // labels along the line, apart from each other and from the other lines' labels
         segs.forEach(s => {
           const m = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
           if (m[0] < 30 || m[1] < 20 || m[0] > size.x - 30 || m[1] > size.y - 20) return;
           if (placed.some(q => (q[2] === level ? 260 : 60) > Math.hypot(q[0] - m[0], q[1] - m[1]))) return;
           placed.push([m[0], m[1], level]);
-          L.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false, pmIgnore: true,
+          L.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false,
             icon: L.divIcon({ className: 'mb-decl-label', iconSize: null, html: `<span style="color:${color}">${levelText(level, iv)}</span>` }) }).addTo(this.group);
         });
       });

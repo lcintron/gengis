@@ -442,7 +442,7 @@ window.MB = window.MB || {};
           }
           if (!list) { failedUrl = bestUrl; throw best || new Error('No receiver address'); }
         } else {
-          const c = MB.map.getCenter().wrap(), b = MB.map.getBounds();
+          const c = MB.map.getCenter().wrap(), b = MB.map.viewBounds();
           const need = Math.ceil(c.distanceTo(b.getNorthEast()) / 1852);
           const nm = Math.max(5, Math.min(MAX_NM, need));
           rt.note = need > MAX_NM ? MAX_NM + ' NM around the map center' : '';
@@ -522,7 +522,7 @@ window.MB = window.MB || {};
 
     render() {
       const now = Date.now();
-      const bounds = MB.map.getBounds().pad(0.25);
+      const bounds = MB.map.viewBounds().pad(0.25);
       this.aircraft.forEach((e, id) => {
         const cur = this.pick(e, now);
         if (!cur) { this.drop(e); this.aircraft.delete(id); return; }
@@ -569,11 +569,10 @@ window.MB = window.MB || {};
         this.drop(e);
         const size = TYPES[a.kind].size;
         e.marker = L.marker(ll, {
-          pane: 'mb-adsb', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
+          pane: 'mb-adsb', keyboard: false, bubblingMouseEvents: true,
           icon: L.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
             html: `<div class="mb-ac-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
         });
-        e.marker.options.pmIgnore = true;
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
@@ -798,7 +797,8 @@ window.MB = window.MB || {};
       };
       if (this.lookups.has(key)) { show(); return; }
       box.innerHTML = `<button type="button" class="btn small with-icon">${MB.ICON.search}Look up aircraft details</button>`;
-      // stop the click here: the button is replaced below, and Leaflet takes a click from a detached element for a map click (which closes the popup)
+      // stop the click here: the button is replaced below, and a click from an element that is no longer in the
+      // page reaches the map, which closes the popup
       box.querySelector('button').addEventListener('click', ev => { L.DomEvent.stop(ev); show(); });
     },
 

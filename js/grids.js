@@ -142,6 +142,22 @@ window.MB = window.MB || {};
       }
       return null;
     },
+    /* Where one line of the grid is labeled, and how the label sits there.
+     *
+     * A line is tried against both rails: the bottom one first, where the label stands above the point, then the
+     * left one, where it sits beside it. Which rail the line crossed decides how the label is placed - not whether
+     * the line is a meridian or a parallel. On a map turned a quarter way round, meridians run across the screen
+     * and never reach the bottom rail at all, and labeling by the kind of line would leave the grid with no
+     * figures on it.
+     * (With the labels on the center lines, the two rails are those lines instead; spots() answers both.)
+     */
+    labelSpot(pts, text, s) {
+      for (const [axis, value, cls] of [['y', s.y, 'v'], ['x', s.x, 'h']]) {
+        const p = this.crossing(pts, axis, value);
+        if (p && this.fits(p, text, cls, s)) return { p, cls };
+      }
+      return null;
+    },
     // Does a label at p for a vertical ('v') or horizontal ('h') line stay inside the clear area?
     // ...and clear of anything over part of the map (the tool hint)?
     fits(p, text, kind, s) {
@@ -166,7 +182,7 @@ window.MB = window.MB || {};
         if (placed.some(q => hit(q, box))) return;
         placed.push(box);
         const mid = s.center && (l.cls === 'v' || l.cls === 'h') ? ' mb-grid-mid' : '';
-        L.marker(l.at, { pane, interactive: false, keyboard: false, pmIgnore: true,
+        L.marker(l.at, { pane, interactive: false, keyboard: false,
           icon: L.divIcon({ className: `mb-grid-label mb-grid-${l.cls}${mid}${extra ? ' ' + extra : ''}`, iconSize: null, html: `<span>${MB.escapeHtml(l.text)}</span>` }) }).addTo(group);
       });
     },
@@ -185,16 +201,18 @@ window.MB = window.MB || {};
       for (let k = k0; k <= k1; k++) {
         const x = k * step;
         (Math.abs(((x % 360) + 360) % 360) < 1e-9 ? major : lines).push([[S, x], [N, x]]); // the prime meridian heavier
-        const p = this.crossing([map.latLngToContainerPoint([S, x]), map.latLngToContainerPoint([N, x])], 'y', s.y), text = lineLabel(x, 'lng', step, f);
-        if (p && this.fits(p, text, 'v', s)) labels.push({ at: map.containerPointToLatLng(p), text, cls: 'v' });
+        const text = lineLabel(x, 'lng', step, f);
+        const spot = this.labelSpot([map.latLngToContainerPoint([S, x]), map.latLngToContainerPoint([N, x])], text, s);
+        if (spot) labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls });
       }
       for (let j = j0; j <= j1; j++) {
         const y = j * step;
         (Math.abs(y) < 1e-9 ? major : lines).push([[y, W], [y, E]]); // the equator heavier
-        const p = this.crossing([map.latLngToContainerPoint([y, W]), map.latLngToContainerPoint([y, E])], 'x', s.x), text = lineLabel(y, 'lat', step, f);
-        if (p && this.fits(p, text, 'h', s)) labels.push({ at: map.containerPointToLatLng(p), text, cls: 'h' });
+        const text = lineLabel(y, 'lat', step, f);
+        const spot = this.labelSpot([map.latLngToContainerPoint([y, W]), map.latLngToContainerPoint([y, E])], text, s);
+        if (spot) labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls });
       }
-      const add = (list, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false, pmIgnore: true }).addTo(this.group); };
+      const add = (list, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false }).addTo(this.group); };
       add(lines, 1, 0.6);
       add(major, 2, 0.85);
       this.placeLabels(this.group, 'mb-grid', labels, 'mb-grid-ll');

@@ -232,7 +232,7 @@ window.MB = window.MB || {};
 
   // The map view as aisstream.io bounding boxes ([[lat, lon], [lat, lon]] corners), split at the antimeridian.
   function viewBoxes() {
-    const b = MB.map.getBounds().pad(0.2);
+    const b = MB.map.viewBounds().pad(0.2);
     const s = Math.max(-90, b.getSouth()), n = Math.min(90, b.getNorth());
     const w = b.getWest(), e = b.getEast();
     if (e - w >= 360) return [[[s, -180], [n, 180]]];
@@ -541,7 +541,7 @@ window.MB = window.MB || {};
 
     render() {
       const now = Date.now();
-      const bounds = MB.map.getBounds().pad(0.25);
+      const bounds = MB.map.viewBounds().pad(0.25);
       let drawn = 0;
       this.capped = 0;
       this.vessels.forEach((e, mmsi) => {
@@ -583,11 +583,10 @@ window.MB = window.MB || {};
         this.drop(e);
         const size = SIZE[shape];
         e.marker = L.marker(ll, {
-          pane: 'mb-ais', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
+          pane: 'mb-ais', keyboard: false, bubblingMouseEvents: true,
           icon: L.divIcon({ className: 'mb-vs mb-vs-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
             html: `<div class="mb-vs-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-vs-label"></span>` })
         });
-        e.marker.options.pmIgnore = true;
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click

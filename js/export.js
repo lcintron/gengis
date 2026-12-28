@@ -151,9 +151,18 @@ window.MB = window.MB || {};
       imagePlaceholder: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
     }), 90000, 'Drawing the map took too long. Try a lower resolution.');
     ctx.drawImage(over, 0, 0, canvas.width, canvas.height);
+    let after = 12 * real; // where the next thing in the top left corner goes
     if (c.logo) { // as presentation mode shows it: top left
-      try { const logo = await loadImage('icons/logo-on-dark.svg'); const h = 40 * real, w = h * (logo.naturalWidth / logo.naturalHeight || 1); ctx.drawImage(logo, 12 * real, 12 * real, w, h); } catch (e) { /* no logo */ }
+      try {
+        const logo = await loadImage('icons/logo-on-dark.svg');
+        const h = 40 * real, w = h * (logo.naturalWidth / logo.naturalHeight || 1);
+        ctx.drawImage(logo, 12 * real, 12 * real, w, h);
+        after = 12 * real + w + 14 * real;
+      } catch (e) { /* no logo */ }
     }
+    // A picture of a map that is not north-up has to say which way north is, as any printed map does. Nothing is
+    // drawn on a north-up one: the convention there is that up is north.
+    if (map.getBearing && map.getBearing()) northArrow(ctx, after, 12 * real, 40 * real, map.getBearing());
     const text = credits();
     if (text) { // bottom right, small, on a dark band
       ctx.font = `${10.5 * real}px system-ui, sans-serif`;
@@ -171,6 +180,12 @@ window.MB = window.MB || {};
     map.closePopup();
     const restore = keepSelection();
     const deeper = map.sharperBaseMap(s);
+    // What the map was a picture of when this began. A project opened while it waits for tiles puts another map on
+    // screen, and the picture would be of that one - saved without a word, under the name of the project that is
+    // gone (see theSameMap below).
+    const was = { project: MB.state.projectId || MB.state.projectName || '', basemap: MB.state.basemap };
+    const theSameMap = () => (MB.state.projectId || MB.state.projectName || '') === was.project && MB.state.basemap === was.basemap;
+    const screenTally = map.baseMapTally();   // what the base map on screen has made of its own tiles so far
     let borrowed = null;   // the sharper base map, while it is lying over the one on screen
     let sharp = false;
     try {
@@ -179,12 +194,16 @@ window.MB = window.MB || {};
         // Over the one on screen, not in its place: the map the user is looking at stays on screen while the deeper
         // tiles come in, instead of going black for as long as that takes - which on a slow line is the whole wait.
         borrowed = holdBaseMap(map.setBaseMap(deeper, { over: true }));
-        // Every one of its tiles really arrived. The engine calls a source loaded the moment nothing is in flight,
-        // and a tile that came back 404 is not in flight either - so past the provider's deepest level, or with the
-        // device offline, this was a picture with no base map in it at all, saved without a word.
+        // Every one of its tiles really arrived, whole. The engine calls a source loaded the moment nothing is in
+        // flight, and a tile that came back 404 is not in flight either - so past the provider's deepest level, or
+        // with the device offline, this was a picture with no base map in it at all, saved without a word. A tile
+        // composed one sublayer short counts as missing too: a blended map whose overlay stops here would lose the
+        // overlay and say nothing. Unless the base map on screen is as short of that sublayer, in which case it is
+        // simply down and the sharper map is no worse - there is nothing to fall back to.
         const in20 = await whenTilesIn(20000);
         const tally = map.baseMapTally();
-        sharp = in20 && tally.got > 0 && !tally.failed;
+        const short = tally.partial > 0 && screenTally.partial === 0;
+        sharp = in20 && tally.got > 0 && !tally.failed && !short;
         // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
         // base map and nothing of the one it was laid over.
         if (sharp) map.coverBaseMap(borrowed);
@@ -198,6 +217,7 @@ window.MB = window.MB || {};
       } else {
         await whenTilesIn(5000); // the map as it is, with its tiles in it
       }
+      if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
       /* One size for the whole picture.
        *
        * The engine's frame and the page over it are read one after the other, seconds apart on a large export, and
@@ -209,6 +229,7 @@ window.MB = window.MB || {};
         const size = map.getSize();
         const made = await capture(c, size, status);
         const now = map.getSize();
+        if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
         if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp });
         status('The window changed size: drawing the map again…');
       }
@@ -219,6 +240,39 @@ window.MB = window.MB || {};
       if (borrowed) holdBaseMap(map.dropBaseMap(borrowed));
       restore();
     }
+  }
+
+  /* North, on a picture of a turned map: a needle turned the way the ground is turned, with an upright N at its
+   * point. The whole thing is drawn here rather than loaded as an icon - it is a dozen lines of canvas, it has to
+   * be turned by an angle, and a picture must never wait on a file that may not come.
+   */
+  function northArrow(ctx, x, y, size, bearing) {
+    const r = size / 2, cx = x + r, cy = y + r;
+    const a = -bearing * Math.PI / 180;      // the ground turns back by as much as the map turned
+    const at = (ang, d) => ({ x: cx + Math.sin(ang) * d, y: cy - Math.cos(ang) * d });
+    const tip = at(a, r * 0.78), tail = at(a + Math.PI, r * 0.78);
+    const left = at(a + Math.PI / 2, r * 0.3), right = at(a - Math.PI / 2, r * 0.3);
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#e4572e';               // the north half, in the app's own accent
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y); ctx.lineTo(left.x, left.y); ctx.lineTo(right.x, right.y); ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(230,235,242,.75)'; // and the south half, quieter
+    ctx.beginPath();
+    ctx.moveTo(tail.x, tail.y); ctx.lineTo(left.x, left.y); ctx.lineTo(right.x, right.y); ctx.closePath();
+    ctx.fill();
+    // the letter stays upright, wherever the needle points: a turned N is not a letter anyone reads
+    const label = at(a, r * 1.05);
+    ctx.font = `700 ${Math.round(size * 0.3)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2, size * 0.09);
+    ctx.strokeStyle = 'rgba(11,17,24,.75)';  // readable over any ground
+    ctx.strokeText('N', label.x, label.y);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('N', label.x, label.y);
+    ctx.restore();
   }
 
   const fileName = ext => ((MB.state.projectName || 'map').replace(/[^\w\- ]+/g, '_').trim() || 'map') + '.' + ext;

@@ -75,7 +75,7 @@ window.MB = window.MB || {};
   const WMS_OWN = ['SERVICE', 'REQUEST', 'LAYERS', 'VERSION', 'FORMAT', 'STYLES', 'TRANSPARENT', 'SRS', 'CRS', 'BBOX', 'WIDTH', 'HEIGHT'];
   // The names a tile layer takes as options of its own rather than as WMS request parameters: all 27 of them
   // (attribution, crs, tileSize, crossOrigin…), written out here so that telling the two apart needs no map library
-  // at all. Copied from the vendored one (vendor/leaflet/leaflet.js: the options of the layer, the grid layer, the
+  // at all. Copied from the map library the app drew with before MapLibre (Leaflet 1.9.4: the options of the layer, the grid layer, the
   // tile layer and the WMS layer together) and held to it by tests/parity.test.js.
   const LIB_OPTIONS = ['pane', 'attribution', 'bubblingMouseEvents', 'tileSize', 'opacity', 'updateWhenIdle',
     'updateWhenZooming', 'updateInterval', 'zIndex', 'bounds', 'minZoom', 'maxZoom', 'maxNativeZoom', 'minNativeZoom',
@@ -91,7 +91,7 @@ window.MB = window.MB || {};
     Object.keys(obj).forEach(k => { if (/^[A-Za-z0-9_.:-]{1,64}$/.test(k) && !WMS_OWN.includes(k.toUpperCase()) && !isOption(k)) out[k] = String(obj[k]).slice(0, 500); });
     return Object.keys(out).length ? out : null;
   }
-  // A WMS address without the request parameters Leaflet adds itself (SERVICE=WMS&…), nor a trailing ? or &.
+  // A WMS address without the request parameters the app adds itself (SERVICE=WMS&…), nor a trailing ? or &.
   function wmsBase(url) {
     const q = url.indexOf('?');
     if (q < 0) return url;

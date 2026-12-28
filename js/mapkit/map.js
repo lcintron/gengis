@@ -40,6 +40,15 @@ window.MB = window.MB || {};
   // off the top of the screen: there is no sky in the picture and no pointer position that is not on the ground,
   // so fromScreen always has an answer. Raising it past the horizon would need a guard there.
   const MAX_PITCH = 60;
+  /* How far the pointer may move during a press and still have been a click, in pixels.
+   *
+   * One number for everything that has to tell a click from a drag: the engine is given it (its clickTolerance,
+   * which holds the pan, the turn and the tilt still until the pointer has moved that far), and the right-click
+   * menu below is opened by the same rule. The two have to agree - a hand that shifts three pixels while
+   * right-clicking must either turn the map or open the menu, and never neither, which is what the engine's own
+   * three pixels against a menu the engine drops the moment any handler has run gave: a twitch and no menu.
+   */
+  const CLICK_PX = 5;
   const DEG = Math.PI / 180;
   // A screen vector turned by so many degrees clockwise on screen (y counts downwards, which is why this is the
   // usual matrix with the sign of the angle flipped where it shows).
@@ -77,6 +86,8 @@ window.MB = window.MB || {};
 
   // The engine's lowest and highest zoom, as it will take them.
   const ENGINE_MIN = -2, ENGINE_MAX = 24;
+  // How long a graphics context that was lost is given to come back before the map is called gone for good.
+  const ENGINE_LOST_AFTER = 4000;
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
   // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
@@ -149,6 +160,7 @@ window.MB = window.MB || {};
         // As large a picture as this device will draw, rather than the engine's own 4096: a picture asked for at
         // three or four times the screen's pixels must be drawn at that size, not drawn smaller and stretched.
         maxCanvasSize: [framePixels(container.ownerDocument), framePixels(container.ownerDocument)],
+        clickTolerance: CLICK_PX,       // nothing of the camera moves until the pointer has moved this far
         validateStyle: false
       });
 
@@ -163,7 +175,7 @@ window.MB = window.MB || {};
       // pointer has passed the click tolerance, so this is exactly "the camera was dragged, not clicked".
       this._cameraDragged = false;
       this._gl.on('mousedown', () => { this._cameraDragged = false; });
-      this._gl.on('touchstart', () => { this._cameraDragged = false; });
+      this._gl.on('touchstart', () => { this._cameraDragged = false; this._press = null; });
       this._gl.on('rotatestart', () => { this._cameraDragged = true; });
       this._gl.on('pitchstart', () => { this._cameraDragged = true; });
 
@@ -175,6 +187,16 @@ window.MB = window.MB || {};
       // own error channel is read and dropped here, counted and nothing more.
       this._tileErrors = 0;
       this._gl.on('error', () => { this._tileErrors++; });
+
+      /* The graphics context, lost and either coming back or not. A driver reset, a laptop switching cards or too
+       * many WebGL pages at once take the context away; the browser normally hands it back a moment later and the
+       * engine redraws by itself. When it does not come back, the map is over for this page, and the app is told
+       * once so that it can say so and let the user save their work (js/app.js, noMapMessage). */
+      this._gl.on('webglcontextlost', () => {
+        clearTimeout(this._lostTimer);
+        this._lostTimer = setTimeout(() => { this._lostTimer = 0; this.fire('enginelost'); }, ENGINE_LOST_AFTER);
+      });
+      this._gl.on('webglcontextrestored', () => { clearTimeout(this._lostTimer); this._lostTimer = 0; });
 
       // Whether the engine's style is parsed, and what is waiting for it (see whenStyleReady).
       this._styleLoaded = false;
@@ -438,6 +460,33 @@ window.MB = window.MB || {};
       if (options.animate === true) this._gl.easeTo(extend({ duration: 400 }, to));
       else this._gl.jumpTo(to);
       this._writeBearing();
+      return this;
+    },
+    /* The press being answered, or null where there is none.
+     *
+     * A press is the one being made, or the one that has just ended: a menu raised by the page lands on the far
+     * side of the mouse-up on some systems. Anything older than that belongs to no menu at all - a menu asked for
+     * by the keyboard (Shift+F10, the menu key) or by a long press of a finger must not be read against whatever
+     * the mouse last did.
+     */
+    PRESS_MEMORY: 700,
+    pressNow() {
+      const p = this._press;
+      if (!p) return null;
+      return p.down || Date.now() - p.ended < this.PRESS_MEMORY ? p : null;
+    },
+    // Whether that press moved further than a click: what tells a drag from a click, for everything that has to
+    // decide at the end of a press (the map's menu below, and the one something drawn on the page over the map
+    // opens, js/mapkit/html.js). True of a drag that turned the map and of one that did not.
+    pressDragged() { const p = this.pressNow(); return !!(p && p.far > CLICK_PX); },
+    // What the pointer was over when the button went down: the element the menu belongs to.
+    pressTarget() { const p = this.pressNow(); return p ? p.target : null; },
+    // Once the button that is down comes up - at once if none is. What holds a menu until the end of a press that
+    // may still turn into a drag: the page raises its menu before the drag on one system and after it on another,
+    // and only at the end is it known how far the hand went.
+    whenPressEnds(fn) {
+      if (this._press && this._press.down) (this._pressEnders = this._pressEnders || []).push(fn);
+      else fn();
       return this;
     },
     // Whether the press that is ending moved the camera. What tells a right-drag that turned the map from a plain
@@ -734,8 +783,68 @@ window.MB = window.MB || {};
       };
     },
 
+    /* The menu a right-click opens, which is the app's own and never the browser's.
+     *
+     * Not the engine's event: the engine holds a contextmenu until the button comes up and then drops it if any of
+     * its handlers ran during that press - and a handler runs whether or not it moved anything, so a right-click
+     * with a pixel or two of hand movement opened no menu at all while the map sat still. The rule here is the one
+     * the rest of the app uses: moved less than CLICK_PX, it was a click, and a click opens the menu.
+     *
+     * The event is held until the button comes up, because a right press raises contextmenu before the drag on one
+     * platform and after it on another, and only at the end is it known how far the hand went.
+     */
+    _relayMenu() {
+      const host = this._gl.getCanvasContainer();
+      // How far the hand has moved since the button went down, read from the page itself rather than from the
+      // engine: the engine stops passing a move on the moment one of its own handlers has taken the press, which
+      // is exactly the press this has to measure.
+      this._press = null;
+      host.addEventListener('mousedown', e => {
+        this._press = { x: e.clientX, y: e.clientY, far: 0, down: true, ended: 0, target: e.target };
+      }, true);
+      host.addEventListener('mousemove', e => {
+        const p = this._press;
+        if (p && p.down) p.far = Math.max(p.far, Math.abs(e.clientX - p.x), Math.abs(e.clientY - p.y));
+      }, true);
+      const open = e => {
+        const press = this.pressNow();
+        if (press && press.far > CLICK_PX) return; // a right-drag: it turned the map, and it opens nothing
+        const ev = this._pointerEvent({ originalEvent: e });
+        // What was under the pointer when the button went down, not where the hand ended up: the menu belongs to
+        // what was pressed. (The event itself is handed on as it is, so the menu opens where the pointer is.)
+        if (press) {
+          ev.containerPoint = this.mouseEventToContainerPoint({ clientX: press.x, clientY: press.y });
+          ev.layerPoint = ev.containerPoint;
+          ev.latlng = this.containerPointToLatLng(ev.containerPoint);
+        }
+        // Whatever is drawn under the pointer takes it first, exactly as it takes every other press (onPointer):
+        // a shape's own menu comes from there, and only bare map reaches the map's.
+        for (const hook of this._pointerHooks) if (hook('contextmenu', ev) === true) return;
+        this.fire('contextmenu', ev);
+      };
+      host.addEventListener('contextmenu', e => {
+        if (e._stopped) return;      // something drawn on the map, or a piece of furniture over it, took it first
+        e.preventDefault();          // the app's menu or none: never the browser's own, anywhere on the map
+        // Held while the button is still down (the page raises its menu before the drag on one system and after it
+        // on another): only at the end is it known how far the hand went. Raised by the keyboard - Shift+F10, the
+        // menu key - or by a long press of a finger, there is no press to wait for and it opens at once.
+        if (this._press && this._press.down) this._menuWaiting = e;
+        else open(e);
+      });
+      this._gl.on('mouseup', () => {
+        if (this._press) { this._press.down = false; this._press.ended = Date.now(); }
+        const waiting = this._menuWaiting;
+        this._menuWaiting = null;
+        if (waiting) open(waiting);
+        const enders = this._pressEnders;
+        this._pressEnders = null;
+        if (enders) for (const fn of enders) fn();
+      });
+    },
+
     _relayEvents() {
-      const pointer = ['click', 'dblclick', 'mousemove', 'mousedown', 'mouseup', 'mouseout', 'mouseover', 'contextmenu'];
+      this._relayMenu();
+      const pointer = ['click', 'dblclick', 'mousemove', 'mousedown', 'mouseup', 'mouseout', 'mouseover'];
       for (const type of pointer) {
         this._gl.on(type, e => {
           // Anything the furniture over the map has already handled is not an event on the map

@@ -1020,10 +1020,13 @@ window.MB = window.MB || {};
      * The same label in two copies of the world is sent once: js/mgrs.js hands out one label per copy, and the
      * engine draws every copy of what it is given by itself. */
     _symbols(pane, features, n) {
+      if (!kit.pictures) return null;
+      const paneKey = pane.name + '\u0000' + kit.stamp(this.map);
       const markers = this._objsOf(pane).filter(l => l._sunk);
-      if (!markers.length) return null;
+      if (!markers.length) { kit.pictures.inUse(paneKey, null); return null; }
       const ids = new Map();
       const seen = new Set();
+      const using = new Set();   // the labels this pane draws with, so none of them is given back while it rests
       let any = false;
       for (let i = 0; i < markers.length; i++) {
         const marker = markers[i];
@@ -1031,19 +1034,23 @@ window.MB = window.MB || {};
         if (!rec) continue;
         const ll = marker.getLatLng();
         if (!ll) continue;
+        using.add(rec.key);
+        // Every marker is told where its picture sits, whether or not a symbol is sent for it: two markers at one
+        // place with one picture between them are both drawn (once) and both clickable.
+        marker._drawBox = rec.box;
         const lng = wrapLng(ll.lng);
         const key = rec.id + '\u0000' + lng.toFixed(6) + '\u0000' + ll.lat.toFixed(6);
+        ids.set(kit.stamp(marker), n);
         if (seen.has(key)) continue;
         seen.add(key);
-        marker._drawBox = rec.box;
         features.push({
           type: 'Feature', id: kit.stamp(marker),
           geometry: { type: 'Point', coordinates: [lng, ll.lat] },
           properties: { k: 'sym', run: n, i, img: rec.id, off: rec.offset, op: num(marker.options.opacity, 1) }
         });
-        ids.set(kit.stamp(marker), n);
         any = true;
       }
+      kit.pictures.inUse(paneKey, using);
       if (!any) return null;
       const id = 'mb-d-' + pane.name + '-' + n;
       return { run: { kind: 'geo', layers: [{ id: id + '-sym', kind: 'sym', run: n }], sig: 'sym' }, ids };
@@ -1245,10 +1252,15 @@ window.MB = window.MB || {};
       if (array) paint['line-dasharray'] = array;
       // Only where a run really holds an offset stroke: a layer that asks for none is one expression less to read.
       if (spec.off) paint['line-offset'] = ['get', 'lo'];
+      const layout = { 'line-cap': dash[1], 'line-join': dash[2], 'line-sort-key': ['get', 'i'] };
+      // A stroke drawn beside its line (a chart band) runs outside the corner it turns, and a mitered corner
+      // sharper than a right angle would run a long spike out of it. Past twice the width the corner is cut off
+      // instead, which is what a chart band's corner looks like on paper.
+      if (spec.off && layout['line-join'] === 'miter') layout['line-miter-limit'] = 2;
       return Object.assign(base, {
         type: 'line',
         filter: mine([['==', ['get', 'st'], 1], ['==', ['get', 'dk'], spec.dash], ['!=', ['get', 'k'], 'dot']]),
-        layout: { 'line-cap': dash[1], 'line-join': dash[2], 'line-sort-key': ['get', 'i'] },
+        layout,
         paint
       });
     },

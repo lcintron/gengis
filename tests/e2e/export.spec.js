@@ -455,3 +455,89 @@ test('a picture at the deepest resolution offered really has that many pixels in
     expect(status, 'and nothing to apologise for').not.toContain('drew it at');
   } finally { await letSaveAgain(page); }
 });
+
+// A blended base map whose overlay stops short of the deeper level: every tile comes back, each one short of the
+// overlay. "Loaded" and "nothing failed" are both true of that, and the picture lost the overlay without a word.
+test('a sharper base map whose overlay does not reach it is not used either', async ({ page }) => {
+  await start(page);
+  const over = [];
+  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
+    const u = route.request().url();
+    const head = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+    if (!/\.(png|jpe?g|webp)(\?|$)/i.test(u)) return route.abort();
+    if (u.includes('/over/')) {
+      over.push(u);
+      if (/\/13\/\d+\/\d+/.test(u)) return route.fulfill({ status: 404, headers: head, body: '' }); // only at the deeper level
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', headers: head, body: TILE_PNG });
+  });
+  await page.evaluate(() => {
+    MB.settings.providers = [{
+      id: 'bl', name: 'Blend', type: 'multi', key: '', maxZoom: 18, tileSize: 256, format: 'image/png',
+      url: 'https://tiles.example.com/under/{z}/{x}/{y}.png', attribution: 'Blend fixture', alphas: [1, 0.5],
+      sublayers: [
+        { type: 'xyz', url: 'https://tiles.example.com/under/{z}/{x}/{y}.png', minZoom: 0, maxZoom: 18, tileSize: 256 },
+        { type: 'xyz', url: 'https://tiles.example.com/over/{z}/{x}/{y}.png', minZoom: 0, maxZoom: 18, tileSize: 256 }
+      ]
+    }];
+    MB.setBasemap('custom:bl');
+    MB.test.setView(40.7128, -74.006, 12);
+  });
+  await page.waitForFunction(() => !MB.test.moving());
+  await expect.poll(() => page.evaluate(() => MB.test.baseMapTally().got), 'the view\'s own tiles are in').toBeGreaterThan(3);
+  expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'and whole: the overlay answers at this level').toBe(0);
+
+  await catchSaves(page);
+  try {
+    await exportMap(page, 'png', 2);
+    const status = await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
+    expect(status, 'the picture is at screen detail, where the overlay is in it').toContain('screen detail');
+  } finally { await letSaveAgain(page); }
+});
+
+// A project opened while the picture waits for tiles puts another map on screen. The picture would be of that one,
+// saved under the name of the project that is gone.
+test('a project opened while the picture is being made stops it, and says so', async ({ page }) => {
+  await start(page, { tiles: true });
+  await addFeature(page, SHAPE);
+  await catchSaves(page);
+  try {
+    await openExport(page, 'png', 2);
+    await page.locator('#exportDialog [data-act="export"]').click();
+    await page.waitForFunction(() => /Loading|Drawing/.test((document.querySelector('.export-status') || {}).textContent || ''));
+    await page.evaluate(() => MB.newProject());
+    await expect.poll(() => page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent),
+      { message: 'the picture is given up on in plain words' }).toContain('The map changed');
+    expect(await page.evaluate(() => window.savedFiles.length), 'and nothing was saved').toBe(0);
+    expect(await page.evaluate(() => MB.exportMap.busy), 'the dialog can be used again').toBe(false);
+  } finally { await letSaveAgain(page); }
+  await page.locator('#exportDialog [data-act="close"]').first().click();
+});
+
+// A picture of a turned map has to say which way north is, as any printed map does.
+test('a picture of a turned map carries a north arrow, and a north-up one does not', async ({ page }) => {
+  await start(page, { tiles: true });
+  await catchSaves(page);
+  try {
+    // north-up: the corner beside the logo is the map and nothing else
+    const flatAt = (await exportMap(page, 'png', 1)).at;
+    const z = await size(page);
+    const corner = { x: 92, y: 32 };
+    const [flat] = await pixelsOf(page, flatAt, [corner]);
+    expect(isColor(flat, MAP_TILE, 24), `the bare map beside the logo (${JSON.stringify(rgb(flat))})`).toBe(true);
+    expect(z.x).toBeGreaterThan(200);
+
+    await page.evaluate(() => MB.test.setCamera(73, 0));
+    await page.waitForFunction(() => !MB.test.moving());
+    const turnedAt = (await exportMap(page, 'png', 1)).at;
+    // the arrow is drawn in the app's accent, which is nothing the map itself is made of
+    // the needle's north half is drawn in the app's accent, which is nothing the map itself is made of
+    const box = [];
+    for (let x = 70; x <= 120; x += 3) for (let y = 12; y <= 56; y += 3) box.push({ x, y });
+    const near = await pixelsOf(page, turnedAt, box);
+    expect(near.some(px => px[0] > 150 && px[1] < 140 && px[2] < 110), 'a needle beside the logo').toBe(true);
+    // and nothing of it is on the north-up picture
+    const wasBox = await pixelsOf(page, flatAt, box);
+    expect(wasBox.some(px => px[0] > 150 && px[1] < 140 && px[2] < 110), 'and none on a north-up one').toBe(false);
+  } finally { await letSaveAgain(page); }
+});

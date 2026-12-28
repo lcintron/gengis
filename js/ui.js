@@ -386,6 +386,7 @@ window.MB = window.MB || {};
       case 'export': MB.exportMap.open(); break;
       case 'install': if (MB.installPrompt) { MB.installPrompt.prompt(); MB.installPrompt = null; $('#installBtn').classList.add('hidden'); } break;
       case 'about': openDialog($('#aboutDialog')); break;
+      case 'north': MB.compass.faceNorth(); break;
       case 'present': MB.presenter.enter(); break;
       case 'cast': MB.cast.open(); break;
       case 'apis': MB.settingsDialog.open(); break;
@@ -1634,7 +1635,7 @@ window.MB = window.MB || {};
     if (MB.measureLabelText(f)) { MB.updateTooltip(f); return; } // its tooltip is its measurement label (placed by the name label)
     if (f.getTooltip()) f.unbindTooltip();
     const labelShown = MB.labelTypes.includes(f.mb.type) && MB.getLabel(f).show;
-    if (f.mb.name && !labelShown) f.bindTooltip(esc(f.mb.name), { // (text: Leaflet sets a tooltip's string as HTML)
+    if (f.mb.name && !labelShown) f.bindTooltip(esc(f.mb.name), { // (escaped: a tooltip's string is set as HTML)
       direction: 'top', className: 'mb-name-tip', offset: f.mb.type === 'marker' ? [0, MB.markerShape(f.mb.style) === 'pin' ? -30 : -4] : [0, 0] });
   }
   MB.ui.bindNameTip = bindNameTip;
@@ -1888,7 +1889,7 @@ window.MB = window.MB || {};
     if (!key && !name) { status.textContent = 'Choose a category, type an OSM tag, or a name.'; return; }
     status.textContent = 'Searching…'; out.innerHTML = '';
     try {
-      const pois = await MB.busy.track('poi', 'points of interest', MB.search.findPois(key, value, name, MB.map.getBounds(), 150));
+      const pois = await MB.busy.track('poi', 'points of interest', MB.search.findPois(key, value, name, MB.map.viewBounds(), 150));
       MB.ui.showPois(pois);
       status.textContent = pois.length ? `${pois.length} result${pois.length > 1 ? 's' : ''} in view` : 'Nothing found in the current view. Try zooming out or another category.';
     } catch (e) { status.textContent = 'Search failed: ' + e.message; }
@@ -1896,7 +1897,7 @@ window.MB = window.MB || {};
 
   MB.ui.showPois = function (pois) {
     if (MB.ui.poiLayer) MB.map.removeLayer(MB.ui.poiLayer);
-    const g = L.featureGroup([], { pmIgnore: true }).addTo(MB.map);
+    const g = L.featureGroup([]).addTo(MB.map);
     MB.ui.poiLayer = g;
     const center = MB.map.getCenter();
     pois.sort((a, b) => a.latlng.distanceTo(center) - b.latlng.distanceTo(center));
@@ -1904,7 +1905,7 @@ window.MB = window.MB || {};
     const list = document.createElement('div');
     list.className = 'poi-list';
     pois.forEach(p => {
-      const cm = L.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9, pmIgnore: true });
+      const cm = L.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9 });
       cm.bindTooltip(esc(p.name), { direction: 'top', className: 'mb-name-tip', offset: [0, -6] });
       cm.on('click', () => addPoi(p));
       cm.addTo(g);
@@ -2320,6 +2321,8 @@ window.MB = window.MB || {};
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); MB.saveToFile(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MB.selectedGroup()) { e.preventDefault(); const c = MB.duplicateLayer(MB.selectedGroup()); if (c) MB.selectGroup(c.id); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MB.selected) { e.preventDefault(); const n = MB.duplicateFeature(MB.selected.mb.id); if (n) MB.selectFeature(n); return; }
+      // Shift+N: the map back to north and flat (the compass button does the same, js/compass.js).
+      if (e.shiftKey && e.key.toLowerCase() === 'n' && MB.compass) { e.preventDefault(); MB.compass.faceNorth(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { if (MB.multi && MB.multi.size > 1) { e.preventDefault(); MB.deleteMulti(); return; } if (MB.selected) { e.preventDefault(); if (MB.isFeatureLocked(MB.selected)) MB.toast('Object is locked'); else MB.removeFeature(MB.selected.mb.id); } return; }
       if (e.key === 'Enter' && MB.measure.active) { MB.measure.finish(); return; }

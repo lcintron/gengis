@@ -223,6 +223,9 @@ function offlineApp(device, opts) {
   const node = () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false }, setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], innerHTML: '', textContent: '' });
   const map = {
     getZoom: () => view.zoom, getBounds: () => L.latLngBounds(view.bounds),
+    // What should I load: the view's box, capped (js/mapkit/map.js). Flat and north-up - which is every view here -
+    // it is the view itself.
+    viewBounds: () => L.latLngBounds(view.bounds),
     on() {}, off() {}, hasLayer: () => false, addLayer() {}, removeLayer() {}
   };
   // Tile requests can be held part-way, so a test can look at the app while a download is in flight.

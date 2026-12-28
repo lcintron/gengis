@@ -28,6 +28,7 @@ function makeAdsb() {
     createPane: () => node(), getPane: () => node(), on() {}, getZoom: () => 9,
     getCenter: () => ({ wrap: () => ({ lat: 40.64, lng: -73.78, distanceTo: () => 30000 }) }),
     getBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }),
+    viewBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }), // flat, the view itself
     removeLayer: m => { layers.delete(m); }, closePopup() {},
     attributionControl: { addAttribution() {}, removeAttribution() {} }
   };

@@ -67,6 +67,7 @@
           <button data-act="geojson"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg><span>Export GeoJSON</span></button>
           <button data-act="export"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg><span>Export image or PDF</span></button>
           <hr>
+          <button data-act="north"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 4.5l3.2 8.2L12 11l-3.2 1.7z" fill="currentColor" stroke="none"/></svg><span>Face north (Shift+N)</span></button>
           <button data-act="present"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M10 8.5v4l3.5-2z" fill="currentColor"/><path d="M8 21h8"/></svg><span>Presenter mode</span></button>
           <button data-act="cast"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><path d="M2 20h.01"/></svg><span>Cast to a screen</span></button>
           <button data-act="apis"><svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg><span>Map &amp; search APIs</span></button>
@@ -165,7 +166,7 @@
     <h3>Shortcuts</h3>
     <p class="kbd-list"><kbd>V</kbd> select · <kbd>G</kbd> move · <kbd>K</kbd> scale and rotate (drag a handle: <kbd>Shift</kbd> keeps proportions, <kbd>Alt</kbd> from the center; the round handle turns it, <kbd>Shift</kbd>: 15° steps) · <kbd>F</kbd> presenter · <kbd>M</kbd> marker · <kbd>T</kbd> text · <kbd>L</kbd> line · <kbd>P</kbd> polygon (its button: preset shapes) · <kbd>R</kbd> rectangle (again: next mode) · <kbd>C</kbd> circle · <kbd>S</kbd> image · <kbd>I</kbd> icon · <kbd>N</kbd> annotate · <kbd>D</kbd> distance · <kbd>A</kbd> area · <kbd>Esc</kbd> cancel · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> undo/redo · <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate · <kbd>Ctrl</kbd>+<kbd>S</kbd> save file · <kbd>/</kbd> search</p>
     <h3>License</h3>
-    <p>Free for noncommercial use under the <a href="https://polyformproject.org/licenses/strict/1.0.0" target="_blank" rel="noopener">PolyForm Strict License 1.0.0</a>. Commercial use, changes and redistribution need a commercial license: <a href="https://github.com/lcintron" target="_blank" rel="noopener">contact Luis Cintron</a>. Bundled Leaflet, Leaflet-Geoman, polygon-clipping, html-to-image and the Lucide icons keep their own licenses.</p>
+    <p>Free for noncommercial use under the <a href="https://polyformproject.org/licenses/strict/1.0.0" target="_blank" rel="noopener">PolyForm Strict License 1.0.0</a>. Commercial use, changes and redistribution need a commercial license: <a href="https://github.com/lcintron" target="_blank" rel="noopener">contact Luis Cintron</a>. Bundled MapLibre GL JS, polygon-clipping, html-to-image and the Lucide icons keep their own licenses.</p>
     <h3>Data sources</h3>
     <ul class="about-sources">
       <li><b>Map tiles</b>: Esri World Imagery, OpenStreetMap, OpenTopoMap, CyclOSM, CARTO, or your own providers. Each has its own usage policy; attribution shows on the map.</li>
@@ -272,6 +273,7 @@
 <script src="js/fileimports.js"></script>
 <script src="js/places.js"></script>
 <script src="js/locate.js"></script>
+<script src="js/compass.js"></script>
 <script src="js/project.js"></script>
 <script src="js/offline.js"></script>
 <script src="js/busy.js"></script>

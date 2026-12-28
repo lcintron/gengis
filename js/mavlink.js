@@ -636,11 +636,10 @@ window.MB = window.MB || {};
         if (v.marker) { MB.map.removeLayer(v.marker); v.marker = null; }
         const size = SIZE[shape];
         v.marker = L.marker(ll, {
-          pane: 'mb-uav', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
+          pane: 'mb-uav', keyboard: false, bubblingMouseEvents: true,
           icon: L.divIcon({ className: 'mb-uav mb-uav-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
             html: `<div class="mb-uav-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-uav-label"></span>` })
         });
-        v.marker.options.pmIgnore = true;
         v.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
@@ -657,7 +656,7 @@ window.MB = window.MB || {};
         if (v.line.options.color !== color) v.line.setStyle({ color });
       } else if (v.line) { MB.map.removeLayer(v.line); v.line = null; }
       if (cf.trails && !v.gcs && v.home) {
-        if (!v.homeMarker) v.homeMarker = L.marker([v.home.lat, v.home.lon], { pane: 'mb-uav-trail', interactive: false, keyboard: false, pmIgnore: true,
+        if (!v.homeMarker) v.homeMarker = L.marker([v.home.lat, v.home.lon], { pane: 'mb-uav-trail', interactive: false, keyboard: false,
           icon: L.divIcon({ className: 'mb-uav-home', iconSize: [16, 16], iconAnchor: [8, 8], html: 'H' }) }).addTo(MB.map);
         else v.homeMarker.setLatLng([v.home.lat, v.home.lon]);
       } else if (v.homeMarker) { MB.map.removeLayer(v.homeMarker); v.homeMarker = null; }

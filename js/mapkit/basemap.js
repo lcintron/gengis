@@ -46,7 +46,7 @@ window.MB = window.MB || {};
   const tallies = new Map();
   function tally(gen) {
     let t = tallies.get(gen);
-    if (!t) tallies.set(gen, t = { asked: 0, got: 0, failed: 0, canceled: 0, partial: 0, tries: 0 });
+    if (!t) tallies.set(gen, t = { asked: 0, got: 0, failed: 0, canceled: 0, partial: 0, tries: 0, lastTry: 0 });
     return t;
   }
   const genOf = url => { const m = /^gengis:\/\/t\/(\d+)\//.exec(String(url)); return m ? +m[1] : null; };
@@ -103,7 +103,7 @@ window.MB = window.MB || {};
    * A sublayer that will not load is left out rather than taking the tile down with it, which is what the previous
    * library's own per-tile blending did; a tile none of them loads for is no tile.
    */
-  function blend(parts, abort, short) {
+  function blend(parts, abort, short, whole) {
     return Promise.all(parts.map(p => loadImage(p.url, abort).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
       .then(loaded => {
         const got = loaded.filter(g => g && g.img);
@@ -113,7 +113,8 @@ window.MB = window.MB || {};
         }
         // A sublayer short of its picture: the tile is drawn with what there is, and the caller is told, because the
         // engine keeps what it is handed and would show that gap until the base map was switched.
-        if (got.length < parts.length && typeof short === 'function') short();
+        if (got.length < parts.length) { if (typeof short === 'function') short(); }
+        else if (typeof whole === 'function') whole();
         const top = got[got.length - 1].img;
         if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return { data: top };
         let w = 0, h = 0;
@@ -156,7 +157,11 @@ window.MB = window.MB || {};
     }
     if (t) t.asked++;
     const short = () => { if (t) t.partial++; askForTheRestLater(gen); };
-    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort) : blend(parts, abort, short);
+    // A tile that came back with every one of its sublayers on it, after one was missing: the sublayer is up again,
+    // and this base map has its full allowance of asking back.
+    const whole = () => { if (t && t.tries && !t.partial) t.tries = 0; };
+    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort)
+      : blend(parts, abort, short, whole);
     if (!t) return tile;
     return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) t.canceled++; else t.failed++; throw e; });
   }
@@ -168,15 +173,21 @@ window.MB = window.MB || {};
    * of requests.
    */
   const RETRY_MS = [4000, 12000]; // (the tests shorten these through kit.baseMapProtocol.retryMs)
+  // And the allowance comes back after this long: a sublayer that goes down again an hour later is worth asking
+  // for again, where asking every few seconds for one that is gone is not.
+  const RETRY_AGAIN_MS = 5 * 60 * 1000;
   const bases = new Map(); // generation -> the base map on the map, while it is on it
   function askForTheRestLater(gen) {
     const base = bases.get(gen), t = tally(gen);
-    if (!base || base._retry || t.tries >= RETRY_MS.length) return;
+    if (!base) return;
+    if (t.tries >= protocol.retryMs.length && t.lastTry && Date.now() - t.lastTry >= protocol.retryAgainMs) t.tries = 0;
+    if (base._retry || t.tries >= protocol.retryMs.length) return;
     base._retry = setTimeout(() => {
       base._retry = null;
       const map = base._map;
       if (!map || map.baseMap() !== base || !t.partial) return; // switched away, or the sublayer came back by itself
       t.tries++;
+      t.lastTry = Date.now();
       t.partial = 0;
       const src = map.engine().getSource(base.id);
       // The same addresses again: the engine takes that as "this source has changed" and asks for every tile of the
@@ -226,6 +237,12 @@ window.MB = window.MB || {};
 
   // The one address the engine is given for every tile of this base map.
   const tileTemplate = base => `${SCHEME}://t/${base._gen}/{z}/{x}/{y}`;
+  // The base map a layer of the engine's belongs to, let go of: its spec, its counts and anything it had waiting.
+  function forgetById(id) {
+    const m = /^mb-basemap-(\d+)$/.exec(String(id));
+    const base = m && bases.get(+m[1]);
+    if (base) base.forget();
+  }
 
   // The whole of what a base map tells the engine: one raster source, one raster layer, and the map's zoom range.
   function describe(base) {
@@ -284,6 +301,10 @@ window.MB = window.MB || {};
           map.removeEngineLayer(id);
           if (gl.getSource(id)) gl.removeSource(id);
           delete map._baseMapIds[id];
+          // Every base map that had a layer here is let go of, not only the one that was last the map's: a sharper
+          // one laid over another (over, below) leaves two, and the one underneath would keep its spec, its tally
+          // and its retry for the rest of the session.
+          forgetById(id);
         }
         if (was) was.forget(); // (only now: until the layer goes, the tiles already in flight are still that base map's)
       }
@@ -412,5 +433,5 @@ window.MB = window.MB || {};
   });
 
   kit.BaseMap = BaseMap;
-  const protocol = kit.baseMapProtocol = { scheme: SCHEME, register, handler, addressOf, picturesOf, blend, deeperSpec, specs, tallies, retryMs: RETRY_MS };
+  const protocol = kit.baseMapProtocol = { scheme: SCHEME, register, handler, addressOf, picturesOf, blend, deeperSpec, specs, tallies, retryMs: RETRY_MS, retryAgainMs: RETRY_AGAIN_MS };
 })(window.MB);

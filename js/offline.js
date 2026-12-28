@@ -542,7 +542,9 @@ window.MB = window.MB || {};
     },
 
     openDialog(existing) {
-      const bounds = MB.map.getBounds();
+      // The upright box around what is on screen: tiles are squares of a north-up grid, so a turned or tilted view
+      // is downloaded as the box it fits in - a little more ground than the screen shows, never less.
+      const bounds = MB.map.viewBounds();
       const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];
       const zNow = Math.round(MB.map.getZoom());
@@ -553,7 +555,7 @@ window.MB = window.MB || {};
       el.className = 'modal';
       el.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="oaTitle">
         ${MB.modalCloseHtml}<h2 id="oaTitle">Download area for offline use</h2>
-        <p class="note">Current view, <b>${esc(currentBasemapName())}</b>.${community ? ' Volunteer-run server: capped at ' + cap.toLocaleString() + ' tiles; use a keyed provider for large areas.' : ''}</p>
+        <p class="note">The area around the view, <b>${esc(currentBasemapName())}</b>.${community ? ' Volunteer-run server: capped at ' + cap.toLocaleString() + ' tiles; use a keyed provider for large areas.' : ''}</p>
         <div class="row"><label>Name</label><input type="text" id="oaName" value="${esc(existing ? existing.name : 'Area ' + (this.areas.length + 1))}"></div>
         <div class="row"><label>Min ${MB.zoomIcon}</label><input type="range" id="oaMin" min="${Math.max(2, zNow - 6)}" max="${maxZ}" value="${existing ? existing.zMin : Math.max(2, zNow - 2)}"><span class="val" id="oaMinVal"></span></div>
         <div class="row"><label>Max ${MB.zoomIcon}</label><input type="range" id="oaMax" min="${Math.max(2, zNow - 6)}" max="${maxZ}" value="${existing ? existing.zMax : Math.min(maxZ, zNow + 3)}"><span class="val" id="oaMaxVal"></span></div>

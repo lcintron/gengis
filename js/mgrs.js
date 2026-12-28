@@ -187,7 +187,7 @@ window.MB = window.MB || {};
         }
         if (N >= 84) { const part = [[84, w], [84, e]]; if (line(part)) lines.gzd.push(part); }
       }
-      const add = (list, color, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-mgrs', color, weight, opacity, interactive: false, pmIgnore: true }).addTo(this.group); };
+      const add = (list, color, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-mgrs', color, weight, opacity, interactive: false }).addTo(this.group); };
       add(lines.fine, FINE, 1, 0.55);
       add(lines.sq, SQ100, 1.4, 0.9);
       add(lines.gzd, GZD, 2.2, 0.95);
@@ -221,12 +221,13 @@ window.MB = window.MB || {};
         return runs.filter(r => r.length > 1).map(r => r.map(p => [p.lat, p.lon + off]));
       };
       const digits = v => (step >= 1000 ? pad((v / 1000) % 100, 2) : pad((v / 100) % 1000, 3)); // the figures a map shows by its lines
-      // Each line's figures where it crosses the label line (the clear area's bottom or left edge, or a center line).
+      // Each line's figures at the first rail it crosses - the clear area's bottom edge or its left one, or the
+      // center lines - whichever that is, because a turned map puts eastings across the screen and northings up it.
       const spots = MB.grids.spots();
-      const label = (runs, axis, text, kind) => {
+      const label = (runs, text) => {
         for (const r of runs) {
-          const p = MB.grids.crossing(r.map(ll => map.latLngToContainerPoint(ll)), axis, axis === 'y' ? spots.y : spots.x);
-          if (p && MB.grids.fits(p, text, kind, spots)) { labels.push({ at: map.containerPointToLatLng(p), text, cls: kind }); return; }
+          const spot = MB.grids.labelSpot(r.map(ll => map.latLngToContainerPoint(ll)), text, spots);
+          if (spot) { labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls }); return; }
         }
       };
       // Each run is drawn in the one copy of the world it belongs to and only once (see the loop over copies in
@@ -236,13 +237,13 @@ window.MB = window.MB || {};
         const runs = trace(v, true, n0, n1);
         if (!runs.length) continue;
         (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
-        if (step < 100000) label(runs, 'y', digits(v), 'v');
+        if (step < 100000) label(runs, digits(v));
       }
       for (let v = Math.ceil(n0 / step) * step; v <= n1; v += step) {
         const runs = trace(v, false, e0, e1);
         if (!runs.length) continue;
         (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
-        if (step < 100000) label(runs, 'x', digits(v + (v < 0 ? 10000000 : 0)), 'h');
+        if (step < 100000) label(runs, digits(v + (v < 0 ? 10000000 : 0)));
       }
       // the 100 km squares' letters, at their centers
       if (step >= 10000 && this.squarePx >= 90) {

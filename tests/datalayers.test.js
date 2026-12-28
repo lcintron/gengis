@@ -40,6 +40,7 @@ function makeData(opts) {
     attributionControl,
     createPane: () => ({ style: {} }), getPane: () => ({ style: {} }), on() {},
     getZoom: () => 10, getBounds: () => ({ getSouth: () => 39, getNorth: () => 41, getWest: () => -101, getEast: () => -99 }),
+    viewBounds: () => ({ getSouth: () => 39, getNorth: () => 41, getWest: () => -101, getEast: () => -99 }), // flat, the view itself
     removeLayer() {}, getSize: () => ({ x: 800, y: 600 })
   };
   const L = {

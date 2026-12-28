@@ -757,3 +757,52 @@ test('the credits do not change while a sharper base map is laid over the one on
   app.MB.map.dropBaseMap(deeper);
   assert.equal(credits(), before);
 });
+
+test('a base map taken off is let go of whole, the one that was lying under another included', () => {
+  const app = loadApp();
+  app.MB.setBasemap('osm');
+  const screen = app.MB.baseLayer;
+  const deeper = app.MB.map.setBaseMap(app.MB.map.sharperBaseMap(2), { over: true });
+  const gens = [screen._gen, deeper._gen];
+  for (const g of gens) assert.equal(app.MB.kit.baseMapProtocol.specs.has(g), true, 'both are on the map');
+
+  app.MB.setBasemap('topo'); // a project opened while a picture was being made: another base map, in their place
+  for (const g of gens) {
+    assert.equal(app.MB.kit.baseMapProtocol.specs.has(g), false, 'neither is still asked for its tiles');
+    assert.equal(app.MB.kit.baseMapProtocol.tallies.has(g), false, 'and neither is still counted');
+  }
+});
+
+test('the allowance to ask again comes back when the sublayer does, and after a long enough wait', async () => {
+  const app = loadApp();
+  const P = app.MB.kit.baseMapProtocol;
+  P.retryMs = [20, 50];
+  const tile = async (whole) => {
+    const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
+    asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
+    if (whole) { asked[1].naturalWidth = 256; asked[1].naturalHeight = 256; asked[1].onload(); } else asked[1].onerror();
+    return answer;
+  };
+  const t = () => P.tallies.get(app.MB.baseLayer._gen);
+  await tile(false);
+  await new Promise(r => setTimeout(r, 60));
+  await tile(false);
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(t().tries, 2, 'both asks used up');
+
+  await tile(true); // the sublayer is back
+  assert.equal(t().tries, 0, 'and the base map may ask again if it goes down later');
+
+  // used up again, and left alone long enough: the allowance comes back by itself
+  await tile(false);
+  await new Promise(r => setTimeout(r, 60));
+  await tile(false);
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(t().tries, 2);
+  P.retryAgainMs = 10;
+  await new Promise(r => setTimeout(r, 30));
+  await tile(false);
+  assert.equal(t().tries, 0, 'left alone long enough, the allowance is back');
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(t().tries, 1, 'and the base map asks once more, a long time after the last round');
+});

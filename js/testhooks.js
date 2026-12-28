@@ -202,6 +202,62 @@ window.MB = window.MB || {};
       return { parts, repeats };
     },
 
+    /* The same label drawn both ways at once, for a case to compare: one marker in a pane the map draws itself
+     * (a picture of the element, js/mapkit/picture.js) and one in a pane the page draws as an element. The two
+     * are the same markup under the same stylesheet, so what they look like must match, half-transparent ink and
+     * shadows and all. Returns where each of them is. */
+    labelTwice(kind, a, b) {
+      const text = kind === 'text', empty = kind === 'empty';
+      // A grid label's class, so the test label carries the shadows the stylesheet gives those, and a color and a
+      // size of its own: ink laid down more than once (once per shadow) comes out too solid, which solid white
+      // text at eleven pixels could hardly show.
+      const className = text ? 'mb-grid-label mb-grid-v' : 'mb-data-icon';
+      const html = text ? '<span style="color: rgba(255,255,255,.55); font-size: 22px">8888</span>'
+        : '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="6.5" fill="rgba(255,255,255,.92)" stroke="#ef6c00" stroke-width="2.3"/><rect x="7.5" y="9.3" width="9" height="5.4" rx="1" fill="none" stroke="#ef6c00" stroke-width="1.6"/></svg>';
+      const icon = () => (empty
+        ? L.divIcon({ className: 'mb-place', iconSize: null, html: '<span></span>' })   // nothing to draw: the kit must give up on it
+        : text
+          ? L.divIcon({ className, iconSize: null, html })
+          : L.divIcon({ className, html, iconSize: [22, 22], iconAnchor: [11, 11] }));
+      if (!MB.map.getPane('mb-places')) MB.map.createPane('mb-places').style.zIndex = 365;
+      const put = (pane, at) => L.marker(MB.map.containerPointToLatLng(L.point(at.x, at.y)),
+        { pane, icon: icon(), interactive: false, keyboard: false }).addTo(MB.map);
+      MB.test._twice = (MB.test._twice || []);
+      MB.test._twice.forEach(m => m.remove());
+      MB.test._twice = [put('mb-places', a), put('markerPane', b)];
+      return { drawn: a, html: b, by: MB.test._twice.map(m => MB.map.drawnMarker(m).by) };
+    },
+
+    /* Two of the same label at exactly the same place, in a pane the map draws itself. The map draws one picture
+     * and sends one symbol for the two of them - drawing the same thing twice over itself is wasted work - and
+     * both markers must still be there to be clicked. Returns what each of them is drawn as. */
+    twinsAtOnePoint(at) {
+      if (at) {
+        const where = MB.map.containerPointToLatLng(L.point(at.x, at.y));
+        const icon = () => L.divIcon({ className: 'mb-data-icon', iconSize: [22, 22], iconAnchor: [11, 11],
+          html: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="rgba(255,255,255,.92)" stroke="#ef6c00" stroke-width="2.3"/></svg>' });
+        if (!MB.map.getPane('mb-data-markers')) MB.map.createPane('mb-data-markers').style.zIndex = 366;
+        (MB.test._twins || []).forEach(m => m.remove());
+        MB.test._twins = [0, 1].map(() => L.marker(where, { pane: 'mb-data-markers', icon: icon() }).addTo(MB.map));
+      }
+      return (MB.test._twins || []).map(m => MB.map.drawnMarker(m));   // asked again once they are drawn
+    },
+
+    // The map's graphics context taken away, as a driver reset takes it. The browser may hand it back by itself;
+    // what a case checks is what the app does when it does not (js/app.js, noMapMessage).
+    loseEngineContext() {
+      const canvas = MB.map.getContainer().querySelector('canvas');
+      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      const lose = gl && gl.getExtension('WEBGL_lose_context');
+      if (!lose) return false;
+      lose.loseContext();
+      return true;
+    },
+
+    // What the map's own label shop is holding: how many pictures, how many attempts at ones it could not draw,
+    // how many it has given up on, and how many it counted as unused at the last sweep.
+    pictureStats() { return MB.kit.pictures.stats(); },
+
     // The icons a data layer or an imported file has drawn, the same way.
     dataIcons() {
       const out = [];
@@ -228,7 +284,9 @@ window.MB = window.MB || {};
       const gl = MB.map.engine();
       const ids = MB.map.engineLayers().filter(id => id.indexOf('mb-d-' + pane + '-') === 0 && /-sym$/.test(id));
       if (!ids.length) return 0;
-      return gl.queryRenderedFeatures({ layers: ids }).length;
+      // The whole map, named as a box: asked without one, the engine takes the options for a point and says so.
+      const size = MB.map.getSize();
+      return gl.queryRenderedFeatures([[0, 0], [size.x, size.y]], { layers: ids }).length;
     },
 
     // How far the object is turned, in degrees: its own angle where it has one (a text, an image, an icon marker),
@@ -304,6 +362,20 @@ window.MB = window.MB || {};
       const g = MB.grids && MB.grids.group;
       return g && MB.map.hasLayer(g) ? g.getLayers().length : 0;
     },
+    // The figures the grid has placed: the text of each and which rail placed it ('v': above a point on the bottom
+    // rail, 'h': beside one on the left). A turned map puts a meridian on the left rail and a parallel on the
+    // bottom one, so this says the grid is still labeled whatever the bearing.
+    // Read from what the grid put on the map rather than from the page, because a label of the grid's is a marker
+    // with no size of its own and this build does not draw those yet (js/mapkit/html.js).
+    gridLabels() {
+      const g = MB.grids && MB.grids.group;
+      if (!g || !MB.map.hasLayer(g)) return [];
+      return g.getLayers().filter(l => typeof l.getIcon === 'function').map(l => {
+        const o = (l.getIcon() || {}).options || {};
+        const cn = String(o.className || ''), text = String(o.html || '').replace(/<[^>]*>/g, '').trim();
+        return { text, cls: /mb-grid-v\b/.test(cn) ? 'v' : /mb-grid-h\b/.test(cn) ? 'h' : 'other' };
+      });
+    },
     // Whether the base map is really underneath everything the map draws. Only the map can answer it: what is drawn
     // is not elements of the page that a test could read the order of.
     baseMapUnderneath() { return MB.map.baseMapUnderneath(); },
@@ -318,13 +390,20 @@ window.MB = window.MB || {};
     // object that no longer exists shows up here as one more than the project holds.
     picturesDrawn() { return MB.map.drawnPictures(); },
 
-    // What a text holds, as the app reads it: its box while it is on the map, the model otherwise. Typing in one
-    // waits for the editor (area "text"); what it says can be asked for now.
+    // What a text holds, as the app reads it: its box while it is on the map, the model otherwise.
     textOf(id) { const l = at(id); return l ? MB.features.textOf(l) : null; },
 
     // The box a text is typed in, while it is on the map.
-    textBox(id) { return notPorted('text'); },
-    focusText(id) { return notPorted('text'); },
+    textBox(id) { const l = at(id); return (l && l.pm && l.pm.textArea) || null; },
+
+    // Select the text and put the caret in its box, as a click into it leaves things.
+    focusText(id) {
+      const l = at(id);
+      if (!l) return false;
+      MB.selectFeature(l);
+      try { l.pm.focus(); } catch (e) { return false; }
+      return true;
+    },
 
     // How many draw-tool cursor markers follow the pointer (one while a tool is armed, none otherwise).
     drawCursors() { return notPorted('draw'); },
@@ -373,6 +452,12 @@ window.MB = window.MB || {};
     // base map answers it: null where a level deeper would be past the provider, or would lose a sublayer of a
     // blended map that is drawn at this level.
     sharperBaseMap(scale) { const spec = MB.map.sharperBaseMap(scale); return spec ? { tileSize: spec.options.tileSize, zoomOffset: spec.options.zoomOffset } : null; },
+    // The box around what is on screen, and the box the app asks the world for: the second is the first capped to
+    // a few screens of ground, because a tilted view runs to the horizon and nothing should be loaded for that.
+    viewBox() {
+      const box = b => ({ north: b.getNorth(), south: b.getSouth(), east: b.getEast(), west: b.getWest() });
+      return { view: box(MB.map.getBounds()), load: box(MB.map.viewBounds()) };
+    },
     // What became of the tiles the base map on screen asked for: asked, got, failed, canceled, partial.
     baseMapTally() { return MB.map.baseMapTally(); },
     // Whether a density is being forced on the map: a picture is read at one for a frame, and the map has to follow

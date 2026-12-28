@@ -37,13 +37,13 @@ window.MB = window.MB || {};
     const s = String(v || 'abc'), words = s.split(/\s+/);
     return words.length > 1 ? words : s.split('');
   };
-  // What this device is, read once as this file loads - which is when the map library reads it too (Leaflet 1.9.4:
-  // Browser.retina, Browser.mobile, both worked out as the library is parsed). Read again on every address they
+  // What this device is, read once as this file loads - as the library the addresses come from read it too
+  // (Leaflet 1.9.4: Browser.retina, Browser.mobile, both worked out as that library was parsed). Read again on every address they
   // would be able to disagree with the map: the browser's own zoom, or a window dragged onto a denser screen,
   // changes devicePixelRatio with no reload, and the map would go on drawing the tiles it started with while a
   // download stored the other ones and an area recorded the other density - so nothing stored would be found again
   // until the page was reloaded.
-  const RETINA = (window.devicePixelRatio || 1) > 1;  // the library's Browser.retina
+  const RETINA = (window.devicePixelRatio || 1) > 1;  // Browser.retina, as that library had it
   // Browser.mobile: a device that reports a screen orientation, or one whose user agent says so.
   const MOBILE = typeof orientation !== 'undefined' ||
     /mobile/.test(String((typeof navigator !== 'undefined' && navigator.userAgent) || '').toLowerCase());
@@ -52,11 +52,11 @@ window.MB = window.MB || {};
   // address either way, but it is the nonsense the map really asks for, and an offline area is kept under the
   // address it was fetched with.
   const OPAQUE = {};
-  // The options the map library's tile layer carries before a base map adds any: its own template filling sees these
-  // too, so an address template may name one of them ({tileSize}, {minZoom}...). All 25 of them, copied from the
-  // vendored library (vendor/leaflet/leaflet.js: the layer's defaults, then the grid layer's, then the tile
-  // layer's), and pinned by tests/offline.test.js. One is the device's own; two have no value there either, and
-  // naming one of those is the same error in the library as it is here.
+  // The options a tile layer carried before a base map added any, in the library these addresses were first built
+  // by: its own template filling saw these too, so an address template may name one of them ({tileSize},
+  // {minZoom}...). All 25 of them, written out from Leaflet 1.9.4 (the layer's defaults, then the grid layer's,
+  // then the tile layer's) and pinned by tests/offline.test.js, because an address an area was downloaded with
+  // must stay the address the map asks for. One is the device's own; two have no value there either.
   const LIB_OPTIONS = {
     pane: 'tilePane', attribution: null, bubblingMouseEvents: true,
     tileSize: 256, opacity: 1, updateWhenIdle: MOBILE, updateWhenZooming: true,
@@ -323,7 +323,7 @@ window.MB = window.MB || {};
       if (!A.can(spec)) return; // (a base map with no address template: nothing to preload)
       const z = Math.round(MB.map.getZoom());
       const maxZ = spec.options.maxZoom || 19;
-      const b = MB.map.getBounds().pad(-0.25); // the center half of the view: where a zoom in lands
+      const b = MB.map.viewBounds().pad(-0.25); // the center half of the view: where a zoom in lands
       const key = MB.state.basemap + '|' + z + '|' + b.toBBoxString();
       if (key === this.lastKey) return;
       this.lastKey = key;

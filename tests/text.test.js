@@ -62,60 +62,28 @@ function app() {
     };
     return ta;
   }
-  // Geoman's L.PM.Edit.Text, with its own focus bookkeeping: _focusChange only fires pm:textfocus/pm:textblur when
-  // what it believes changes, and enable() calls it with no event - so a text put back into edit mode while its box
-  // keeps the keyboard is announced as a blur, and the blur that really follows never comes (vendor/geoman).
-  class TextEdit {
-    constructor(layer) { this._layer = layer; this.textArea = null; this._enabled = false; this._hasFocus = false; }
+  // The box the map draws for a text (js/mapkit/html.js: a textarea, and the `pm` that reads and writes it), with
+  // the real editor put on it - js/edit/text.js is loaded into this sandbox below and handed the box, so what these
+  // cases drive is the app's own writing and not a stand-in for it: enable, disable, focus, blur, and the three
+  // events the box tells the app about itself in.
+  class TextBox {
+    constructor(layer) { this._layer = layer; this.textArea = null; }
     _initTextMarker() {
       this.textArea = textAreaEl();
-      this._onFocus = e => this._focusChange(e);
-      this._onBlur = e => this._focusChange(e);
-      this._layer.once('add', () => this._createTextMarker()); // only the first time it reaches the map
+      this.textArea.classList.add('pm-disabled');
+      this._layer.once('add', () => this._createTextMarker()); // filled the first time it reaches the map
     }
-    _createTextMarker() { if (this._layer.options.text) this.setText(this._layer.options.text); this._autoResize(); }
+    _createTextMarker() { if (this._layer.options.text) this.setText(this._layer.options.text); }
     getText() { return this.textArea.value; }
-    setText(v) { if (v !== undefined) this.textArea.value = v; this._autoResize(); }
-    _autoResize() { this._layer.options.text = this.getText(); this._layer.fire('pm:textchange', { text: this.getText() }); }
-    enabled() { return this._enabled; }
-    enable() {
-      if (this._enabled) this.disable();
-      this._focusChange();
-      this.textArea.readOnly = false;
-      this.textArea.addEventListener('focus', this._onFocus);
-      this.textArea.addEventListener('blur', this._onBlur);
-      this._enabled = true;
-    }
-    // Geoman's own: its listeners go first, then it asks its bookkeeping with no event (a blur, as far as it is
-    // concerned), and it ends by focusing the box and giving the keyboard back to whatever had it - a real focus and
-    // a real blur on the box, which nothing of Geoman's is listening for any more.
-    disable() {
-      if (!this._enabled) return;
-      this.textArea.removeEventListener('focus', this._onFocus);
-      this.textArea.removeEventListener('blur', this._onBlur);
-      this._focusChange();
-      this.textArea.readOnly = true;
-      const was = kbd.el || body;
-      this.textArea.focus();
-      this.textArea.selectionStart = this.textArea.selectionEnd = 0;
-      was.focus();
-      this._enabled = false;
-    }
-    _focusChange(e) {
-      const had = this._hasFocus;
-      this._hasFocus = !!(e && e.type === 'focus');
-      if (!had !== !this._hasFocus) this._layer.fire(this._hasFocus ? 'pm:textfocus' : 'pm:textblur');
-    }
-    // what the user does: typing in the box, and the keyboard going into it and out of it again
-    type(v) { this.textArea.value = v; this._autoResize(); }
-    focus() { this.textArea.focus(); }
-    blur() { this.textArea.blur(); }
+    setText(v) { if (v !== undefined) this.textArea.value = v == null ? '' : String(v); return this; }
+    // what the user does with the keyboard in the box: typing in it (the browser's own input event)
+    type(v) { this.textArea.value = v; this.textArea.dispatch('input'); }
   }
   class Marker extends Evented {
     constructor(latlng, options) {
       super();
       this._latlng = latlng; this.options = Object.assign({}, options); this._icon = null; this._map = null;
-      if (this.options.textMarker) { this.pm = new TextEdit(this); this.pm._initTextMarker(); }
+      if (this.options.textMarker) { this.pm = new TextBox(this); this.pm._initTextMarker(); MB.edit.text.attach(this); }
     }
     getLatLng() { return this._latlng; }
     setLatLng(ll) { this._latlng = ll; return this; }
@@ -178,12 +146,7 @@ function app() {
     }
   };
   vm.createContext(ctx);
-  for (const f of ['js/util.js', 'js/store.js', 'js/features.js', 'js/project.js']) vm.runInContext(read(f), ctx, { filename: f });
-  // js/tools.js's patch of Geoman's text editing, run against the mock class (L.PM is given after the modules are
-  // loaded: js/features.js has a box-sizing patch of its own that only the real Geoman and a real browser can take).
-  L.PM = { Edit: { Text: { prototype: TextEdit.prototype } } };
-  const textPatch = (read('js/tools.js').match(/const TextEdit = L\.PM[\s\S]*?\n      \}\n/) || [])[0];
-  if (textPatch) vm.runInContext('(function () {\n' + textPatch + '\n})();', ctx, { filename: 'tools.js TextEdit patch' });
+  for (const f of ['js/util.js', 'js/store.js', 'js/edit/text.js', 'js/features.js', 'js/project.js']) vm.runInContext(read(f), ctx, { filename: f });
   const MB = ctx.window.MB;
   const saves = [], toasts = [];
   MB.APP = { name: 'GenGIS', version: 'test' };
@@ -206,10 +169,13 @@ function app() {
   MB.ui = {};
   MB.scaler = { follow() {}, place() {}, attach() {}, detach() {} };
   MB.snap = { show() {}, hide() {} };
-  // The editor (js/edit/): nothing is dragged here. Selecting a text is what opens its box for writing
-  // (js/edit/text.js), which the mock above stands in for.
-  MB.edit = { busy: () => false, snap: { last: null },
-    handles: { attach: l => { if (l.pm && l.pm.enable) l.pm.enable(); }, detach() {}, refresh() {} } };
+  // The rest of the editor (js/edit/text.js is already there, loaded with the modules): nothing is dragged here, and
+  // selecting a text is what opens its box for writing, which is what the handles do for one (js/edit/handles.js).
+  Object.assign(MB.edit, {
+    busy: () => false,
+    snap: { last: null },
+    handles: { attach: l => { if (l.pm && l.pm.enable) l.pm.enable(); }, detach() {}, refresh() {} }
+  });
   MB.data = null;
   MB.groupOf = () => null;
   MB.dropFromSelection = () => {};
@@ -541,17 +507,18 @@ test('typing in a text saves what it says; a box off the map never writes what i
   assert.equal(MB.serializeFeature(text).text, 'Start and more');
 
   // Off the map the box is out of date: what the Text field in Properties sets does not reach it (there is nothing
-  // on the map to set), so Geoman resizing it must not write the stale words back over the model.
+  // on the map to set), so anything the box says about itself from there must not write its stale words back over
+  // the model.
   MB.setLayerVisible(MB.activeLayer().id, false);
   MB.features.setText(text, 'Set in Properties');
-  text.pm._autoResize();
+  text.pm.textArea.dispatch('input');
   assert.equal(text.mb.text, 'Set in Properties');
   assert.equal(MB.serializeFeature(text).text, 'Set in Properties');
 
   // and a text restored while its layer is hidden has a box that was never filled at all
   const kept = MB.restoreFeature({ type: 'text', latlng: [3, 4], text: 'Kept', style: MB.deepClone(MB.currentStyle) });
-  assert.equal(kept.pm.getText(), '', 'Geoman has not filled it: it has never been on the map');
-  kept.pm._autoResize();
+  assert.equal(kept.pm.getText(), '', 'nothing has filled it: it has never been on the map');
+  kept.pm.textArea.dispatch('input');
   assert.equal(kept.mb.text, 'Kept');
   assert.equal(MB.serializeFeature(kept).text, 'Kept');
 });
@@ -731,6 +698,7 @@ test('undo commits typing that is still waiting: it takes that typing back, not 
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'One', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
+  text.pm.enable(); // selected, so its box is open for writing
   text.pm.focus();
   text.pm.type('One two'); // the commit a moment later has not come yet
   MB.undo();
@@ -876,20 +844,6 @@ test('Geoman\'s text tool only re-arms itself while Text is the tool', () => {
  * draft cases above, which drive js/features.js itself.) */
 
 /* ---------------------------------------------------------------- the vendored Geoman these fixes read */
-
-test('the app tells Geoman when the box it just put back into edit mode already has the keyboard', () => {
-  // Without this, Geoman believes the box is not focused (enable() asks its own bookkeeping with no event), so the
-  // blur it would fire when the box is really left never comes - and with it nothing the app decides there.
-  const tools = read('js/tools.js');
-  assert.match(tools, /const TextEdit = L\.PM && L\.PM\.Edit && L\.PM\.Edit\.Text && L\.PM\.Edit\.Text\.prototype;/);
-  assert.match(tools, /if \(this\.textArea && !this\._hasFocus && document\.activeElement === this\.textArea\) this\._focusChange\(\{ type: 'focus' \}\);/);
-
-  // Geoman is vendored: a version that renames either of these needs the patch above looked at again.
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('this._safeToCacheDragState=!0,this._focusChange()'), 'enable() still asks with no event');
-  assert.ok(geoman.includes('_focusChange(e={}){let t=this._hasFocus;this._hasFocus=e.type==="focus"'), 'and _hasFocus is still what it keeps');
-  assert.ok(geoman.includes('this._fireTextFocus()'), 'with pm:textfocus fired from there');
-});
 
 test('Geoman still fills a text box on the first add only, and empties it into the layer options on resize', () => {
   const geoman = read('vendor/geoman/leaflet-geoman.min.js');

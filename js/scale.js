@@ -40,7 +40,10 @@ window.MB = window.MB || {};
       const block = roundNum(half * perMeter);
       const total = block * 2;
       const width = Math.round(this.options.maxWidth * total / (maxMeters * perMeter));
-      const mid = fmt(block), end = fmt(total) + ' ' + unit;
+      // Tilted, the bar is true for the row of ground across the middle of the screen and nothing else: the
+      // nearer ground is drawn larger and the farther smaller, so the distance is said to be about that.
+      const about = map.getPitch && map.getPitch() ? '\u2248\u2009' : '';
+      const mid = about + fmt(block), end = about + fmt(total) + ' ' + unit;
       if (!this._labels) {
         this._el.innerHTML = '<div class="mb-scale-bar"><span></span><span></span></div><div class="mb-scale-labels"><span>0</span><span></span><span></span></div>';
         this._labels = this._el.querySelectorAll('.mb-scale-labels span');

@@ -142,23 +142,47 @@ window.MB = window.MB || {};
   /* ---------------------------------------------------------------- what is drawn, and where */
 
   const byKey = new Map();      // key -> record
+  const usedBy = new Map();     // which records each pane is drawing with now (pane key -> Set of record keys)
   let nextId = 0;
   let pending = [];             // what this frame has asked for
   let frame = 0;
   let warned = false;
+  let era = 0;                  // bumped when every picture is thrown away (restyle): older jobs are dropped
+  let tried = 0, idleAtSweep = 0;   // what a test reads to see that the shop is not spinning (stats)
 
-  // A picture for this marker: its record when it is ready, null while it is being made (the pane is touched again
-  // when it is). `onReady` is called with the pane's name once a batch has been measured.
+  /* A picture for this marker: its record when it is ready, null while it is being made (the pane is drawn again
+   * when it arrives). `onReady` is called with the pane's name once a batch has been measured.
+   *
+   * A record that is neither ready nor queued is a hole: the marker that asked for it may have left the map before
+   * the batch ran, and every later marker of the same label would find the empty record and wait for a picture
+   * nobody is making. So a record only ever sits in the table while it is ready, queued, or known to be
+   * undrawable - and an undrawable one is tried a second time and then let be, rather than queued afresh sixty
+   * times a second. */
   function need(marker, paneName, onReady) {
     const key = keyOf(marker);
     const have = byKey.get(key);
-    if (have) { have.used = true; return have.id ? have : null; }
-    const rec = { key, id: null, used: true, idleAt: 0 };
+    if (have) {
+      have.used = true;
+      if (have.id) return have;
+      if (have.failed) return null;           // it cannot be drawn: the marker keeps its element
+      if (!have.queued) queue(have, marker, paneName, onReady);
+      return null;
+    }
+    const rec = { key, id: null, used: true, idleAt: 0, tries: 0, queued: false, failed: false };
     byKey.set(key, rec);
-    pending.push({ marker, rec, paneName, onReady });
-    if (!frame) frame = window.requestAnimationFrame ? window.requestAnimationFrame(measureBatch) : setTimeout(measureBatch, 0);
+    queue(rec, marker, paneName, onReady);
     return null;
   }
+
+  function queue(rec, marker, paneName, onReady) {
+    rec.queued = true;
+    pending.push({ marker, rec, paneName, onReady, era });
+    if (!frame) frame = window.requestAnimationFrame ? window.requestAnimationFrame(measureBatch) : setTimeout(measureBatch, 0);
+  }
+
+  // How many times a label that could not be drawn is tried before the kit stops trying (the second attempt is for
+  // a label whose stylesheet or font had not arrived the first time).
+  const MAX_TRIES = 2;
 
   /* Everything this frame asked for, measured in one go: the elements are built and appended first, then read
    * (one layout for all of them) and taken away again, and only then drawn - so the page is touched once and
@@ -172,9 +196,13 @@ window.MB = window.MB || {};
     const built = [];
     for (const job of batch) {
       const marker = job.marker, map = marker._map;
-      if (!map || job.rec.id) continue;
+      job.rec.queued = false;
+      // The marker went before its picture was made, or everything was thrown away while this batch waited: the
+      // record is given up, so the next marker that wants this label asks for it afresh.
+      if (job.era !== era || job.rec.id) continue;
+      if (!map) { forget(job.rec); continue; }
       const pane = map.getPane(marker.options.pane) || map.getPane('overlayPane');
-      if (!pane) continue;
+      if (!pane) { forget(job.rec); continue; }
       const el = marker.options.icon.createIcon();
       if (marker._extraClass) el.classList.add(marker._extraClass);
       el.style.visibility = 'hidden';
@@ -203,13 +231,11 @@ window.MB = window.MB || {};
           job.rec.width = made.width;
           job.rec.height = made.height;
           job.rec.pixelRatio = made.pixelRatio;
+          job.rec.tries = 0;
           addToEngine(b.map, job.rec, made.pixels);
-        } else {
-          byKey.delete(job.rec.key); // it could not be drawn: the marker keeps its element
-        }
+        } else cannotDraw(job.rec, null);     // nothing to draw it from: the marker keeps its element
       } catch (e) {
-        byKey.delete(job.rec.key);
-        console.warn('A label could not be drawn inside the map', e);
+        cannotDraw(job.rec, e);
       }
       const once = job.paneName + '\u0000' + kit.stamp(b.map);
       if (!told.has(once)) { told.add(once); if (job.onReady) job.onReady(job.paneName, b.map); }
@@ -219,6 +245,25 @@ window.MB = window.MB || {};
       console.warn('The map is holding more than ' + WARN_AT + ' different labels: each one is a place in the engine\'s own atlas.');
     }
     sweep();
+  }
+
+  // A record nobody is making a picture for any more: out of the table, so the next marker that wants this label
+  // asks for it afresh.
+  function forget(rec) { if (!rec.id) byKey.delete(rec.key); }
+
+  /* A label that could not be drawn. The record is kept with its count, so the next marker that wants this label
+   * tries once more (a stylesheet or a font may only have arrived since) and then no more: it is marked as one
+   * that cannot be drawn, the markers keep their elements, and the kit stops building, reading and throwing away
+   * an element for it on every frame. Said once per label.
+   *
+   * The count has to live on the record. Letting the record go after a failure would start the count afresh every
+   * time, which is the same endless trying by another route. */
+  function cannotDraw(rec, e) {
+    rec.tries++;
+    tried++;
+    if (rec.tries < MAX_TRIES) return;
+    rec.failed = true;
+    console.warn('A label could not be drawn inside the map; it is drawn as an element of the page instead', e || '');
   }
 
   // The one drawing a label holds, decoded so that it can be painted.
@@ -305,9 +350,11 @@ window.MB = window.MB || {};
     const ctx = canvas.getContext('2d');
     ctx.scale(scale, scale);
     ctx.translate(-minX, -minY);
+    // How far to the left a shadow pass puts the ink itself, which is well outside the canvas (see paintText).
+    const far = (maxX - minX) + Math.max(r.width, shot.dot ? shot.dot.right - shot.dot.left : 0) + 64;
     if (shot.dot) paintDot(ctx, shot.dot);
-    if (shot.text) paintText(ctx, shot, scale);
-    else paintSvg(ctx, shot, scale, r);
+    if (shot.text) paintText(ctx, shot, scale, far);
+    else paintSvg(ctx, shot, scale, r, far);
 
     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const place = shot.place;
@@ -369,9 +416,15 @@ window.MB = window.MB || {};
     ctx.fill();
   }
 
-  // Text, in the font the stylesheet gives it, once for every shadow and once for itself. A canvas shadow is in
-  // device pixels whatever the transform says, so its offset and blur are scaled by hand.
-  function paintText(ctx, shot, scale) {
+  /* Text, in the font the stylesheet gives it: its shadows first, back to front, then the text once.
+   *
+   * A canvas draws the ink and its shadow together, so a pass per shadow would also lay the ink down once per
+   * shadow and anything half-transparent in it would come out too solid. Each shadow pass therefore puts the ink
+   * itself far off the left of the canvas and pushes the shadow back by the same distance: what lands on the
+   * canvas is the shadow alone. The ink is then drawn once, with no shadow at all.
+   *
+   * A canvas shadow is in device pixels whatever the transform says, so its offset and blur are scaled by hand. */
+  function paintText(ctx, shot, scale, far) {
     const t = shot.text;
     ctx.save();
     ctx.font = t.font;
@@ -387,10 +440,10 @@ window.MB = window.MB || {};
     for (const s of t.list) {
       ctx.save();
       ctx.shadowColor = s.color;
-      ctx.shadowOffsetX = s.x * scale;
+      ctx.shadowOffsetX = (s.x + far) * scale;
       ctx.shadowOffsetY = s.y * scale;
       ctx.shadowBlur = s.blur * scale;
-      ctx.fillText(t.text, left, base);
+      ctx.fillText(t.text, left - far, base);
       ctx.restore();
     }
     ctx.fillText(t.text, left, base);
@@ -399,17 +452,18 @@ window.MB = window.MB || {};
   // Canvas measures a run of text a hair differently from layout; the difference is shared out either side.
   const spare = (laid, drawn) => (laid > drawn ? (laid - drawn) / 2 : 0);
 
-  // A drawing, as the page would show it: the very markup, decoded as a picture, once per shadow and once for
-  // itself.
-  function paintSvg(ctx, shot, scale, r) {
+  // A drawing, as the page would show it: the very markup, decoded as a picture. Its shadows are drawn the same
+  // way as the text's - the drawing itself off the canvas, the shadow pushed back onto it - so a half-transparent
+  // part of the drawing is laid down once and comes out as see-through as the page shows it.
+  function paintSvg(ctx, shot, scale, r, far) {
     const img = shot.svg.img;
     for (const s of shot.svg.list) {
       ctx.save();
       ctx.shadowColor = s.color;
-      ctx.shadowOffsetX = s.x * scale;
+      ctx.shadowOffsetX = (s.x + far) * scale;
       ctx.shadowOffsetY = s.y * scale;
       ctx.shadowBlur = s.blur * scale;
-      ctx.drawImage(img, r.left, r.top, r.width, r.height);
+      ctx.drawImage(img, r.left - far, r.top, r.width, r.height);
       ctx.restore();
     }
     ctx.drawImage(img, r.left, r.top, r.width, r.height);
@@ -428,9 +482,20 @@ window.MB = window.MB || {};
   // Pictures nothing has asked for in a while are given back, oldest first - never in the frame they went unused,
   // because a tile still being built may yet ask for one.
   function sweep() {
+    // What is being drawn with right now: every pane says which labels it is drawing with each time it is planned
+    // (inUse below), and a pane that is not planned between two batches goes on drawing with what it had. Asking
+    // the records themselves instead - "was this one asked for since the last sweep" - would call a pane's labels
+    // idle the moment the pane rested, and give away pictures that are on the screen.
+    const live = new Set();
+    usedBy.forEach(keys => keys.forEach(k => live.add(k)));
     const idle = [];
-    byKey.forEach(rec => { if (!rec.used && rec.id) idle.push(rec); else if (rec.used) { rec.used = false; rec.idleAt = 0; } });
+    byKey.forEach(rec => {
+      const used = rec.used || live.has(rec.key);
+      if (!used && rec.id) idle.push(rec);
+      else if (used) { rec.used = false; rec.idleAt = 0; }
+    });
     const now = Date.now();
+    idleAtSweep = idle.length;
     for (const rec of idle) if (!rec.idleAt) rec.idleAt = now;
     if (idle.length <= IDLE_KEEP) return;
     idle.sort((a, b) => a.idleAt - b.idleAt);
@@ -442,6 +507,13 @@ window.MB = window.MB || {};
     }
   }
 
+  /* Which labels a pane is drawing with now, told by whoever planned it (js/mapkit/draw.js). This is what keeps a
+   * picture while the pane that shows it rests, and lets it go once the pane stops drawing it. */
+  function inUse(paneKey, keys) {
+    if (keys && keys.size) usedBy.set(paneKey, keys);
+    else usedBy.delete(paneKey);
+  }
+
   // Everything measured again: the screen's pixel density changed (a window moved to another monitor), or the
   // stylesheet did. Whoever draws them is told to draw them again.
   function restyle() {
@@ -450,7 +522,9 @@ window.MB = window.MB || {};
       if (gl && rec.id && gl.hasImage(rec.id)) gl.removeImage(rec.id);
     });
     byKey.clear();
+    usedBy.clear();
     pending = [];       // what a frame had asked for is about to be asked for again, at the new size
+    era++;              // and what is still in flight from before belongs to nothing now
     said.clear();
     warned = false;
   }
@@ -474,9 +548,12 @@ window.MB = window.MB || {};
   }
 
   kit.pictures = {
-    takes, keyOf, need, recordOfMarker, restyle,
+    takes, keyOf, need, inUse, recordOfMarker, restyle,
     parse: { shadows, filterShadows, ring, splitTop },
     count: () => byKey.size,
+    // What the shop is holding and how hard it is working: a test reads this to see that a label nobody can draw
+    // is let be after a try or two, and that a picture a resting pane is drawing with is not called idle.
+    stats: () => ({ kept: byKey.size, tried, failed: Array.from(byKey.values()).filter(r => r.failed).length, idle: idleAtSweep }),
     MIN_SCALE, MAX_SCALE, IDLE_KEEP, WARN_AT
   };
 })(window.MB);

@@ -225,6 +225,21 @@ window.MB = window.MB || {};
            * this one press, and switched on again as soon as the press has been dealt with. A press on the bare
            * map arms it as before, so Shift and a drag still zooms to a box. */
           if (type === 'mousedown' && e.shiftKey && e.button === 0 && this._somethingAt(e)) this._skipBoxZoom();
+          /* A menu over something the page draws on the map - a pin, a text, a label - is held until the press
+           * ends, and dropped if that press was a drag: a right-drag that turns the map must leave no menu behind,
+           * wherever it happened to start. The same rule as the map's own menu (js/mapkit/map.js, _relayMenu), and
+           * the browser's own menu is kept away either way. */
+          if (type === 'contextmenu' && !e._mbHeld && this._findEventTargets(pressed(this, e), 'contextmenu').targets.length) {
+            // The press as it was, kept: by the time it is answered the page's own event is long over, and what the
+            // menu belongs to is what the button went down on.
+            const held = { _mbHeld: true, type, target: (this.pressTarget && this.pressTarget()) || e.target, clientX: e.clientX, clientY: e.clientY,
+              shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, button: e.button,
+              preventDefault() {}, stopPropagation() {} };
+            markStopped(e);
+            DomEvent.preventDefault(e);
+            this.whenPressEnds(() => { if (!this.pressDragged()) this._fireDOMEvent(held, 'contextmenu'); });
+            return;
+          }
           if (!this._fireDOMEvent(e, type)) return;
           markStopped(e);
           // A double-click an object kept for itself must not also zoom the map. The engine's own handler sits on
@@ -246,6 +261,12 @@ window.MB = window.MB || {};
     return false;
   }
   function markStopped(e) { e._stopped = true; if (e.originalEvent) e.originalEvent._stopped = true; }
+  // The event as the press that began it: what the button went down on, where the page has told the map
+  // (js/mapkit/map.js). A menu raised by the keyboard or by a finger has no such press and is read as it is.
+  function pressed(map, e) {
+    const target = map.pressTarget && map.pressTarget();
+    return target && target !== e.target ? Object.assign({}, e, { target }) : e;
+  }
   // Whether the pointer really left the object, or only crossed into something drawn inside it.
   function outsideTarget(el, e) {
     let related = e.relatedTarget;
@@ -648,10 +669,10 @@ window.MB = window.MB || {};
   });
 
   /* ---------------------------------------------------------------- a text, shown
-   * A text object is a marker whose element holds the box its words are in. Writing in one comes with the editor
-   * (js/mapkit/pending.js, area "text"); until then the box is there, read-only, with the size, the scaling and the
-   * turn the project gives it - which is what js/features.js styles and js/testhooks.js reads, through the same
-   * members the previous drawing plugin offered (pm.textArea, pm.getText, pm.setText). */
+   * A text object is a marker whose element holds the box its words are in. Here is the box: read-only, with the
+   * size, the scaling and the turn the project gives it - which is what js/features.js styles and js/testhooks.js
+   * reads, through the same members the previous drawing plugin offered (pm.textArea, pm.getText, pm.setText).
+   * Writing in it is the editor's (js/edit/text.js), which is handed the box at the end of this. */
   function textBox(marker) {
     const el = marker._icon;
     el.classList.add('pm-text-marker');
@@ -695,6 +716,9 @@ window.MB = window.MB || {};
     };
     marker.pm.textArea = ta;
     marker.pm.setText(marker.options.text || '');
+    // Writing in it is the editor's (js/edit/text.js): it puts the rest of `pm` there - enable, disable, focus - and
+    // everything the box tells the app while it is written in. Without it the box is a box of words and read-only.
+    if (MB.edit && MB.edit.text && MB.edit.text.attach) MB.edit.text.attach(marker);
   }
   // The box is as large as the words in it, and never smaller than the box every text has always had. The size is
   // asked of the browser with the box taken down to a pixel, and then:

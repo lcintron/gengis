@@ -455,7 +455,7 @@ window.MB = window.MB || {};
       const ds = this.sets[id];
       if (!ds || ds.enabled) return;
       ds.enabled = true;
-      if (!ds.group) ds.group = L.featureGroup([], { pmIgnore: true });
+      if (!ds.group) ds.group = L.featureGroup([]);
       ds.group.addTo(MB.map);
       const st = this.stateFor(id);
       st.on = true;
@@ -610,7 +610,7 @@ window.MB = window.MB || {};
     },
 
     refresh() {
-      const zoom = MB.map.getZoom(), bounds = MB.map.getBounds();
+      const zoom = MB.map.getZoom(), bounds = MB.map.viewBounds();
       this.catalog().forEach(ds => {
         if (!ds.enabled || ds.checking) return; // wait until the update stamp is known before caching anything
         const from = this.minZoomOf(ds.def);
@@ -645,7 +645,7 @@ window.MB = window.MB || {};
     // are exchanged in one step, so the layer is neither blank nor drawn (and identified) twice in between.
     settle(ds) {
       if (!ds.enabled || !ds.group) return;
-      const zoom = MB.map.getZoom(), view = MB.map.getBounds();
+      const zoom = MB.map.getZoom(), view = MB.map.viewBounds();
       if (zoom < this.minZoomOf(ds.def) || zoom > (ds.def.maxZoom == null ? Infinity : ds.def.maxZoom)) { ds.cells.forEach(c => hideCell(ds, c)); return; }
       const level = this.levelFor(ds.def, zoom), prefix = 'L' + level.idx + ':';
       const max = ds.def.maxCells || MAX_CELLS;
@@ -908,8 +908,8 @@ window.MB = window.MB || {};
     if (fresh.length) {
       const built = buildGeoJson(ds, { type: 'FeatureCollection', features: fresh });
       const layers = built.getLayers();
-      // Detach them from the group they were built in: Leaflet links each layer back to its group (event parent)
-      // and the group to all of its layers, so one surviving feature would keep its evicted siblings in memory.
+      // Detach them from the group they were built in: a group holds all of its layers and each layer holds its
+      // group back (its event parent), so one surviving feature would keep its evicted siblings in memory.
       built.clearLayers();
       layers.forEach(l => {
         const k = keyOf.get(l.feature);
@@ -917,7 +917,7 @@ window.MB = window.MB || {};
       });
       if (ds.def.borders) ds.bordersDirty = true;
     }
-    return Array.from(keys).filter(k => ds.feats.has(k)); // a geometry Leaflet could not build has no entry
+    return Array.from(keys).filter(k => ds.feats.has(k)); // a geometry that could not be built has no entry
   }
 
   function sync(ds, e) {
@@ -1085,8 +1085,8 @@ window.MB = window.MB || {};
     const lines = [];
     pairs.forEach(p => {
       // the casing first (drawn under the line), solid, not clickable
-      if (casing) lines.push(L.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: false })));
-      const line = L.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: true }));
+      if (casing) lines.push(L.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), interactive: false })));
+      const line = L.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), interactive: true }));
       const names = [p.a.label, p.b.label].filter(Boolean);
       if (names.length) line.bindTooltip(esc(names.join(' / ')), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
       lines.push(line);
@@ -1188,7 +1188,7 @@ window.MB = window.MB || {};
     const base = {
       // A mitered join fills the outside of a turn, which an offset line would otherwise leave open as a wedge at
       // every corner, and square ends meet flush where the ring closes instead of piling up into a blob.
-      pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: false,
+      pane: 'mb-data', renderer: dataRenderer(), interactive: false,
       fill: false, lineJoin: 'miter', lineCap: 'butt', color: o.color
     };
     const widths = o.band === 'comb'
@@ -1244,14 +1244,13 @@ window.MB = window.MB || {};
     const def = ds.def;
     const renderer = dataRenderer();
     return L.geoJSON(geojson, {
-      pane: 'mb-data', pmIgnore: true, renderer,
+      pane: 'mb-data', renderer,
       style: f => def.style(f.properties || {}),
       pointToLayer: (f, ll) => def.icon
-        ? L.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', pmIgnore: true, keyboard: false })
-        : L.circleMarker(ll, Object.assign({ pane: 'mb-data', pmIgnore: true, renderer }, def.style(f.properties || {}))),
+        ? L.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', keyboard: false })
+        : L.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, def.style(f.properties || {}))),
       onEachFeature: (f, layer) => {
         const p = f.properties || {};
-        layer.options.pmIgnore = true;
         layer._mbBands = bandLayers(layer); // a vignette or a comb, drawn under the area and carried with it
         const lbl = def.label ? def.label(p) : firstText(p);
         if (lbl) layer.bindTooltip(esc(String(lbl)), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
@@ -1347,8 +1346,8 @@ window.MB = window.MB || {};
         } catch (e) { /* ignore */ }
       });
     });
-    // Markers are in the marker pane, above every shape and image, stacked by Leaflet's z-index and, at the same
-    // z-index, by their order in the pane (the later one on top).
+    // Markers are in the marker pane, above every shape and image, stacked by the z-index each was given and, at
+    // the same z-index, by their order in the pane (the later one on top).
     marks.sort((a, b) => ((b._zIndex || 0) - (a._zIndex || 0)) ||
       (a.getElement().compareDocumentPosition(b.getElement()) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1));
     return marks.concat(shapes);
@@ -1463,8 +1462,8 @@ window.MB = window.MB || {};
     const more = total > hits.length ? `<div class="mb-ident-more dim">Showing ${hits.length} of ${total}</div>` : '';
     const html = `<div class="mb-popup mb-identify">${sections}${more}${hits.length && !opts.declination ? point : point.replace('<details ', '<details open ')}</div>`;
     if (identifyPopup && identifyPopup.isOpen()) MB.map.closePopup(identifyPopup);
-    // Hand Leaflet a DOM node, not the HTML string: popup.update() (called when frequencies arrive) re-renders
-    // string content from scratch, which would wipe the loaded frequencies, the listeners and the expanded state.
+    // Hand the popup a DOM node, not the HTML string: popup.update() (called when frequencies arrive) builds
+    // string content afresh, which would wipe the loaded frequencies, the listeners and the expanded state.
     const content = document.createElement('div'); content.innerHTML = html;
     const popup = identifyPopup = L.popup({ minWidth: Math.max(160, Math.min(280, MB.map.getSize().x - 72)), maxWidth: Math.max(200, Math.min(400, MB.map.getSize().x - 72)), maxHeight: Math.round(MB.map.getSize().y * 0.6), className: 'mb-data-popup', autoPanPadding: [12, 12] }).setLatLng(latlng).setContent(content.firstElementChild).openOn(MB.map);
     let pinned = hits.length === 1 ? hits[0] : null; // the expanded entry stays highlighted when the pointer leaves the list

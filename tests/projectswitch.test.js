@@ -1017,6 +1017,8 @@ test('source: a project\'s extras (base map, opacity, live sources, view) cannot
     const at = tail.indexOf(call);
     assert.ok(at > 0 && at < tail.indexOf("MB.emit('units'"), call + ' is before the events');
   }
-  assert.match(tail, /Number\.isFinite\(v\.lat\) && Number\.isFinite\(v\.lng\) && Number\.isFinite\(v\.zoom\)\) MB\.map\.setView\(\[v\.lat, v\.lng\], v\.zoom\);/);
+  assert.match(tail, /Number\.isFinite\(v\.lat\) && Number\.isFinite\(v\.lng\) && Number\.isFinite\(v\.zoom\)\) \{\s*MB\.map\.setView\(\[v\.lat, v\.lng\], v\.zoom\);/);
+  // and the camera with it: a view that says nothing of it is a flat north-up one
+  assert.match(tail, /MB\.map\.setCamera\(\{ bearing: Number\.isFinite\(v\.bearing\) \? v\.bearing : 0, pitch: Number\.isFinite\(v\.pitch\) \? v\.pitch : 0 \}\);/);
   assert.match(tail, /MB\.emit\('units', MB\.state\.units\);\s*MB\.emit\('layers'\);\s*MB\.emit\('features'\);\s*MB\.emit\('project'\);\s*\/\/[^\n]*\n\s*if \(!opts\.keepHistory\) \{ MB\.resetHistory\(\); MB\.emit\('project-opened'\); \}\s*\}$/);
 });

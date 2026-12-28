@@ -45,7 +45,6 @@ const ENTRIES = [
   ['edit.spec.js', 'a text is turned by the angle in Properties, and keeps it across a save and an open', 'edit'],
 
   // identify.spec.js
-  ['identify.spec.js', 'a text is written in from its own menu and from Properties', 'text'],
 
   // live.spec.js
   ['live.spec.js', 'a click on an aircraft opens details that follow it, and a drawing tool keeps the click', 'draw'],
@@ -60,7 +59,6 @@ const ENTRIES = [
   ['text.spec.js', 'the Text tool waits while its layer is hidden: the click says so and leaves nothing behind', 'text'],
   ['text.spec.js', 'placing a text and writing in it is one undo step; a box left empty leaves no trace', 'text'],
   ['text.spec.js', 'a text on a hidden layer still says what was typed after a reload', 'text'],
-  ['text.spec.js', 'a text that is already empty is left alone when the user clicks away from it', 'text'],
   ['text.spec.js', 'a text written in and then emptied is removed cleanly: one undo brings its words back', 'text'],
   ['text.spec.js', 'a save landing between a new text\'s first character and its commit saves nothing of the box', 'text'],
 ];

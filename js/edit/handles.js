@@ -30,7 +30,9 @@ window.MB = window.MB || {};
   let attached = null;   // the object whose handles are out
   let marks = [];        // its handles, each with _mb: { kind, path, i }
   let onRemove = null;   // the listener that takes them off when the object leaves the map
-  let parked = null;     // while the map is being panned: { ref, from, zoom } (see park below)
+  let parked = false;    // the box is holding a pan of its own (see moved below)
+  let placedAt = null;   // the camera the handles were last placed at: { ref, at, zoom, bearing, pitch }
+  let pressLive = false; // a press on a handle that has not been given up
 
   const deep = ll => (Array.isArray(ll) ? ll.map(deep) : L.latLng(ll.lat, ll.lng));
   // The ring or line at a path inside what getLatLngs() answered ([] is a line's own points).
@@ -68,19 +70,21 @@ window.MB = window.MB || {};
       keyboard: false, zIndexOffset: 2000, bubblingMouseEvents: false, pmIgnore: true, pane: 'mb-edit'
     }).addTo(MB.map);
     h._mb = Object.assign({ kind, path: [], i: 0 }, info || {});
-    // While the map is being panned the handles are moved as one, by their pane, and none of them is placed on its
-    // own (see park below).
+    // While the whole box is taking a pan, no handle is placed on its own: the box has the movement already (see
+    // moved below).
     const placeOne = h._mbPlace;
     h._mbPlace = function (project, size) { if (!parked) placeOne.call(this, project, size); };
     const el = h.getElement();
     if (el) {
-      // The engine pans from mousedown and touchstart, so a press on a handle is kept from it there rather than by
-      // preventing the press itself - that would stop the browser sending any mouse event for it, and a
-      // double-click on the map still zooms wherever it lands, handle or no handle. A click on one is marked as the
-      // handle's (js/mapkit/html.js reads this), so picking a handle up and putting it down never drops the
-      // selection; a right-click is answered below, and never reaches the object's own menu.
+      // The engine pans from mousedown and touchstart, so a press that is the handle's is kept from it there rather
+      // than by preventing the press itself - that would stop the browser sending any mouse event for it, and a
+      // double-click on the map still zooms wherever it lands, handle or no handle. A press the editor refuses -
+      // Ctrl or the right button, which turn the camera, a second finger, which pinches - is left alone, so it does
+      // on a handle what it does anywhere else. A click on one is marked as the handle's (js/mapkit/html.js reads
+      // this), so picking a handle up and putting it down never drops the selection, and a right-click is answered
+      // below and never reaches the object's own menu.
       el._mbDisableClick = true;
-      L.DomEvent.on(el, 'mousedown touchstart', L.DomEvent.stopPropagation);
+      L.DomEvent.on(el, 'mousedown touchstart', e => { if (ours(e)) L.DomEvent.stopPropagation(e); });
       el.addEventListener('pointerdown', e => grab(h, e));
       el.addEventListener('contextmenu', e => rightClick(h, e));
       if (kind === 'midpoint') el.addEventListener('click', () => clicked(h));
@@ -130,36 +134,56 @@ window.MB = window.MB || {};
    * way), which is what every other frame of the app does anyway. */
 
   const paneEl = () => MB.map.getPane('mb-edit');
+  const camera = () => ({ zoom: MB.map.getZoom(), bearing: MB.map.getBearing(), pitch: MB.map.getPitch() });
 
-  function park() {
-    if (parked || marks.length < 2) return; // (one or two handles are not worth the bookkeeping)
+  // Every handle where its point is now, with the box they are in square again - and the camera they were placed at
+  // written down, because that is what the next frame asks about.
+  function place() {
+    const el = paneEl();
+    parked = false;
+    if (el && el.style.transform) { el.style.transform = ''; el.style.willChange = ''; }
+    marks.forEach(m => m.update());
+    if (!marks.length) { placedAt = null; return; }
     const ref = MB.map.getCenter();
-    parked = { ref, from: MB.map.toScreen(ref), zoom: MB.map.getZoom() };
-    const el = paneEl();
-    if (el) el.style.willChange = 'transform'; // the box is about to move every frame: one layer, moved, not redrawn
+    placedAt = Object.assign({ ref, at: MB.map.toScreen(ref) }, camera());
   }
-  function slide() {
-    if (!parked) return;
-    if (MB.map.getZoom() !== parked.zoom) { unpark(); return; }
-    const d = MB.map.toScreen(parked.ref).subtract(parked.from);
+
+  // A frame of a movement. The box may take the whole of it only when nothing but the place the camera looks at has
+  // changed since the handles were placed: a flat map, at the same zoom and bearing, moves every point on the ground
+  // by the same pixels. A zoom, a turn, a tilt, and any movement while the map is tilted move each of them
+  // differently, so each is placed - and so is every frame while a handle is in hand, which has to follow the
+  // pointer whatever the map does under it.
+  function moved() {
+    if (!marks.length) return;
+    const now = camera(), p = placedAt;
+    const shareable = p && !MB.edit.busy() && !now.pitch &&
+      p.zoom === now.zoom && p.bearing === now.bearing && p.pitch === now.pitch;
+    if (!shareable) { place(); return; }
+    const d = MB.map.toScreen(p.ref).subtract(p.at);
     const el = paneEl();
-    if (el) el.style.transform = 'translate3d(' + d.x + 'px,' + d.y + 'px,0)';
+    if (!el) return;
+    if (!parked) { parked = true; el.style.willChange = 'transform'; } // one layer, moved, rather than redrawn
+    el.style.transform = 'translate3d(' + d.x + 'px,' + d.y + 'px,0)';
   }
-  function unpark() {
-    if (!parked) return;
-    parked = null;
-    const el = paneEl();
-    if (el) { el.style.transform = ''; el.style.willChange = ''; }
-    place();
-  }
-  // Every handle where its point is now.
-  function place() { marks.forEach(m => m.update()); }
 
   /* ---------------------------------------------------------------- dragging one */
+
+  // Whether this press is the handle's at all: the rule the gesture itself starts by (js/edit/core.js), read for a
+  // mouse press and for a touch alike - a touch carries no button and says it is primary in its own way.
+  function ours(e) {
+    if (!e) return false;
+    if (e.type === 'touchstart') return !e.ctrlKey && !e.metaKey && !!(e.touches && e.touches.length === 1);
+    return MB.edit.canStart(e);
+  }
 
   function grab(h, e) {
     const layer = attached;
     if (!layer || MB.isFeatureLocked(layer)) return; // a locked object is picked and read, never reshaped
+    if (!MB.edit.canStart(e)) return;                // Ctrl, the right button, a second finger: the map's, not ours
+    pressLive = true;
+    // The map may still be gliding from a flick: the handles are placed one by one from here on, so the one in hand
+    // follows the pointer rather than the box it sits in.
+    if (parked) place();
     const kind = h._mb.kind;
     if (kind === 'center') grabCenter(layer, h, e);
     else if (kind === 'radius') grabRadius(layer, h, e);
@@ -172,8 +196,9 @@ window.MB = window.MB || {};
   // a finger's tap alike.) Nothing is owed to the click that ends a drag, which has made its point already: the
   // gesture leaves its mark for exactly that (js/tools.js, afterDrag).
   function clicked(h) {
-    const layer = attached;
-    if (!layer || MB.edit.busy() || MB.tools.afterDrag) return;
+    const layer = attached, live = pressLive;
+    pressLive = false;
+    if (!live || !layer || MB.edit.busy() || MB.tools.afterDrag) return;
     if (!layer.getLatLngs || MB.isFeatureLocked(layer)) return;
     const work = deep(layer.getLatLngs()), pts = at(work, h._mb.path), ll = h.getLatLng();
     if (!pts) return;
@@ -313,6 +338,7 @@ window.MB = window.MB || {};
   // The end of any of them: one undo step for the whole gesture, and the handles put out again where the points are
   // now (a midpoint has become a vertex, and the midpoints beside it are new).
   function done(layer) {
+    pressLive = false; // the drag has made whatever point it was going to make
     MB.snap.hide();
     MB.featureEdited(layer, 'edit');
     edit.handles.attach(layer);
@@ -361,10 +387,12 @@ window.MB = window.MB || {};
       // map is panned (park above) without carrying every other marker with them.
       const pane = MB.map.createPane('mb-edit');
       pane.style.zIndex = 620;
-      MB.map.on('movestart', park);
-      MB.map.on('move', slide);
-      MB.map.on('zoomstart', unpark);
-      MB.map.on('moveend zoomend viewreset', unpark);
+      MB.map.on('move zoom rotate pitch', moved);
+      MB.map.on('moveend zoomend rotateend pitchend viewreset resize', place);
+      // Escape with a handle pressed but not yet dragged: the press is given up, and the point a midpoint would have
+      // made is not made (the gesture itself says nothing, having never begun). Capture, and before any gesture's
+      // own listener, so the key is seen whatever that does with it.
+      window.addEventListener('keydown', e => { if (e.key === 'Escape') pressLive = false; }, true);
       // An undo or a redo builds the objects afresh: handles still out belong to an object that is no longer the
       // project's, and there is nothing of it left to place them from.
       MB.on('history', () => { if (attached && MB.featureLayers[attached.mb.id] !== attached) edit.handles.detach(); });
@@ -382,13 +410,15 @@ window.MB = window.MB || {};
         return;
       }
       build(layer);
+      place(); // (which writes down the camera they stand at: every frame of a movement is read against it)
     },
 
     detach() {
       const layer = attached;
       attached = null;
       marks.slice().forEach(drop);
-      parked = null;                                       // (nothing is left of a pan in hand: the box is square again)
+      parked = false;                                      // (nothing is left of a pan in hand: the box is square again)
+      placedAt = null;
       const pane = MB.map.getPane && paneEl();
       if (pane) { pane.style.transform = ''; pane.style.willChange = ''; }
       if (!layer) return;
