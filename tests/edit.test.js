@@ -720,6 +720,54 @@ test('the Scale box of a circle is as big as the circle at every bearing, and ac
   assert.ok(Math.abs(box()[2] - 200) < 1, 'no wider for being there');
 });
 
+// Four corners of a box of the plane (px), as a rectangle of the project.
+function rectangleAt(app, id, corners) {
+  const shape = {
+    mb: { id, type: 'rectangle', style: {} }, _ring: corners.map(([x, y]) => app.map.fromPlane([x, y])),
+    getLatLngs() { return [this._ring]; }, setLatLngs(r) { this._ring = r[0]; return this; }
+  };
+  app.MB.featureLayers[id] = shape;
+  app.MB.selected = shape;
+  return shape;
+}
+// A handle pressed and dragged by (dx, dy), and let go.
+function pullHandle(app, h, dx, dy) {
+  app.MB.scaler.start(press({ clientX: 100, clientY: 100, target: element() }), h);
+  app.win.fire('pointermove', move(100 + dx, 100 + dy));
+  app.win.fire('pointerup', up(100 + dx, 100 + dy));
+}
+// The lengths of a ring's sides on the plane, and the angles at its corners.
+const planeSides = (app, shape) => {
+  const p = shape.getLatLngs()[0].map(ll => app.map.toPlane(ll));
+  const v = p.map((a, i) => { const b = p[(i + 1) % p.length]; return [b.x - a.x, b.y - a.y]; });
+  return { sides: v.map(([x, y]) => Math.hypot(x, y)),
+    corners: v.map(([x, y], i) => { const [u, w] = v[(i + 1) % v.length]; return Math.abs(Math.atan2(x * w - y * u, x * u + y * w)) * 180 / Math.PI; }) };
+};
+
+test('a rectangle scaled by one side is still a rectangle, whichever way the map is turned', () => {
+  const app = loadMove(), { map } = app;
+  const box = [[0, 0], [0, 100], [200, 100], [200, 0]];
+  // upright against north, on a map turned 30 degrees: at an angle to the box, so it keeps its proportions
+  const upright = rectangleAt(app, 'r', box);
+  map.bearing = 30;
+  app.MB.scaler.attach(upright);
+  pullHandle(app, 'e', 60, 0);
+  let now = planeSides(app, upright);
+  now.corners.forEach(a => assert.ok(Math.abs(a - 90) < 1e-6, 'a corner of ' + a + ' degrees'));
+  assert.ok(now.sides[1] > 210, 'and it grew');
+  assert.ok(Math.abs(now.sides[1] / now.sides[0] - 2) < 1e-6, 'both ways alike');
+
+  // turned as far as the map is: square to the box, so one side is pulled on its own, as on a north-up map
+  for (const bearing of [0, 30, 90]) {
+    map.bearing = bearing;
+    const square = rectangleAt(app, 's', box);
+    app.MB.scaler.attach(square);
+    pullHandle(app, 'e', 60, 0);
+    now = planeSides(app, square);
+    assert.deepEqual(now.sides.map(Math.round), [100, 260, 100, 260], 'bearing ' + bearing + ': wider, and no taller');
+  }
+});
+
 test('a locked object is not dragged, and under Select only a marker or a pinned picture is', () => {
   const { MB, win, container } = loadMove();
   const marker = featureAt('m', 'marker', 0, 1);

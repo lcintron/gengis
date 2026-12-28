@@ -11,9 +11,20 @@ window.MB = window.MB || {};
   const SNAP_DEG = 15; // the steps a turn takes with Shift held
 
   // Objects that keep their proportions whatever the handle: a circle stays round, a text, an image and an icon
-  // marker keep their shape, and a turned rectangle stays a rectangle (stretched one way only it would skew into a
-  // parallelogram). A selection with one of them scales alike both ways.
-  const turnedRect = layer => layer.mb.type === 'rectangle' && layer.getLatLngs && !MB.isAxisRect(layer.getLatLngs()[0] || []);
+  // marker keep their shape, and a rectangle at an angle to the box stays a rectangle (stretched one way only it
+  // would skew into a parallelogram). A selection with one of them scales alike both ways.
+  const turnedRect = layer => layer.mb.type === 'rectangle' && layer.getLatLngs && !uprightRect(layer.getLatLngs()[0] || []);
+  // Upright on the plane it is scaled in: north-up that is upright against north, and on a turned map an ordinary
+  // rectangle is at an angle while one turned with the map is not. (The slant let through, a ten-thousandth of the
+  // edge, is less than the seven decimals of a project file leave in a small rectangle.)
+  function uprightRect(ring) {
+    if (!MB.map.getBearing()) return MB.isAxisRect(ring);
+    const pts = ring.map(cp);
+    return pts.length > 2 && pts.every((a, i) => {
+      const b = pts[(i + 1) % pts.length], dx = Math.abs(a.x - b.x), dy = Math.abs(a.y - b.y);
+      return Math.min(dx, dy) <= Math.max(dx, dy) * 1e-4;
+    });
+  }
   const iconMarker = layer => layer.mb.type === 'marker' && MB.markerShape(layer.mb.style) === 'icon';
   const uniform = layer => ['circle', 'text', 'svg'].includes(layer.mb.type) || turnedRect(layer) || iconMarker(layer);
   // The plain markers are symbols of a fixed size: nothing to scale (in a group they move with it). An icon marker
