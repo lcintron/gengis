@@ -239,17 +239,19 @@ window.MB = window.MB || {};
     const want = new Set(at.filter(t => !under(t)).map(t => t.join('/')));
     if (!want.size) return;
     const map = base._map, keeper = keeperOf(map, base), short = [];
+    let found = false;
     for (const { id, url, tile } of tilesInView(map, base)) {
       const c = tile.tileID.canonical;
       if (!want.has([c.z, c.x, c.y].join('/'))) continue;
       base._lost.delete(url);
+      found = true;
       // Not by refreshTiles, for one that failed: the engine then takes it for a tile that has a picture, and drops the
       // coarser one that is shown in its place.
       if (tile.state === 'errored') keeper._reloadTile(id, 'loading');
       else if (tile.hasData()) short.push({ z: c.z, x: c.x, y: c.y });
     }
     if (short.length) { try { map.engine().refreshTiles(base.id, short); } catch (e) { /* the source has gone */ } }
-    base.fire('loading');
+    if (found) base.fire('loading'); // (the view may be another by now, with nothing on its way to end it)
   }
   // The tiles the engine holds for the view, those that failed too, each with its address. (None, if it keeps them
   // under another name one day: then nothing is asked for again.)

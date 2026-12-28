@@ -541,6 +541,24 @@ test('tiles that failed for want of a connection are asked for again when it is 
     'getAllIds(e=!1){return e?', 'getTileById(e){return this._tiles[e]}']) assert.ok(engine.includes(has), has);
 });
 
+test('a server that answers once its tiles have left the view leaves the map loaded', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  v.online = false;
+  await v.show([[13, 2411, 3079]]);
+  let answer, pill = 0;
+  app.ctx.fetch = () => new Promise(done => { answer = done; });
+  app.gl.fire('moveend');
+  await v.idle();
+  assert.ok(answer, 'the server is called');
+  v.online = true;
+  await v.show([[13, 100, 3079]]); // far away, and in
+  v.since();
+  v.base.on('loading', () => pill++);
+  answer({ type: 'opaque' });
+  await v.idle();
+  assert.deepEqual([pill, v.since().pictures, v.states()], [0, 0, 'loaded'], 'nothing is asked for, and nothing is said to be loading');
+});
+
 test('a tile the server refused is not asked for again, whatever comes after it', async () => {
   const app = loadApp(), v = cutOffView(app, 'osm');
   v.refuse = src => /2411/.test(src); // past the edge of a regional map
