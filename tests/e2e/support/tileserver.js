@@ -23,6 +23,7 @@ async function tileServer(opts) {
   const hits = [];
   const sockets = new Set();
   const calls = []; // 'HEAD /', 'GET /t/3/2/1.png': the hits with how they were asked for
+  const requests = []; // and the whole of each: { method, url, headers }
   const how = { refuse: null, slow: 0 };
   const server = http.createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
@@ -32,6 +33,7 @@ async function tileServer(opts) {
     }
     hits.push(path);
     calls.push(req.method + ' ' + path);
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
     const t = /\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path);
     setTimeout(() => {
       if (!t || (how.refuse && how.refuse(+t[1], +t[2], +t[3]))) { res.writeHead(404); res.end(); return; }
@@ -45,6 +47,7 @@ async function tileServer(opts) {
   return Object.assign(how, {
     port,
     calls,
+    requests,
     origin: `http://${host}:${port}`,
     url: (z, x, y) => `http://${host}:${port}/t/${z}/${x}/${y}.png`,
     hits: () => hits.slice(),

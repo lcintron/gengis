@@ -627,6 +627,12 @@ window.MB = window.MB || {};
     // Whether the base map on screen has asked for the tiles of this view and has every one of them: nothing it was
     // asked for before is still on its way.
     baseMapIn() { return MB.map.baseMapTally().asked > 0 && MB.map.baseMapLoaded(); },
+    // Whether nothing more is about to be asked for: that, and the page has found out why any that failed did (their
+    // server is called for it once the map is at rest).
+    baseMapAtRest() {
+      const base = MB.map.baseMap();
+      return MB.test.baseMapIn() && !base._looking && !Array.from(base._lost.values()).some(from => Array.from(from.values()).includes(false));
+    },
     // How many tiles of the view have no picture of their own.
     baseMapLacks() { return MB.map.baseMapMissing(); },
     // Whether a density is being forced on the map: a picture is read at one for a frame, and the map has to follow

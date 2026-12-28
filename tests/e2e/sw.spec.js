@@ -173,12 +173,12 @@ async function cutOff(page, server, heard, nothing) {
   else expect(await coveredOf(page), 'the stored level, drawn larger').toBeGreaterThan(0.98);
   server.calls.length = 0;
 }
-// At rest, with nothing on its way and nothing new asked for.
+// At rest, with nothing on its way and nothing new asked for, the call to the server of tiles that failed included.
 async function settled(page) {
   await still(page);
   let last = '';
   await expect.poll(async () => {
-    const now = await page.evaluate(() => JSON.stringify([MB.test.baseMapIn(), MB.test.baseMapTally()])), same = now === last && now.startsWith('[true');
+    const now = await page.evaluate(() => JSON.stringify([MB.test.baseMapAtRest(), MB.test.baseMapTally()])), same = now === last && now.startsWith('[true');
     last = now;
     return same;
   }, { intervals: [400] }).toBe(true);
