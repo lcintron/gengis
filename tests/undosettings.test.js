@@ -656,12 +656,50 @@ test('a very old autosave is lifted to today\'s schema on its way to a file, and
   assert.ok(JSON.stringify(old).includes('SECRET'), 'the stored copy itself is left as it was');
 });
 
-test('an old autosave that names this device\'s own base map does not take its key along', () => {
+test('an old autosave that names this device\'s own sources takes them along, so another device has them too, and no key', () => {
   const { MB } = app();
-  MB.getProvider = () => ({ id: 'mine', name: 'Mine', url: 'https://t.example.com/{z}/{x}/{y}.png?key=SECRET', key: 'SECRET' });
-  const out = plain(MB.projectForFile({ app: 'map-builder', projectName: 'Old', basemap: 'custom:mine', layers: [], features: [] }));
-  assert.equal(out.basemap.tiles, 'https://t.example.com/{z}/{x}/{y}.png?key={key}');
+  const mine = { id: 'mine', name: 'Mine', type: 'xyz', url: 'https://t.example.com/{z}/{x}/{y}.png?key=SECRET', key: 'SECRET', maxZoom: 17, attribution: 'Mine', subdomains: 'abc', tileSize: 512 };
+  MB.settings.providers = [mine, { id: 'other', name: 'Not used', url: 'https://o.example.com/{z}/{x}/{y}.png' }];
+  MB.settings.dataServices = [{ id: 'pads', name: 'Pads', url: 'https://gis.example.com/Pads/FeatureServer/0?token=SECRET', color: '#123456', minZoom: 9, point: true, key: 'SECRET' },
+    { id: 'none', name: 'Not used', url: 'https://gis.example.com/None/FeatureServer/0' }];
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
+  // as 0.2.0 wrote it: the names, and no definitions at all
+  const old = { app: 'map-builder', version: 1, projectName: 'Old', basemap: 'custom:mine', dataLayers: { 'custom:pads': { on: true, off: [] } }, layers: [], features: [] };
+  const out = plain(MB.projectForFile(old));
   assert.ok(!JSON.stringify(out).includes('SECRET'));
+  assert.deepEqual(out.tileProviders, [{ id: 'mine', name: 'Mine', type: 'xyz', url: 'https://t.example.com/{z}/{x}/{y}.png?key={key}', maxZoom: 17, attribution: 'Mine', subdomains: 'abc', tileSize: 512 }]);
+  assert.deepEqual(out.customDataSources, [{ id: 'pads', name: 'Pads', url: 'https://gis.example.com/Pads/FeatureServer/0?token={key}', color: '#123456', minZoom: 9, point: true }]);
+
+  // the file on a device that has never heard of either
+  const there = app().MB;
+  there.loadProject(out);
+  assert.deepEqual(plain(there.settings.providers).map(p => p.name), ['Mine'], 'the base map is there');
+  assert.deepEqual(plain(there.settings.dataServices).map(p => p.name), ['Pads'], 'and the data layer');
+  const layer = 'custom:' + there.settings.dataServices[0].id;
+  assert.equal(there.state.dataLayers[layer].on, true, 'switched on, as it was');
+  // and opened here, nothing is added a second time
+  MB.loadProject(old);
+  assert.equal(MB.settings.providers.length, 2);
+  assert.equal(MB.settings.dataServices.length, 2);
+  assert.equal(MB.settings.providers[0].key, 'SECRET', 'with the key left where it was');
+});
+
+test('what no save writes does not reach the file from a stored copy, wherever it is', () => {
+  const { MB } = app();
+  const saved = JSON.parse(read('tests/fixtures/projects/settings.gengis'));
+  saved.features = JSON.parse(read('tests/fixtures/projects/shapes.gengis')).features;
+  saved.tileProviders.push({ id: 'b', name: 'Blend', type: 'multi', url: 'https://a.example.com/{z}/{x}/{y}.png', alphas: [1],
+    sublayers: [{ type: 'xyz', url: 'https://a.example.com/{z}/{x}/{y}.png', minZoom: 0, maxZoom: 9, tms: true }] },
+  { id: 'w', name: 'WMS', type: 'wms', url: 'https://w.example.com/wms', layers: 'a', group: 'Ours', wmsParams: { MAP: 'x' }, bounds: [[1, 2], [3, 4]] });
+  assert.deepEqual(plain(MB.projectForFile(saved)), saved, 'everything a save writes is kept');
+
+  const dirty = JSON.parse(JSON.stringify(saved)), blend = dirty.tileProviders.length - 2;
+  for (const o of [dirty, dirty.basemap, dirty.generator, dirty.view, dirty.layers[0], dirty.features[0], dirty.liveTraffic, dirty.liveTraffic.sources[0],
+    dirty.vesselTraffic, dirty.drones, dirty.dataSources[0], dirty.customDataSources[0], dirty.tileProviders[0], dirty.tileProviders[blend].sublayers[0]]) {
+    Object.assign(o, { key: 'SECRET', headers: { Authorization: 'SECRET' } });
+  }
+  dirty.tileProviders[blend + 1].wmsParams.token = 'SECRET';
+  assert.deepEqual(plain(MB.projectForFile(dirty)), saved, 'and nothing else');
 });
 
 test('a project saved by this version goes to a file exactly as it is stored', () => {

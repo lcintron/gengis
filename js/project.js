@@ -226,26 +226,60 @@ window.MB = window.MB || {};
 
   MB.isProject = p => !!p && typeof p === 'object' && (p.format === FORMAT || p.app === 'map-builder');
 
+  // What a saved project is made of, as serializeProject and the forms behind its definitions write it: names (a
+  // record of those fields), [one] (a list of them), { ... } (each field by its own rule), 0 (as it is: the user's
+  // own names, drawing and pictures).
+  const TILES = 'type url tileSize format subdomains minZoom maxZoom tms';
+  const SOURCES = ['kind uri enabled refreshSeconds'];
+  const SAVED = {
+    format: 0, schema: 0, generator: 'name version', id: 0, name: 0, savedAt: 0,
+    units: 'system shortDistances coordinates', editing: 'showMeasurements continueDrawing snapping',
+    layers: ['id name visible locked grouped fields'], activeLayer: 0,
+    features: ['id layerId type name style visible locked rotation label zoom showMeasures attrs latlng latlngs radius text svg'],
+    svgLibrary: 0, view: 'lat lng zoom bearing pitch',
+    basemap: 'name tiles options ' + RENDERING.join(' '),
+    dataSources: ['uri name enabled hidden custom'],
+    tileProviders: [TILES + ' id name attribution group layers version styles transparent crs wmsParams bounds sublayers alphas'],
+    customDataSources: ['id name url color minZoom point'], dataOpacity: 0,
+    liveTraffic: { sources: SOURCES, hiddenTypes: 0, labels: 0, ground: 0 },
+    vesselTraffic: { sources: SOURCES, hiddenTypes: 0, labels: 0, stationary: 0 },
+    drones: 'connection uri enabled labels trails', placeLabels: 'countries cities marine',
+    magneticDeclination: 'enabled', mgrsGrid: 'enabled', latlonGrid: 'enabled', gridLabels: 0,
+    autoColor: 0, defaults: 'shape measure'
+  };
+  function only(v, rule) {
+    if (!rule || v == null) return v;
+    if (Array.isArray(rule)) return (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object').map(x => only(x, rule[0]));
+    if (typeof v !== 'object') return undefined;
+    const names = typeof rule === 'string' ? rule.split(' ') : Object.keys(rule);
+    return Object.fromEntries(Object.keys(v).filter(k => names.includes(k)).map(k => [k, only(v[k], rule[k])]));
+  }
+
   /* A stored project as it may be written to a file without being opened first (js/app.js: with no map there is
-   * nothing to open it on). Opening a project and saving it again is what lifts an old one to today's schema and
-   * takes the credentials out; this does both to the stored copy itself. */
+   * nothing to open it on). Opening a project and saving it again is what lifts an old one to today's schema, drops
+   * what no save writes and takes the credentials out; this does all three to the stored copy itself. */
   MB.projectForFile = function (p) {
-    const out = Object.assign({}, migrate(p));
-    const definitions = list => (Array.isArray(list) ? list.filter(d => d && realUrl(d.url)).map(exportable) : []);
+    const out = only(migrate(p), SAVED);
+    const definitions = list => list.filter(d => realUrl(d.url)).map(exportable);
     const address = u => (realUrl(u) ? sanitizeUrl(u) : '');
-    const clean = o => (o && typeof o === 'object' && 'uri' in o ? Object.assign({}, o, { uri: address(o.uri) }) : o);
-    const sources = t => (t && Array.isArray(t.sources) ? Object.assign({}, t, { sources: t.sources.map(clean) }) : t);
-    if (out.tileProviders) out.tileProviders = definitions(out.tileProviders);
+    const clean = o => { if ('uri' in o) o.uri = address(o.uri); };
+    if (out.tileProviders) {
+      out.tileProviders = definitions(out.tileProviders);
+      out.tileProviders.forEach(d => {
+        if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]);
+        // (what a WMS server is asked with besides: a credential among it is by its name what one in an address is)
+        if (d.wmsParams) d.wmsParams = Object.fromEntries(Object.entries(d.wmsParams).filter(([k]) => !SECRET_PARAM.test(k)));
+      });
+    }
     if (out.customDataSources) out.customDataSources = definitions(out.customDataSources);
-    if (Array.isArray(out.dataSources)) out.dataSources = out.dataSources.map(clean);
-    if (out.liveTraffic) out.liveTraffic = sources(out.liveTraffic);
-    if (out.vesselTraffic) out.vesselTraffic = sources(out.vesselTraffic);
-    if (out.drones) out.drones = clean(out.drones);
-    if (out.basemap) {
-      const b = out.basemap = Object.assign({}, out.basemap, { tiles: address(out.basemap.tiles) });
+    [out.dataSources, out.liveTraffic && out.liveTraffic.sources, out.vesselTraffic && out.vesselTraffic.sources].forEach(list => (list || []).forEach(clean));
+    if (out.drones) clean(out.drones);
+    const b = out.basemap;
+    if (b) {
+      b.tiles = address(b.tiles);
       // only the options a project may carry: the settings they come from hold the API keys as well
-      const opts = b.options || {}, declared = declaredOptions();
-      if (b.options) b.options = Object.fromEntries(Object.keys(opts).filter(k => declared[k] && declared[k].includes(opts[k])).map(k => [k, opts[k]]));
+      const opts = b.options, declared = declaredOptions();
+      if (opts) b.options = Object.fromEntries(Object.keys(opts).filter(k => declared[k] && declared[k].includes(opts[k])).map(k => [k, opts[k]]));
     }
     return out;
   };
@@ -484,12 +518,16 @@ window.MB = window.MB || {};
       name: v.projectName, units: { system: v.units, shortDistances: v.shortUnit },
       editing: { showMeasurements: !!v.showMeasurements, continueDrawing: v.continueDrawing !== false, snapping: v.snapping !== false },
       layers: v.layers || [], activeLayer: v.activeLayerId, features: v.features || [], svgLibrary: v.svgLibrary || {},
-      view: v.view, tileProviders: d.providers || [], customDataSources: d.dataServices || []
+      view: v.view, tileProviders: (d.providers || []).slice(), customDataSources: (d.dataServices || []).slice()
     };
+    // A definition the file names but does not carry (the autosaves of 0.2.0 and before had none) is this device's
+    // own, and goes with the project as a save sends it: another device would have nothing to look the name up in.
+    const carry = (list, def) => { if (def && !list.some(x => x.id === def.id)) list.push(exportable(def)); return def; };
     // A custom layer id is resolved from the file's own definitions first: the same id on this device may be another service.
     const carried = id => out.customDataSources.find(x => 'custom:' + x.id === id);
     out.dataSources = Object.keys(v.dataLayers || {}).map(id => {
       const e = v.dataLayers[id], def = carried(id) || datasetById(id);
+      if (def && def.custom) carry(out.customDataSources, (MB.settings.dataServices || []).find(c => 'custom:' + c.id === id));
       if (!def || !def.url) return null;
       const entry = { uri: def.url, name: def.name || id, enabled: !!(e === true || (e && e.on)), hidden: (e && Array.isArray(e.off)) ? e.off : [] };
       if (id.startsWith('custom:')) entry.custom = true;
@@ -499,7 +537,7 @@ window.MB = window.MB || {};
       let ref = null;
       if (MB.basemaps[v.basemap]) ref = { name: MB.basemaps[v.basemap].name, tiles: MB.basemaps[v.basemap].url };
       else if (v.basemap.startsWith('custom:')) {
-        const id = v.basemap.slice(7), p = out.tileProviders.find(x => x.id === id) || MB.getProvider(id);
+        const id = v.basemap.slice(7), p = out.tileProviders.find(x => x.id === id) || carry(out.tileProviders, MB.getProvider(id));
         if (p) { ref = { name: p.name, tiles: p.url }; RENDERING.forEach(k => { if (p[k] != null && p[k] !== '') ref[k] = p[k]; }); }
       }
       if (ref) { ref.options = d.basemapOptions || {}; out.basemap = ref; }
