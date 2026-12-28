@@ -775,6 +775,42 @@ test('a drag turns the map the same way wherever the pointer is, a quarter turn 
     'the engine no longer reads aroundCenter and rotateDegreesPerPixelMoved: find what turns the map by the mouse now (js/mapkit/map.js)');
 });
 
+// The engine waits 40 ms after the first event of a gesture to tell a wheel from a trackpad. A notch of a mouse says
+// what it is, and starts at once; anything that could be a trackpad is left to the engine's own rule.
+test('the first notch of a wheel is not held back, and a trackpad is left to the engine', () => {
+  let now = 1000;
+  const { gl } = loadMap(VIEW, { performance: { now: () => now } });
+  const zoom = gl.scrollZoom, host = gl.getCanvasContainer();
+  const told = e => { delete zoom._type; delete zoom._lastWheelEventTime; host.dispatch('wheel', e); return zoom._type === 'wheel' && zoom._lastWheelEventTime === now; };
+  const notch = { deltaY: 100, wheelDeltaY: -120, ctrlKey: false };
+
+  assert.equal(told(notch), true, 'a notch');
+  now += 60;
+  assert.equal(told(notch), false, 'the ones that follow are the engine\'s: it knows by then');
+  for (const [what, e, wheel] of [
+    ['two notches in one event, the other way', { deltaY: -200, wheelDeltaY: 240 }, true],
+    ['a notch on a screen of three pixels to one', { deltaY: 100 / 3, wheelDeltaY: -120 }, true],
+    ['a notch in lines, as Firefox gives it', { deltaMode: 1, deltaY: 3 }, true],
+    ['a swipe on a trackpad', { deltaY: 14, wheelDeltaY: -42 }, false],
+    ['a swipe in a browser that gives 120 for all of them', { deltaY: 6, wheelDeltaY: -120 }, false],
+    ['a pinch on a trackpad', { deltaY: 100, wheelDeltaY: -120, ctrlKey: true }, false],
+    ['a browser that says nothing of notches', { deltaY: 100 }, false],
+    ['a swipe to the side', { deltaY: 0, wheelDeltaY: 0 }, false]
+  ]) {
+    now += 1000;
+    assert.equal(told(Object.assign({ ctrlKey: false }, e)), wheel, what);
+  }
+  // a swipe under way is never taken for a wheel, whatever one of its steps looks like
+  now += 1000;
+  told({ deltaY: 14, wheelDeltaY: -42 });
+  now += 16;
+  assert.equal(told(notch), false);
+
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.match(engine, /-\(this\._lastWheelEventTime\|\|0\);this\._lastWheelEventTime=\w+,.{0,120}:\w+>400\?\(this\._type=null,.{0,60}setTimeout\(this\._onTimeout,40,\w+\)\):this\._type\|\|\(this\._type=/,
+    'the engine no longer tells a wheel from a trackpad this way: see what it does with the first notch now (js/mapkit/map.js, _startWheelAtOnce)');
+});
+
 test('the bearing is on the map\'s own element, for what the page draws on the ground to turn by', () => {
   const { map, container } = loadMap(VIEW);
   assert.equal(container.style['--mb-bearing'], '0deg', 'north-up to begin with');

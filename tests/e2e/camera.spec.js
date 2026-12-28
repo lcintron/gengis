@@ -898,3 +898,29 @@ test('a right-press turns the map or opens the menu, and never both', async ({ p
     await page.evaluate(() => MB.contextMenu.hide());
   }
 });
+
+// The first notch after a pause starts the zoom at once (the engine by itself holds it for 40 ms), a notch is still a
+// quarter level, and the ground under the pointer stays there.
+test('a notch of the wheel zooms a quarter level about the pointer, and starts at once', async ({ page }) => {
+  await start(page);
+  const p = { x: 620, y: 260 }, q = await at(page, p);
+  await page.mouse.move(q.x, q.y);
+  await page.evaluate(() => {
+    window.held = [];
+    // whether the zoom has begun by the time the engine has read the event
+    addEventListener('wheel', () => window.held.push(!MB.test.moving()));
+  });
+  const under = () => page.evaluate(c => { const l = MB.test.toLatLng(c.x, c.y); return [l.lat, l.lng]; }, p);
+  const ground = await under(), zoom = (await view(page)).zoom;
+  for (const [turns, notches] of [[-1, 1], [-1, 3], [1, 1], [1, 3]]) {
+    const was = (await view(page)).zoom;
+    await page.waitForTimeout(500); // a pause: the next notch is a first one
+    for (let i = 0; i < notches; i++) { await page.mouse.wheel(0, 120 * turns); await page.waitForTimeout(60); }
+    await still(page);
+    await expect.poll(async () => (await view(page)).zoom, `${notches} notches`).toBeCloseTo(was - turns * 0.25 * notches, 5);
+  }
+  expect((await view(page)).zoom, 'there and back').toBeCloseTo(zoom, 5);
+  const now = await under();
+  expect(Math.hypot(now[0] - ground[0], now[1] - ground[1]), 'the ground under the pointer').toBeLessThan(2e-4);
+  expect(await page.evaluate(() => window.held), 'none of them was held back').toEqual([false, false, false, false, false, false, false, false]);
+});

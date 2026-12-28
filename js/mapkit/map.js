@@ -52,6 +52,15 @@ window.MB = window.MB || {};
   const wasDrag = press => press.far >= CLICK_PX;
   // How far a drag sideways turns the map, in degrees for every pixel: a quarter turn in 300 px.
   const TURN_PER_PX = 0.3;
+  /* What a wheel's first notch looks like, against the start of a swipe on a trackpad: a step in lines (Firefox),
+   * or whole notches of 120, which is what a mouse reports, and a step of some size. Both, because some browsers
+   * give 120 for the smallest swipe as well - and at 30 px a step the engine calls a swipe a wheel too, once the
+   * event after it has come. (deltaMode is read before deltaY, as the engine does: Firefox gives lines only to a page
+   * that has asked for them first.)
+   * A pinch on a trackpad arrives as a wheel with Ctrl, and is never one. */
+  const WHEEL_PAUSE = 400;   // the engine's own: after so many ms without an event, the next one is a first one
+  const isNotch = e => !e.ctrlKey && (e.deltaMode === 1 ? !!e.deltaY
+    : !!e.wheelDeltaY && e.wheelDeltaY % 120 === 0 && Math.abs(e.deltaY) >= 30);
   const DEG = Math.PI / 180;
   // A screen vector turned by so many degrees clockwise on screen (y counts downwards, which is why this is the
   // usual matrix with the sign of the angle flipped where it shows).
@@ -252,6 +261,7 @@ window.MB = window.MB || {};
       this._corners = kit.makeCorners(container);
       this._relaySize();
       this._relayEvents();
+      this._startWheelAtOnce();
       // The click a drag of the map leaves behind is nobody's - not an object's and not the map's. The engine drops
       // one itself after a pan of its own, but a pan broken off in the middle keeps it: a view change the app asks
       // for (a zoom, a flight, the view an opened project jumps to) takes the camera over and ends the engine's drag
@@ -917,6 +927,24 @@ window.MB = window.MB || {};
       const enders = this._pressEnders;
       this._pressEnders = null;
       if (enders) for (const fn of enders) fn();
+    },
+
+    /* The engine holds the first wheel event after a pause for 40 ms, to see from the next one whether it is a wheel
+     * or a trackpad, so every zoom by the wheel began late. Where the event says it is a wheel, the engine is told so
+     * before it reads it. The two fields are its scroll handler's own and are in no documentation (`_type` and
+     * `_lastWheelEventTime` in vendor/maplibre/maplibre-gl-csp.js; tests/mapkitmap.test.js fails if a later engine
+     * has no such fields): an engine that stopped reading them would hold the first notch again, and nothing more.
+     * Everything after the first event of a gesture, and every event of a trackpad, is left to the engine. */
+    _startWheelAtOnce() {
+      let last = -Infinity;
+      this._gl.getCanvasContainer().addEventListener('wheel', e => {
+        const now = performance.now(), first = now - last > WHEEL_PAUSE;
+        last = now;
+        const zoom = this._gl.scrollZoom;
+        if (!first || !zoom || !isNotch(e)) return;
+        zoom._type = 'wheel';
+        zoom._lastWheelEventTime = now;
+      }, { capture: true, passive: true });
     },
 
     _relayEvents() {
