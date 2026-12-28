@@ -112,7 +112,7 @@ window.MB = window.MB || {};
 
   MB.dataCatalog = [
     // Both boundary layers draw borders only: the edges two neighbours share. A coastline is never traced (the base
-    // map draws its own, and a boundary dataset's coast is tens to hundreds of metres off it, up to kilometres for
+    // map draws its own, and a boundary dataset's coast is tens to hundreds of meters off it, up to kilometers for
     // the simplified world countries). With the coast gone, the simplified world countries are good enough at every
     // zoom: their land borders are as close as the detailed data's, and their polygons take in lakes, so borders
     // across lakes (US-Canada) are kept. The state outlines stop at the shore: borders across water are not there.

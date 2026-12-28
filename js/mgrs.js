@@ -70,7 +70,7 @@ window.MB = window.MB || {};
   };
   const pad = (v, d) => String(Math.floor(v)).padStart(d, '0');
 
-  // Latitude/longitude to an MGRS reference: { zone, band, square, e, n (metres within the square), text } or null.
+  // Latitude/longitude to an MGRS reference: { zone, band, square, e, n (meters within the square), text } or null.
   function forward(lat, lon, digits) {
     const bi = bandIndex(lat);
     if (bi < 0) return null;

@@ -162,7 +162,7 @@ test('a line, a shape, a rectangle and a circle become the geometry the engine i
 
 /* A circle on the ground is an ellipse in the projection, with a middle of its own north of the place it was given:
  * Mercator stretches the top of it more than the bottom. A ring of that radius taken round the place itself, which
- * is the easy thing to draw and the wrong one, is a kilometre and a half out for a 100 km circle at 60N and
+ * is the easy thing to draw and the wrong one, is a kilometer and a half out for a 100 km circle at 60N and
  * seventeen for a 500 km one at 40N - so it is checked where that difference is far larger than any rounding, and
  * against the box the object itself answers with, because a click is tested against the same ring. */
 test('a circle of so many meters is drawn as the ellipse it is, and fills its own box of ground exactly', () => {
