@@ -156,6 +156,19 @@ test('no tile holds a place of the engine\'s while the service is waited for: it
   await assert.rejects(a.protocols['gengis-dem']({ url: 'gengis-dem://t/x' }));
 });
 
+test('a tile that is not here is followed by a frame, so that the map can say it is done; one called off is not', async () => {
+  const a = ready(never);
+  a.map.setRelief(true);
+  let frames = 0;
+  a.gl.triggerRepaint = () => { frames++; };
+  await a.refuse(11, 5, 6);
+  assert.equal(frames, 1);
+  const off = new AbortController();
+  off.abort();
+  await assert.rejects(a.tile(11, 5, 7, off));
+  assert.equal(frames, 1);
+});
+
 test('six downloads at a time, and two while the base map is still loading', async () => {
   const a = ready(never);
   a.map.setRelief(true);

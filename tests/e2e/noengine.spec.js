@@ -163,6 +163,66 @@ test('map tiles that are refused late do not leave the map loading for ever', as
   await expect(pill, 'once the last of them is refused').toBeHidden({ timeout: 8000 });
 });
 
+// When the pill came and went, in ms from now on.
+const watchPill = page => page.evaluate(() => {
+  const pill = document.querySelector('.mb-busy'), t0 = performance.now();
+  let was = null;
+  window.pillTimes = [];
+  setInterval(() => { const on = !pill.classList.contains('hidden'); if (on !== was) window.pillTimes.push([on, Math.round(performance.now() - t0)]); was = on; }, 20);
+});
+
+test('one tile refused at once does not end the loading while the others are still coming', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.waitForFunction(() => MB.test.baseMapIn());
+  let n = 0;
+  await page.route(url => !LOCAL.test(url.href) && /\/14\/\d+\/\d+/.test(url.href), async route => {
+    if (n++ === 0) return route.abort();
+    await new Promise(r => setTimeout(r, 1500));
+    return route.fallback();
+  });
+  await expect(page.locator('.mb-busy')).toBeHidden();
+  await page.evaluate(() => MB.test.setView(41, -101, 14));
+  await watchPill(page);
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(() => MB.test.baseMapIn()), 'they are not here yet').toBe(false);
+  await expect(page.locator('.mb-busy')).toBeHidden({ timeout: 10000 });
+  const times = await page.evaluate(() => window.pillTimes), off = times.filter(([on, at]) => !on && at > 100);
+  expect(off[0][1], 'the pill stays until they are in: ' + JSON.stringify(times)).toBeGreaterThan(1500);
+});
+
+// The engine draws no frame after either of these.
+test('the loading ends when the last thing to be refused is an elevation tile', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.waitForFunction(() => MB.test.baseMapIn());
+  // (a device that is slow to say that it has no such tile; the engine then asks for the one a level up, and so on)
+  await page.evaluate(() => {
+    const get = MB.elevStore.get;
+    MB.elevStore.get = async function (src, z, x, y, o) {
+      if (o && o.local) await new Promise(r => setTimeout(r, 300));
+      return get.apply(this, arguments);
+    };
+    MB.terrain.setRelief(true);
+    MB.test.setView(41, -101, 14);
+  });
+  await expect(page.locator('.mb-busy')).toBeVisible();
+  await page.waitForTimeout(4500);
+  await expect(page.locator('.mb-busy')).toBeHidden({ timeout: 6000 });
+});
+
+test('the loading ends when the last thing to fail is a picture on the ground', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.waitForFunction(() => MB.test.baseMapIn());
+  await page.route('**/nowhere.png', async route => { await new Promise(r => setTimeout(r, 1200)); await route.abort().catch(() => {}); });
+  await page.evaluate(() => {
+    MB.state.svgLibrary['img-x'] = { name: 'Plan.png', kind: 'raster', aspect: 1, dataUrl: 'https://example.com/nowhere.png' };
+    MB.test.setView(41, -101, 14);
+    MB.restoreFeature({ type: 'svg', name: 'Plan', style: MB.deepClone(MB.currentStyle), latlng: [41, -101], svg: { svgId: 'img-x', mode: 'ground', rotation: 0, opacity: 1, width: 600 } });
+  });
+  await expect(page.locator('.mb-busy')).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(page.locator('.mb-busy')).toBeHidden({ timeout: 6000 });
+});
+
 test('a graphics context that comes back after the map was given up, and is lost again, does the page no harm', async ({ page }) => {
   await start(page);
   const lose = () => page.evaluate(() => MB.test.loseEngineContext());

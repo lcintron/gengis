@@ -323,9 +323,11 @@ window.MB = window.MB || {};
       this._tileErrors = 0;
       // And one more frame is asked for: the engine draws none for a tile that was refused, and it only says that it
       // is idle after a frame - so with the last tiles refused, "Loading map tiles" stayed up until the map was moved.
+      // The same for a picture on the ground, whose error names no tile. (Only a source's errors carry its id: one
+      // raised by drawing, on every frame, would never end.)
       this._gl.on('error', e => {
         this._tileErrors++;
-        if (e && e.tile) this._gl.triggerRepaint();
+        if (e && (e.tile || e.sourceId)) this._gl.triggerRepaint();
       });
 
       /* The graphics context, lost and either coming back or not. A driver reset, a laptop switching cards or too
@@ -412,14 +414,18 @@ window.MB = window.MB || {};
     },
     /* Everything the map was asked to draw, drawn. A source given new data parses it away from the page and goes on
      * drawing what it had until that comes back, so a frame read in the same breath as a change is a frame of the
-     * map as it was - which is how a selection let go of a moment before came out glowing in a picture. */
+     * map as it was - which is how a selection let go of a moment before came out glowing in a picture.
+     * The tiles are asked for themselves: after one that failed the engine calls the whole source loaded, and falls
+     * idle, whatever else is still on its way. */
     whenDrawn(ms) {
       const gl = this._gl;
-      if (typeof gl.loaded !== 'function' || gl.loaded()) return Promise.resolve();
+      const drawn = () => gl.loaded() && (typeof gl.areTilesLoaded !== 'function' || gl.areTilesLoaded());
+      if (typeof gl.loaded !== 'function' || drawn()) return Promise.resolve();
       return new Promise(resolve => {
-        const done = () => { clearTimeout(timer); gl.off('idle', done); resolve(); };
-        const timer = setTimeout(done, ms > 0 ? ms : 0); // a tile that never comes must not hold a picture for ever
-        gl.on('idle', done);
+        const over = () => { clearTimeout(timer); gl.off('idle', look); resolve(); };
+        const look = () => { if (drawn()) over(); };
+        const timer = setTimeout(over, ms > 0 ? ms : 0); // a tile that never comes must not hold a picture for ever
+        gl.on('idle', look);
       });
     },
     // (null: the context was lost before there was a frame)

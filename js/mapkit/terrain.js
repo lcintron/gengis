@@ -170,7 +170,10 @@ window.MB = window.MB || {};
       if (!data || data.width !== SIZE || data.height !== SIZE) { data = null; MB.elevStore.drop(SOURCE, z, x, y); }
     }
     if (!data) {
-      if (shaded && !(signal && signal.aborted)) want(z, x, y, !!r.bytes);
+      if (shaded && !(signal && signal.aborted)) {
+        want(z, x, y, !!r.bytes);
+        shaded.engine().triggerRepaint(); // (it draws none for a 404, and only falls idle after a frame)
+      }
       throw refused();
     }
     if (held) await held.over;

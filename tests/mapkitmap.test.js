@@ -1360,9 +1360,9 @@ test('there is no picture of a map whose graphics context is lost on the way, an
   gl._loaded = false;
   picture = map.frame(1);
   lose(); back();
+  gl._loaded = true;
   gl.fire('idle');
   assert.equal(await picture, null);
-  gl._loaded = true;
   assert.equal(map.timesLost(), 2);
   assert.equal(madeCanvases.length, 0, 'nothing was read');
   assert.equal((await map.frame(1)).drawn.length, 1, 'and asked again there is one');
@@ -1413,11 +1413,35 @@ test('a tile that is refused is followed by a frame, after which the engine can 
   gl.triggerRepaint = () => { frames++; };
   gl.fire('error', { error: new Error('refused'), tile: {} });
   assert.equal(frames, 1);
+  gl.fire('error', { error: new Error('a picture on the ground'), sourceId: 'mb-d-1' });
+  assert.equal(frames, 2, 'a source that failed as a whole names no tile');
   gl.fire('error', { error: new Error('something else') });
-  assert.equal(frames, 1, 'an error that is no tile\'s asks for none: one raised by drawing would never end');
-  assert.equal(map._tileErrors, 2);
+  assert.equal(frames, 2, 'an error that is no tile\'s asks for none: one raised by drawing would never end');
+  assert.equal(map._tileErrors, 3);
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   assert.ok(engine.includes('this._source.fire(new Mt(te(t),{tile:e}))'), 'the engine still says which tile it was');
+  assert.ok(engine.includes('setEventedParent(this,(()=>({isSourceLoaded:n.loaded(),source:n.serialize(),sourceId:e})))'), 'and which source');
+});
+
+test('the map is drawn when no tile is on its way, not when the engine first says that it is idle', async () => {
+  const { map, gl } = loadMap(VIEW);
+  let tiles = false, over = false;
+  gl.areTilesLoaded = () => tiles;
+  const listening = () => gl.listening('idle'), before = listening();
+  map.whenDrawn(60000).then(() => { over = true; });
+  const turn = () => new Promise(r => setTimeout(r, 5));
+  gl.fire('idle');
+  await turn();
+  assert.equal(over, false, 'one failed, and the others are still coming');
+  tiles = true;
+  gl.fire('idle');
+  await turn();
+  assert.equal(over, true);
+  assert.equal(listening(), before, 'nobody goes on listening');
+  await map.whenDrawn(60000);
+  tiles = false;
+  await map.whenDrawn(5);
+  assert.equal(listening(), before, 'nor once the time is up');
 });
 
 test('a canvas resized while its context was going does not leave the map one pixel wide', () => {

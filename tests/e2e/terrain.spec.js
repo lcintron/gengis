@@ -251,6 +251,29 @@ test('an exported picture of standing ground is whole, credited, and leaves the 
   expect((await page.evaluate(() => MB.test.eye())).up).toBeCloseTo(was.up, 0);
 });
 
+for (const threeD of [false, true]) {
+  test(`one base map tile refused at once, the others late: a picture ${threeD ? 'of standing ground' : 'with relief'} waits for them, and says that one is missing`, async ({ page }) => {
+    await start(page, { tiles: true });
+    await service(page);
+    await page.evaluate(up => { if (up) { MB.terrain.setThreeD(true); MB.test.setCamera(0, 50); } else MB.terrain.setRelief(true); }, threeD);
+    await page.waitForFunction(() => MB.test.baseMapIn());
+    let n = 0;
+    const late = [];
+    await page.route(url => !/^https?:\/\/localhost|mapterhorn/.test(url.href), async route => {
+      if (n++ === 0) return route.abort();
+      await new Promise(r => setTimeout(r, 1200));
+      late.push(Date.now());
+      return route.fallback();
+    });
+    await page.evaluate(() => MB.test.setView(41, -101, 14));
+    const made = await exported(page);
+    expect(late.length, 'the others were there by then').toBeGreaterThan(5);
+    expect(made.line).toContain('some of the map tiles did not load');
+    expect(made.line).not.toContain('some of the terrain');
+    expect(await page.evaluate(() => MB.test.baseMapIn())).toBe(true);
+  });
+}
+
 test('an exported picture that lacks some of the relief says so', async ({ page }) => {
   await start(page, { tiles: true });
   await service(page, { error: true });

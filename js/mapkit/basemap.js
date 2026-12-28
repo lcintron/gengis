@@ -359,7 +359,7 @@ window.MB = window.MB || {};
         if (map._baseMap && e.sourceId === map._baseMap.id && e.dataType === 'source') map._baseMap.fire('loading');
       });
       gl.on('idle', () => {
-        if (map._baseMap) map._baseMap.fire('load');
+        if (map._baseMap && map.baseMapLoaded()) map._baseMap.fire('load'); // (idle, but not with all of its tiles: see there)
         closeDrawnBitmaps(); // the tiles the engine has finished drawing with (see keepBitmap)
       });
       // A tile that was short when it left the view may be back in it.
@@ -452,12 +452,30 @@ window.MB = window.MB || {};
     }
   });
 
-  // Whether the base map has every tile of the view: what a picture of the map waits for, so an export is never a
-  // half-loaded map. The engine answers for the source it is drawing from.
+  // The engine's own keeper of the tiles of a source. It is private to the engine, so it may be missing: then its
+  // public answers have to do. (tests/mapkitbasemap.test.js looks the names up in the vendored engine)
+  function keeperOf(map, base) {
+    const style = map.engine().style, all = style && style.tileManagers;
+    return (base && all && all[base.id]) || null;
+  }
+
+  // Whether every tile of the view is there or has failed: what a picture of the map waits for, so an export is never
+  // a half-loaded map. The engine answers for the source it is drawing from - but from a tile that fails until the
+  // next one is asked for, its answer is yes, with all the others still on their way. So its tiles are asked as well.
   kit.Map.include({
     baseMapLoaded() {
       const base = this._baseMap;
-      try { return !!(base && this.engine().isSourceLoaded(base.id)); } catch (e) { return false; }
+      try {
+        const keeper = keeperOf(this, base);
+        return !!(base && this.engine().isSourceLoaded(base.id) && (!keeper || !keeper.areTilesLoaded || keeper.areTilesLoaded()));
+      } catch (e) { return false; }
+    },
+    // How many tiles of the view the base map has nothing to draw for: failed, or not here yet.
+    baseMapMissing() {
+      try {
+        const keeper = keeperOf(this, this._baseMap);
+        return keeper && keeper._inViewTiles ? keeper._inViewTiles.getAllTiles().filter(t => !t.hasData()).length : 0;
+      } catch (e) { return 0; }
     },
     // What became of the tiles the base map on screen has asked for: { asked, got, failed, canceled } are counts, and
     // `partial` is how many tiles are short of a sublayer now.

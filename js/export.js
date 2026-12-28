@@ -219,9 +219,8 @@ window.MB = window.MB || {};
     const onScreen = map.baseMap();
     let borrowed = null;   // the sharper base map, while it is lying over the one on screen
     let sharp = false;
-    let gaps = false;      // tiles that did not come when all of them were fetched again (below)
-    // The counts of the two base maps when each was last seen whole: what failed since is missing.
-    let sharpSeen = { got: 0, failed: 0 }, seen = map.baseMapTally();
+    // The counts of the sharper one when it was last seen whole: what failed since is missing.
+    let sharpSeen = { got: 0, failed: 0 };
     // `again`: the graphics context was lost, number `lost`, and the map fetches every tile of the view a second time.
     // Lost once more meanwhile, nothing is concluded: it is all looked at anew.
     const baseMapIn = async (again, lost) => {
@@ -247,17 +246,13 @@ window.MB = window.MB || {};
         }
         // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
         // base map and nothing of the one it was laid over.
-        if (sharp) { map.coverBaseMap(borrowed); gaps = false; seen = map.baseMapTally(onScreen); return; }
+        if (sharp) { map.coverBaseMap(borrowed); return; }
         // The screen's own level for the whole picture, rather than a map with holes in it.
         holdBaseMap(map.dropBaseMap(borrowed));
         borrowed = null;
       }
-      if (deeper || again) status('Loading map tiles…');
-      const all = await whenTilesIn(again ? 20000 : 5000); // the map as it is, with its tiles in it
-      if (map.timesLost() !== lost) return;
-      const tally = map.baseMapTally();
-      gaps = again && (!all || tally.failed > seen.failed);
-      seen = tally;
+      status('Loading map tiles…');
+      await whenTilesIn(20000); // the map as it is, with its tiles in it (what is still missing then is told: below)
     };
     // Everything the picture is made of, in: however often the context is lost on the way, but not for ever.
     let losses = 0;
@@ -291,12 +286,13 @@ window.MB = window.MB || {};
         const size = map.getSize();
         // (counted before as well as after: a tile that came while the picture was being drawn is not in all of it)
         const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing(), lost = map.timesLost();
+        const holes = map.baseMapMissing();
         const made = await capture(c, size, status);
         if (!made) { await lossTold(lost); await allIn(true); tries--; continue; }
-        const bare = lacked + missing();
+        const bare = lacked + missing(), gaps = holes + map.baseMapMissing();
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
-        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0, gaps });
+        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0, gaps: gaps > 0 });
         status('The window changed size: drawing the map again…');
       }
       throw new Error('The window kept changing size while the picture was being made. Try again.');

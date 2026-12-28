@@ -434,7 +434,7 @@ test('a tile that fails is refused with a message that holds no address at all',
     assert.equal(/secret-key-abc|cartocdn|https?:/.test(e.message), false, 'with nothing of the address in it');
   });
   // nor is one logged: the engine's own error channel is read and dropped, counted and nothing more
-  assert.match(read('js/mapkit/map.js'), /this\._gl\.on\('error', e => \{\s*this\._tileErrors\+\+;\s*if \(e && e\.tile\) this\._gl\.triggerRepaint\(\);\s*\}\);/);
+  assert.match(read('js/mapkit/map.js'), /this\._gl\.on\('error', e => \{\s*this\._tileErrors\+\+;\s*if \(e && \(e\.tile \|\| e\.sourceId\)\) this\._gl\.triggerRepaint\(\);\s*\}\);/);
   assert.equal(/console\.(log|warn|error)/.test(read('js/mapkit/basemap.js')), false, 'and js/mapkit/basemap.js logs nothing');
 });
 
@@ -652,6 +652,33 @@ test('a tile that never arrived is counted, and one the map moved on from is not
   await assert.rejects(() => dropped);
   const t = app.MB.map.baseMapTally();
   assert.deepEqual([t.failed, t.canceled], [1, 1], 'counted apart from a failure');
+});
+
+// The engine's answer for a source is "loaded" from a tile that failed until the next is asked for, whatever else is
+// still on its way: a picture taken on it had no base map in it, and "Loading map tiles" went too soon.
+test('one tile that failed does not make a base map loaded while the others are on their way', () => {
+  const app = loadApp();
+  app.MB.setBasemap('osm');
+  const { map, baseLayer } = app.MB, gl = app.gl;
+  const tile = state => ({ state, hasData() { return ['loaded', 'reloading', 'expired'].includes(this.state); } });
+  const tiles = [tile('errored'), tile('loading'), tile('expired')];
+  gl.style = { tileManagers: { [baseLayer.id]: {
+    areTilesLoaded: () => tiles.every(t => t.state === 'loaded' || t.state === 'errored'),
+    _inViewTiles: { getAllTiles: () => tiles }
+  } } };
+  let loads = 0;
+  baseLayer.on('load', () => { loads++; });
+  gl.fire('idle');
+  assert.deepEqual([map.baseMapLoaded(), map.baseMapMissing(), loads], [false, 2, 0], 'one failed, one not here yet, one with a picture that is being refreshed');
+  tiles[1].state = tiles[2].state = 'loaded';
+  gl.fire('idle');
+  assert.deepEqual([map.baseMapLoaded(), map.baseMapMissing(), loads], [true, 1, 1], 'all settled, one of them missing');
+  // the engine without those names, which are its own: its public answer
+  delete gl.style;
+  assert.deepEqual([map.baseMapLoaded(), map.baseMapMissing()], [true, 0]);
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  for (const has of ['this.style)||void 0===t?void 0:t.tileManagers[e];if(void 0!==i)return i.loaded()', 'areTilesLoaded(){for(const e of this._inViewTiles.getAllTiles())if("loaded"!==e.state&&"errored"!==e.state)return!1;return!0}',
+    'getAllTiles(){return Object.values(this._tiles)', 'hasData(){return"loaded"===this.state||"reloading"===this.state||"expired"===this.state}']) assert.ok(engine.includes(has), has);
 });
 
 test('a tile that arrived is counted, and each base map counts its own', async () => {

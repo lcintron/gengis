@@ -435,6 +435,64 @@ test('a sharper base map that will not load gives a picture at screen detail, an
   } finally { await letSaveAgain(page); }
 });
 
+/* A picture asked for while the tiles of the view are still coming, and some of them are refused. One tile that failed
+ * made the engine call the base map loaded, with all the others on their way: the picture had no map in it, and nothing
+ * was said. The refused ones are refused at once and the rest come late. */
+const NOT_ALL = 'some of the map tiles did not load', SCREEN_DETAIL = 'the map is at screen detail';
+// (the first tile of each level, whatever part of a blended one is asked for)
+const first = () => { const seen = {}; return (z, x, y) => (seen[z] = seen[z] || x + '/' + y) === x + '/' + y; };
+const REFUSED = {
+  'none is refused': () => () => false,
+  'one is refused': first,
+  'only one of the sharper ones is refused': () => { const one = first(); return (z, x, y) => z === 13 && one(z, x, y); },
+  'half of them are refused': () => (z, x, y) => (x + y) % 2 === 1,
+  'all of them are refused': () => () => true
+};
+for (const { map, scale, format, refused, covered, says } of [
+  { scale: 1, refused: 'none is refused', covered: [0.98, 1], says: [] },
+  { scale: 1, refused: 'one is refused', covered: [0.85, 0.95], says: [NOT_ALL] },
+  { scale: 1, refused: 'half of them are refused', covered: [0.4, 1], says: [NOT_ALL] },
+  { scale: 1, refused: 'all of them are refused', covered: [0, 0], says: [NOT_ALL] },
+  { scale: 1, format: 'jpeg', refused: 'one is refused', covered: [0.85, 0.95], says: [NOT_ALL] },
+  { scale: 1, format: 'pdf', refused: 'one is refused', says: [NOT_ALL] },
+  { scale: 2, refused: 'none is refused', covered: [0.98, 1], says: [] },
+  { scale: 2, refused: 'only one of the sharper ones is refused', covered: [0.98, 1], says: [SCREEN_DETAIL] },
+  { scale: 2, refused: 'one is refused', covered: [0.85, 0.95], says: [SCREEN_DETAIL, NOT_ALL] },
+  { scale: 2, refused: 'all of them are refused', covered: [0, 0], says: [SCREEN_DETAIL, NOT_ALL] },
+  { scale: 4, refused: 'one is refused', covered: [0.85, 0.95], says: [SCREEN_DETAIL, NOT_ALL] },
+  { map: 'blended', scale: 1, refused: 'one is refused', covered: [0.85, 0.95], says: [NOT_ALL] },
+  { map: 'blended', scale: 2, refused: 'none is refused', covered: [0.98, 1], says: [] }
+]) {
+  test(`a ${format || 'png'} at ${scale}x of a ${map || 'plain'} map whose tiles are late: ${refused}`, async ({ page }) => {
+    const LATE = scale === 4 ? 300 : 1000, refuse = REFUSED[refused]();
+    await start(page, { tiles: true });
+    if (map === 'blended') await blendedMap(page, () => true);
+    else await page.evaluate(() => MB.setBasemap('osm'));
+    await tilesIn(page);
+    await catchSaves(page);
+    await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), async route => {
+      const m = /(\d+)\/(\d+)\/(\d+)\.png/.exec(route.request().url());
+      if (!m || refuse(+m[1], +m[2], +m[3])) return route.abort();
+      await new Promise(r => setTimeout(r, LATE));
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }, body: TILE_PNG }).catch(() => {});
+    });
+    try {
+      await openExport(page, format || 'png', scale);
+      await page.evaluate(() => MB.test.setView(-33.8688, 151.2093, 12)); // somewhere new, and at once:
+      const { at: n } = await runExport(page);
+      const status = await page.evaluate(() => MB.exportMap.dlg.querySelector('.export-status').textContent);
+      for (const what of [NOT_ALL, SCREEN_DETAIL]) expect(status.includes(what), `"${what}" in "${status}"`).toBe(says.includes(what));
+      if (!covered) return;
+      const { w, h } = await page.evaluate(() => { const s = MB.test.size(); return { w: s.x, h: s.y }; });
+      const points = [];
+      for (let x = 20; x < w; x += 40) for (let y = 20; y < h; y += 40) points.push({ x: x * scale, y: y * scale });
+      const share = (await pixelsOf(page, n, points)).filter(px => px[1] - px[0] > 40).length / points.length;
+      expect(share, 'of the picture has the map in it').toBeGreaterThanOrEqual(covered[0]);
+      expect(share).toBeLessThanOrEqual(covered[1]);
+    } finally { await letSaveAgain(page); }
+  });
+}
+
 // What follows the base map - the busy pill above all - listens to the one the app holds, and an export puts
 // another one in its place for the length of the picture.
 test('the map still says when it is loading tiles after an export', async ({ page }) => {
