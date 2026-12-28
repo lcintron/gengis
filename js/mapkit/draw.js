@@ -1369,6 +1369,9 @@ window.MB = window.MB || {};
     // is let go of properly, and what is under it now is worked out again. A zoom also changes how large a picture
     // on the ground is drawn, which is the size it is rasterized at.
     map.on('zoom', () => this._checkFloor());
+    // ("metadata" comes before the tiles are told of the new data, and still calls the source loaded.)
+    this.gl.on('sourcedata', e => { if (e.isSourceLoaded && e.sourceDataType !== 'metadata') this._dropSpent(e.sourceId); });
+    this.gl.on('idle', () => this._dropSpent());     // (a tile that failed says so in another way)
     map.on('moveend', () => {
       this._checkPictures();
       if (this.hover) this._setHover(null, this.pointerAt || {});
@@ -1383,7 +1386,7 @@ window.MB = window.MB || {};
     add(layer) {
       const name = layer.options.pane || 'overlayPane';
       let pane = this.panes.get(name);
-      if (!pane) this.panes.set(name, pane = { name, objs: [], sorted: null, runs: [], images: new Set(), sig: '', z: this._paneZ(name) });
+      if (!pane) this.panes.set(name, pane = { name, objs: [], sorted: null, runs: [], on: [], images: new Set(), sig: '', z: this._paneZ(name) });
       if (pane.objs.indexOf(layer) < 0) pane.objs.push(layer);
       layer._drawPane = name;
       pane.sorted = null;
@@ -1542,12 +1545,10 @@ window.MB = window.MB || {};
       this.opacity.set(name, v);
       const pane = this.panes.get(name);
       if (!pane) return this;                       // nothing drawn there yet: it is read when something is
-      for (const run of pane.runs) {
-        for (const spec of (run.layers || [])) {
-          const made = this._layerSpec('mb-d-' + name, spec, v);
-          if (!made.paint) continue;
-          for (const key in made.paint) { if (this.gl.getLayer(made.id)) this.gl.setPaintProperty(made.id, key, made.paint[key]); }
-        }
+      for (const spec of pane.on) {
+        const made = this._layerSpec('mb-d-' + name, spec, v);
+        if (!made.paint) continue;
+        for (const key in made.paint) { if (this.gl.getLayer(made.id)) this.gl.setPaintProperty(made.id, key, made.paint[key]); }
       }
       return this;
     },
@@ -1588,7 +1589,7 @@ window.MB = window.MB || {};
       let patterns = false;
       for (const group of groups) {
         const n = group.run;
-        if (group.solo) { runs.push(this._imageRun(pane, group.items[0].layer)); group.items[0].layer._drawRun = n; continue; }
+        if (group.solo) { runs.push(this._imageRun(pane, group.items[0].layer, n)); group.items[0].layer._drawRun = n; continue; }
         let hasOffset = false;
         for (const item of group.items) {
           const feature = featureFor(item.layer);
@@ -1688,7 +1689,7 @@ window.MB = window.MB || {};
       }
       kit.pictures.inUse(paneKey, using);
       if (!any) return null;
-      return { kind: 'geo', layers: [{ id: 'mb-d-' + pane.name + '-sym', kind: 'sym', run: SYMBOLS_RUN }], sig: 'sym' };
+      return { kind: 'geo', layers: [{ id: 'mb-d-' + pane.name + '-sym', kind: 'sym', run: SYMBOLS_RUN, slot: SLOT_DOT }], sig: 'sym' };
     },
 
     /* A picture on the ground: the engine's own image source, laid on the four corners it is drawn between.
@@ -1699,7 +1700,7 @@ window.MB = window.MB || {};
      * source; and the signature so that a pane holding other pictures, or the same ones in another order, is built
      * afresh instead of being taken for the one that is already there - an undo rebuilds every object of a project,
      * so after one the pictures are different objects at the same places. */
-    _imageRun(pane, layer) {
+    _imageRun(pane, layer, n) {
       const id = 'mb-i-' + kit.stamp(layer);
       const corners = groundCorners(layer);
       return {
@@ -1707,7 +1708,7 @@ window.MB = window.MB || {};
         url: imageAddress(layer.getUrl(), this._pictureSize(layer)),
         coordinates: corners ? corners.map(ll => [ll.lng, ll.lat]) : null,
         opacity: num(layer.options.opacity, 1),
-        layers: [{ id: id + '-img', kind: 'img' }],
+        layers: [{ id: id + '-img', kind: 'img', run: n, slot: SLOT_IMAGE }],
         sig: 'image:' + id
       };
     },
@@ -1740,49 +1741,72 @@ window.MB = window.MB || {};
     /* A pane whose layers are to be others: only the ones that differ are taken off or added. A layer of the pane's
      * own source is the same layer wherever its name is the same, and names come in the order they are drawn in; a
      * picture's is, too, and stays only where it follows the same layer as before. Everything else goes on being
-     * drawn while the change is made, so an edit that needs one layer more does not blank the pane. */
+     * drawn while the change is made, so an edit that needs one layer more does not blank the pane.
+     *
+     * The engine cuts the new data up in a worker, and goes on drawing the old until that is done. So a layer the
+     * plan has no more use for stays in its place until then (_dropSpent): what it draws of the old data would be
+     * gone for some frames otherwise. */
     _rebuild(pane, plan) {
       const keyOf = l => l.id + (l.off ? '+o' : '');
+      const spent = new Map();
+      if (plan.data.features.length) for (const l of pane.on) if (l.kind !== 'img') spent.set(l.id, l);
+      for (const run of plan.runs) for (const l of run.layers) spent.delete(l.id);
+      // Bottom first: the layers of the plan, and each spent one where its run and its kind put it.
+      const all = [], left = Array.from(spent.values());
+      for (const run of plan.runs) for (const l of run.layers) {
+        while (left.length && (left[0].run - l.run || left[0].slot - l.slot) < 0) all.push(left.shift());
+        all.push(Object.assign(l, { of: run }));
+      }
+      all.push(...left);
+
       const was = new Map();
       let last = '';
-      for (const run of pane.runs) for (const l of run.layers) { was.set(keyOf(l), last); last = keyOf(l); }
+      for (const l of pane.on) { was.set(keyOf(l), last); last = keyOf(l); }
       const keep = new Set(), keptBefore = { '': true };
       last = '';
-      for (const run of plan.runs) for (const l of run.layers) {
-        const key = keyOf(l);
-        const stays = was.has(key) && (run.kind !== 'image' || (was.get(key) === last && keptBefore[last]));
+      for (const l of all) {
+        const key = keyOf(l), stays = was.has(key) && (l.kind !== 'img' || (was.get(key) === last && keptBefore[last]));
         if (stays) keep.add(l.id);
         keptBefore[key] = stays;
         last = key;
       }
-      for (const run of pane.runs) for (const l of run.layers) if (!keep.has(l.id)) this.map.removeEngineLayer(l.id);
+      for (const l of pane.on) if (!keep.has(l.id)) this.map.removeEngineLayer(l.id);
 
       // The pictures no longer wanted, and the pane's source where nothing is left to draw from it.
       const wanted = new Set(plan.runs.filter(r => r.kind === 'image').map(r => r.id));
       for (const id of Array.from(pane.images || [])) if (!wanted.has(id)) this._dropPicture(pane, id);
       const src = this.gl.getSource(plan.source);
       if (src && !plan.data.features.length) this.gl.removeSource(plan.source);
-      else if (src) src.setData(plan.data);
-      else if (plan.data.features.length) this.gl.addSource(plan.source, SOURCE_OPTIONS(plan.data));
+      else if (!src && plan.data.features.length) this.gl.addSource(plan.source, SOURCE_OPTIONS(plan.data));
 
       // From the top down, each new layer under the one that comes after it.
       const had = new Map();
       for (const run of pane.runs) if (run.kind === 'image') had.set(run.id, run);
       pane.runs = plan.runs;
+      pane.on = all;
       let before = this._beforeOf(pane);
-      for (let r = plan.runs.length - 1; r >= 0; r--) {
-        const run = plan.runs[r];
-        if (run.kind === 'image' && !this._placePicture(pane, run, had.get(run.id))) continue;
-        for (let k = run.layers.length - 1; k >= 0; k--) {
-          const l = run.layers[k];
-          if (!keep.has(l.id)) {
-            this.map.addEngineLayer(run.kind === 'image' ? {
-              id: l.id, type: 'raster', source: run.id,
-              paint: { 'raster-opacity': run.opacity, 'raster-fade-duration': 0 }
-            } : this._layerSpec(plan.source, l, this.paneOpacity(pane.name)), 'draw', before);
-          }
-          before = l.id;
+      for (let k = all.length - 1; k >= 0; k--) {
+        const l = all[k], run = l.of;
+        if (l.kind === 'img' && !this._placePicture(pane, run, had.get(run.id))) continue;
+        if (!keep.has(l.id)) {
+          this.map.addEngineLayer(l.kind === 'img' ? {
+            id: l.id, type: 'raster', source: run.id,
+            paint: { 'raster-opacity': run.opacity, 'raster-fade-duration': 0 }
+          } : this._layerSpec(plan.source, l, this.paneOpacity(pane.name)), 'draw', before);
         }
+        before = l.id;
+      }
+      pane.spent = spent;
+      if (src && plan.data.features.length) src.setData(plan.data);
+    },
+
+    // The data of a source is in, wherever the map shows it: the layers kept only for the data before it go.
+    _dropSpent(source) {
+      for (const pane of this.panes.values()) {
+        if (!pane.spent || !pane.spent.size || (source && source !== 'mb-d-' + pane.name)) continue;
+        for (const id of pane.spent.keys()) this.map.removeEngineLayer(id);
+        pane.on = pane.on.filter(l => !pane.spent.has(l.id));
+        pane.spent = null;
       }
     },
 
@@ -1817,11 +1841,12 @@ window.MB = window.MB || {};
 
     // Everything of this pane off the engine: its layers, every picture it ever put there, and its source.
     _teardown(pane) {
-      for (const run of pane.runs) for (const l of run.layers) this.map.removeEngineLayer(l.id);
+      for (const l of pane.on) this.map.removeEngineLayer(l.id);
       for (const id of Array.from(pane.images || [])) this._dropPicture(pane, id);
       const src = 'mb-d-' + pane.name;
       if (this.gl.getSource(src)) this.gl.removeSource(src);
       pane.runs = [];
+      pane.on = [];
       pane.sig = '';
     },
 
@@ -1833,7 +1858,7 @@ window.MB = window.MB || {};
       for (const other of order) {
         if (other === pane) { seen = true; continue; }
         if (!seen) continue;
-        for (const run of other.runs) for (const l of run.layers) if (this.gl.getLayer(l.id)) return l.id;
+        for (const l of other.on) if (this.gl.getLayer(l.id)) return l.id;
       }
       return undefined;
     },

@@ -269,3 +269,40 @@ test('an edit that needs one run more adds its layers and leaves the others wher
   map.drawNow();
   assert.deepEqual(gl.order, before, 'and gone again with the overlap');
 });
+
+test('a layer the new plan has no use for goes on drawing the old data until the new is in', () => {
+  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const ring = x => [[40, x], [40.001, x], [40.001, x + 0.001], [40, x + 0.001]];
+  const square = (x, options) => kit.polygon(ring(x), Object.assign({ fill: true, weight: 2 }, options)).addTo(map);
+  square(-100); square(-99.9995, { dashArray: '6 4' }); const third = square(-99.999);
+  map.drawNow();
+  const name = l => l.replace('mb-d-overlayPane-', ''), order = () => gl.order.map(name);
+  const full = ['0-fill', '0-line', '1-fill', '1-dash', '2-fill', '2-line'];
+  assert.deepEqual(order(), full);
+
+  gl.slow = true;
+  third.setLatLngs(ring(-99.99));                       // clear of the second one: the third run is not needed
+  map.drawNow();
+  assert.equal(map.drawRunOf(third), 0);
+  assert.deepEqual(order(), full, 'what is on screen still needs every one of them');
+  third.setLatLngs(ring(-99.999)); map.drawNow();       // and back, before the first change was in
+  third.setLatLngs(ring(-99.99)); map.drawNow();
+  assert.deepEqual(order(), full);
+  gl.fire('sourcedata', { sourceId: 'another', isSourceLoaded: true });
+  gl.fire('sourcedata', { sourceId: 'mb-d-overlayPane', isSourceLoaded: false });
+  gl.fire('sourcedata', { sourceId: 'mb-d-overlayPane', isSourceLoaded: true, sourceDataType: 'metadata' });
+  assert.deepEqual(order(), full);
+  gl.dataIn('mb-d-overlayPane');
+  assert.deepEqual(order(), ['0-fill', '0-line', '1-fill', '1-dash'], 'and once the new data is in, they are gone');
+
+  // a layer that comes while others are on their way out goes in at its own place among them
+  third.setLatLngs(ring(-99.999)); map.drawNow(); gl.dataIn('mb-d-overlayPane');
+  third.setLatLngs(ring(-99.99)); third.setStyle({ dashArray: '6 4' }); map.drawNow();
+  assert.deepEqual(order(), ['0-fill', '0-line', '0-dash', '1-fill', '1-dash', '2-fill', '2-line']);
+  map.setPaneOpacity('overlayPane', 0.5);
+  assert.ok(gl.layers['mb-d-overlayPane-2-fill'].paint['fill-opacity'].includes(0.5), 'they are still part of the pane');
+  for (const l of [...map.drawing().panes.get('overlayPane').objs]) l.remove();
+  map.drawNow();
+  assert.deepEqual(gl.order, [], 'with nothing left to draw there is nothing to wait for');
+  assert.equal(gl.getSource('mb-d-overlayPane'), null);
+});

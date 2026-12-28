@@ -46,7 +46,10 @@ function fakeEngine(container, options) {
       if (to.zoom !== undefined) gl._zoom = Math.max(gl._min, Math.min(gl._max, to.zoom));
     },
 
-    addSource(id, src) { gl.sources[id] = Object.assign({}, src, { setData(d) { gl.sources[id].data = d; }, setCoordinates(c) { gl.sources[id].coordinates = c; }, updateImage(o) { Object.assign(gl.sources[id], o); } }); },
+    // The new data of a source drawn: at once, unless a test says the worker is `slow` and gives the word itself.
+    slow: false,
+    dataIn(id) { gl.fire('sourcedata', { sourceId: id, isSourceLoaded: true }); },
+    addSource(id, src) { gl.sources[id] = Object.assign({}, src, { setData(d) { gl.sources[id].data = d; if (!gl.slow) gl.dataIn(id); }, setCoordinates(c) { gl.sources[id].coordinates = c; }, updateImage(o) { Object.assign(gl.sources[id], o); } }); },
     removeSource(id) { delete gl.sources[id]; },
     getSource: id => gl.sources[id] || null,
     addLayer(l, before) {
