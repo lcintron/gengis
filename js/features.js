@@ -201,8 +201,9 @@ window.MB = window.MB || {};
    * same step as what took them away. So it is left first, as a click anywhere else leaves it.
    * going(layer): whether that text is one of those that go (left out: whichever it is). */
   MB.features.leaveText = function (going) {
-    const l = Object.values(MB.featureLayers).find(boxFocused);
-    if (!l || (going && !going(l)) || !l.pm.disable) return;
+    // (asked of the box the keyboard is in, never of the objects: this runs for each of them after every zoom)
+    const box = typeof document !== 'undefined' && document.activeElement, l = box && box._mbText;
+    if (!l || !l.mb || MB.featureLayers[l.mb.id] !== l || !boxFocused(l) || (going && !going(l)) || !l.pm.disable) return;
     l.pm.disable();
     // With another window in front the browser says nothing of a box that is left, so the rules are asked here (after
     // a blur that was heard there is nothing left for them to do).

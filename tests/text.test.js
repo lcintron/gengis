@@ -748,6 +748,32 @@ test('a text being written in is left before anything takes it off the map: its 
   }
 });
 
+test('leaving the box being written in looks at that box alone, however many objects are hidden or moved', () => {
+  const a = app();
+  const { MB } = a;
+  const other = MB.createLayer('Other', { activate: false }), N = 200, ids = [];
+  for (let i = 0; i < N; i++) {
+    const l = MB.restoreFeature({ type: 'text', name: 'T' + i, latlng: [1, 2], text: 'Words', zoom: { on: true, op: '>', level: 20 } });
+    ids.push(l.mb.id);
+  }
+  const written = MB.restoreFeature({ type: 'text', name: 'W', latlng: [1, 2], text: 'Written in' });
+  // every object looked at, from here on
+  let visits = 0;
+  MB.featureLayers = new Proxy(MB.featureLayers, { get(t, k) { visits++; return t[k]; } });
+  const visitsOf = fn => { visits = 0; fn(); return visits; };
+  for (const writing of [false, true]) {
+    if (writing) { MB.selectFeature(written); written.pm.focus(); }
+    const where = writing ? 'with a box being written in' : 'with the keyboard elsewhere';
+    assert.ok(visitsOf(() => ids.forEach(id => MB.features.leaveText(f => f.mb.id === id))) <= 2 * N, where + ': asked for each object');
+    const objects = ids.map(id => MB.featureLayers[id]);
+    assert.ok(visitsOf(() => objects.forEach(MB.applyZoomDisplay)) <= 10 * N, where + ': the zoom rules after a zoom');
+  }
+  assert.equal(written.pm.textArea.readOnly, false, 'none of them was the one being written in: its box is still open');
+  MB.moveFeatureToLayer(written.mb.id, other.id);
+  assert.equal(written.mb.layerId, other.id);
+  assert.equal(written.mb.text, 'Written in');
+});
+
 test('an undo with a text emptied and not left yet takes the emptying back, not the text', () => {
   const a = app();
   const { MB } = a;

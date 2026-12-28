@@ -121,6 +121,7 @@ window.MB = window.MB || {};
     const ta = boxOf(marker);
     if (!ta || ta._mbWired) return;
     ta._mbWired = true;
+    ta._mbText = marker; // whose words these are: the box the keyboard is in answers for itself (js/features.js, leaveText)
 
     ta.addEventListener('input', () => {
       const text = ta.value;
