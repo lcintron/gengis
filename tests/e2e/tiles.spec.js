@@ -115,6 +115,29 @@ async function tileAt(page, key, spot) {
   }, spot);
 }
 
+// The same at several places in one go, for the case that only reads addresses: every map at every place is some
+// seventy visits, and a round trip to the page for each step, with frames waited for in between, was most of a
+// minute on a busy machine. Nothing drawn is needed to say what a tile is called, only a map that is where it was
+// sent - so that is what is waited for, and one that got somewhere else gives another zoom and another tile.
+async function tilesAt(page, key, spots) {
+  const { used, here } = await page.evaluate(async ({ key, spots }) => {
+    const atRest = async () => { while (MB.test.moving()) await new Promise(done => requestAnimationFrame(done)); };
+    MB.setBasemap(key);
+    const used = MB.state.basemap, here = [];
+    for (const s of spots) {
+      await atRest(); // (a map on its way takes no new view)
+      MB.test.setView(s.lat, s.lng, s.zoom);
+      await atRest();
+      const tile = MB.test.tileCover(s.lat, s.lng); // null: this zoom is outside the provider's range, so no tiles
+      here.push({ zoom: s.zoom, zoomAt: MB.test.view().zoom, tile, urls: tile ? MB.test.tileUrls(tile.x, tile.y) : [] });
+    }
+    return { used, here };
+  }, { key, spots });
+  // a base map the app cannot build falls back to the default, and every address would then be that one's
+  expect(used, 'the base map asked for is the one in use').toBe(key);
+  return here;
+}
+
 test('every base map asks for the tile addresses it has always asked for', async ({ page }) => {
   await start(page, { tiles: true });
   await useFixtureProviders(page);
@@ -125,12 +148,8 @@ test('every base map asks for the tile addresses it has always asked for', async
   const got = {};
 
   for (const key of keys) {
-    got[key] = [];
-    for (const spot of SPOTS) {
-      const here = await tileAt(page, key, spot);
-      got[key].push(here);
-      if (!UPDATE) expectCase(here, (want[key] || [])[got[key].length - 1], `${key} (${dpr}) at zoom ${spot.zoom}`);
-    }
+    got[key] = await tilesAt(page, key, SPOTS);
+    if (!UPDATE) got[key].forEach((here, i) => expectCase(here, (want[key] || [])[i], `${key} (${dpr}) at zoom ${SPOTS[i].zoom}`));
   }
 
   if (UPDATE) { writeJson('urls.json', Object.assign({ _note: URLS_NOTE }, readJsonOr('urls.json', {}), { _note: URLS_NOTE, [dpr]: got })); return; }
