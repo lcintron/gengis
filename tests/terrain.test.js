@@ -365,7 +365,8 @@ function standing(heights, z) {
       getElevation: (id, x, y, extent) => heights((id.canonical.x + x / extent) / (1 << z), (id.canonical.y + y / extent) / (1 << z)) * gl.terrain.exaggeration,
       getElevationForLngLatZoom: () => 100 * gl.terrain.exaggeration
     };
-    if (o) gl.terrain.tileManager.getSourceTile = () => null;
+    if (o) gl.terrain.tileManager.getSourceTile = place => (a.here && a.here(place) ? { dem: {} } : null);
+    if (o) gl.terrain._getOverscaledTileIDFromLngLatZoom = place => ({ tileID: place });
     if (o) Object.assign(gl.terrain, a.engineTerrain);
   };
   a.lo = 0; a.hi = 1000;
@@ -427,10 +428,11 @@ test('an animation carries the middle over the ground; a drag and its glide are 
   assert.deepEqual(held({}, { freezeElevation: true }), [true, 7]);
 });
 
-test('heights that change under a drag or its glide take the middle along by as much; what is passed over does not', () => {
+test('heights that change where the middle got its own take it along in a drag and its glide; what it is dragged onto does not', () => {
   const a = standing(() => 0, 1), tr = a.gl.transform, drag = { _terrainMovement: true };
-  let high = 0;
-  a.engineTerrain = { getElevationForLngLatZoom: at => (high + (at.lng ? 300 : 0)) * a.gl.terrain.exaggeration };
+  let high = 0, north = 300;
+  a.here = at => (at.lng ? north > 0 : high > 0);
+  a.engineTerrain = { getElevationForLngLatZoom: at => (at.lng ? high && north && high + north : high) * a.gl.terrain.exaggeration };
   a.map.setGround(true);
   a.moving = true;
   a.tilt(40);
@@ -450,7 +452,34 @@ test('heights that change under a drag or its glide take the middle along by as 
     a.gl.fire('move');
     assert.equal(tr.elevation, 1200, 'a hill 300 m higher is passed over');
     a.tilt(10);
-    assert.ok(Math.abs(tr.elevation - (1200 - 1500 * (1 - a.gl.terrain.exaggeration))) < 1e-9, 'it sinks with the tilt, by what the ground there does');
+    assert.ok(Math.abs(tr.elevation - 1200 * a.gl.terrain.exaggeration) < 1e-9, 'it sinks with the tilt, as the ground it is from does');
+    a.tilt(40);
+    // onto ground that is not here, whose heights then arrive: the camera was right already
+    north = 0;
+    a.gl._requestedCameraState.center = { lng: 2, lat: 0 };
+    a.gl.fire('move');
+    north = 700;
+    came();
+    assert.ok(Math.abs(tr.elevation - 1200) < 1e-9, 'heights that arrive further on are none of its own');
+    // and where its own is let go of by the engine, the height is kept
+    a.here = at => !!at.lng;
+    came();
+    assert.ok(Math.abs(tr.elevation - 1200) < 1e-9);
+    a.here = at => (at.lng ? north > 0 : high > 0);
+    // begun over ground that is not here, and dragged on from it: then those further on are the first there are
+    a.gl._requestedCameraState = null;
+    a.gl.handlers = {}; a.gl._easeOptions = {};
+    high = 0; tr.center = { lng: 0, lat: 0 };
+    a.gl.fire('move');
+    a.gl.handlers = handlers; a.gl._easeOptions = ease;
+    tr.center = { lng: 3, lat: 0 };
+    a.gl.fire('move');
+    assert.equal(tr.elevation, 0);
+    const own = a.here;
+    a.here = at => !!at.lng; high = 1200; north = 100;
+    came();
+    assert.equal(tr.elevation, 1300, 'the ground does not rise into the camera');
+    a.here = own; north = 300;
     a.gl._requestedCameraState = null;
     a.tilt(40);
   }
@@ -767,7 +796,7 @@ test('what a tile has risen to is what is drawn and what is read', () => {
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */

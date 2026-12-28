@@ -372,9 +372,10 @@ window.MB = window.MB || {};
    * animation that began on the flat map that is one left over from an earlier one, and in a drag that tilts the map it
    * is the flat map's: the camera is then thought to be inside the ground and is moved out of it, up to four zoom levels.
    * A drag that moves the map holds the middle at the height it had, whatever it passes over, and so does the glide after
-   * any drag: it ends without a jump. That height is still one above the ground: where the ground itself changes under
-   * the middle - its heights arrive, or it grows with the tilt - the middle goes with it by as much. Else the ground
-   * rises into the camera, and the engine pushes it out by whole zoom levels. */
+   * any drag: it ends without a jump. That height was read off the ground somewhere: where the ground itself changes
+   * there - its heights arrive, or it grows with the tilt - the middle goes with it by as much. Else the ground rises
+   * into the camera, and the engine pushes it out by whole zoom levels. Heights that arrive where the middle has only
+   * been dragged to are no reason to move it: the camera was at its true height already. */
   function ownCamera(map) {
     const gl = map.engine(), update = gl._updateElevation, lift = gl._elevateCameraIfInsideTerrain;
     if (map._groundCamera || !update || !lift) return;
@@ -389,18 +390,31 @@ window.MB = window.MB || {};
       return out;
     };
   }
+  // The ground at a place: its height, and whether that is read off the tile for it and not off a coarser one, or none.
+  function look(map, ll, zoom) {
+    const t = map.engine().terrain, own = t.tileManager.getSourceTile(t._getOverscaledTileIDFromLngLatZoom(ll, zoom).tileID, false);
+    return { ll, height: t.getElevationForLngLatZoom(ll, zoom), here: !!(own && own.dem), share: t.exaggeration };
+  }
   function carryMiddle(map) {
     const gl = map.engine(), tr = gl.transform, asked = gl._requestedCameraState, at = asked || tr;
-    const height = gl.terrain.getElevationForLngLatZoom(at.center, at.tileZoom), was = map._groundMiddle;
-    map._groundMiddle = { lng: at.center.lng, lat: at.center.lat, height };
-    if ((gl.handlers && gl.handlers._terrainMovement) || (gl._easeFrameId && gl._easeOptions && gl._easeOptions.freezeElevation)) {
-      const by = was && was.lng === at.center.lng && was.lat === at.center.lat ? height - was.height : 0;
+    const under = look(map, at.center, at.tileZoom), read = map._groundMiddle;
+    if (read && ((gl.handlers && gl.handlers._terrainMovement) || (gl._easeFrameId && gl._easeOptions && gl._easeOptions.freezeElevation))) {
+      let now = look(map, read.ll, at.tileZoom), by = now.height - read.height;
+      if (read.here && !now.here) { // (out of the view, and let go of by the engine: it is as it was)
+        now = Object.assign({}, read, { height: read.share ? read.height * under.share / read.share : 0, share: under.share });
+        by = now.height - read.height;
+      } else if (!now.here && under.here) { // (it never came there, and is here: from now on this is where the height is from)
+        by = under.height - (read.under && read.under.ll === under.ll ? read.under : read).height;
+        now = under;
+      }
       if (by) for (const state of asked ? [tr, asked] : [tr]) state.setElevation(state.elevation + by);
+      map._groundMiddle = Object.assign({}, now, { under });
       return;
     }
+    map._groundMiddle = under;
     gl._elevationFreeze = false;
-    tr.setElevation(height);
-    if (asked) asked.setElevation(height); // (what the movement goes on from)
+    tr.setElevation(under.height);
+    if (asked) asked.setElevation(under.height); // (what the movement goes on from)
   }
   function setGroundOn(map) {
     if (map._groundWanted) {

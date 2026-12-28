@@ -37,6 +37,16 @@ async function settled(page) {
   await page.waitForFunction(() => MB.test.ground().up && MB.test.ground().whole);
   await still(page);
 }
+// A drag that is held still before it is let go: the map stays where it was put, on a slow machine too, without a glide.
+async function pull(page, from, to, meanwhile) {
+  const a = await at(page, from), b = await at(page, to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 12 });
+  await page.waitForTimeout(300);
+  if (meanwhile) await meanwhile();
+  await page.mouse.up();
+}
 // Switched off while the map is tilted, the ground sinks first.
 const gone = page => page.waitForFunction(() => !MB.test.ground().up);
 const add = (page, list) => page.evaluate(fs => fs.forEach(f => MB.restoreFeature(Object.assign({ layerId: MB.activeLayer().id, style: Object.assign({}, MB.currentStyle) }, f))), list);
@@ -305,6 +315,29 @@ for (const zoom of [16, 17, 18]) {
   }
 }
 
+test('dragged onto ground whose heights arrive meanwhile, the camera stays where it is', async ({ page }) => {
+  await start(page, { tiles: true });
+  // the tiles north of 40.0 or so are held back: the middle starts a little south of the edge
+  const row = 1551, edge = Math.atan(Math.sinh(Math.PI * (1 - 2 * row / 4096))) * 180 / Math.PI;
+  let give = null; const waits = new Promise(r => { give = r; });
+  await page.route(HOST, async r => { const [z, y] = /(\d+)\/\d+\/(\d+)\.webp/.exec(r.request().url()).slice(1).map(Number); if (z === 12 && y < row) await waits; return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }); });
+  await page.evaluate(([lat, z]) => { MB.test.setView(lat, -100, z); MB.terrain.setThreeD(true); MB.test.setCamera(0, 45); }, [edge - 0.0005, 17]);
+  await expect.poll(async () => Math.round((await ground(page)).middle)).toBe(1500);
+  await still(page);
+  let there = null, come = null;
+  await pull(page, { x: 420, y: 250 }, { x: 420, y: 480 }, async () => {
+    there = await ground(page);
+    give();
+    await page.waitForFunction(() => MB.test.ground().whole);
+    await page.waitForTimeout(200);
+    come = await ground(page);
+  });
+  expect(there.under, 'the heights there were not here').toBe(0);
+  expect([Math.round(come.under), Math.round(come.middle)], 'and are, with the button still down').toEqual([1500, 1500]);
+  await still(page);
+  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(17, 2);
+});
+
 test('a map dragged on and on gets its heights meanwhile, and its zoom stays', async ({ page }) => {
   await start(page, { tiles: true });
   await page.route(HOST, r => r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }));
@@ -367,7 +400,7 @@ test('the zoom read out is the one that was chosen, and + goes on from it, whate
   await hills(page);
   await page.evaluate(() => MB.test.setView(40.03, -100.05, 12));
   await up(page, 0, 50);
-  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await drag(page, { x: 420, y: 330 }, to); await settled(page); }
+  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await settled(page); }
   expect(await page.evaluate(() => MB.test.view().zoom)).not.toBe(12);
   await expect(page.locator('.mb-status .zoom')).toHaveAttribute('title', 'Zoom 12');
   expect(await page.evaluate(() => MB.serializeProject().view.zoom), 'and saved').toBe(12);
@@ -414,7 +447,7 @@ for (const zoom of [12, 15]) {
     await hills(page);
     await page.evaluate(z => MB.test.setView(40.03, -100.05, z), zoom);
     await up(page, 25, 50);
-    for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await drag(page, { x: 420, y: 330 }, to); await settled(page); }
+    for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await settled(page); }
     const spots = [{ x: 200, y: 150 }, { x: 700, y: 150 }, { x: 700, y: 600 }, { x: 200, y: 600 }], there = await Promise.all(spots.map(p => place(page, p)));
     const was = await page.evaluate(() => MB.test.view().zoom), saved = await page.evaluate(() => JSON.parse(JSON.stringify(MB.serializeProject())));
     expect(saved.view.zoom, 'what an earlier version reads').toBe(zoom);
@@ -459,8 +492,9 @@ test('drags over hills leave the flat map the whole zoom it had', async ({ page 
   await hills(page);
   await page.evaluate(() => MB.test.setView(40.03, -100.05, 12));
   await up(page, 0, 50);
-  const zoom = () => page.evaluate(() => MB.test.view().zoom);
-  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await drag(page, { x: 420, y: 330 }, to); await settled(page); }
+  const zoom = () => page.evaluate(() => MB.test.view().zoom), from = (await ground(page)).middle;
+  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await settled(page); }
+  expect(Math.abs((await ground(page)).middle - from), 'the middle is higher or lower than it was').toBeGreaterThan(50);
   expect(Math.abs(await zoom() - 12), 'the camera stayed at its height').toBeGreaterThan(0.001);
   await page.evaluate(() => MB.test.tiltTo(0));
   await page.waitForFunction(() => !MB.test.camera().pitch);

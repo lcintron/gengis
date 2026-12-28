@@ -389,11 +389,11 @@ window.MB = window.MB || {};
     },
 
     // The ground standing up (js/mapkit/terrain.js): whether it does, the share of its height, the engine's sources left
-    // of it, the highest it is, the height of the middle and whether it is held there, and whether every tile is in.
+    // of it, the highest it is, the height of the middle, that of the ground under it and whether it is held there, and whether every tile is in.
     ground() {
       const gl = MB.map.engine(), t = gl.terrain, g = MB.map._ground;
       if (g) g._look();
-      return { up: MB.map.hasTerrain(), engine: !!t, share: t ? t.exaggeration : 0, high: g ? g._hi : 0, middle: gl.transform.elevation, held: !!gl._elevationFreeze,
+      return { up: MB.map.hasTerrain(), engine: !!t, share: t ? t.exaggeration : 0, high: g ? g._hi : 0, middle: gl.transform.elevation, under: t ? t.getElevationForLngLatZoom(gl.transform.center, gl.transform.tileZoom) : 0, held: !!gl._elevationFreeze,
         whole: !MB.map.reliefLoading() && !MB.map.reliefMissing() && gl.areTilesLoaded(),
         sources: Object.keys(gl.getStyle().sources).filter(id => id.indexOf('mb-ground-') === 0).length };
     },
