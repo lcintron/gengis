@@ -68,24 +68,29 @@ window.MB = window.MB || {};
     return plane ? planeBox(box) : box;
   }
 
+  // The box around every point something is made of: the two corners of its bounds are the box it covers only while
+  // the map is north-up - turned, a shape's own corners are nowhere near the corners of its north-up bounds.
+  function boxAround(latlngs, to) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const walk = a => { if (Array.isArray(a)) a.forEach(walk); else { const q = to(a); x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); } };
+    walk(latlngs);
+    return x1 >= x0 ? { x0, y0, x1, y1 } : null;
+  }
+
   // An object's box: on the plane of the ground, which is what the drag works in, or in screen pixels where the
   // box itself is to be drawn (place). Its geometry's bounds, or what a point object shows.
   function rectOf(layer, plane) {
     const to = plane ? cp : screenCp;
     if (layer instanceof L.Circle) {
-      // A circle is drawn round on the plane, about its center, as wide as its east edge is far
-      // (js/mapkit/draw.js): the box around it is that radius each way.
-      const c = to(layer.getLatLng()), r = Math.abs(to(MB.destination(layer.getLatLng(), 90, layer.getRadius())).x - c.x);
-      return { x0: c.x - r, y0: c.y - r, x1: c.x + r, y1: c.y + r };
+      // Turned or tilted, the box around the ring the map draws it as (js/mapkit/draw.js): its east edge is not
+      // the right-hand one there, nor is a tilted one as tall as it is wide.
+      if (turnedMap()) return boxAround(L.draw.circleRing(layer.getLatLng(), layer.getRadius()).map(([lng, lat]) => L.latLng(lat, lng)), to);
+      // North-up and flat, its own half width and height about its center. (Worked out in the projection, so a
+      // circle reaching past the 180° line is as wide as any other.)
+      const c = to(layer.getLatLng()), s = L.circleShape(layer.getLatLng(), layer.getRadius()), k = Math.pow(2, MB.map.getZoom() - s.zoom);
+      return { x0: c.x - s.rx * k, y0: c.y - s.ry * k, x1: c.x + s.rx * k, y1: c.y + s.ry * k };
     }
-    if (layer.getLatLngs && !(layer instanceof L.Circle)) {
-      // Every point it is made of: the bounds' two corners are the box the object covers only while the map is
-      // north-up - turned, a shape's own corners are nowhere near the corners of its north-up bounds.
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      const walk = a => { if (Array.isArray(a)) a.forEach(walk); else { const q = to(a); x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); } };
-      walk(layer.getLatLngs());
-      return x1 >= x0 ? { x0, y0, x1, y1 } : null;
-    }
+    if (layer.getLatLngs) return boxAround(layer.getLatLngs(), to);
     if (layer.getBounds && !(layer instanceof L.Marker)) {
       // a turned ground image: its bounds are still upright, so what it covers is where the map draws its corners
       const turned = layer.mb.type === 'svg' && layer.setBounds && MB.normAngle(layer.mb.svg && layer.mb.svg.rotation);

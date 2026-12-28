@@ -694,6 +694,32 @@ test('a scale handle whose pointer is lost, or a window that loses the keyboard,
   }
 });
 
+test('the Scale box of a circle is as big as the circle at every bearing, and across the 180\u00b0 line', () => {
+  const { MB, map, ctx, kit } = loadMove();
+  kit.Map = { include() {} };
+  vm.runInContext(read('js/mapkit/draw.js'), ctx, { filename: 'js/mapkit/draw.js' }); // for the ring a turned circle is measured by
+  const circle = kit.circle([0, 0], { radius: 111320 }); // a degree of ground at the equator: 100 px
+  circle.mb = { id: 'c', type: 'circle', style: {} };
+  const box = () => {
+    MB.scaler.attach(circle);
+    const s = MB.scaler.box.style;
+    return ['left', 'top', 'width', 'height'].map(k => parseFloat(s[k]));
+  };
+  for (const [bearing, pitch] of [[0, 0], [45, 0], [90, 0], [180, 0], [30, 40]]) {
+    map.bearing = bearing; map.pitch = pitch;
+    const [left, top, width, height] = box();
+    const tall = 200 * (1 - pitch / 200); // (this map's tilt squashes the screen by that much)
+    assert.ok(Math.abs(width - 200) < 1, `bearing ${bearing} pitch ${pitch}: ${width} px wide`);
+    assert.ok(Math.abs(height - tall) < 1, `bearing ${bearing} pitch ${pitch}: ${height} px tall`);
+    assert.ok(Math.abs(left + 100) < 1 && Math.abs(top + tall / 2) < 1, 'and it is around the circle');
+  }
+  // its east edge is on the far side of the 180th meridian, which is not the other end of the map
+  map.bearing = 0; map.pitch = 0;
+  map.center = { lat: 0, lng: 179.99 };
+  circle.setLatLng([0, 179.99]);
+  assert.ok(Math.abs(box()[2] - 200) < 1, 'no wider for being there');
+});
+
 test('a locked object is not dragged, and under Select only a marker or a pinned picture is', () => {
   const { MB, win, container } = loadMove();
   const marker = featureAt('m', 'marker', 0, 1);
