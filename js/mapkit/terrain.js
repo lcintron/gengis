@@ -392,8 +392,10 @@ window.MB = window.MB || {};
   }
   // The ground at a place: its height, and whether that is read off the tile for it and not off a coarser one, or none.
   function look(map, ll, zoom) {
-    const t = map.engine().terrain, own = t.tileManager.getSourceTile(t._getOverscaledTileIDFromLngLatZoom(ll, zoom).tileID, false);
-    return { ll, height: t.getElevationForLngLatZoom(ll, zoom), here: !!(own && own.dem), share: t.exaggeration };
+    // (told by its level: asked for the tile itself, the engine may look under an address from before it knew the source)
+    const t = map.engine().terrain, id = t._getOverscaledTileIDFromLngLatZoom(ll, zoom).tileID, tile = t.tileManager.getSourceTile(id, true);
+    const here = !!(tile && tile.dem) && tile.tileID.overscaledZ >= Math.min(DEEPEST, id.overscaledZ - t.tileManager.deltaZoom);
+    return { ll, height: t.getElevationForLngLatZoom(ll, zoom), here, share: t.exaggeration };
   }
   function carryMiddle(map) {
     const gl = map.engine(), tr = gl.transform, asked = gl._requestedCameraState, at = asked || tr;

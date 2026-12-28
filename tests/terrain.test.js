@@ -365,8 +365,10 @@ function standing(heights, z) {
       getElevation: (id, x, y, extent) => heights((id.canonical.x + x / extent) / (1 << z), (id.canonical.y + y / extent) / (1 << z)) * gl.terrain.exaggeration,
       getElevationForLngLatZoom: () => 100 * gl.terrain.exaggeration
     };
-    if (o) gl.terrain.tileManager.getSourceTile = place => (a.here && a.here(place) ? { dem: {} } : null);
-    if (o) gl.terrain._getOverscaledTileIDFromLngLatZoom = place => ({ tileID: place });
+    // (the tile for a place, `a.here` there, or a coarser one with heights; never when asked for the first alone, as the engine sometimes does not know it)
+    if (o) gl.terrain.tileManager.getSourceTile = (id, orCoarser) => (orCoarser && a.here ? { dem: {}, tileID: { overscaledZ: a.here(id) ? 12 : 9 } } : null);
+    if (o) gl.terrain.tileManager.deltaZoom = 1;
+    if (o) gl.terrain._getOverscaledTileIDFromLngLatZoom = place => ({ tileID: { lng: place.lng, lat: place.lat, overscaledZ: 14 } });
     if (o) Object.assign(gl.terrain, a.engineTerrain);
   };
   a.lo = 0; a.hi = 1000;
@@ -814,7 +816,7 @@ test('what a tile has risen to is what is drawn and what is read', () => {
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */
