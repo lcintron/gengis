@@ -1011,6 +1011,14 @@ window.MB = window.MB || {};
       return { x: el.clientWidth || this._container.clientWidth, y: el.clientHeight || this._container.clientHeight };
     },
     _relaySize() {
+      // The engine calls every resize a movement, whoever asks for it (the app, or its own watch on the element).
+      // The app hears of the map in its new frame (move, moveend, resize), but nothing has set off: what closes when
+      // the map starts to move, the menu of an object that has just opened the side panel, stays (see _relayEvents).
+      const resize = this._gl.resize;
+      this._gl.resize = (...args) => {
+        this._resizing = true;
+        try { return resize.apply(this._gl, args); } finally { this._resizing = false; }
+      };
       this._gl.on('resize', () => {
         this._size = this._readSize();
         if (!this._silent) this.fire('resize', { newSize: this.getSize() });
@@ -1159,7 +1167,10 @@ window.MB = window.MB || {};
       // A move the app never made is not a move it hears about: reading a picture of the map at another density
       // resizes the engine twice, and a resize is a movestart and a moveend to it (see _readFrame).
       const quiet = new Set(['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend']);
-      for (const type of plain) this._gl.on(type, () => { if (!(this._silent && quiet.has(type))) this.fire(type); });
+      for (const type of plain) this._gl.on(type, () => {
+        if ((this._silent && quiet.has(type)) || (this._resizing && type === 'movestart')) return;
+        this.fire(type);
+      });
       // The previous library redrew everything on a 'viewreset'; the engine's own redraw is the end of a zoom.
       this._gl.on('zoomend', () => this.fire('viewreset'));
     }

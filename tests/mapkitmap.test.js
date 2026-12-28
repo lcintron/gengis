@@ -477,6 +477,17 @@ test('the map tells the app how large it holds itself to be, and is told when th
   assert.equal(resizes, 1, 'and everything that follows the size hears once');
 });
 
+test('a resize is no movement setting off: the menu of an object that opened the side panel stays', () => {
+  const { map, gl } = loadMap(VIEW);
+  const heard = [];
+  map.on('movestart moveend resize', e => heard.push(e.type));
+  map.invalidateSize(); // the app's own
+  gl.resize();          // and the engine's, from its watch on the element
+  assert.deepEqual(heard, ['resize', 'moveend', 'resize', 'moveend']);
+  gl.fire('movestart');
+  assert.equal(heard.pop(), 'movestart', 'a real one is heard as ever');
+});
+
 /* ---------------------------------------------------------------- what is on the map */
 
 test('what is on the map follows the contract js/mapkit/model.js is written against', () => {
