@@ -447,6 +447,84 @@ test('a shape scaled and turned on a tilted map keeps its proportions and its si
   }
 });
 
+// One of the Scale tool's handles, dragged by (dx, dy). With `hold`, asked about before the button comes up.
+async function dragScaleHandle(page, h, dx, dy, hold) {
+  const b = await page.locator(`.mb-scale-h[data-h="${h}"]`).boundingBox();
+  const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x + dx, p.y + dy, { steps: Math.max(1, Math.round(Math.hypot(dx, dy) / 10)) });
+  const asked = hold ? await hold() : null;
+  await page.mouse.up();
+  await still(page);
+  return asked;
+}
+const scaleBox = page => page.evaluate(() => { const s = MB.scaler.box.style; return { w: parseFloat(s.width), h: parseFloat(s.height) }; });
+const pickForScaling = (page, id) => page.evaluate(i => { MB.tools.set('select'); MB.selectFeature(MB.featureLayers[i]); MB.tools.set('scale'); }, id);
+
+test('the Scale box of a circle is as big as the circle on a turned map, and pulls it by its handles', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'circle', name: 'Range', radius: 800, at: { x: 480, y: 350 } });
+  await pickForScaling(page, id);
+  const flat = await scaleBox(page);
+  for (const bearing of [45, 90, 180]) {
+    await setCamera(page, bearing, 0);
+    await still(page);
+    const turned = await scaleBox(page);
+    expect(Math.abs(turned.w - flat.w), `as wide at bearing ${bearing}`).toBeLessThan(1);
+    expect(Math.abs(turned.h - flat.h), `and as tall at bearing ${bearing}`).toBeLessThan(1);
+  }
+  await setCamera(page, 90, 0);
+  await still(page);
+  await dragScaleHandle(page, 'se', 60, 60);
+  const grown = (await features(page)).find(f => f.id === id).radius;
+  const want = 800 * (flat.w + 60) / flat.w;
+  expect(Math.abs(grown - want) / want, 'and it grew by what the handle was dragged').toBeLessThan(0.02);
+
+  // a circle reaching past the 180th meridian is no wider for being there
+  await setCamera(page, 0, 0);
+  await page.evaluate(() => MB.test.setView(10, 179.99, 13));
+  await still(page);
+  const far = await page.evaluate(() => {
+    const f = MB.restoreFeature({ type: 'circle', radius: 3000, latlng: [10, 179.99], style: MB.deepClone(MB.currentStyle) });
+    MB.commit('add circle');
+    return f.mb.id;
+  });
+  await pickForScaling(page, far);
+  expect((await scaleBox(page)).w, 'the box is the circle, not the whole world').toBeLessThan(400);
+});
+
+test('an ordinary rectangle widened on a turned map is still a rectangle', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'rectangle', name: 'Lot', points: [{ x: 400, y: 300 }, { x: 560, y: 300 }, { x: 560, y: 400 }, { x: 400, y: 400 }] });
+  await setCamera(page, 30, 0);
+  await still(page);
+  await pickForScaling(page, id);
+  const was = await sidesOf(page, await ringOf(page, id));
+  await dragScaleHandle(page, 'e', 120, 0);
+  const ring = await ringOf(page, id);
+  expect((await sidesOf(page, ring))[0], 'it grew').toBeGreaterThan(was[0] * 1.2);
+  const upright = ring.every((p, i) => { const q = ring[(i + 1) % 4]; return Math.abs(p.lat - q.lat) < 1e-9 || Math.abs(p.lng - q.lng) < 1e-9; });
+  expect(upright, 'and every side still runs north or east').toBe(true);
+});
+
+test('taking hold of a Scale handle on a tilted map does not make the shape jump', async ({ page }) => {
+  await start(page);
+  const poly = await aBoxOnTheGround(page);
+  await setCamera(page, 0, 50);
+  await still(page);
+  await pickForScaling(page, poly);
+  const was = await sidesOf(page, await ringOf(page, poly));
+  for (const h of ['ne', 'se', 'sw', 'e']) {
+    const sides = await dragScaleHandle(page, h, 1, 0, async () => {
+      const now = await sidesOf(page, await ringOf(page, poly));
+      await page.keyboard.press('Escape');
+      return now;
+    });
+    sides.forEach((s, i) => expect(Math.abs(s - was[i]) / was[i], `${h}: a pixel of the pointer is a pixel's worth of side ${i}`).toBeLessThan(0.02));
+  }
+});
+
 // The world repeats across the screen, and a copy of it is a sideways shift of the picture only while the map is
 // flat: turned, the hit test has to ask the engine where it really draws the object in the copy the view shows.
 test('an object across the antimeridian is clicked where a turned map draws it', async ({ page }) => {

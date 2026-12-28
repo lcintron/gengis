@@ -768,6 +768,27 @@ test('a rectangle scaled by one side is still a rectangle, whichever way the map
   }
 });
 
+test('taking hold of a Scale handle on a tilted map does not resize anything yet', () => {
+  const app = loadMove(), { map, kit } = app;
+  // tilted as a camera sees it, the near ground wider than the far: a box of the screen has its corners on ground
+  // that no box of the plane has them on
+  const flat = map.toScreen, back = map.fromScreen;
+  map.toScreen = ll => { if (!map.pitch) return flat(ll); const p = map.toPlane(ll), f = 1 / (1 - p.y / 1000); return kit.point(p.x * f, p.y * f); };
+  map.fromScreen = p => { if (!map.pitch) return back(p); const q = kit.point(p), f = 1 + q.y / 1000; return map.fromPlane([q.x / f, q.y / f]); };
+  for (const [bearing, pitch] of [[0, 0], [0, 50], [40, 50]]) {
+    map.bearing = bearing; map.pitch = pitch;
+    const shape = rectangleAt(app, 'p', [[0, 0], [0, 200], [160, 260], [240, 20]]);
+    shape.mb.type = 'polygon';
+    app.MB.scaler.attach(shape);
+    for (const h of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+      const was = planeSides(app, shape).sides;
+      pullHandle(app, h, 1, 0);
+      planeSides(app, shape).sides.forEach((s, i) => assert.ok(Math.abs(s - was[i]) < 3,
+        `bearing ${bearing} pitch ${pitch}, ${h}: a side of ${was[i]} px became ${s} for one pixel of the pointer`));
+    }
+  }
+});
+
 test('a locked object is not dragged, and under Select only a marker or a pinned picture is', () => {
   const { MB, win, container } = loadMove();
   const marker = featureAt('m', 'marker', 0, 1);

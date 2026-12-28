@@ -37,8 +37,8 @@ window.MB = window.MB || {};
    * dragged across the screen came up short of the pointer by the foreshortening, and a box pulled by a handle grew
    * by different amounts at its near and its far edge.
    * North-up and flat a pixel of the plane is a pixel of the screen, the same number, so nothing about a flat map
-   * changes. The exceptions are the box and its handles, which are elements of the page: they are placed and
-   * grabbed in screen pixels (place, and the grab in start).
+   * changes. The exception is the box with its handles, which is an element of the page: it is placed in screen
+   * pixels (place).
    * (The rounded answers are not used: they put every vertex on the pixel grid, which when zoomed out is half a
    * pixel's worth of ground per scaling.)
    */
@@ -287,13 +287,13 @@ window.MB = window.MB || {};
       if (!targets.length || !MB.edit.canStart(e) || this.frame) return; // (Ctrl or the right button is the camera's)
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
-      const r = unionRect(targets), pr = unionRect(targets, true);
-      if (!r || !pr) return;
-      // where on the handle it was grabbed, from the box's side or corner it moves: a grab is not yet a resize.
-      // The handle is an element of the page, so this one offset is in screen pixels.
-      const m = MB.map.getContainer().getBoundingClientRect(), [dx, dy] = HANDLES[h];
-      const grab = { x: dx ? e.clientX - m.left - (dx > 0 ? r.x1 : r.x0) : 0, y: dy ? e.clientY - m.top - (dy > 0 ? r.y1 : r.y0) : 0 };
-      this.drag = { h, r, pr, grab, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
+      const pr = unionRect(targets, true);
+      if (!pr) return;
+      // Where it was grabbed, from the box's side or corner it moves: a grab is not yet a resize. On the plane, as
+      // everything a drag measures - tilted, the box on screen has its corners on other ground than this one.
+      const p = pointerPlane(e), [dx, dy] = HANDLES[h];
+      const grab = { x: dx ? p.x - (dx > 0 ? pr.x1 : pr.x0) : 0, y: dy ? p.y - (dy > 0 ? pr.y1 : pr.y0) : 0 };
+      this.drag = { h, pr, grab, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
       this.listen(e);
     },
 
@@ -349,9 +349,7 @@ window.MB = window.MB || {};
     apply(e) {
       const d = this.drag, r = d.pr, [dx, dy] = HANDLES[d.h];
       // The pointer, less where on the handle it was grabbed, on the plane of the ground.
-      const m = MB.map.getContainer().getBoundingClientRect();
-      const pp = planeOf(L.point(e.clientX - m.left - d.grab.x, e.clientY - m.top - d.grab.y));
-      const px = pp.x, py = pp.y;
+      const pp = pointerPlane(e), px = pp.x - d.grab.x, py = pp.y - d.grab.y;
       const alt = !!e.altKey, w0 = r.x1 - r.x0, h0 = r.y1 - r.y0, cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
       const ax = alt || !dx ? cx : dx > 0 ? r.x0 : r.x1, ay = alt || !dy ? cy : dy > 0 ? r.y0 : r.y1;
       // the new size across each pulled side, over the old (null: this handle does not pull that way, or the selection has no size that way)
