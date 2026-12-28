@@ -522,6 +522,8 @@ window.MB = window.MB || {};
     // the map's zoom calls for - the same tile the status line reads. And: nothing left to ask for or to wait for,
     // which is what a spec waits on instead of sleeping.
     elevation(lat, lng) { return MB.elevation.at(lat, lng, { zoom: MB.map.getZoom() }); },
-    elevationIdle() { return MB.elevation.idle(); }
+    elevationIdle() { return MB.elevation.idle(); },
+    // The elevation tiles waiting to be stored on this device are written, and how many bytes it then holds.
+    async elevationStored() { await MB.elevStore.flush(); return MB.elevStore.stored(); }
   };
 })(window.MB);

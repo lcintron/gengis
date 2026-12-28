@@ -189,6 +189,9 @@ over.
 | ELEV-04 | The source is credited while on, and only then; a change of source changes the credit; the credit belongs to the readout, so an exported picture does not carry it | e2e:elevation.spec.js (both, with a real export whose drawn credit line is read) | | |
 | ELEV-05 | One request per tile of ground, whoever asks and however often; a pointer flicked across tiles asks for none of them (one it rests on for 120 ms is asked for) | unit:elevation.test.js | | |
 | ELEV-06 | On a touch screen: the map center after a move, a tapped point after a tap, and the long-press menu's "Elevation" line for a point chosen by hand | manual:A | | |
+| ELEV-07 | A stored tile is shown at once and without the network, on a second visit too; a place with no data is remembered, a failure is not | e2e:elevstore.spec.js + unit:elevstore.test.js + unit:elevation.test.js | | |
+| ELEV-08 | Settings says how much elevation is stored and Clear deletes it; while elevation is off the database is never opened | e2e:elevstore.spec.js + unit:elevation.test.js + unit:elevstore.test.js | | |
+| ELEV-09 | A browser that keeps no database, or takes it away, still shows heights | e2e:elevstore.spec.js + unit:elevstore.test.js | | |
 
 ## Data and live
 

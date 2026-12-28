@@ -1,7 +1,8 @@
 /* GenGIS - elevation of a point from terrain tiles (Mapterhorn or AWS Terrain Tiles).
  * Off unless switched on: a lookup asks a third party for the tile of ground under the point, so nothing here runs
- * until the user says so. A tile is fetched once, decoded to meters in memory and read with bilinear interpolation
- * between pixel centers; the value is shown in whole meters or feet, because the data itself steps by about a meter.
+ * until the user says so. A tile comes from the store (js/elevstore.js: this device's own copy, or one download),
+ * is decoded to meters in memory and read with bilinear interpolation between pixel centers; the value is shown in
+ * whole meters or feet, because the data itself steps by about a meter.
  * The module never reads the map: a map zoom is always passed in, so the status line and (later) a profile along a
  * line can ask about any point without this file knowing what is on screen.
  */
@@ -18,7 +19,6 @@ window.MB = window.MB || {};
   // what a tile covers: a 256 px source needs four of them for the same ground a 512 px one covers with one.
   const FUSE = 300, FUSE_WINDOW = 600000;
   const MAX_KEYS = 2000;      // tiles remembered as missing, as failed, and squares with a known depth
-  const REQUEST_TIMEOUT = 15000; // ms a tile request may stall before it counts as failed (it holds a place to fetch in)
   const LO = -12000, HI = 9000; // meters: a value outside the deepest trench and the highest peak is no data
   const MAX_LAT = 85.0511;    // the Web Mercator limit: there are no tiles past it
   const FEET = 3.28084;
@@ -69,6 +69,7 @@ window.MB = window.MB || {};
   const slots = [];           // lookups waiting for one of the MAX_LOOKUP places to fetch in
   let bytes = 0;              // what the cache holds
   let wanted = null;          // the tile the pointer is waiting on: { key, src, z, x, y }
+  let peeked = null;          // the tile last looked for on this device for the pointer: { key, ctrl, done }
   let dwell = null, inflight = 0, lookups = 0, busy = 0, credit = '', waiters = [], started = false;
   let gen = 0;                // bumped whenever the setting changes: what was asked under the old one is not wanted
 
@@ -111,6 +112,8 @@ window.MB = window.MB || {};
     while (stamps.length && now - stamps[0] > FUSE_WINDOW) stamps.shift();
     return stamps.length < fuseLimit(src);
   }
+  // The same as the store asks it, once for each download: what this device already has costs nothing.
+  const budgetOf = src => ({ take() { if (!fuseOk(src)) return false; stamps.push(E._now()); return true; } });
 
   // Why a tile did not answer, in the words the readers use.
   function whyNot(src, z, x, y) {
@@ -187,6 +190,14 @@ window.MB = window.MB || {};
 
   /* ----- fetching ----- */
 
+  // A tile's bytes as a grid, or null for bytes that are not a tile: the store is then rid of them.
+  async function gridOf(src, z, x, y, bytes) {
+    let g = null;
+    try { g = toGrid(src, await E._decodeImage(new Blob([bytes]))); } catch (e) { /* not a picture */ }
+    if (!g) MB.elevStore.drop(src, z, x, y);
+    return g;
+  }
+
   // One tile: its grid, or null when it is not there, failed, or nobody is allowed to ask right now.
   function fetchTile(src, z, x, y, pointer) {
     const key = tileKey(src, z, x, y);
@@ -196,38 +207,60 @@ window.MB = window.MB || {};
     const cached = cacheGet(key);
     if (cached) return Promise.resolve(cached);
     // switched off between the want and the ask: no request leaves this module while it is off
-    if (!E.config().on || absent.has(key) || failedRecently(key) || !fuseOk(src)) return Promise.resolve(null);
+    if (!E.config().on || absent.has(key) || failedRecently(key)) return Promise.resolve(null);
     const ctrl = new AbortController();
     const entry = { ctrl, pointer: !!pointer };
     const madeAt = gen; // the setting this tile is being fetched under
-    // A connection that stalls must not hold a place to fetch in for the rest of the session: after this long the
-    // request is dropped and counts as a failure, which is tried again in its own good time.
-    const timer = setTimeout(() => { entry.stalled = true; ctrl.abort(); }, REQUEST_TIMEOUT);
-    stamps.push(E._now());
     entry.promise = (async () => {
       try {
-        const res = await E._fetch(E.url(src, z, x, y), { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctrl.signal });
-        if (res.status === 404) { markAbsent(key); noteCap(src, z, x, y); return null; } // the cap before the news
-        if (!res.ok) { markFailed(key); return null; }
-        const g = toGrid(src, await E._decodeImage(await res.blob()));
-        if (!g) { markFailed(key); return null; } // garbage, or not a square tile
+        const r = await MB.elevStore.get(src, z, x, y, { signal: ctrl.signal, budget: budgetOf(src) });
+        if (r.reason === 'absent') { markAbsent(key); noteCap(src, z, x, y); return null; } // the cap before the news
+        if (r.reason === 'limit') return null; // (no failure: it may be asked for once there is room again)
+        const g = r.bytes && await gridOf(src, z, x, y, r.bytes);
+        if (!g) { markFailed(key); return null; } // the service failed, or sent garbage
         // Switched off, or switched over, while these bytes were being decoded: the tile is not ours to keep, and
         // nobody is owed a height from the setting that is gone.
         if (madeAt !== gen) return null;
         cachePut(key, g);
         return g;
       } catch (e) {
-        // an abort is not a failure: the tile may be wanted again at once. A request that stalled is one.
-        if (entry.stalled || !ctrl.signal.aborted) markFailed(key);
+        // an abort is not a failure: the tile may be wanted again at once
+        if (!ctrl.signal.aborted) markFailed(key);
         return null;
       } finally {
-        clearTimeout(timer);
         if (pending.get(key) === entry) pending.delete(key); // (a fresh request for the same tile keeps its place)
         MB.emit('elevation'); // the status line recomputes for the point it is showing now
       }
     })();
     pending.set(key, entry);
     return entry.promise;
+  }
+
+  // The pointer's tile, looked for on this device only and at once: the dwell and the fuse hold back requests, and
+  // what is stored needs none. Finding nothing says nothing - the dwell then goes on to ask for it.
+  function peek(src, z, x, y, key) {
+    if (peeked && peeked.key === key) return;
+    dropPeek();
+    const mine = peeked = { key, ctrl: new AbortController(), done: false };
+    (async () => {
+      let news = false;
+      try {
+        const r = await MB.elevStore.get(src, z, x, y, { local: true, signal: mine.ctrl.signal });
+        if (r.reason === 'absent') { markAbsent(key); noteCap(src, z, x, y); news = true; }
+        const g = r.bytes && await gridOf(src, z, x, y, r.bytes);
+        if (g && peeked === mine) { if (!cache.has(key)) cachePut(key, g); news = true; }
+      } catch (e) { /* called off: the pointer has moved on */ }
+      mine.done = true;
+      if (news && peeked === mine) {
+        if (wanted && wanted.key === key) { clearTimeout(dwell); dwell = null; wanted = null; }
+        MB.emit('elevation');
+      }
+      checkIdle();
+    })();
+  }
+  function dropPeek() {
+    if (peeked && !peeked.done) peeked.ctrl.abort();
+    peeked = null;
   }
 
   // One of the places to fetch in that a lookup has to hold: a thousand lookups at once are a thousand tiles, and
@@ -280,6 +313,7 @@ window.MB = window.MB || {};
 
   function cancelPointer() {
     clearTimeout(dwell); dwell = null; wanted = null;
+    dropPeek();
     abortPointer(null);
     checkIdle(); // a want dropped without a fetch still leaves nothing to wait for
   }
@@ -291,6 +325,7 @@ window.MB = window.MB || {};
 
   // The pointer has moved to another tile: drop a want it has left behind and let go of the requests for it.
   function forget(key) {
+    if (peeked && peeked.key !== key) dropPeek();
     if (wanted && wanted.key !== key) { clearTimeout(dwell); dwell = null; wanted = null; checkIdle(); }
     abortPointer(key);
   }
@@ -307,8 +342,9 @@ window.MB = window.MB || {};
     checkIdle();
   }
 
+  const quiet = () => !dwell && !wanted && !pending.size && !busy && !(peeked && !peeked.done);
   function checkIdle() {
-    if (dwell || wanted || pending.size || busy || !waiters.length) return;
+    if (!quiet() || !waiters.length) return;
     const list = waiters;
     waiters = [];
     list.forEach(r => r());
@@ -332,6 +368,11 @@ window.MB = window.MB || {};
     mapterhorn: 'Mapterhorn (30 m worldwide, finer in many countries)',
     aws: 'AWS Terrain Tiles (older data; sea depths are unreliable)'
   };
+
+  function storedText() {
+    const mb = MB.elevStore.stored() / 1048576;
+    return 'Stored elevation: ' + (mb < 9.95 ? mb.toFixed(1) : Math.round(mb).toLocaleString()) + ' MB';
+  }
 
   const E = MB.elevation = {
     SOURCES,
@@ -364,6 +405,10 @@ window.MB = window.MB || {};
       applyCredit();
       if (started) return; // (a second init must not listen a second time)
       started = true;
+      MB.on('elevstore', () => { // tiles were written or cleared: the line in Settings, where it is there to see
+        const el = document.getElementById('elevStored');
+        if (el) el.textContent = storedText();
+      });
       // Back online: a tile that failed while the connection was down deserves another try. Not a gate on
       // navigator.onLine, though - a tile still fresh in the browser's cache answers offline.
       window.addEventListener('online', () => { failed.clear(); MB.emit('elevation'); });
@@ -480,7 +525,7 @@ window.MB = window.MB || {};
       }
       if (absent.has(key)) return none('absent');
       if (failedRecently(key)) return none('failed');
-      if (!fuseOk(src)) return none('limit');
+      if (!fuseOk(src)) { peek(src, z, loc.x, loc.y, key); return none('limit'); } // (what is stored may still be shown)
       if (pending.has(key)) return { state: 'loading' };
       schedule(src, z, loc.x, loc.y, key);
       return { state: 'loading' };
@@ -515,7 +560,7 @@ window.MB = window.MB || {};
 
     // Resolves once no tile is waiting to be asked for and none is in flight (the tests).
     idle() {
-      if (!dwell && !wanted && !pending.size && !busy) return Promise.resolve();
+      if (quiet()) return Promise.resolve();
       return new Promise(r => waiters.push(r));
     },
 
@@ -531,14 +576,24 @@ window.MB = window.MB || {};
       box.innerHTML = `<label class="check"><input type="checkbox" id="setElevation" aria-describedby="setElevHint"${cfg.on ? ' checked' : ''}> Elevation at the pointer</label>
         <p class="field-hint" id="setElevHint">Looks up elevation tiles from ${esc(hostOf(this.source(cfg.source)))} for the point shown in the status line, and for a point you pick in the map menu. A terrain model, not a survey.</p>
         <div class="field${off}"><label class="field-label" for="setElevSource">Source</label>
-          <select id="setElevSource"${off}>${SOURCES.map(s => `<option value="${esc(s.id)}"${s.id === cfg.source ? ' selected' : ''}>${esc(CHOICE[s.id] || s.name)}</option>`).join('')}</select></div>`;
+          <select id="setElevSource"${off}>${SOURCES.map(s => `<option value="${esc(s.id)}"${s.id === cfg.source ? ' selected' : ''}>${esc(CHOICE[s.id] || s.name)}</option>`).join('')}</select></div>
+        <div class="info-line"><span class="note" id="elevStored">${esc(storedText())}</span><button type="button" class="btn small with-icon" id="elevClear" title="Delete the elevation tiles stored on this device" aria-label="Clear stored elevation">${MB.btnInner('trash', 'Clear')}</button></div>`;
       box.querySelector('#setElevation').addEventListener('change', e => { E.set({ on: e.target.checked }); E.renderSection(); });
       box.querySelector('#setElevSource').addEventListener('change', e => { E.set({ source: e.target.value }); E.renderSection(); });
+      box.querySelector('#elevClear').addEventListener('click', () => E.clearStored());
       if (focused) { const el = box.querySelector('#' + focused); if (el) el.focus(); } // the redraw keeps the keyboard where it was
     },
 
+    // The Clear button. What an offline area holds stays, and the message says so.
+    async clearStored() {
+      if (!(await MB.ask('Delete the elevation tiles stored on this device? They are downloaded again as needed.', 'Clear', 'Cancel', { danger: true }))) return;
+      const r = await MB.elevStore.clear();
+      absent.clear(); caps.clear(); failed.clear(); // what the service was remembered not to have goes with them
+      MB.toast(!r.done ? 'The stored elevation could not be deleted'
+        : r.kept ? 'Stored elevation cleared, except in offline areas' : 'Stored elevation cleared');
+    },
+
     /* ----- seams the tests replace, and the cache bound they shrink ----- */
-    _fetch: (u, o) => fetch(u, o),
     _decodeImage: decodeImage,
     // How long ago, never what time it is: a clock put back an hour must not leave a failed tile refused for an hour.
     _now: () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()),
@@ -562,5 +617,6 @@ window.MB = window.MB || {};
     wanted = { key, src, z, x, y };
     clearTimeout(dwell);
     dwell = setTimeout(() => { dwell = null; pump(); }, DWELL);
+    peek(src, z, x, y, key);
   }
 })(window.MB);

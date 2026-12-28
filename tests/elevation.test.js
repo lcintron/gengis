@@ -3,7 +3,8 @@
 // the asking - off until it is switched on, one request per tile of ground, none while the pointer sweeps, no value
 // where there is no data, and never a value that belongs to another point.
 //
-// The module runs in a sandbox with no network at all: its three seams (_fetch, _decodeImage, _now) are replaced,
+// The module runs in a sandbox with no network at all, reading through the real store (js/elevstore.js), which has no
+// database here unless a test brings one: the seams (_fetch of the store, _decodeImage, _now of both) are replaced,
 // and time is a clock this file winds on. Tile numbers and addresses are worked out here from the slippy-map
 // arithmetic every tile server states, so the module is measured against something and not against itself.
 const test = require('node:test');
@@ -11,6 +12,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+
+const fakeIndexedDB = require('./support/fakeidb');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -48,6 +51,18 @@ function image(size, metersAt, opts) {
   return { width: size, height: o.height || size, data };
 }
 const flat = (size, m) => image(size, () => m);
+// The same image as the bytes a service sends (its size, then its pixels), and back: what the module is handed is
+// bytes, which the store copies, so a test's image travels as some.
+function pack(img) {
+  const out = new Uint8Array(8 + img.data.length);
+  new Uint32Array(out.buffer, 0, 2).set([img.width, img.height]);
+  out.set(img.data, 8);
+  return out.buffer;
+}
+function unpack(buf) {
+  const [width, height] = new Uint32Array(buf, 0, 2);
+  return { width, height, data: new Uint8ClampedArray(buf, 8) };
+}
 const plain = v => JSON.parse(JSON.stringify(v)); // (the sandbox's objects, as this realm's)
 
 const nope = reason => ({ state: 'none', reason }); // no value, and why (what the readout's tooltip is made of)
@@ -107,10 +122,10 @@ function app(elevation, opts) {
     getImageData: () => { if (o.readThrows) throw new Error('the canvas is tainted'); return o.imageData || flat(2, 1000); }
   };
   const sandbox = {
-    window: { MB, addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); } },
+    window: { MB, indexedDB: o.indexedDB, addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); } },
     navigator: { deviceMemory: o.deviceMemory || 8, onLine: true },
-    document: { createElement: () => ({ width: 0, height: 0, getContext: (kind, attrs) => { canvasCalls.push(attrs); return ctx2d; } }) },
-    AbortController, Uint8ClampedArray,
+    document: { addEventListener() {}, createElement: () => ({ width: 0, height: 0, getContext: (kind, attrs) => { canvasCalls.push(attrs); return ctx2d; } }) },
+    AbortController, Uint8ClampedArray, Blob: function (parts) { this.parts = parts; },
     console: { warn() {}, log() {}, error() {} },
     fetch: () => { throw new Error('the module must not reach the network'); },
     createImageBitmap: o.createImageBitmap || (() => { throw new Error('no image decoder in this test'); }),
@@ -118,11 +133,12 @@ function app(elevation, opts) {
   };
   vm.createContext(sandbox);
   vm.runInContext(read('js/elevation.js'), sandbox, { filename: 'elevation.js' });
+  vm.runInContext(read('js/elevstore.js'), sandbox, { filename: 'elevstore.js' });
   const E = MB.elevation;
-  E._now = clock.now;
+  E._now = MB.elevStore._now = clock.now;
   // The bytes a test answers with are already an RGBA image, unless the test brought an image decoder of its own.
-  if (!o.createImageBitmap) E._decodeImage = async blob => blob;
-  E._fetch = async (url, init) => {
+  if (!o.createImageBitmap) E._decodeImage = async blob => unpack(blob.parts[0]);
+  MB.elevStore._fetch = async (url, init) => {
     net.requests.push(String(url));
     net.inits.push(init);
     const held = net.holds.get(String(url));
@@ -135,7 +151,7 @@ function app(elevation, opts) {
     if (init.signal.aborted) { net.aborted.push(String(url)); throw abortError(); }
     const a = net.answer(String(url));
     if (a.error) throw a.error;
-    return { ok: a.status >= 200 && a.status < 300, status: a.status, blob: async () => a.body };
+    return { ok: a.status >= 200 && a.status < 300, status: a.status, arrayBuffer: async () => pack(a.body) };
   };
   return {
     E, MB, net, clock, credits, events, canvasCalls,
@@ -619,12 +635,15 @@ test('a failure is no value, is left alone for fifteen seconds, and is tried aga
 
 test('the cache holds what it is allowed to and gives up the tile used longest ago', async () => {
   const a = on();
+  a.MB.elevStore._memory = 0; // the store keeps nothing, so what this module gave up shows as a request
   a.E._budget = 2 * 2 * 2 * 4 + 8; // two 2 x 2 grids and no more
   const pts = [702, 703, 704].map(x => centerOf({ x, y: 1600, z: 12 }));
   for (const p of pts) await a.E.at(p.lat, p.lng, { zoom: 13 });
   assert.equal(a.net.requests.length, 3);
   assert.ok(a.E._stats().bytes <= a.E._budget, `${a.E._stats().bytes} bytes within the bound`);
   assert.equal(a.E._stats().tiles, 2);
+
+  await a.MB.elevStore.flush();  // (nor does it have one waiting to be written)
 
   await a.E.at(pts[2].lat, pts[2].lng, { zoom: 13 });
   assert.equal(a.net.requests.length, 3, 'the newest is still in hand');
@@ -1127,6 +1146,7 @@ test('a tile that failed is left alone for a lookup too, not only for the pointe
 
 test('the cache gives up the tile that has not been read for longest, not the one fetched first', async () => {
   const a = on();
+  a.MB.elevStore._memory = 0; // the store keeps nothing, so what this module gave up shows as a request
   a.E._budget = 2 * 2 * 2 * 4 + 8; // two 2 x 2 grids and no more
   const pts = [702, 703, 704].map(x => centerOf({ x, y: 1600, z: 12 }));
   for (const p of pts.slice(0, 2)) await a.E.at(p.lat, p.lng, { zoom: 13 });
@@ -1136,6 +1156,7 @@ test('the cache gives up the tile that has not been read for longest, not the on
   assert.equal(a.net.requests.length, 2, 'from the cache');
   await a.E.at(pts[2].lat, pts[2].lng, { zoom: 13 }); // room for one more has to be made
   assert.equal(a.net.requests.length, 3);
+  await a.MB.elevStore.flush();
   await a.E.at(pts[0].lat, pts[0].lng, { zoom: 13 });
   assert.equal(a.net.requests.length, 3, 'the one just read is still in hand');
   await a.E.at(pts[1].lat, pts[1].lng, { zoom: 13 });
@@ -1447,6 +1468,7 @@ test('a lookup that took no place to fetch in does not give one back', async () 
 test('what is forgotten is what was learned longest ago, never the newest', async () => {
   // AWS states its depth and never walks, so one 404 leaves one remembered tile and nothing else
   const a = on({ source: 'aws' });
+  a.MB.elevStore._memory = 0; // the store keeps nothing, so what this module gave up shows as a request
   a.net.answer = () => ({ status: 404 });
   const pt = i => ({ lat: 45, lng: lngAt(i + 0.5, 13) });
   for (let i = 0; i < 2000; i++) {
@@ -1524,4 +1546,122 @@ test('a square whose depth has been forgotten still reads: the readout and a loo
   const again = a.E.read(B.lat, B.lng, 14);
   assert.equal(again.state, 'value', 'and so does the readout: the two agree');
   assert.equal(Math.round(again.m), 50);
+});
+
+/* ---------------------------------------------------------------- what this device already has */
+
+// Two visits on one device: everything the first had waiting is written before the second starts.
+async function twoVisits(first, prepare) {
+  const idb = fakeIndexedDB();
+  const a = on(first, { indexedDB: idb });
+  await prepare(a);
+  await a.MB.elevStore.flush();
+  return { idb, a, again: () => on(first, { indexedDB: idb }) };
+}
+const turns = async () => { for (let i = 0; i < 20; i++) await settle(); };
+
+test('a stored tile is shown at once: no request, and no waiting out the dwell', async () => {
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  const v = await twoVisits({}, a => a.E.at(P.lat, P.lng, { zoom: 13 }));
+  const b = v.again(), seen = [];
+  b.MB.on('elevation', () => seen.push(plain(b.E.read(P.lat, P.lng, 13))));
+  assert.deepEqual(plain(b.E.read(P.lat, P.lng, 13)), { state: 'loading' });
+  await turns(); // (the clock has not moved at all)
+  assert.deepEqual(seen, [{ state: 'value', m: 1000, approx: false }]);
+  await b.E.idle(); // and the want is over with it
+  await b.tick(5000);
+  assert.deepEqual(b.net.requests, []);
+
+  // a pointer sweeping on is not answered for the tiles it has left
+  const c = v.again(), Q = centerOf({ x: 703, y: 1600, z: 12 });
+  c.E.read(P.lat, P.lng, 13);
+  c.E.read(Q.lat, Q.lng, 13);
+  await turns();
+  assert.equal(c.events.filter(e => e === 'elevation').length, 0);
+  assert.equal(c.E._stats().tiles, 0, 'nor is it decoded');
+  await c.tick(120);
+  assert.deepEqual(c.net.requests, [mt(12, 703, 1600)], 'the tile it stopped on is not stored, so that one is asked for');
+  await c.E.idle();
+});
+
+test('where the data stops is remembered from the last visit: the walk up makes no request either', async () => {
+  const v = await twoVisits({}, async a => {
+    a.net.answer = u => (/\.com\/1[34]\//.test(u) ? { status: 404 } : { status: 200, body: flat(2, 1000) });
+    assert.equal(Math.round(await a.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 15 })), 1000);
+    assert.equal(a.net.requests.length, 3, 'levels 14, 13 and 12');
+  });
+  const b = v.again();
+  b.MB.on('elevation', () => b.E.read(WHITNEY.lat, WHITNEY.lng, 15)); // as the status line does
+  b.E.read(WHITNEY.lat, WHITNEY.lng, 15);
+  await turns();
+  assert.deepEqual(plain(b.E.read(WHITNEY.lat, WHITNEY.lng, 15)), { state: 'value', m: 1000, approx: false });
+  const c = v.again();
+  assert.equal(Math.round(await c.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 15 })), 1000, 'and a lookup the same');
+  assert.deepEqual([].concat(b.net.requests, c.net.requests), []);
+});
+
+test('the fuse holds back requests, not what is stored', async () => {
+  const pt = i => ({ lat: 45, lng: lngAt(i + 0.5, 12) });
+  const v = await twoVisits({}, a => a.E.at(pt(900).lat, pt(900).lng, { zoom: 13 }));
+  const b = v.again();
+  for (let i = 0; i < 300; i++) await b.E.at(pt(i).lat, pt(i).lng, { zoom: 13 });
+  assert.equal(await b.E.at(pt(300).lat, pt(300).lng, { zoom: 13 }), null, 'the fuse is out');
+  assert.deepEqual(plain(b.E.read(pt(900).lat, pt(900).lng, 13)), nope('limit'));
+  await turns();
+  assert.equal(b.E.read(pt(900).lat, pt(900).lng, 13).state, 'value', 'the stored tile is shown all the same');
+  assert.equal(b.net.requests.length, 300);
+  // and tiles that came from the store were not counted
+  const c = v.again();
+  for (let i = 0; i < 300; i++) await c.E.at(pt(i).lat, pt(i).lng, { zoom: 13 });
+  assert.equal(c.net.requests.length, 300, 'none of those had been written yet');
+  assert.equal(Math.round(await c.E.at(pt(900).lat, pt(900).lng, { zoom: 13 })), 1000);
+});
+
+test('bytes that are not a tile are not kept: the next visit asks again', async () => {
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  const v = await twoVisits({}, async a => {
+    a.net.answer = () => ({ status: 200, body: image(4, () => 1000, { height: 3 }) });
+    assert.equal(await a.E.at(P.lat, P.lng, { zoom: 13 }), null);
+  });
+  assert.equal(v.idb.stores.tiles.size, 0);
+  const b = v.again();
+  assert.equal(Math.round(await b.E.at(P.lat, P.lng, { zoom: 13 })), 1000);
+  assert.equal(b.net.requests.length, 1);
+});
+
+test('while it is off the database is not opened, and Settings says what is stored without opening it', async () => {
+  const idb = fakeIndexedDB();
+  const a = app(undefined, { indexedDB: idb });
+  a.E.init();
+  a.E.read(WHITNEY.lat, WHITNEY.lng, 13);
+  await a.E.at(WHITNEY.lat, WHITNEY.lng, { zoom: 13 });
+  await a.tick(60000);
+  assert.equal(idb.opens, 0);
+  const src = read('js/elevation.js');
+  assert.match(src, /'Stored elevation: ' \+ /);
+  assert.match(src, /MB\.elevStore\.stored\(\)/);
+});
+
+test('the Clear button asks first, clears, and says what it did', async () => {
+  const P = centerOf({ x: 702, y: 1600, z: 12 });
+  const v = await twoVisits({}, a => a.E.at(P.lat, P.lng, { zoom: 13 }));
+  const a = v.a, toasts = [], asks = [];
+  let yes = false;
+  a.MB.toast = t => toasts.push(t);
+  a.MB.ask = async (...args) => { asks.push(args); return yes; };
+  await a.E.clearStored();
+  assert.equal(v.idb.stores.tiles.size, 1, 'not without a yes');
+  assert.deepEqual(toasts, []);
+  assert.match(asks[0][0], /Delete the elevation tiles stored on this device\?/);
+  assert.deepEqual(plain(asks[0][3]), { danger: true });
+  yes = true;
+  await a.E.clearStored();
+  assert.equal(v.idb.stores.tiles.size, 0);
+  a.MB.elevStore.clear = async () => ({ done: true, kept: 4 });
+  await a.E.clearStored();
+  a.MB.elevStore.clear = async () => ({ done: false, kept: 0 });
+  await a.E.clearStored();
+  assert.deepEqual(toasts, ['Stored elevation cleared', 'Stored elevation cleared, except in offline areas', 'The stored elevation could not be deleted']);
+  // the button has its icon, and names what it clears
+  assert.match(read('js/elevation.js'), /id="elevClear"[^>]*aria-label="Clear stored elevation">\$\{MB\.btnInner\('trash', 'Clear'\)\}<\/button>/);
 });
