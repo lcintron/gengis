@@ -831,6 +831,8 @@ test('one frame of a movement is left out once a few have been quick after a lat
       made(engine) {
         engine.moving = true;
         engine.isMoving = () => engine.moving;
+        engine.easing = false;
+        engine.isEasing = () => engine.easing;
         engine._render = function () { assert.equal(this, engine); seen.drawn++; return this; };
         engine.triggerRepaint = () => { seen.asked++; };
       }
@@ -868,6 +870,18 @@ test('one frame of a movement is left out once a few have been quick after a lat
   assert.equal(go([late, 6, 6, 6, 6, 6]), '......');
   assert.equal(go(times(10, 6), 600), '..........', 'the drag going on is drawn from its first frame');
 
+  // the map moving by itself - a glide after a flick, a flight, an arrow key - is left alone, late frames and all
+  const eased = (r, list, after) => { r.gl.easing = true; const was = r.go(list, after); r.gl.easing = false; return was; };
+  const flick = run(quick);
+  assert.equal(flick.go([late, 6, 6]), '...', 'the finger lets go while the map is behind');
+  assert.equal(eased(flick, [...times(8, 6), late, ...times(12, 6)]), '.....................', 'and it glides');
+  // a finger that catches the glide leads the map from then on, though it never came to rest between
+  const caught = run(quick);
+  eased(caught, times(8, 6));
+  assert.equal(caught.go(times(8, 6)), '.x......', 'the start of a drag, as any other');
+  rest(flick);
+  assert.equal(eased(flick, times(12, 6), 500), '............', 'nor is the start of a flight counted as late');
+
   // a picture that is asked for at once is no frame of the movement
   go([late, 6, 6, 6, 6, 6]);
   const was = seen.drawn;
@@ -891,6 +905,11 @@ test('one frame of a movement is left out once a few have been quick after a lat
   assert.ok(engine.includes('triggerRepaint(){this.style&&!this._frameRequest&&(this._frameRequest=new AbortController,rt.frame(this._frameRequest,(e=>{this._frameRequest=null;try{this._render(e)}'),
     'this is another engine: read _render again (js/mapkit/map.js, catchUp)');
   assert.ok(engine.includes('this._frameRequest=null),this._render(0)),this}'), 'a redraw has no time');
+  // and that a finger moving the map ends an easing first, when it is felt and again when its step is made
+  assert.ok(engine.includes('isEasing(){return!!this._easeFrameId}'));
+  assert.ok(engine.includes('_stop(e,t){var i;if(this._easeFrameId&&(this._cancelRenderFrame(this._easeFrameId),delete this._easeFrameId'));
+  assert.ok(engine.includes('(Object.keys(o).length||jb(r))&&this._map._stop(!0)'), 'when it is felt');
+  assert.ok(engine.includes('return void this._fireEvents(t,i,!0);r._stop(!0);'), 'when its step is made');
 });
 
 // The engine waits 40 ms after the first event of a gesture to tell a wheel from a trackpad. A notch of a mouse says

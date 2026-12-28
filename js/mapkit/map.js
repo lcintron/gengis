@@ -138,6 +138,9 @@ window.MB = window.MB || {};
    * saver): it would only cost frames. Nor after the finger has held still, when nothing waits any more. Nothing is lost
    * by it: what the finger did meanwhile is in the next.
    *
+   * Nor while the map moves by itself (a glide, a flight, an arrow key): there is no finger to be behind, and it only
+   * looked less even. The engine calls that easing, and ends it before a finger moves the map.
+   *
    * The step is the engine's own private one, so this too is for the release it was read in, and for no other. The queue
    * is Chromium's, and that is where it was measured: no other browser gets it. */
   const REFRESH_MS = 1000 / 60;
@@ -153,8 +156,9 @@ window.MB = window.MB || {};
     const over = new MessageChannel(), took = [], steps = [];
     const know = (list, ms) => { list.push(ms); if (list.length > FRAMES_KNOWN) list.shift(); };
     const of = (list, part) => [...list].sort((a, b) => a - b)[Math.floor((list.length - 1) * part)];
-    // The time of the last frame drawn, how long it took, and how many have been quick since one was not.
-    let refresh = REFRESH_MS, at = 0, last = 0, quick = 0, behind = false, moving = false;
+    // The time of the last frame drawn, how long it took, how many have been quick since one was not, and whether the
+    // map was led in it, not moving by itself.
+    let refresh = REFRESH_MS, at = 0, last = 0, quick = 0, behind = false, led = false;
     // The browser comes to this once it has done everything else of the frame.
     over.port1.onmessage = () => {
       last = performance.now() - at;
@@ -167,15 +171,16 @@ window.MB = window.MB || {};
       const step = now - at, still = step - last > 2.5 * refresh; // nothing drawn for a while: nothing waits any more
       if (step > 1.5 * refresh) quick = 0;
       if (still || !this.isMoving()) behind = false;
-      if (behind && quick >= QUICK_FRAMES && of(took, 0.5) < refresh * QUICK && of(steps, 0.25) < 1.5 * REFRESH_MS) {
+      if (behind && !this.isEasing() && quick >= QUICK_FRAMES &&
+          of(took, 0.5) < refresh * QUICK && of(steps, 0.25) < 1.5 * REFRESH_MS) {
         behind = false;
         this.triggerRepaint();
         return this;
       }
-      const drawn = draw.call(this, now), begun = !moving;
-      moving = this.isMoving();
-      if (moving) {
-        if (begun && of(took, 0.5) > refresh * FAST) behind = true;
+      const drawn = draw.call(this, now), before = led;
+      led = this.isMoving() && !this.isEasing();
+      if (this.isMoving()) {
+        if (led && !before && of(took, 0.5) > refresh * FAST) behind = true;
         if (step > 0 && !still) {
           know(steps, step);
           refresh = Math.min(REFRESH_MS, step);
