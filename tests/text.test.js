@@ -143,8 +143,9 @@ function app() {
     DomEvent: { stop() {}, stopPropagation() {}, on: (el, type, fn) => el.addEventListener(type, fn), off: (el, type, fn) => el.removeEventListener(type, fn) },
     Marker, Util: { falseFn: () => false }
   };
+  const heard = {}; // what the page's own window listens for
   const ctx = {
-    window: {}, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    window: { addEventListener(t, fn) { (heard[t] = heard[t] || []).push(fn); }, removeEventListener() {} }, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: {
       get activeElement() { return kbd.el; },
@@ -213,6 +214,7 @@ function app() {
   };
   return {
     MB, L, saves, toasts, placeText,
+    windowHears: (t, e) => (heard[t] || []).forEach(fn => fn(e)),
     windowFocused: v => { kbd.window = v; },
     caretAnswers: fn => { caret.answer = fn; }, // what the browser says of a point on the page
     focusPanel: () => panelControl.focus(), // the keyboard moved to a Properties control
@@ -365,6 +367,22 @@ test('another window in front leaves the box of a text just placed open for what
   text.pm.blur(); // left for good
   assert.equal(text.pm.enabled(), false);
   assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Hello']);
+});
+
+test('the browser\'s menu is let through to the words being written, and to nothing else', () => {
+  const a = app();
+  const text = a.MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Copy me', style: a.MB.deepClone(a.MB.currentStyle) });
+  const ta = text.pm.textArea;
+  const menuOn = target => { let kept = false; a.windowHears('contextmenu', { target, stopPropagation() { kept = true; } }); return kept; };
+  assert.equal(menuOn(ta), false, 'a box that is only read: the object\'s menu');
+  a.MB.selectFeature(text);
+  assert.equal(menuOn(ta), false, 'picked, and nobody writing in it: still the object\'s');
+  let prevented = false;
+  ta.dispatch('mousedown', { button: 2, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true, 'and the press puts no caret in on the way');
+  text.pm.focus();
+  assert.equal(menuOn(ta), true, 'written in: the event never reaches the map, which would prevent it');
+  assert.equal(menuOn({ tagName: 'DIV' }), false);
 });
 
 test('an empty box waits while another window is in front, and is decided when it is really left', () => {

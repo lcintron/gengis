@@ -147,6 +147,10 @@ window.MB = window.MB || {};
     const keep = e => { if (marker._mbTextOn) e.stopPropagation(); };
     for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick']) ta.addEventListener(type, keep);
 
+    // The right button on a box nobody is writing in is the object's menu: the press does not put the caret in on the
+    // way (a box that has it answers with the browser's own menu, below).
+    ta.addEventListener('mousedown', e => { if (e.button === 2 && !focused(ta)) e.preventDefault(); });
+
     // And while it is closed the press is the object's, so the box owes a caret: it is put in at the release, where
     // the words were clicked (see caretFromClick). Whether it is owed is read at the press, because the press itself
     // is what picks the text and opens its box.
@@ -158,6 +162,16 @@ window.MB = window.MB || {};
       ta._mbCaretOwed = false;
       if (owed) caretFromClick(marker, e);
     });
+  }
+
+  /* A right-click in the words being written opens the browser's own menu, with copy and paste in it. The map keeps
+   * that menu away from everything it holds (js/mapkit/html.js, js/mapkit/map.js), so the event is taken before it
+   * gets there; nothing is prevented, and the menu opens. */
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('contextmenu', e => {
+      const ta = e.target;
+      if (ta && ta._mbWired && !ta.readOnly && focused(ta)) e.stopPropagation();
+    }, true);
   }
 
   edit.text = {

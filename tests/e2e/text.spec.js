@@ -398,3 +398,31 @@ test('hiding or deleting the layer a text is being written on, and opening a pro
   await page.evaluate(i => MB.projects.open(i), id);
   expect((await texts(page)).sort(), 'and the words were saved with the project').toEqual(['Deleted', 'Hidden', 'Kept']);
 });
+
+test('a right-click in the words being written opens the browser\'s menu, and on any other text the object\'s', async ({ page }) => {
+  await start(page);
+  await addFeature(page, { type: 'text', text: 'Copy me', at: { x: 400, y: 300 } });
+  await tool(page, 'select');
+  // what became of the browser's own menu: it opens unless somebody prevented the event
+  await page.evaluate(() => {
+    window.kept = [];
+    window.addEventListener('contextmenu', e => setTimeout(() => window.kept.push(e.defaultPrevented)), true);
+  });
+  const kept = () => page.evaluate(() => window.kept);
+  const menu = page.locator('.mb-ctx:not(.sub)').first();
+
+  await box(page).click();
+  await expect(box(page)).toBeFocused();
+  await box(page).click({ button: 'right' });
+  await expect.poll(kept, 'the browser\'s own menu is let through').toEqual([false]);
+  await expect(menu, 'and the app opens none').toBeHidden();
+  await expect(box(page), 'the caret is still in the words').toBeFocused();
+
+  // picked from the list its box is open too, but nobody is writing in it: the object's own menu
+  await page.locator('#map').click({ position: { x: 560, y: 420 } });
+  await page.locator('#layerScroll .obj-item').first().click();
+  await box(page).click({ button: 'right' });
+  await expect(menu).toBeVisible();
+  await expect.poll(kept).toEqual([false, true]);
+  await page.keyboard.press('Escape');
+});
