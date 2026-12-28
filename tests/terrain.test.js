@@ -882,7 +882,9 @@ test('the map\'s own zoom is saved beside the chosen one in 3D only, and taken f
   const open = (view, terrain) => { set.length = 0; a.MB.loadProject(plain(Object.assign({}, p, { view: Object.assign({}, p.view, { pitch: 50 }, view) }, terrain))); return set.length; };
   assert.equal(open({}), 1);
   assert.deepEqual(set, [5.02]);
-  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 6.01 }, { groundZoom: 3.99 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
+  assert.equal(open({ zoom: 17, groundZoom: 18.36 }), 1, 'a hill close before the middle');
+  assert.deepEqual(set, [18.36]);
+  for (const view of [{ groundZoom: '5.02' }, { groundZoom: null }, { groundZoom: 40 }, { groundZoom: 7.01 }, { groundZoom: 2.99 }, { pitch: 0 }, { zoom: 'x' }]) assert.equal(open(view), 0, JSON.stringify(view));
   assert.equal(open({}, { terrain: { relief: true } }), 0, 'nor without 3D');
 });
 
