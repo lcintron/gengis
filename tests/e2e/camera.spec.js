@@ -358,19 +358,20 @@ test('Ctrl and drag on an object turns the map and leaves the object where it is
   expect(await steps(page), 'nothing was done to undo').toBe(was);
 });
 
-// A place inside the upright box around a turned view and yet off the screen: near that box's north-east corner.
-const boxCorner = page => page.evaluate(() => {
+// A place inside the upright box around a turned view and yet off the screen: near that box's north-east corner, or
+// its south-east one (tilted and north-up, the screen is narrow at its foot).
+const boxCorner = (page, south) => page.evaluate(south => {
   const v = MB.test.viewBox().view;
-  const ll = { lat: v.north - (v.north - v.south) * 0.04, lng: v.east - (v.east - v.west) * 0.04 };
+  const ll = { lat: south ? v.south + (v.north - v.south) * 0.04 : v.north - (v.north - v.south) * 0.04, lng: v.east - (v.east - v.west) * 0.04 };
   const p = MB.test.toPoint(ll.lat, ll.lng), size = MB.test.size();
   return { ll, off: p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y };
-});
+}, !!south);
 const onScreen = (page, ll) => page.evaluate(q => {
   const p = MB.test.toPoint(q.lat, q.lng), size = MB.test.size();
   return p.x >= 0 && p.y >= 0 && p.x <= size.x && p.y <= size.y;
 }, ll);
 
-test('an object chosen in the list, and what a search finds, is brought into view on a turned map', async ({ page }) => {
+test('an object chosen in the list is brought into view on a turned map', async ({ page }) => {
   await start(page);
   for (const [bearing, pitch] of [[45, 0], [30, 40]]) {
     await page.evaluate(() => MB.test.setView(40, -100, 14));
@@ -392,19 +393,66 @@ test('an object chosen in the list, and what a search finds, is brought into vie
     await page.locator(`#layerScroll .obj-item[data-fid="${id}"]`).click();
     await still(page);
     expect(await view(page), 'and chosen again, the map stays').toEqual(was);
-
-    await page.evaluate(() => MB.test.setView(40, -100, 14));
-    await still(page);
-    await page.evaluate(async ll => { // the search itself, with an answer of our own in place of the service's
-      MB.search.overpass = async () => ({ elements: [ll, { lat: 40, lng: -100 }].map((p, i) => ({ type: 'node', id: i + 1, lat: p.lat, lon: p.lng, tags: { name: 'Cafe ' + i } })) });
-      MB.ui.showTab('places');
-      await MB.ui.runPoiSearch('amenity=cafe');
-    }, corner.ll);
-    await expect(page.locator('.poi-item')).toHaveCount(2);
-    await still(page);
-    expect(await onScreen(page, corner.ll), `bearing ${bearing} pitch ${pitch}: every result is on the screen`).toBe(true);
-    await page.evaluate(() => { MB.ui.clearPoiResults(); MB.ui.showTab('layers'); });
   }
+});
+
+// A places search answered here in place of the service's: nine by nine cafes all over the box it is asked for, or
+// only the ones given. Returns what the panel then says and lists.
+async function searchPlaces(page, only) {
+  await page.evaluate(async only => {
+    MB.search.overpass = async q => {
+      const [s, w, n, e] = /\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)/.exec(q).slice(1).map(Number), at = only ? only.slice() : [];
+      for (let i = 0; !only && i < 81; i++) at.push({ lat: s + (n - s) * (0.02 + 0.12 * (i % 9)), lng: w + (e - w) * (0.02 + 0.12 * Math.floor(i / 9)) });
+      return { elements: at.map((p, i) => ({ type: 'node', id: i + 1, lat: p.lat, lon: p.lng, tags: { name: 'Cafe ' + i + ' @' + p.lat + ',' + p.lng } })) };
+    };
+    MB.ui.showTab('places');
+    await MB.ui.runPoiSearch('amenity=cafe');
+  }, only || null);
+  await still(page);
+  return page.evaluate(() => ({ status: document.querySelector('#poiStatus').textContent,
+    found: Array.from(document.querySelectorAll('.poi-item .pname')).map(el => { const [lat, lng] = /@([-\d.]+),([-\d.]+)/.exec(el.textContent).slice(1).map(Number); return { lat, lng }; }) }));
+}
+
+test('a places search on a turned or tilted map lists what is on the screen, and leaves the map alone', async ({ page }) => {
+  await start(page);
+  for (const [bearing, pitch] of [[45, 0], [0, 60], [30, 40]]) {
+    const what = `bearing ${bearing} pitch ${pitch}`;
+    await page.evaluate(() => MB.test.setView(40, -100, 14));
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    const corner = await boxCorner(page, true);
+    expect(corner.off, 'the corner of the box is off the screen').toBe(true);
+    const was = await view(page);
+    for (let i = 1; i <= 4; i++) {
+      const { status, found } = await searchPlaces(page);
+      expect(await view(page), `${what}: search ${i} moves nothing`).toEqual(was);
+      expect(found.length, `${what}: some of the box is on the screen, and not all of it`).toBeGreaterThan(5);
+      expect(found.length).toBeLessThan(81);
+      const off = await page.evaluate(list => {
+        const size = MB.test.size();
+        return list.filter(ll => { const p = MB.test.toPoint(ll.lat, ll.lng); return p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y; });
+      }, found);
+      expect(off, `${what}: every one of them is on the screen`).toEqual([]);
+      expect(status).toBe(found.length + ' results in view');
+    }
+
+    // nothing on the screen, something beside it: the map goes there
+    const there = [corner.ll, { lat: corner.ll.lat - 0.0005, lng: corner.ll.lng - 0.0005 }];
+    const beside = await searchPlaces(page, there);
+    expect(beside.status).toBe('2 results in view');
+    for (const ll of there) expect(await onScreen(page, ll), `${what}: what was found beside the screen is on it now`).toBe(true);
+  }
+
+  // north-up and flat every result is kept, and one outside the view is moved to
+  await page.evaluate(() => MB.test.setView(40, -100, 14));
+  await setCamera(page, 0, 0);
+  await still(page);
+  const was = await view(page);
+  expect((await searchPlaces(page)).status).toBe('81 results in view');
+  expect(await view(page), 'flat, the box is the view: nothing moves').toEqual(was);
+  const outside = { lat: 40.2, lng: -100 };
+  expect((await searchPlaces(page, [outside, { lat: 40, lng: -100 }])).status).toBe('2 results in view');
+  expect(await onScreen(page, outside), 'flat, every result is brought into view').toBe(true);
 });
 
 test('undoing a change leaves the camera where the user put it', async ({ page }) => {

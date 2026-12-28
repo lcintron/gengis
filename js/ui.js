@@ -1893,12 +1893,19 @@ window.MB = window.MB || {};
     status.textContent = 'Searching…'; out.innerHTML = '';
     try {
       const pois = await MB.busy.track('poi', 'points of interest', MB.search.findPois(key, value, name, MB.map.viewBounds(), 150));
-      MB.ui.showPois(pois);
-      status.textContent = pois.length ? `${pois.length} result${pois.length > 1 ? 's' : ''} in view` : 'Nothing found in the current view. Try zooming out or another category.';
+      const n = MB.ui.showPois(pois);
+      status.textContent = n ? `${n} result${n > 1 ? 's' : ''} in view` : 'Nothing found in the current view. Try zooming out or another category.';
     } catch (e) { status.textContent = 'Search failed: ' + e.message; }
   };
 
+  // Lists the results and marks them on the map; returns how many. The search asks for the upright box around the
+  // view. North-up and flat that is the view itself; turned or tilted its corners are off the screen, and what was
+  // found there is left out: the map moves only when nothing found is on the screen.
   MB.ui.showPois = function (pois) {
+    if (MB.map.getBearing() || MB.map.getPitch()) {
+      const seen = pois.filter(p => onScreen(p.latlng));
+      if (seen.length) pois = seen;
+    }
     if (MB.ui.poiLayer) MB.map.removeLayer(MB.ui.poiLayer);
     const g = L.featureGroup([]).addTo(MB.map);
     MB.ui.poiLayer = g;
@@ -1936,6 +1943,7 @@ window.MB = window.MB || {};
       out.appendChild(list);
       if (g.getBounds().isValid() && !pois.every(p => onScreen(p.latlng))) MB.map.fitBounds(g.getBounds().pad(0.1));
     }
+    return pois.length;
     function addPoi(p, silent) {
       const f = MB.restoreFeature({ type: 'marker', latlng: [p.latlng.lat, p.latlng.lng], name: p.name, style: MB.newShapeStyle(true) });
       if (f) bindNameTip(f);
