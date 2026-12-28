@@ -72,6 +72,7 @@ function loadApp(opts) {
         getSource: id => engine.sources[id] || null,
         addLayer(l) { engine.layers[l.id] = l; engine.paint[l.id] = Object.assign({}, l.paint); },
         removeLayer(id) { delete engine.layers[id]; delete engine.paint[id]; },
+        refreshTiles() {},
         getLayer: id => engine.layers[id] || null,
         setPaintProperty(id, k, v) { engine.paint[id] = Object.assign({}, engine.paint[id], { [k]: v }); },
         getPaintProperty: (id, k) => (engine.paint[id] || {})[k],
@@ -664,127 +665,133 @@ test('a tile that arrived is counted, and each base map counts its own', async (
     'a base map just put on the map has asked for nothing yet');
 });
 
-test('a blended tile short of one sublayer is drawn, counted, and asked for again - twice and no more', async () => {
-  const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [20, 50]; // (4 and 12 seconds in the app)
-  const short = async () => {
-    const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
-    asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
-    asked[1].onerror();
-    return answer;
-  };
-  const got = await short();
-  assert.equal(got.data.blended, true, 'what there is beats a hole in the map');
-  assert.equal(app.MB.map.baseMapTally().partial, 1, 'and the tile is known to be short of a picture');
-
-  // the engine keeps what it was handed, so the base map asks for its tiles again a little later
-  const src = srcOf(app.MB);
-  let reloads = 0;
-  src.setTiles = () => { reloads++; };
-  await new Promise(r => setTimeout(r, 60));
-  assert.equal(reloads, 1, 'asked again');
-  await short();
-  await new Promise(r => setTimeout(r, 90));
-  assert.equal(reloads, 2, 'and once more, further apart');
-  await short();
-  await new Promise(r => setTimeout(r, 90));
-  assert.equal(reloads, 2, 'a sublayer that is really gone is not asked for ever after');
-});
-
-// A view as it really is: most of its tiles whole, and one where the overlay has nothing (a regional overlay past its
-// edge). Asked for again, the whole ones come back whole every time - which says nothing about the one that is short.
-function mixedView(app) {
+// A view of one column of a blended base map, as the engine asks for it. A tile it is told to refresh is asked for
+// again; nothing else is. `overlay(y)` says whether the overlay answers for that row, `under(y)` the same of the
+// picture beneath it.
+function blendedView(app, rows) {
+  app.MB.kit.baseMapProtocol.retryMs = [10, 20]; // (4 and 12 seconds in the app)
   app.MB.setBasemap('custom:blend');
   app.MB.map.setView([40.7128, -74.006], 12, { animate: false });
-  const view = { rounds: 0, overlayThere: false };
-  const ask = async (y, whole) => {
+  const view = { rounds: [], overlay: () => true, under: () => true, inView: () => true, asked: [], tiles: {} };
+  view.ask = async (y, ctrl) => {
     const from = app.images.length;
-    const answer = app.protocols.gengis({ url: srcOf(app.MB).tiles[0].replace('{z}', '12').replace('{x}', '1200').replace('{y}', y) });
-    const [bottom, overlay] = app.images.slice(from);
-    for (const img of [bottom, overlay]) { img.naturalWidth = 256; img.naturalHeight = 256; }
-    bottom.onload();
-    if (whole) overlay.onload(); else overlay.onerror();
-    await answer;
+    const answer = app.protocols.gengis({ url: srcOf(app.MB).tiles[0].replace('{z}', '12').replace('{x}', '1200').replace('{y}', y) }, ctrl);
+    for (const img of app.images.slice(from)) {
+      const over = /\/overlay\//.test(img.src);
+      view.asked.push((over ? 'overlay ' : 'under ') + y);
+      img.naturalWidth = 256; img.naturalHeight = 256;
+      if ((over ? view.overlay : view.under)(y)) img.onload(); else img.onerror();
+    }
+    view.tiles[y] = await answer.then(r => r.data, () => null);
   };
-  view.load = async () => {
-    await ask(1538, true);
-    await ask(1539, view.overlayThere);
-    await ask(1540, true);
-    app.gl.fire('idle'); // everything asked for has been answered
+  app.gl.refreshTiles = (id, tiles) => {
+    assert.equal(id, app.MB.baseLayer.id);
+    view.rounds.push(plain(tiles));
+    if (view.rounds.length > 20) return; // (a loop without end fails, and does not hang)
+    for (const t of tiles) { assert.deepEqual([t.z, t.x], [12, 1200]); if (view.inView(t.y)) view.ask(t.y); }
   };
-  srcOf(app.MB).setTiles = () => { if (++view.rounds < 30) view.load(); }; // (the cap: a loop without end fails, and does not hang)
+  view.load = async () => { for (const y of rows) await view.ask(y); };
+  view.short = () => app.MB.map.baseMapTally().partial;
   return view;
 }
+const wait = ms => new Promise(r => setTimeout(r, ms));
 
-test('a tile the overlay has nothing for is asked for twice more, however many whole ones come with it', async () => {
+test('a blended tile short of one sublayer is drawn, counted, and asked for again - twice and no more', async () => {
   const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [10, 20];
-  const view = mixedView(app);
+  // one row the overlay has nothing for (past the edge of a regional overlay), and whole ones beside it
+  const view = blendedView(app, [1538, 1539, 1540]);
+  view.overlay = y => y !== 1539;
   await view.load();
-  await new Promise(r => setTimeout(r, 300));
-  assert.equal(view.rounds, 2, 'the whole tiles beside it do not give the allowance back');
-  assert.equal(app.MB.map.baseMapTally().partial, 1, 'and the last round is still known to be short of a picture');
+  assert.equal(view.tiles[1539].blended, true, 'what there is beats a hole in the map');
+  assert.equal(view.short(), 1, 'and the tile is known to be short of a picture');
+  view.asked.length = 0;
+  await wait(300);
+  assert.deepEqual(view.rounds, [[{ z: 12, x: 1200, y: 1539 }], [{ z: 12, x: 1200, y: 1539 }]], 'that tile, twice more');
+  assert.deepEqual(view.asked, ['overlay 1539', 'overlay 1539'], 'and of that tile, only what it is short of');
+  assert.equal(view.short(), 1, 'it is still short');
 });
 
-test('a round that came back with nothing short gives the allowance back', async () => {
+test('a sublayer that is back is drawn, and has its two asks again the next time it goes', async () => {
   const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [10, 20];
-  const view = mixedView(app);
+  const view = blendedView(app, [1538, 1539]);
+  view.overlay = () => false;
   await view.load();
-  view.overlayThere = true; // the overlay's server is up again before the first round
-  await new Promise(r => setTimeout(r, 150));
-  assert.equal(view.rounds, 1, 'one round, and nothing left to ask for');
-  view.overlayThere = false; // and down again later
+  assert.equal(view.short(), 2);
+  view.overlay = () => true;
+  await wait(150);
+  assert.equal(view.rounds.length, 1, 'one round, and nothing left to ask for');
+  assert.equal(view.short(), 0, 'the tiles are whole');
+  view.overlay = () => false;
   await view.load();
-  await new Promise(r => setTimeout(r, 300));
-  assert.equal(view.rounds, 3, 'asked for twice more, as the first time');
+  await wait(300);
+  assert.equal(view.rounds.length, 3);
 });
 
-test('the map falling idle with tiles still on their way is not the end of a round', async () => {
+// Asked for again, a tile keeps the pictures it has. The engine takes a tile that failed for one with no picture, so
+// a server that went down altogether would otherwise turn a tile that was drawn into a hole.
+test('asking again never leaves a tile with less than it had', async () => {
   const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [10, 20];
-  const view = mixedView(app);
+  const view = blendedView(app, [1538]);
+  view.overlay = () => false;
   await view.load();
-  srcOf(app.MB).setTiles = () => {};
-  await new Promise(r => setTimeout(r, 40));
-  const t = app.MB.kit.baseMapProtocol.tallies.get(app.MB.baseLayer._gen);
-  assert.equal(t.tries, 1);
-  tileOf(app, 'custom:blend', 12, 1200, 1541); // asked for, and not answered yet
-  app.gl.fire('idle');
-  assert.equal(t.tries, 1, 'whether that one is short is not known yet');
+  view.under = () => false; // the whole server is down now
+  view.tiles = {};
+  await wait(150);
+  assert.equal(view.tiles[1538].blended, true, 'still drawn with the picture it had');
+  assert.equal(app.MB.map.baseMapTally().failed, 0);
+});
+
+test('a tile that failed altogether is not one of those asked for again', async () => {
+  const app = loadApp();
+  const view = blendedView(app, [1538, 1539]);
+  view.overlay = () => false;
+  view.under = y => y !== 1539;
+  await view.load();
+  assert.equal(view.tiles[1539], null);
+  await wait(150);
+  assert.ok(view.rounds.length, 'the short one is asked for');
+  for (const r of view.rounds) assert.deepEqual(r.map(t => t.y), [1538],
+    'and only that one: the engine draws a tile it is told to refresh, and this one has nothing to draw');
+});
+
+test('a short tile that is out of the view is asked for when the map has moved', async () => {
+  const app = loadApp();
+  const view = blendedView(app, [1538]);
+  view.overlay = () => false;
+  view.inView = () => false;
+  await view.load();
+  await wait(60);
+  assert.equal(view.rounds.length, 1, 'the engine is asked once, and has no such tile in the view');
+  view.overlay = view.inView = () => true;
+  app.gl.fire('moveend');
+  await wait(60);
+  assert.equal(view.short(), 0, 'back in the view, it is whole');
+});
+
+test('a tile being asked for already is not asked for a second time', async () => {
+  const app = loadApp();
+  const view = blendedView(app, [1538, 1539]);
+  view.overlay = () => false;
+  await view.load();
+  // one of the two is asked for by the engine itself, and the overlay is slow to answer
+  app.protocols.gengis({ url: srcOf(app.MB).tiles[0].replace('{z}', '12').replace('{x}', '1200').replace('{y}', '1538') });
+  await wait(60);
+  assert.deepEqual(view.rounds[0].map(t => t.y), [1539]);
 });
 
 test('a blended tile the map moved on from is short of nothing', async () => {
   const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [10, 20];
-  app.MB.setBasemap('custom:blend');
+  const view = blendedView(app, []);
   const from = app.images.length, ctrl = new AbortController();
   const answer = app.protocols.gengis({ url: srcOf(app.MB).tiles[0].replace('{z}', '12').replace('{x}', '1200').replace('{y}', '1538') }, ctrl);
-  const asked = app.images.slice(from);
-  asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload(); // the bottom one was in already
-  let reloads = 0;
-  srcOf(app.MB).setTiles = () => { reloads++; };
+  const under = app.images[from];
+  under.naturalWidth = 256; under.naturalHeight = 256; under.onload(); // the bottom one was in already
   ctrl.abort();
   await assert.rejects(() => answer);
   const t = app.MB.map.baseMapTally();
   assert.deepEqual([t.canceled, t.partial, t.failed], [1, 0, 0]);
-  await new Promise(r => setTimeout(r, 40));
-  assert.equal(reloads, 0, 'and the view is not asked for again on its account');
-});
-
-test('a sublayer that came back by itself is not asked for again', async () => {
-  const app = loadApp();
-  app.MB.kit.baseMapProtocol.retryMs = [20, 50];
-  const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
-  asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
-  asked[1].onerror();
-  await answer;
-  const src = srcOf(app.MB);
-  let reloads = 0;
-  src.setTiles = () => { reloads++; };
-  app.MB.kit.baseMapProtocol.tallies.get(app.MB.baseLayer._gen).partial = 0; // the next tile came whole
-  await new Promise(r => setTimeout(r, 60));
-  assert.equal(reloads, 0);
+  await wait(60);
+  assert.deepEqual(view.rounds, [], 'and nothing is asked for again on its account');
 });
 
 test('a blended map is not taken deeper where a sublayer would drop out of the picture', () => {
@@ -864,37 +871,20 @@ test('a base map taken off is let go of whole, the one that was lying under anot
   }
 });
 
-test('the allowance to ask again comes back when the sublayer does, and after a long enough wait', async () => {
+test('left alone long enough, a tile that is still short may be asked for again', async () => {
   const app = loadApp();
-  const P = app.MB.kit.baseMapProtocol;
-  P.retryMs = [20, 50];
-  const tile = async (whole) => {
-    const { answer, asked } = tileOf(app, 'custom:blend', 12, 1200, 1538);
-    asked[0].naturalWidth = 256; asked[0].naturalHeight = 256; asked[0].onload();
-    if (whole) { asked[1].naturalWidth = 256; asked[1].naturalHeight = 256; asked[1].onload(); } else asked[1].onerror();
-    return answer;
-  };
-  const t = () => P.tallies.get(app.MB.baseLayer._gen);
-  await tile(false);
-  await new Promise(r => setTimeout(r, 60));
-  await tile(false);
-  await new Promise(r => setTimeout(r, 90));
-  assert.equal(t().tries, 2, 'both asks used up');
-
-  await tile(true); // the sublayer is back
-  app.gl.fire('idle');
-  assert.equal(t().tries, 0, 'and the base map may ask again if it goes down later');
-
-  // used up again, and left alone long enough: the allowance comes back by itself
-  await tile(false);
-  await new Promise(r => setTimeout(r, 60));
-  await tile(false);
-  await new Promise(r => setTimeout(r, 90));
-  assert.equal(t().tries, 2);
-  P.retryAgainMs = 10;
-  await new Promise(r => setTimeout(r, 30));
-  await tile(false);
-  assert.equal(t().tries, 0, 'left alone long enough, the allowance is back');
-  await new Promise(r => setTimeout(r, 60));
-  assert.equal(t().tries, 1, 'and the base map asks once more, a long time after the last round');
+  const view = blendedView(app, [1538]);
+  view.overlay = () => false;
+  await view.load();
+  await wait(150);
+  assert.equal(view.rounds.length, 2, 'both asks used up');
+  app.gl.fire('moveend');
+  await wait(60);
+  assert.equal(view.rounds.length, 2, 'and moving the map does not give them back');
+  app.MB.kit.baseMapProtocol.retryAgainMs = 10;
+  view.overlay = () => true;
+  app.gl.fire('moveend');
+  await wait(60);
+  assert.equal(view.rounds.length, 3);
+  assert.equal(view.short(), 0);
 });

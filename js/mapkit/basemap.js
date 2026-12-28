@@ -46,7 +46,7 @@ window.MB = window.MB || {};
   const tallies = new Map();
   function tally(gen) {
     let t = tallies.get(gen);
-    if (!t) tallies.set(gen, t = { asked: 0, got: 0, failed: 0, canceled: 0, partial: 0, tries: 0, lastTry: 0 });
+    if (!t) tallies.set(gen, t = { asked: 0, got: 0, failed: 0, canceled: 0 });
     return t;
   }
   const genOf = url => { const m = /^gengis:\/\/t\/(\d+)\//.exec(String(url)); return m ? +m[1] : null; };
@@ -102,31 +102,33 @@ window.MB = window.MB || {};
    * and the rolling tile cache answer for a blended base map exactly as they do for any other.
    * A sublayer that will not load is left out rather than taking the tile down with it, which is what the previous
    * library's own per-tile blending did; a tile none of them loads for is no tile.
+   * `known` is what a tile that was short of a sublayer already has, part by part: those are not asked for again.
+   * The answer carries the pictures it was made of (`pictures`, with a gap where one is missing).
    */
-  function blend(parts, abort, short) {
-    return Promise.all(parts.map(p => loadImage(p.url, abort).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
+  function blend(parts, abort, known) {
+    return Promise.all(parts.map((p, i) => (known && known[i] ? Promise.resolve({ data: known[i] }) : loadImage(p.url, abort)).then(r => ({ img: r.data, alpha: p.alpha }), e => (e && e.canceled ? { canceled: true } : null))))
       .then(loaded => {
         // The map moved on while part of it was still on its way: nobody will draw it, and it is short of nothing.
         if (loaded.some(g => g && g.canceled)) { const e = new Error('tile request canceled'); e.canceled = true; throw e; }
         const got = loaded.filter(g => g && g.img);
         if (!got.length) throw new Error('tile not loaded');
-        // A sublayer short of its picture: the tile is drawn with what there is, and the caller is told, because the
-        // engine keeps what it is handed and would show that gap until the base map was switched.
-        if (got.length < parts.length && typeof short === 'function') short();
+        // A sublayer short of its picture: the tile is drawn with what there is, and the caller sees that it is
+        // short, because the engine keeps what it is handed and would show that gap until the base map was switched.
+        const pictures = loaded.map(g => g && g.img);
         const top = got[got.length - 1].img;
-        if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return { data: top };
+        if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return { data: top, pictures };
         let w = 0, h = 0;
         for (const g of got) { w = Math.max(w, g.img.naturalWidth || g.img.width); h = Math.max(h, g.img.naturalHeight || g.img.height); }
-        if (!w || !h) return { data: top };
+        if (!w || !h) return { data: top, pictures };
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
-        if (!ctx) return { data: top };
+        if (!ctx) return { data: top, pictures };
         // Bottom first, each over the one before it. Every picture came from an <img crossorigin>, so the canvas
         // stays readable and an export of the map is never tainted by a blended base map.
         for (const g of got) { ctx.globalAlpha = g.alpha; ctx.drawImage(g.img, 0, 0, w, h); }
-        return createImageBitmap(canvas).then(data => { keepBitmap(data); return { data }; }, () => ({ data: top }));
+        return createImageBitmap(canvas).then(data => { keepBitmap(data); return { data, pictures }; }, () => ({ data: top, pictures }));
       });
   }
 
@@ -154,52 +156,66 @@ window.MB = window.MB || {};
       return Promise.reject(new Error('tile not available'));
     }
     if (t) t.asked++;
-    const short = () => { if (t) t.partial++; askForTheRestLater(gen); };
-    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort)
-      : blend(parts, abort, short);
+    const tile = parts.length === 1 && parts[0].alpha >= 1 ? loadImage(parts[0].url, abort) : blended(gen, params.url, parts, abort);
     if (!t) return tile;
     return tile.then(r => { t.got++; return r; }, e => { if (e && e.canceled) t.canceled++; else t.failed++; throw e; });
+  }
+  // A blended tile, and what is remembered of it when it is short of a sublayer (askForTheRestLater).
+  function blended(gen, url, parts, abort) {
+    const base = bases.get(gen);
+    if (!base) return blend(parts, abort);
+    const short = base._short, busy = base._busy, was = short.get(url);
+    busy.set(url, (busy.get(url) || 0) + 1); // (the world is drawn in copies: one tile can be asked for twice at once)
+    const over = () => { if (busy.get(url) > 1) busy.set(url, busy.get(url) - 1); else busy.delete(url); };
+    return blend(parts, abort, was && was.pictures).then(({ data, pictures }) => {
+      over();
+      short.delete(url);
+      if (pictures.some(p => !p)) {
+        short.set(url, { pictures, tries: was ? was.tries + 1 : 0, at: Date.now() });
+        if (short.size > MAX_SHORT) short.delete(short.keys().next().value);
+        askForTheRestLater(base);
+      }
+      return { data };
+    }, e => { over(); throw e; }); // (canceled: if it was short, it is so as before)
   }
 
   /* A sublayer that was briefly down leaves its tiles one picture short, and the engine keeps what it was handed:
    * without this the gap would stay until the base map was switched, where the previous library drew the sublayer
-   * again the next time the view came back. So the base map is asked for its tiles again a little later - twice,
+   * again the next time the view came back. So a tile that is short is asked for again a little later - twice,
    * further apart each time, and never again, because a sublayer that is really gone must not turn into a stream
    * of requests. That includes one that simply has nothing for this piece of ground (a regional overlay past its
    * edge, answered with a 404): an <img> says only that it did not load, never why, so it has its two asks as well.
+   *
+   * Only the short tiles are asked for, and never by handing the source its addresses again: the engine then takes
+   * every tile of the view for one that has a picture, those that failed among them, and drawing one that has none
+   * throws - on every frame until it is answered, with nothing on the map at all, the user's own drawing included.
+   * A short tile was drawn, and it keeps the pictures it has (`pictures`): only what is missing is asked for, so
+   * asking again can never leave it with less.
    */
   const RETRY_MS = [4000, 12000]; // (the tests shorten these through kit.baseMapProtocol.retryMs)
   // And the allowance comes back after this long: a sublayer that goes down again an hour later is worth asking
   // for again, where asking every few seconds for one that is gone is not.
   const RETRY_AGAIN_MS = 5 * 60 * 1000;
+  const MAX_SHORT = 400; // how many short tiles are kept at once, with their pictures: past that the oldest stay short
   const bases = new Map(); // generation -> the base map on the map, while it is on it
-  function askForTheRestLater(gen) {
-    const base = bases.get(gen), t = tally(gen);
-    if (!base) return;
-    if (t.tries >= protocol.retryMs.length && t.lastTry && Date.now() - t.lastTry >= protocol.retryAgainMs) t.tries = 0;
-    if (base._retry || t.tries >= protocol.retryMs.length) return;
+  // The short tiles that may be asked for now: with asks left, and not being asked for already.
+  function due(base) {
+    return [...base._short].filter(([url, s]) => {
+      if (s.tries >= protocol.retryMs.length && Date.now() - s.at >= protocol.retryAgainMs) s.tries = 0;
+      return !base._busy.has(url) && s.tries < protocol.retryMs.length;
+    });
+  }
+  function askForTheRestLater(base) {
+    const left = base._retry ? [] : due(base);
+    if (!left.length) return;
     base._retry = setTimeout(() => {
       base._retry = null;
       const map = base._map;
-      if (!map || map.baseMap() !== base || !t.partial) return; // switched away, or the sublayer came back by itself
-      t.tries++;
-      t.lastTry = Date.now();
-      t.partial = 0;
-      const src = map.engine().getSource(base.id);
-      // The same addresses again: the engine takes that as "this source has changed" and asks for every tile of the
-      // view once more. The ones that came are answered from the browser's own cache; the one that did not gets
-      // another chance.
-      if (src && typeof src.setTiles === 'function') { try { src.setTiles([tileTemplate(base)]); } catch (e) { /* the source has gone */ } }
-    }, protocol.retryMs[t.tries]);
-  }
-
-  // The allowance comes back when a whole round ended with nothing short: every tile asked for has been answered (the
-  // engine's idle alone does not say so - after a tile that failed it can fall idle with others still on their way),
-  // and none lacked a sublayer. One whole tile is no sign of that: beside a piece of ground the overlay has nothing
-  // for there are always whole ones, and taking the first of them for one asked for the view again without end.
-  function endOfRound(base) {
-    const t = tallies.get(base._gen);
-    if (t && t.tries && !t.partial && t.got + t.failed + t.canceled === t.asked) t.tries = 0;
+      if (!map || map.baseMap() !== base) return; // switched away
+      const tiles = due(base).map(([url]) => { const [z, x, y] = url.split('/').slice(-3).map(Number); return { z, x, y }; });
+      // The engine takes the ones that are in the view. The others wait until the map has moved (setBaseMap).
+      if (tiles.length) { try { map.engine().refreshTiles(base.id, tiles); } catch (e) { /* the source has gone */ } }
+    }, protocol.retryMs[Math.min(...left.map(([, s]) => s.tries))]);
   }
 
   let added = false;
@@ -220,6 +236,8 @@ window.MB = window.MB || {};
       this.options = Object.assign({}, spec.options);
       this._gen = ++generation;
       this.id = NAME(this._gen); // its own name on the engine's style
+      this._short = new Map();   // the tiles drawn without one of their sublayers (see askForTheRestLater)
+      this._busy = new Map();    // and the blended tiles being asked for
       specs.set(this._gen, spec);
       bases.set(this._gen, this);
     },
@@ -234,6 +252,7 @@ window.MB = window.MB || {};
     forget() {
       clearTimeout(this._retry);
       this._retry = null;
+      this._short.clear();
       specs.delete(this._gen);
       bases.delete(this._gen);
       tallies.delete(this._gen);
@@ -338,9 +357,11 @@ window.MB = window.MB || {};
         if (map._baseMap && e.sourceId === map._baseMap.id && e.dataType === 'source') map._baseMap.fire('loading');
       });
       gl.on('idle', () => {
-        if (map._baseMap) { endOfRound(map._baseMap); map._baseMap.fire('load'); }
+        if (map._baseMap) map._baseMap.fire('load');
         closeDrawnBitmaps(); // the tiles the engine has finished drawing with (see keepBitmap)
       });
+      // A tile that was short when it left the view may be back in it.
+      gl.on('moveend', () => { if (map._baseMap) askForTheRestLater(map._baseMap); });
     }
     return base;
   }
@@ -432,13 +453,14 @@ window.MB = window.MB || {};
       const base = this._baseMap;
       try { return !!(base && this.engine().isSourceLoaded(base.id)); } catch (e) { return false; }
     },
-    // What became of the tiles the base map on screen has asked for: { asked, got, failed, canceled, partial }.
+    // What became of the tiles the base map on screen has asked for: { asked, got, failed, canceled } are counts, and
+    // `partial` is how many tiles are short of a sublayer now.
     // "Loaded" above is the engine's own answer and means only that nothing is in flight - a tile that came back
     // 404 is not in flight either - so a picture of the map asks this as well (js/export.js).
     baseMapTally() {
       const base = this._baseMap;
       const t = base && tallies.get(base._gen);
-      return { asked: t ? t.asked : 0, got: t ? t.got : 0, failed: t ? t.failed : 0, canceled: t ? t.canceled : 0, partial: t ? t.partial : 0 };
+      return { asked: t ? t.asked : 0, got: t ? t.got : 0, failed: t ? t.failed : 0, canceled: t ? t.canceled : 0, partial: base ? base._short.size : 0 };
     }
   });
 

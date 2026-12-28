@@ -9,7 +9,7 @@
 // (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, still } = require('./support/app');
+const { guard, still, addFeature } = require('./support/app');
 
 guard(test);
 
@@ -23,11 +23,13 @@ async function blendedMap(page, opts) {
   opts = opts || {};
   const asked = [];
   const dest = [];
-  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), route => {
+  await page.route(url => !/^https?:\/\/localhost(:\d+)?\//.test(url.href), async route => {
     const r = route.request(), u = r.url();
     asked.push(u);
     dest.push(r.resourceType());
     if (opts.failOver && u.includes('/over/')) return route.abort();
+    // (slowly: the map is drawn many times while the answer is on its way)
+    if (opts.missing && opts.missing(u)) await new Promise(done => setTimeout(done, 300));
     if (opts.missing && opts.missing(u)) return route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' });
     if (!/\.png/.test(u)) return route.abort();
     return route.fulfill({
@@ -94,8 +96,10 @@ test('a sublayer that will not load leaves the rest of the tile drawn', async ({
   expect(middle[2], 'and the one that did not is simply not there').toBeLessThan(60);
 });
 
-// A regional overlay has nothing past its edge, and answers 404 there for ever. The view is asked for twice more, in
-// case the overlay was only down for a moment, and then left alone.
+// A regional overlay has nothing past its edge, and answers 404 there for ever. Each tile short of it is asked for
+// twice more, in case the overlay was only down for a moment, and then left alone - and the map is there throughout:
+// asking the engine for the whole view again made it draw a tile that had failed, which it cannot, and there was
+// nothing on the map, the project included, until that tile was answered.
 test('an overlay with nothing for part of the view does not have the view asked for again and again', async ({ page }) => {
   const column = u => +(/\/\d+\/(\d+)\/\d+\.png/.exec(u) || [])[1];
   const { asked } = await blendedMap(page, {
@@ -103,10 +107,36 @@ test('an overlay with nothing for part of the view does not have the view asked 
     // every other column has no overlay, and one (1206, in the middle of the view) has nothing at all
     missing: u => column(u) === 1206 || (u.includes('/over/') && column(u) % 2 === 0)
   });
-  const most = () => { const n = {}; for (const u of asked) if (/\/12\/\d+\/\d+\.png/.test(u)) n[u] = (n[u] || 0) + 1; return Math.max(...Object.values(n)); };
-  await page.waitForTimeout(2500); // room for a dozen rounds, were there no end to them
+  await addFeature(page, { type: 'polygon', name: 'Site', points: [{ x: 300, y: 250 }, { x: 420, y: 250 }, { x: 420, y: 350 }, { x: 300, y: 350 }],
+    style: { fill: true, fillColor: '#00ff00', fillOpacity: 1, color: '#00ff00', weight: 2 } });
+  await still(page);
+  // the site as the screen shows it, all through the rounds
+  const box = await page.locator('#map').boundingBox();
+  const drawn = async () => {
+    const png = (await page.screenshot({ clip: { x: box.x + 340, y: box.y + 280, width: 4, height: 4 } })).toString('base64');
+    return page.evaluate(async b64 => {
+      const img = new Image(), c = document.createElement('canvas');
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      c.width = c.height = 4;
+      const x = c.getContext('2d');
+      x.drawImage(img, 0, 0);
+      return x.getImageData(2, 2, 1, 1).data[1] > 200;
+    }, png);
+  };
+  await expect.poll(drawn, 'the site is on the map').toBe(true);
+  const seen = [];
+  for (const end = Date.now() + 2500; Date.now() < end;) { seen.push(await drawn()); await page.waitForTimeout(60); }
+  expect(seen.filter(s => !s).length, 'and never off it').toBe(0);
+
   expect(await page.evaluate(() => MB.test.baseMapTally().partial), 'part of the view is short of the overlay').toBeGreaterThan(0);
-  expect(most(), 'each tile once, and twice more').toBe(3);
+  const times = of => { const n = {}; for (const u of asked) if (u.includes(of) && /\/12\/\d+\/\d+\.png/.test(u)) n[u] = (n[u] || 0) + 1; return n; };
+  const over = times('/over/'), under = times('/under/');
+  const short = Object.keys(over).filter(u => column(u) % 2 === 0 && column(u) !== 1206);
+  expect(short.length).toBeGreaterThan(2);
+  expect(Math.max(...short.map(u => over[u])), 'the missing one is asked for once, and twice more').toBe(3);
+  expect(Math.max(...Object.keys(over).filter(u => column(u) % 2).map(u => over[u])), 'a tile that is whole, once').toBe(1);
+  expect(Math.max(...Object.values(under)), 'and what was there already, once').toBe(1);
 });
 
 test('an offline download of a blended base map stores every sublayer, and the map finds them again', async ({ page }) => {
