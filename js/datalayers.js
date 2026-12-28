@@ -610,7 +610,7 @@ window.MB = window.MB || {};
     },
 
     refresh() {
-      const zoom = MB.map.getZoom(), bounds = MB.map.viewBounds();
+      const zoom = MB.map.getZoom();
       this.catalog().forEach(ds => {
         if (!ds.enabled || ds.checking) return; // wait until the update stamp is known before caching anything
         const from = this.minZoomOf(ds.def);
@@ -621,8 +621,9 @@ window.MB = window.MB || {};
         }
         const level = this.levelFor(ds.def, zoom);
         const max = ds.def.maxCells || MAX_CELLS;
-        const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : cellsFor(bounds, level.cellSize, max);
-        if (cells.length > max) { ds.status = 'View too large: zoom in'; return; }
+        const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : cellsInView(level.cellSize, max);
+        if (!cells) { ds.status = 'View too large: zoom in'; return; }
+        ds.farCut = !!cells.farCut;
         const prefix = 'L' + level.idx + ':';
         cells.forEach(cell => {
           const c = ds.cells.get(prefix + cell.key);
@@ -649,8 +650,8 @@ window.MB = window.MB || {};
       if (zoom < this.minZoomOf(ds.def) || zoom > (ds.def.maxZoom == null ? Infinity : ds.def.maxZoom)) { ds.cells.forEach(c => hideCell(ds, c)); return; }
       const level = this.levelFor(ds.def, zoom), prefix = 'L' + level.idx + ':';
       const max = ds.def.maxCells || MAX_CELLS;
-      const cells = level.whole ? [{ key: 'all' }] : cellsFor(view, level.cellSize, max);
-      if (cells.length > max) return; // view too large for this dataset: leave what is shown
+      const cells = level.whole ? [{ key: 'all' }] : cellsInView(level.cellSize, max);
+      if (!cells) return; // view too large for this dataset: leave what is shown
       const need = cells.map(c => prefix + c.key), needed = new Set(need);
       // out of view: this level's cells at once, another level's as soon as they no longer touch the view
       ds.cells.forEach((c, key) => { if (c.shown && !needed.has(key) && (key.startsWith(prefix) || !view.intersects(c.bounds))) hideCell(ds, c); });
@@ -719,10 +720,14 @@ window.MB = window.MB || {};
       return keys.length;
     },
 
+    // How much of a layer is shown, and that the farthest ground of a steeply tilted view is without it.
+    shownText(ds, count) { return count + (ds.farCut ? ' (not at the far edge: zoom in or tilt less)' : ''); },
+
     featureCount(ds) { let n = 0; if (ds.group) ds.feats.forEach(e => { if (e.refs > 0 && (ds.def.borders || ds.group.hasLayer(e.layer))) n++; }); return n; }
   };
   MB.data.refreshSoon = MB.debounce(() => MB.data.refresh(), 350);
   MB.data.cellsFor = cellsFor;
+  MB.data.cellsInView = cellsInView;
   MB.data.db = DB;
 
   // Re-style every loaded feature of a dataset (used when derived info such as frequencies arrives later).
@@ -735,6 +740,37 @@ window.MB = window.MB || {};
       else if (l.setStyle && l.feature) l.setStyle(ds.def.style(l.feature.properties || {}));
     });
   };
+
+  // Whether two convex outlines (points, in order) share any ground: they do unless a side of one has the whole of
+  // the other beyond it.
+  function overlap(a, b) {
+    const apart = (p, q) => p.some((u, i) => {
+      const v = p[(i + 1) % p.length], nx = v.y - u.y, ny = u.x - v.x;
+      const of = r => r.map(t => t.x * nx + t.y * ny), P = of(p), Q = of(q);
+      return Math.max(...P) <= Math.min(...Q) || Math.max(...Q) <= Math.min(...P);
+    });
+    return !apart(a, b) && !apart(b, a);
+  }
+
+  // The cells this view needs, or null when it is too large for the dataset: more than `max` of them.
+  // North-up and flat that is every cell of the view's box. Turned or tilted the screen is only part of the box
+  // around it, and only the cells on the screen are asked for. Whether the view is too large is asked of the same
+  // place and zoom flat and north-up, so turning or tilting the map never takes a layer away; what the turn adds is
+  // loaded whole, and what a steep tilt adds beyond twice the limit is left out from the far edge down.
+  function cellsInView(size, max) {
+    const map = MB.map, within = cells => (cells.length > max ? null : cells);
+    if (!map.getBearing() && !map.getPitch()) return within(cellsFor(map.viewBounds(), size, max));
+    if (!within(cellsFor(map.flatBounds(), size, max))) return null;
+    // on the plane of the ground, where the screen is a trapezoid with its near edge down (js/mapkit/map.js, toPlane)
+    const s = map.getSize(), screen = [[0, 0], [s.x, 0], [s.x, s.y], [0, s.y]].map(p => map.planeOf(p));
+    const seen = cellsFor(map.viewBounds(), size, Infinity).map(cell => {
+      const b = cell.bounds, pts = [b.getSouthWest(), b.getSouthEast(), b.getNorthEast(), b.getNorthWest()].map(ll => map.toPlane(ll));
+      return overlap(screen, pts) ? { cell, near: Math.max(...pts.map(p => p.y)) } : null;
+    }).filter(Boolean);
+    const asked = seen.sort((a, b) => b.near - a.near).slice(0, 2 * max).map(c => c.cell);
+    asked.farCut = seen.length > asked.length; // (said beside the layer: MB.data.shownText)
+    return asked;
+  }
 
   function cellsFor(bounds, size, max) {
     size = size || CELL; max = max || MAX_CELLS;
@@ -1716,7 +1752,7 @@ window.MB = window.MB || {};
         if (ds.loading.size) bits.push('loading ' + ds.loading.size + '…');
         if (ds.loading.size && this.pausedFor(ds)) bits.push('the service is over its shared request quota, retrying in ' + this.pausedFor(ds) + ' s');
         if (ds.status) bits.push(ds.status);
-        if (!ds.loading.size && !ds.status) bits.push(shown + ' features in view');
+        if (!ds.loading.size && !ds.status) bits.push(this.shownText(ds, shown + ' features in view'));
         if (ds.meta && ds.meta.lastEdit && ds.meta.lastEdit !== 'offline') bits.push('source updated ' + new Date(ds.meta.lastEdit).toLocaleDateString());
         if (ds.meta && ds.meta.checkedAt) bits.push('checked ' + ago(ds.meta.checkedAt));
         statusLine = MB.zoomText(bits.join(' · '));
@@ -1855,7 +1891,7 @@ window.MB = window.MB || {};
       if (ds.enabled) {
         if (ds.error) status = ds.error;
         else if (ds.loading.size) status = 'loading…';
-        else status = ds.status || (this.featureCount(ds) + ' in view');
+        else status = ds.status || this.shownText(ds, this.featureCount(ds) + ' in view');
       }
       return `<div class="overlay-item"><label class="check" style="margin:0"><input type="checkbox" data-id="${d.id}"${ds.enabled ? ' checked' : ''}> <span>${esc(d.name)}</span></label>
         <div class="note" style="margin-left:23px">${esc(d.desc || '')}${status ? ' <span class="dim">· ' + esc(status) + '</span>' : ''}</div></div>`;

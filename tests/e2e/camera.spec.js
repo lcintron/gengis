@@ -239,16 +239,64 @@ test('the MGRS grid names its zones at every bearing', async ({ page }) => {
   await page.evaluate(() => MB.grids.setSystem('none'));
 });
 
-test('what the map asks to load never runs to the horizon', async ({ page }) => {
+// Points all over the screen, edge to edge, as { x, y, lat, lng }.
+const allOver = page => page.evaluate(() => {
+  const s = MB.test.size(), out = [];
+  for (let i = 0; i <= 20; i++) for (let j = 0; j <= 20; j++) out.push(Object.assign({ x: s.x * i / 20, y: s.y * j / 20 }, MB.test.toLatLng(s.x * i / 20, s.y * j / 20)));
+  return out;
+});
+
+test('what is loaded for a view holds everything on the screen, however it is turned and tilted', async ({ page }) => {
   await start(page);
-  const flat = await page.evaluate(() => { const b = MB.test.viewBox(); return b; });
-  await setCamera(page, 0, 60);
-  await still(page);
-  const tilted = await page.evaluate(() => MB.test.viewBox());
-  expect(tilted.view.north, 'tilted, the box around what is on screen runs far away').toBeGreaterThan(flat.view.north);
-  expect(tilted.load.north, 'but what is loaded is held to a few screens of ground').toBeLessThan(tilted.view.north);
-  expect(tilted.load.north, 'and still covers more than the flat view did').toBeGreaterThan(flat.load.north);
-  expect(tilted.load.south).toBeLessThan(flat.load.south + 1e-9);
+  for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await setCamera(page, 0, 0);
+    await still(page);
+    const flat = await page.evaluate(() => MB.test.viewBox());
+    expect(flat.load, 'flat and north-up it is the view and nothing more').toEqual(flat.view);
+    const area = b => (b.north - b.south) * (b.east - b.west);
+    for (const [bearing, pitch] of [[45, 0], [90, 0], [0, 45], [180, 50], [0, 60], [45, 60]]) {
+      await setCamera(page, bearing, pitch);
+      await still(page);
+      const { load } = await page.evaluate(() => MB.test.viewBox());
+      const out = (await allOver(page)).filter(p => p.lat > load.north + 1e-9 || p.lat < load.south - 1e-9 || p.lng > load.east + 1e-9 || p.lng < load.west - 1e-9);
+      expect(out, `${size.width} px, bearing ${bearing} pitch ${pitch}: nothing on the screen is outside it`).toEqual([]);
+      expect(area(load) / area(flat.load), 'and it is still so many screens of ground and not half a country').toBeLessThan(15);
+    }
+  }
+});
+
+test('a data layer asks for the ground on the screen, and what a steep tilt leaves out is the far edge', async ({ page }) => {
+  await start(page);
+  // the pieces asked for with a limit of 24, and which of the points on the screen are in none of them
+  const asked = async (zoom, bearing, pitch) => {
+    await page.evaluate(z => MB.test.setView(40, -100, z), zoom);
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    const cells = await page.evaluate(() => {
+      const c = MB.data.cellsInView(2, 24);
+      return c && { far: !!c.farCut, at: c.map(k => k.key.split('_').map(Number)) };
+    });
+    if (!cells) return null;
+    const bare = (await allOver(page)).filter(p => !cells.at.some(([la, lo]) => p.lat >= la && p.lat <= la + 2 && p.lng >= lo && p.lng <= lo + 2));
+    return { n: cells.at.length, far: cells.far, bare };
+  };
+  const flat = await asked(7, 0, 0);
+  expect(flat.bare, 'flat and north-up, the whole screen').toEqual([]);
+  expect(flat.n, 'which at this zoom is about what the limit allows').toBeLessThanOrEqual(24);
+  for (const [bearing, pitch] of [[45, 0], [90, 0], [200, 0], [0, 45], [120, 45]]) {
+    const c = await asked(7, bearing, pitch);
+    expect(c, `bearing ${bearing} pitch ${pitch}: turning the map never takes the layer away`).not.toBeNull();
+    expect(c.bare, `bearing ${bearing} pitch ${pitch}: and the whole screen has it`).toEqual([]);
+    expect(c.far).toBe(false);
+  }
+  const steep = await asked(7, 30, 60);
+  expect(steep.n, 'tilted as far as it goes, twice the limit and no more').toBe(48);
+  expect(steep.far, 'and the panel can say so').toBe(true);
+  const height = await page.evaluate(() => MB.test.size().y);
+  steep.bare.forEach(p => expect(p.y, 'only the far edge is without it').toBeLessThan(height * 0.2));
+  expect(await asked(5, 0, 0), 'a view too large flat').toBeNull();
+  expect(await asked(5, 45, 45), 'is too large turned as well').toBeNull();
 });
 
 test('a click picks the object under the pointer on a turned and tilted map', async ({ page }) => {

@@ -39,6 +39,7 @@ function makeData(opts) {
   const map = {
     attributionControl,
     createPane: () => ({ style: {} }), getPane: () => ({ style: {} }), on() {},
+    getBearing: () => 0, getPitch: () => 0,
     getZoom: () => 10, getBounds: () => ({ getSouth: () => 39, getNorth: () => 41, getWest: () => -101, getEast: () => -99 }),
     viewBounds: () => ({ getSouth: () => 39, getNorth: () => 41, getWest: () => -101, getEast: () => -99 }), // flat, the view itself
     removeLayer() {}, getSize: () => ({ x: 800, y: 600 })
@@ -103,6 +104,14 @@ const custom = extra => Object.assign({ id: 'pads', name: 'Launch pads', url: CU
 const bdi = text => '<bdi>' + text + '</bdi>';
 
 /* ---------------------------------------------------------------- on, off, and off again */
+
+test('a layer whose far edge a steep tilt left out says so beside its count', async () => {
+  const { A } = makeData();
+  const ds = A.sets.fria;
+  assert.equal(A.shownText(ds, '12 in view'), '12 in view');
+  ds.farCut = true;
+  assert.match(A.shownText(ds, '12 in view'), /^12 in view \(not at the far edge/);
+});
 
 test('data credits: a layer credits its source while it is on and takes that credit back when it goes off', async () => {
   const app = makeData();

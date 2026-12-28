@@ -223,9 +223,10 @@ function offlineApp(device, opts) {
   const node = () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false }, setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], innerHTML: '', textContent: '' });
   const map = {
     getZoom: () => view.zoom, getBounds: () => L.latLngBounds(view.bounds),
-    // What should I load: the view's box, capped (js/mapkit/map.js). Flat and north-up - which is every view here -
-    // it is the view itself.
+    // What should I load, and the same view flat and north-up (js/mapkit/map.js): every view here is flat already,
+    // so both are the view itself.
     viewBounds: () => L.latLngBounds(view.bounds),
+    flatBounds: () => L.latLngBounds(view.bounds),
     on() {}, off() {}, hasLayer: () => false, addLayer() {}, removeLayer() {}
   };
   // Tile requests can be held part-way, so a test can look at the app while a download is in flight.
@@ -2821,6 +2822,15 @@ test('the preload fetches the next level\'s addresses inside the middle of the v
   assert.ok(want.length > 3 && want.length <= 24, 'a handful of tiles, under the preload\'s own limit');
   assert.ok(want.every(u => /\/hd\/12\//.test(u)), 'all of them on level 12');
   assert.deepEqual(sorted(app.fetched), sorted(want), 'exactly those were fetched');
+
+  // tilted, the box around the view is much larger and its middle is far up the screen: a zoom still lands here
+  app.fetched.length = 0;
+  app.MB.tilePrefetch.lastKey = '';
+  const flat = app.MB.map.viewBounds;
+  app.MB.map.viewBounds = () => app.L.latLngBounds([[40.5, -74.4], [41.4, -73.6]]);
+  await app.MB.tilePrefetch.run();
+  assert.deepEqual(sorted(app.fetched), sorted(want), 'the same tiles');
+  app.MB.map.viewBounds = flat;
 
   // a second round of the same view asks for nothing again, and a volunteer-run server is never preloaded
   app.fetched.length = 0;

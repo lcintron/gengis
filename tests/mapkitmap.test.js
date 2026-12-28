@@ -412,7 +412,8 @@ test('the view\'s own box of ground is the corners of the map, and nothing wider
   near(b.getEast(), ne.lng, 1e-9);
   assert.equal(b.contains([40.7128, -74.006]), true, 'the center is in the view');
   assert.deepEqual([map.viewBounds().getSouth(), map.viewBounds().getNorth()], [b.getSouth(), b.getNorth()],
-    'flat and north-up the capped box is the view itself');
+    'flat and north-up what is loaded is the view itself');
+  assert.deepEqual(map.flatBounds(), b, 'and so is the box of the flat view');
 });
 
 test('the center comes back inside the usual longitudes after a pan across the antimeridian', () => {
@@ -1037,7 +1038,7 @@ test('the plane of the ground is the screen with the tilt taken out, and a place
   near(back.lng, place[1], 1e-9);
 });
 
-test('the box around a turned view is all four corners, and tilted it is capped', () => {
+test('the box around a turned or tilted view holds all four corners, and so does what is loaded for it', () => {
   const { map } = loadMap(VIEW);
   const flat = map.getBounds();
   map.setCamera({ bearing: 45 });
@@ -1046,14 +1047,19 @@ test('the box around a turned view is all four corners, and tilted it is capped'
   assert.equal(turned.getWest() < flat.getWest(), true);
   assert.equal(turned.contains(map.getCenter()), true);
 
-  // the cap: the view may say the horizon is a continent away, but nothing is asked to load more than four screens
+  // tilted, the far edge is a long way off, and none of it is left out
   map.setCamera({ bearing: 0, pitch: 60 });
   const far = { south: -60, west: -140, north: 70, east: 10 };
   map._gl.unproject = ([x, y]) => ({ lng: x < 100 ? far.west : far.east, lat: y < 100 ? far.north : far.south });
-  const capped = map.viewBounds(), seen = map.getBounds();
-  assert.equal(seen.getNorth() > capped.getNorth(), true, 'the box around the view is far larger than the cap');
-  assert.equal(capped.contains(map.getCenter()), true, 'and the cap still holds the middle of the screen');
-  assert.equal(capped.getNorth() < 41.5 && capped.getNorth() > 40.7, true, 'about one screen of ground beyond the top edge');
+  const load = map.viewBounds();
+  assert.deepEqual([load.getSouth(), load.getWest(), load.getNorth(), load.getEast()], [far.south, far.west, far.north, far.east]);
+
+  // and the same place flat and north-up is still there to be asked for
+  const box = map.flatBounds();
+  near(box.getNorth(), flat.getNorth(), 1e-3);
+  near(box.getSouth(), flat.getSouth(), 1e-3);
+  near(box.getWest(), flat.getWest(), 1e-3);
+  near(box.getEast(), flat.getEast(), 1e-3);
 });
 
 test('a box is fitted to the screen as it is turned, and not by turning the map back to north', () => {

@@ -543,9 +543,7 @@ window.MB = window.MB || {};
 
     openDialog(existing) {
       // The upright box around what is on screen: tiles are squares of a north-up grid, so a turned or tilted view
-      // is downloaded as the box it fits in, which is more ground than the screen shows. The box is held to two
-      // screens each way (js/mapkit/map.js, viewBounds): tilted steeply, the farthest ground in view is left out, and
-      // so is a strip at the two ends of a tall phone's screen turned on its side.
+      // is downloaded as the box it fits in - everything the screen shows and the ground around it, never less.
       const bounds = MB.map.viewBounds();
       const bm = MB.shownBasemap(), cap = this.capFor(bm);
       const community = !!COMMUNITY[bm];

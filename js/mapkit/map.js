@@ -477,21 +477,18 @@ window.MB = window.MB || {};
       b.extend(this.containerPointToLatLng([s.x, s.y]));
       return b;
     },
-    // The same box, capped to what a flat north-up view twice as wide and twice as tall would show. Tilted, the far
-    // edge of the view is a long way off and the box around it can be most of the world - and everything that asks
-    // "what should I load" would then ask for all of it. This is the one capped answer: the box is never more than
-    // four screens of ground, and never more than the whole world.
-    viewBounds() {
-      const b = this.getBounds();
-      const z = this.getZoom(), s = this.getSize();
-      const c = kit.project(this._rawCenter(), z);
-      const nw = kit.unproject(c.subtract(point(s.x, s.y)), z);
-      const se = kit.unproject(c.add(point(s.x, s.y)), z);
-      // Zoomed out far enough that two screens hold more than the world, the cap has nothing left to cap sideways.
-      const wide = se.lng - nw.lng >= 360;
-      return latLngBounds(
-        latLng(Math.max(b.getSouth(), se.lat), wide ? b.getWest() : Math.max(b.getWest(), nw.lng)),
-        latLng(Math.min(b.getNorth(), nw.lat), wide ? b.getEast() : Math.min(b.getEast(), se.lng)));
+    // The ground to load and to draw on for this view: the same box, whole. Nothing on the screen is outside it, so
+    // no strip of the map is left without its data. It needs no cap because the tilt has one (MAX_PITCH): at the
+    // greatest tilt the view reaches 2.4 screens past the middle, and the box is about 7 flat screens of ground (up
+    // to 14 on a tall phone turned a corner to the north) - what a flat view shows a level and a half or two farther
+    // out. A tilt allowed closer to the horizon would need a cap here. What makes a request for every piece of the
+    // box holds itself to the pieces really on the screen (js/datalayers.js, cellsInView).
+    viewBounds() { return this.getBounds(); },
+    // The box this view would cover were it flat and north-up: the same place and zoom, whatever the camera does.
+    flatBounds() {
+      if (!this.getBearing() && !this.getPitch()) return this.getBounds();
+      const z = this.getZoom(), half = this.getSize().divideBy(2), c = kit.project(this._rawCenter(), z);
+      return latLngBounds(kit.unproject(c.subtract(half), z), kit.unproject(c.add(half), z));
     },
 
     // Where the camera is looking from: the compass direction at the top of the screen, and how far it is tilted
@@ -702,8 +699,9 @@ window.MB = window.MB || {};
       const b = latLngBounds(bounds);
       if (!b || !b.isValid()) return this;
       // The bearing has to be said: asked for a box without one, the engine works out the camera for a north-up
-      // view and turns the map back to north on the way there. (Tilted, the zoom it picks is the one an untilted
-      // view would need - a little too far in at the top of the screen. Step 3 of the camera work.)
+      // view and turns the map back to north on the way there. (Tilted, the zoom it picks is the one a flat view
+      // would need: the far side has room to spare, and a box as wide as the screen runs off both sides at the
+      // bottom of it.)
       const opts = { duration: options.animate === false ? 0 : 250, bearing: this.getBearing() };
       if (options.maxZoom !== undefined) opts.maxZoom = toEngineZoom(options.maxZoom);
       const pad = options.padding || options.paddingTopLeft;

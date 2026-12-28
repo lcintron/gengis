@@ -323,7 +323,7 @@ window.MB = window.MB || {};
       if (!A.can(spec)) return; // (a base map with no address template: nothing to preload)
       const z = Math.round(MB.map.getZoom());
       const maxZ = spec.options.maxZoom || 19;
-      const b = MB.map.viewBounds().pad(-0.25); // the center half of the view: where a zoom in lands
+      const b = MB.map.flatBounds().pad(-0.25); // the center half of the view as it is flat and north-up: where a zoom in lands
       const key = MB.state.basemap + '|' + z + '|' + b.toBBoxString();
       if (key === this.lastKey) return;
       this.lastKey = key;
