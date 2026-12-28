@@ -2906,6 +2906,15 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   app.MB.data.cellsFor = (b, size, max) => { const cells = cellsFor(b, size, max); made += cells.length; return cells; };
   assert.equal(O.dataParts(app.L.latLngBounds([[-60, -170], [70, 170]]), 10, 10, { lat: 40, lng: -100 })[0].cells.length, 200);
   assert.ok(made < 5000, made + ' cells of more than ten million looked at');
+
+  // a view over the 180th meridian: its middle is told as -179 and its bounds reach to 192, or the other way round
+  for (const [bounds, lng, near] of [[[[30, 170], [50, 192]], -179, 181], [[[30, -192], [50, -170]], 179, -181]]) {
+    made = 0;
+    const cells = O.dataParts(app.L.latLngBounds(bounds), 10, 10, { lat: 40, lng }).find(p => p.ds.def.id === 'fine').cells;
+    assert.equal(cells.length, 200);
+    cells.forEach(c => assert.ok(away(c, { lat: 40, lng: near }) < 1, 'beside the middle, not at the far edge'));
+    assert.ok(made < 5000, made + ' cells looked at');
+  }
 });
 
 /* ---------------------------------------------------------------- the tiles of the first visit */

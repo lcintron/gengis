@@ -25,7 +25,8 @@ window.MB = window.MB || {};
   // in a box around it that grows until it holds enough: a wide area has hundreds of thousands.
   function nearestCells(bounds, size, middle) {
     const s = bounds.getSouth(), w = bounds.getWest(), n = bounds.getNorth(), e = bounds.getEast();
-    const lat = middle ? middle.lat : (s + n) / 2, lng = middle ? middle.lng : (w + e) / 2;
+    const lat = middle ? middle.lat : (s + n) / 2, east = (w + e) / 2;
+    const lng = middle ? middle.lng + 360 * Math.round((east - middle.lng) / 360) : east; // (in the bounds' own world)
     const narrow = Math.max(0.1, Math.cos(lat * Math.PI / 180)); // a degree east, in degrees north
     const away = c => { const m = c.bounds.getCenter(); return Math.hypot(m.lat - lat, (m.lng - lng) * narrow); };
     for (let reach = 8 * size; ; reach *= 2) {
