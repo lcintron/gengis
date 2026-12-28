@@ -207,6 +207,38 @@ test('the grid keeps its figures at every bearing', async ({ page }) => {
   await page.evaluate(() => MB.grids.setSystem('none'));
 });
 
+test('north-up, the MGRS figures up the left are northings and nothing else', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => MB.grids.setSystem('mgrs'));
+  // Side by side across a zone, where the eastings lean: in some of these views one of them runs off the bottom left
+  // corner of the map, over the northings' own edge.
+  for (let lng = -97.3; lng < -96.35; lng += 0.05) {
+    await page.evaluate(l => MB.test.setView(60, l, 10), lng);
+    await still(page);
+    const left = (await page.evaluate(() => MB.test.gridLabels())).filter(l => l.cls === 'h').sort((a, b) => b.at.y - a.at.y).map(l => +l.text);
+    expect(left.length, 'the northings are named').toBeGreaterThan(2);
+    left.slice(1).forEach((n, i) => expect((n - left[i] + 100) % 100, `at ${lng.toFixed(2)}, one step at a time going up: ${left}`).toBe(10));
+  }
+  await page.evaluate(() => MB.grids.setSystem('none'));
+});
+
+test('the MGRS grid names its zones at every bearing', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => { MB.grids.setSystem('mgrs'); MB.test.setView(40, -100, 5); });
+  await still(page);
+  const zones = async () => (await page.evaluate(() => MB.test.overlayLabels('grid'))).filter(l => l.shown && l.classes.includes('mb-grid-gzd')).map(l => l.text);
+  const northUp = await zones();
+  expect(northUp, 'the zone in the middle of the map is named').toContain('14T');
+  for (const [bearing, pitch] of [[45, 0], [90, 0], [180, 0], [-90, 0], [90, 40]]) {
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    const turned = await zones();
+    expect(turned.length, `bearing ${bearing} pitch ${pitch}: about as many as north-up (${northUp.length})`).toBeGreaterThan(northUp.length / 2);
+    expect(turned).toContain('14T');
+  }
+  await page.evaluate(() => MB.grids.setSystem('none'));
+});
+
 test('what the map asks to load never runs to the horizon', async ({ page }) => {
   await start(page);
   const flat = await page.evaluate(() => { const b = MB.test.viewBox(); return b; });

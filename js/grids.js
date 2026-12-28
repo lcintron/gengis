@@ -127,10 +127,11 @@ window.MB = window.MB || {};
       return { x0, x1: x0 + w, y0: p.y - 14, y1: p.y };
     },
     // Where labels sit: along the bottom and left edges of the clear area, or along its center lines. x: where the
-    // labels of horizontal lines go; y: where those of vertical lines go.
+    // labels of horizontal lines go; y: where those of vertical lines go. flat: the map is north-up and flat, where
+    // each kind of line has a rail of its own.
     spots() {
-      const a = this.safeArea(), center = this.labelMode === 'center';
-      return { a, center, x: center ? (a.l + a.r) / 2 : a.l, y: center ? (a.t + a.b) / 2 : a.b };
+      const a = this.safeArea(), center = this.labelMode === 'center', flat = !MB.map.getBearing() && !MB.map.getPitch();
+      return { a, center, flat, x: center ? (a.l + a.r) / 2 : a.l, y: center ? (a.t + a.b) / 2 : a.b };
     },
     // The point where a polyline (container points) crosses x = value (axis 'x') or y = value (axis 'y'), or null.
     crossing(pts, axis, value) {
@@ -142,23 +143,28 @@ window.MB = window.MB || {};
       }
       return null;
     },
-    /* Where one line of the grid is labeled, and how the label sits there.
+    /* Where one line of the grid is labeled, and how the label sits there. `own`: the rail its kind of line has on
+     * a north-up map ('v', the bottom one, for a meridian or an easting; 'h', the left one, for a parallel or a
+     * northing).
      *
-     * A line is tried against both rails: the bottom one first, where the label stands above the point, then the
+     * North-up and flat, that rail is the only one: a line slanting off the map beside it has no figure, because at
+     * the other rail it would stand among the figures of the other kind. On a map that is turned or tilted, a line
+     * is tried against both rails: the bottom one first, where the label stands above the point, then the
      * left one, where it sits beside it. Which rail the line crossed decides how the label is placed - not whether
      * the line is a meridian or a parallel. On a map turned a quarter way round, meridians run across the screen
      * and never reach the bottom rail at all, and labeling by the kind of line would leave the grid with no
      * figures on it.
      * (With the labels on the center lines, the two rails are those lines instead; spots() answers both.)
      */
-    labelSpot(pts, text, s) {
+    labelSpot(pts, text, s, own) {
+      const at = { v: ['y', s.y, 'v'], h: ['x', s.x, 'h'] };
       // Its own rail first: the one a line of this direction would be labeled on if it were the only kind on the
       // map - the bottom for a line that runs down the screen, the left for one that runs across it. Turned half
       // way between, both families reach both rails, and without this they interleave along one of them, eastings
       // and northings alternating in a row.
       const a = pts[0], b = pts[pts.length - 1];
       const down = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x);
-      const rails = down ? [['y', s.y, 'v'], ['x', s.x, 'h']] : [['x', s.x, 'h'], ['y', s.y, 'v']];
+      const rails = s.flat ? [at[own]] : down ? [at.v, at.h] : [at.h, at.v];
       for (const [axis, value, cls] of rails) {
         const p = this.crossing(pts, axis, value);
         if (p && this.fits(p, text, cls, s)) return { p, cls };
@@ -209,14 +215,14 @@ window.MB = window.MB || {};
         const x = k * step;
         (Math.abs(((x % 360) + 360) % 360) < 1e-9 ? major : lines).push([[S, x], [N, x]]); // the prime meridian heavier
         const text = lineLabel(x, 'lng', step, f);
-        const spot = this.labelSpot([map.latLngToContainerPoint([S, x]), map.latLngToContainerPoint([N, x])], text, s);
+        const spot = this.labelSpot([map.latLngToContainerPoint([S, x]), map.latLngToContainerPoint([N, x])], text, s, 'v');
         if (spot) labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls });
       }
       for (let j = j0; j <= j1; j++) {
         const y = j * step;
         (Math.abs(y) < 1e-9 ? major : lines).push([[y, W], [y, E]]); // the equator heavier
         const text = lineLabel(y, 'lat', step, f);
-        const spot = this.labelSpot([map.latLngToContainerPoint([y, W]), map.latLngToContainerPoint([y, E])], text, s);
+        const spot = this.labelSpot([map.latLngToContainerPoint([y, W]), map.latLngToContainerPoint([y, E])], text, s, 'h');
         if (spot) labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls });
       }
       const add = (list, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false }).addTo(this.group); };

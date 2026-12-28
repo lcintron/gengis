@@ -180,8 +180,11 @@ window.MB = window.MB || {};
             // the 180° line too, where the view spans it
             if (z0 > w || (z0 === -180 && W - off < -180)) { const part = [[s, z0], [n, z0]]; if (line(part)) lines.gzd.push(part); }
             const cell = { zone, bi, s, n, w: Math.max(w, z0), e: Math.min(e, z1), off };
-            const px = map.latLngToContainerPoint([b1, z1 + off]).x - map.latLngToContainerPoint([b0, z0 + off]).x;
-            if ((!step || this.squarePx < 90) && px > 28) labels.push({ at: [(Math.max(b0, S) + Math.min(b1, N)) / 2, (cell.w + cell.e) / 2 + off], text: zone + BANDS[bi], cls: 'gzd' });
+            if (!step || this.squarePx < 90) { // its name, where the zone is wide enough on screen: from edge to edge through the name, whichever way the map is turned
+              const lat = (Math.max(b0, S) + Math.min(b1, N)) / 2;
+              const west = map.latLngToContainerPoint([lat, z0 + off]), east = map.latLngToContainerPoint([lat, z1 + off]);
+              if (west.distanceTo(east) > 28) labels.push({ at: [lat, (cell.w + cell.e) / 2 + off], text: zone + BANDS[bi], cls: 'gzd' });
+            }
             if (step) this.cellLines(cell, step, lines, labels, line);
           }
         }
@@ -221,12 +224,13 @@ window.MB = window.MB || {};
         return runs.filter(r => r.length > 1).map(r => r.map(p => [p.lat, p.lon + off]));
       };
       const digits = v => (step >= 1000 ? pad((v / 1000) % 100, 2) : pad((v / 100) % 1000, 3)); // the figures a map shows by its lines
-      // Each line's figures at the first rail it crosses - the clear area's bottom edge or its left one, or the
-      // center lines - whichever that is, because a turned map puts eastings across the screen and northings up it.
+      // Each line's figures at a rail it crosses - the clear area's bottom edge or its left one, or the center lines
+      // (js/grids.js, labelSpot): an easting's own is the bottom one ('v') and a northing's the left one ('h'), and a
+      // turned map, which puts eastings across the screen and northings up it, may use the other.
       const spots = MB.grids.spots();
-      const label = (runs, text) => {
+      const label = (runs, text, own) => {
         for (const r of runs) {
-          const spot = MB.grids.labelSpot(r.map(ll => map.latLngToContainerPoint(ll)), text, spots);
+          const spot = MB.grids.labelSpot(r.map(ll => map.latLngToContainerPoint(ll)), text, spots, own);
           if (spot) { labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls }); return; }
         }
       };
@@ -237,13 +241,13 @@ window.MB = window.MB || {};
         const runs = trace(v, true, n0, n1);
         if (!runs.length) continue;
         (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
-        if (step < 100000) label(runs, digits(v));
+        if (step < 100000) label(runs, digits(v), 'v');
       }
       for (let v = Math.ceil(n0 / step) * step; v <= n1; v += step) {
         const runs = trace(v, false, e0, e1);
         if (!runs.length) continue;
         (v % 100000 === 0 ? lines.sq : lines.fine).push(...draw(runs));
-        if (step < 100000) label(runs, digits(v + (v < 0 ? 10000000 : 0)));
+        if (step < 100000) label(runs, digits(v + (v < 0 ? 10000000 : 0)), 'h');
       }
       // the 100 km squares' letters, at their centers
       if (step >= 10000 && this.squarePx >= 90) {

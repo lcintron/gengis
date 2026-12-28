@@ -47,6 +47,18 @@ test('north-up, a meridian is labeled where it meets the bottom rail and a paral
   assert.deepEqual([h.cls, Math.round(h.p.x), Math.round(h.p.y)], ['h', 10, 300], 'beside the point on the left rail');
 });
 
+test('flat and north-up, a line keeps to the rail of its own kind and never stands among the other kind\'s figures', () => {
+  const flat = Object.assign({ flat: true }, SPOTS);
+  // an easting leaning a little off the map: it meets the bottom outside the clear area, and the left rail inside it
+  const easting = [{ x: 30, y: 0 }, { x: -20, y: 900 }];
+  assert.equal(grids.labelSpot(easting, '80', flat, 'v'), null, 'no room on its own rail: no figure');
+  assert.equal(grids.labelSpot(easting, '80', SPOTS, 'v').cls, 'h', 'where a turned map would put it on the other');
+  // and one with room is where it always was, however short a piece of it is in view
+  const stub = [{ x: 400, y: 791 }, { x: 403, y: 789 }]; // more across than down, being rounded to whole pixels
+  assert.equal(grids.labelSpot(stub, '10', flat, 'v').cls, 'v');
+  assert.equal(grids.labelSpot([{ x: 0, y: 300 }, { x: 1000, y: 310 }], '40', flat, 'h').cls, 'h');
+});
+
 test('turned a quarter of the way round, the lines swap rails and keep their figures', () => {
   // bearing 90: meridians run across the screen, parallels down it
   const meridian = [{ x: 0, y: 300 }, { x: 1000, y: 300 }];
