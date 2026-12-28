@@ -151,7 +151,7 @@ window.MB = window.MB || {};
   let tried = 0, idleAtSweep = 0;   // what a test reads to see that the shop is not spinning (stats)
 
   /* A picture for this marker: its record when it is ready, null while it is being made (the pane is drawn again
-   * when it arrives). `onReady` is called with the pane's name once a batch has been measured.
+   * when it arrives) - and null where none can be made, with the marker handed to the page. `onReady` is called with the pane's name once a batch has been measured.
    *
    * A record that is neither ready nor queued is a hole: the marker that asked for it may have left the map before
    * the batch ran, and every later marker of the same label would find the empty record and wait for a picture
@@ -164,7 +164,7 @@ window.MB = window.MB || {};
     if (have) {
       have.used = true;
       if (have.id) return have;
-      if (have.failed) return null;           // it cannot be drawn: the marker keeps its element
+      if (have.failed) { marker._drawAsElement(); return null; }   // it cannot be drawn: the page shows it instead
       if (!have.queued) queue(have, marker, paneName, onReady);
       return null;
     }
@@ -233,7 +233,7 @@ window.MB = window.MB || {};
           job.rec.pixelRatio = made.pixelRatio;
           job.rec.tries = 0;
           addToEngine(b.map, job.rec, made.pixels);
-        } else cannotDraw(job.rec, null);     // nothing to draw it from: the marker keeps its element
+        } else cannotDraw(job.rec, null);     // nothing to draw it from
       } catch (e) {
         cannotDraw(job.rec, e);
       }
@@ -253,8 +253,8 @@ window.MB = window.MB || {};
 
   /* A label that could not be drawn. The record is kept with its count, so the next marker that wants this label
    * tries once more (a stylesheet or a font may only have arrived since) and then no more: it is marked as one
-   * that cannot be drawn, the markers keep their elements, and the kit stops building, reading and throwing away
-   * an element for it on every frame. Said once per label.
+   * that cannot be drawn, every marker that asks for it is given its element (need), and the kit stops building,
+   * reading and throwing away an element for it on every frame. Said once per label.
    *
    * The count has to live on the record. Letting the record go after a failure would start the count afresh every
    * time, which is the same endless trying by another route. */

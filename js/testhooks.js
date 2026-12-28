@@ -202,15 +202,20 @@ window.MB = window.MB || {};
     /* The same label drawn both ways at once, for a case to compare: one marker in a pane the map draws itself
      * (a picture of the element, js/mapkit/picture.js) and one in a pane the page draws as an element. The two
      * are the same markup under the same stylesheet, so what they look like must match, half-transparent ink and
-     * shadows and all. Returns where each of them is. */
+     * shadows and all. Returns where each of them is; asked with no kind, what the two up now are drawn as. */
     labelTwice(kind, a, b) {
+      const drawnAs = () => (MB.test._twice || []).map(m => MB.map.drawnMarker(m));
+      if (!kind) return drawnAs();
       const text = kind === 'text', empty = kind === 'empty';
       // A grid label's class, so the test label carries the shadows the stylesheet gives those, and a color and a
       // size of its own: ink laid down more than once (once per shadow) comes out too solid, which solid white
       // text at eleven pixels could hardly show.
       const className = text ? 'mb-grid-label mb-grid-v' : 'mb-data-icon';
       const html = text ? '<span style="color: rgba(255,255,255,.55); font-size: 22px">8888</span>'
-        : '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="6.5" fill="rgba(255,255,255,.92)" stroke="#ef6c00" stroke-width="2.3"/><rect x="7.5" y="9.3" width="9" height="5.4" rx="1" fill="none" stroke="#ef6c00" stroke-width="1.6"/></svg>';
+        : '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="6.5" fill="rgba(255,255,255,.92)" stroke="#ef6c00" stroke-width="2.3"/><rect x="7.5" y="9.3" width="9" height="5.4" rx="1" fill="none" stroke="#ef6c00" stroke-width="1.6"/></svg>'
+          // A drawing the page shows and no picture can be made of: a name from a prefix nobody declared is nothing
+          // to a page, and an error in a picture's own file.
+          .replace('<svg', kind === 'undrawable' ? '<svg nobody:said="this"' : '<svg');
       const icon = () => (empty
         ? L.divIcon({ className: 'mb-place', iconSize: null, html: '<span></span>' })   // nothing to draw: the kit must give up on it
         : text
@@ -222,7 +227,7 @@ window.MB = window.MB || {};
       MB.test._twice = (MB.test._twice || []);
       MB.test._twice.forEach(m => m.remove());
       MB.test._twice = [put('mb-places', a), put('markerPane', b)];
-      return { drawn: a, html: b, by: MB.test._twice.map(m => MB.map.drawnMarker(m).by) };
+      return { drawn: a, html: b, by: drawnAs().map(d => d.by) };
     },
 
     /* Two of the same label at exactly the same place, in a pane the map draws itself. The map draws one picture

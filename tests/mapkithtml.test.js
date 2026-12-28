@@ -995,6 +995,31 @@ test('a marker the renderer takes has no element, and everything about it goes t
   assert.equal(m._sunk, false);
 });
 
+test('a marker the renderer cannot draw after all is given its element, in its place and there to be clicked', () => {
+  const { kit, map, gl } = load();
+  const log = stubDrawing(map);
+  map.createPane('mb-places');
+  const m = kit.marker([40.001, -100.002], { pane: 'mb-places', opacity: 0.5, icon: kit.divIcon({ className: 'mb-place', html: '<span>Trenton</span>' }) }).addTo(map);
+  m.toggleClass('mb-data-hl', true);
+  m._drawAsElement();
+
+  assert.deepEqual(log.dropped, [m], 'the renderer lets go of it');
+  const el = m.getElement();
+  assert.ok(el && el.parentNode === map.getPane('mb-places'), 'it has an element, in its own pane');
+  assert.equal(el.style.opacity, 0.5);
+  assert.ok(el.classList.contains('mb-data-hl') && el.classList.contains('mb-interactive'), 'which looks and answers as it should');
+  const want = expected([40.001, -100.002]);
+  near(posOf(el).x, want.x); near(posOf(el).y, want.y);
+  panned(gl, 60, 25);
+  near(posOf(el).x, want.x - 60, 1e-3, 'and it goes with the map'); near(posOf(el).y, want.y - 25, 1e-3);
+
+  m._drawAsElement();
+  assert.equal(m.getElement(), el, 'asked again, it is as it was');
+  m.remove();
+  assert.equal(el.parentNode, null);
+  assert.deepEqual(log.dropped, [m], 'and the renderer has nothing left of it to drop');
+});
+
 test('a class the app puts on a marker reaches both ways of drawing it', () => {
   const { kit, map } = load();
   // an element: the class goes on the element

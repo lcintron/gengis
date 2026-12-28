@@ -492,6 +492,17 @@ window.MB = window.MB || {};
       this._removeIcon();
       this._removeShadow();
     },
+    /* The engine was to draw this marker and no picture could be made of it (js/mapkit/picture.js): it leaves the
+     * engine's pane and gets the element it would have had. Over the user's shapes, but there. */
+    _drawAsElement() {
+      if (!this._sunk || !this._map) return;
+      this._map.drawing().drop(this);
+      this._sunk = false;
+      this._drawBox = null;
+      this._initIcon();
+      if (this._extraClass) DomUtil.addClass(this._icon, this._extraClass);
+      this._map._htmlAdd(this);
+    },
     getElement() { return this._sunk ? null : this._icon; },
     // Drawn again where it is now (the app calls this after moving one itself).
     update() { if (this._sunk) this._touchDrawing(); else if (this._map) this._map._placeOne(this); return this; },

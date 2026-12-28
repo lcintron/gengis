@@ -94,17 +94,29 @@ test('a label whose marker is gone before its picture is made is drawn the next 
     { message: 'and every one of them is drawn' }).toBe(0);
 });
 
-test('a label that cannot be drawn is tried twice and then left alone', async ({ page }) => {
-  await start(page);
-  await page.evaluate(() => MB.test.labelTwice('empty', { x: 300, y: 250 }, { x: 500, y: 250 }));
-  await page.waitForTimeout(1200);
-  const first = await page.evaluate(() => MB.test.pictureStats());
-  expect(first.tried, 'tried, and not again and again').toBeLessThanOrEqual(2);
-  expect(first.failed, 'and remembered as one that cannot be drawn').toBe(1);
-  await page.waitForTimeout(1200);
-  const later = await page.evaluate(() => MB.test.pictureStats());
-  expect(later.tried, 'still not tried again a second later').toBe(first.tried);
-});
+// (one with nothing in it, and one the page can show and a picture cannot)
+for (const kind of ['empty', 'undrawable']) {
+  test(`a label that cannot be drawn is tried twice and is then the page's (${kind})`, async ({ page }) => {
+    await start(page);
+    await page.evaluate(k => MB.test.labelTwice(k, { x: 300, y: 250 }, { x: 500, y: 250 }), kind);
+    await page.waitForTimeout(1200);
+    const first = await page.evaluate(() => MB.test.pictureStats());
+    expect(first.tried, 'tried, and not again and again').toBeLessThanOrEqual(2);
+    expect(first.failed, 'and remembered as one that cannot be drawn').toBe(1);
+    await page.waitForTimeout(1200);
+    const later = await page.evaluate(() => MB.test.pictureStats());
+    expect(later.tried, 'still not tried again a second later').toBe(first.tried);
+
+    // and it is there: the page shows it, where and as large as the one that was the page's from the start
+    const [low, high] = await page.evaluate(() => MB.test.labelTwice());
+    expect(low.by, 'the page draws it instead').toBe('html');
+    expect(low.shown, 'on the map').toBe(true);
+    if (kind === 'undrawable') expect(low.box.width, 'with a size').toBeGreaterThan(10);
+    expect({ w: low.box.width, h: low.box.height }, 'the same as its twin').toEqual({ w: high.box.width, h: high.box.height });
+    expect(Math.abs(high.box.x - low.box.x - 200), 'in its own place').toBeLessThanOrEqual(0.5);
+    expect(Math.abs(high.box.y - low.box.y), 'on its own row').toBeLessThanOrEqual(0.5);
+  });
+}
 
 test('a picture a resting pane is drawing with is not counted as unused', async ({ page }) => {
   await start(page);

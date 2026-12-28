@@ -18,23 +18,60 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 // The kit, as the page loads it, with no map: nothing here needs one.
 function load() {
   const doc = makeDocument(['map']);
-  const win = makeWindow(doc, { devicePixelRatio: 2, requestAnimationFrame(fn) { return 1; }, cancelAnimationFrame() {} });
+  const images = [], frames = [];   // the drawings being decoded, and what waits for the next frame
+  const win = makeWindow(doc, { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.push(fn); return 1; }, cancelAnimationFrame() {} });
   const ctx = Object.assign({
     Math, Date, JSON, Number, isNaN, parseFloat, parseInt, Array, Object, String, WeakMap, Set, Map, Promise, Error,
-    URL, console, Image: function () {}, XMLSerializer: function () { this.serializeToString = () => '<svg/>'; },
+    URL, console, Image: function () { images.push(this); }, XMLSerializer: function () { this.serializeToString = () => '<svg/>'; },
     setTimeout, clearTimeout, encodeURIComponent
   }, win);
   vm.createContext(ctx);
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js', 'js/mapkit/picture.js']) {
     vm.runInContext(read(f), ctx, { filename: f });
   }
-  return { kit: ctx.window.MB.kit, pictures: ctx.window.MB.kit.pictures, doc, warned: ctx.console };
+  return { kit: ctx.window.MB.kit, pictures: ctx.window.MB.kit.pictures, doc, images, frames };
 }
 
 // Values made inside the sandbox are of its own realm, so they are compared by their contents.
 const plain = v => JSON.parse(JSON.stringify(v));
 
 const marker = (kit, html, extra) => kit.marker([0, 0], Object.assign({ icon: kit.divIcon(Object.assign({ className: 'mb-place', html }, extra && extra.icon)) }, extra && extra.marker));
+
+/* The shop at work: labels that stand on a map, pictures that arrive when the test says so, and an engine that
+ * keeps what it is given. `plan` is what the renderer does with a pane - it asks for each marker's picture. */
+function shop() {
+  const { kit, pictures, doc, images, frames } = load();
+  const engine = { held: new Map(), hasImage: id => engine.held.has(id), addImage: (id, img) => engine.held.set(id, img), removeImage: id => engine.held.delete(id) };
+  const pane = doc.createElement('div');
+  const map = { engine: () => engine, getPane: () => pane, _htmlCorner: () => 'translate3d(0px,0px,0)' };
+  const box = { left: 100, top: 100, right: 122, bottom: 122, width: 22, height: 22 };
+  const label = html => {
+    const m = marker(kit, html || '<svg viewBox="0 0 24 24"></svg>');
+    m._map = map;
+    m.toPage = 0;
+    m._drawAsElement = () => { m.toPage++; };
+    m.options.icon.createIcon = () => {
+      const el = doc.createElement('div');
+      const drawing = { tagName: 'svg', getBoundingClientRect: () => box, getAttribute: () => 'x', setAttribute() {}, style: {}, cloneNode() { return drawing; } };
+      el.getBoundingClientRect = () => box;
+      Object.defineProperty(el, 'firstElementChild', { value: drawing });
+      return el;
+    };
+    return m;
+  };
+  const canvas = { getContext: () => new Proxy({}, { get: (o, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : k in o ? o[k] : () => {}), set: (o, k, v) => { o[k] = v; return true; } }) };
+  const make = doc.createElement.bind(doc);
+  doc.createElement = tag => (tag === 'canvas' ? Object.assign({}, canvas) : make(tag));
+  const settle = () => new Promise(r => setImmediate(r));
+  return {
+    pictures, engine, label, images,
+    plan(markers) { let again = 0; const got = markers.map(m => pictures.need(m, 'mb-places', () => { again++; })); return { got, told: () => again }; },
+    // the next frame: what was asked for is measured, and its drawings are on their way
+    async frame() { frames.splice(0).forEach(fn => fn()); await settle(); },
+    // the drawings that are on their way arrive, whole or as an error
+    async arrive(how) { images.splice(0).forEach(img => img[how || 'onload']()); await settle(); }
+  };
+}
 
 /* ---------------------------------------------------------------- what may be drawn as a picture */
 
@@ -117,4 +154,26 @@ test('the kit says how many pictures it is holding, and what it would warn about
   assert.ok(pictures.IDLE_KEEP > 0 && pictures.WARN_AT > pictures.IDLE_KEEP, 'it keeps some idle, and warns far later');
   assert.ok(pictures.MIN_SCALE >= 2, 'text is drawn at twice the size it is shown at, at least: at one it reads soft');
   assert.ok(pictures.MAX_SCALE >= pictures.MIN_SCALE);
+});
+
+/* ---------------------------------------------------------------- the shop at work */
+
+test('a label no picture can be made of is tried twice, and then every marker that has it is given to the page', async t => {
+  const said = t.mock.method(console, 'warn', () => {});
+  const s = shop();
+  const a = s.label(), b = s.label();
+  for (let i = 0; i < 2; i++) {
+    const asked = s.plan([a, b]);
+    await s.frame();
+    assert.equal(s.images.length, 1, 'one try for the two of them');
+    await s.arrive('onerror');
+    assert.equal(asked.told(), 1, 'and the pane is told to ask again');
+    assert.deepEqual([a.toPage, b.toPage], [0, 0], 'which is when it is found out, not before');
+  }
+  assert.equal(said.mock.callCount(), 1, 'it is said, once');
+
+  assert.deepEqual(s.plan([a, b]).got, [null, null]);
+  assert.deepEqual([a.toPage, b.toPage], [1, 1], 'both are the page\'s now');
+  await s.frame();
+  assert.equal(s.images.length, 0, 'and nobody tries a third time');
 });
