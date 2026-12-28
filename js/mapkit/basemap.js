@@ -173,6 +173,9 @@ window.MB = window.MB || {};
    * sea). No answer means that there is no connection, and those tiles are kept in mind as cut off. The server is
    * called again when something has happened since - a tile came, the map was moved, the page was shown - and once it
    * answers, the ones cut off are asked for again, each once. A map at rest calls nobody.
+   * A break may be over by the time the map is at rest (a phone going from WiFi to mobile data), and then looks like a
+   * refusal. So where the server answers and nothing at all is drawn, the finest tiles are asked for once more - and not
+   * again until some tile has come: a server that refuses everything is asked that one time more, wherever the map goes.
    * Where the browser says that it is online again they are asked for at once. (The Android app is never told.)
    */
   const REACH_MS = 8000; // ms without an answer: no connection
@@ -209,18 +212,19 @@ window.MB = window.MB || {};
     Promise.all([...origins].map(o => reach(o).then(ok => [o, ok]))).then(answers => {
       base._looking = false;
       if (bases.get(base._gen) !== base) return;
-      const back = new Set();
+      const back = new Set(), refused = [];
       for (const [url, from] of asked) {
         if (base._lost.get(url) !== from) continue; // (it has been asked for since)
         for (const [origin, ok] of answers) {
           if (!from.has(origin)) continue;
           if (!ok) from.set(origin, true);
           else if (from.get(origin)) back.add(url);
-          else from.delete(origin);
+          else { from.delete(origin); refused.push(url); }
         }
         if (!from.size) base._lost.delete(url);
       }
-      askAgain(base, back);
+      const last = !back.size && !base._lastAsk && !tilesInView(map, base).some(t => t.tile.hasData());
+      if (askAgain(base, last ? refused : back) && last) base._lastAsk = true;
       if (base._news || [...base._lost.values()].some(from => [...from.values()].includes(false))) lookAgain(base);
     });
   }
@@ -232,12 +236,12 @@ window.MB = window.MB || {};
     lookAgain(base);
   }
   // Only the finest of them: the coarser ones above were asked for to have something to show, and are wanted only if
-  // these are then refused. What is drawn there now stays until they are in.
+  // these are then refused. What is drawn there now stays until they are in. Answers whether any was still in the view.
   function askAgain(base, urls) {
     const at = [...urls].map(u => u.split('/').slice(-3).map(Number));
     const under = ([z, x, y]) => at.some(([fz, fx, fy]) => fz > z && fx >> (fz - z) === x && fy >> (fz - z) === y);
     const want = new Set(at.filter(t => !under(t)).map(t => t.join('/')));
-    if (!want.size) return;
+    if (!want.size) return false;
     const map = base._map, keeper = keeperOf(map, base), short = [];
     let found = false;
     for (const { id, url, tile } of tilesInView(map, base)) {
@@ -252,6 +256,7 @@ window.MB = window.MB || {};
     }
     if (short.length) { try { map.engine().refreshTiles(base.id, short); } catch (e) { /* the source has gone */ } }
     if (found) base.fire('loading'); // (the view may be another by now, with nothing on its way to end it)
+    return found;
   }
   // The tiles the engine holds for the view, those that failed too, each with its address. (None, if it keeps them
   // under another name one day: then nothing is asked for again.)
@@ -277,7 +282,7 @@ window.MB = window.MB || {};
       ? loadImage(parts[0].url, abort).catch(e => { if (!(e && e.canceled)) lost(parts[0].url); throw e; })
       : blended(gen, params.url, parts, abort, lost);
     if (!t) return tile;
-    return tile.then(r => { t.got++; if (base) news(base); return r; }, e => { if (e && e.canceled) { t.canceled++; throw e; } t.failed++; throw refused(e, gen); });
+    return tile.then(r => { t.got++; if (base) { base._lastAsk = false; news(base); } return r; }, e => { if (e && e.canceled) { t.canceled++; throw e; } t.failed++; throw refused(e, gen); });
   }
   // A blended tile, and what is remembered of it when it is short of a sublayer (askForTheRestLater).
   function blended(gen, url, parts, abort, lost) {

@@ -541,6 +541,33 @@ test('tiles that failed for want of a connection are asked for again when it is 
     'getAllIds(e=!1){return e?', 'getTileById(e){return this._tiles[e]}']) assert.ok(engine.includes(has), has);
 });
 
+test('a break that is over before its server is called: a view with nothing in it is asked for once more', async () => {
+  const app = loadApp(), v = cutOffView(app, 'osm');
+  // the tiles fail, and by the time the map is at rest the server is there
+  const breakOff = async at => { v.gone = url => !/\/$/.test(url); const shown = v.show(at); v.gone = () => false; await shown; };
+  await breakOff(AT_13);
+  assert.equal(v.states(), 'loaded loaded');
+  assert.equal(v.since().pictures, 4 + 2, 'the finest, once');
+  await breakOff(AT_13); // and again, tiles having come in between
+  assert.equal(v.states(), 'loaded loaded');
+  v.since();
+
+  // a server that really refuses everything (a key that is wrong): that one round, and no other wherever the map goes
+  v.refuse = () => true;
+  await v.show(AT_13);
+  assert.equal(v.since().pictures, 4 + 2);
+  for (const x of [100, 200, 300]) {
+    await v.show([[13, x, 3079], [13, x + 1, 3079]]);
+    app.gl.fire('moveend'); await v.idle();
+    assert.equal(v.since().pictures, 2, 'each as often as ever');
+  }
+  // with something drawn, coarser as it may be, an answer is an answer
+  v.refuse = src => /\/13\//.test(src);
+  await v.show(AT_13);
+  assert.equal(v.states(), 'errored errored loaded loaded');
+  assert.equal(v.since().pictures, 4);
+});
+
 test('a server that answers once its tiles have left the view leaves the map loaded', async () => {
   const app = loadApp(), v = cutOffView(app, 'osm');
   v.online = false;

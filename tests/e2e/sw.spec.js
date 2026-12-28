@@ -235,6 +235,48 @@ for (const how of ['at rest, the browser says it is online', 'at rest, the page 
   });
 }
 
+// A phone that goes from WiFi to mobile data: whatever is asked for in between fails, and the server is there again by
+// the time the map is at rest.
+test('a view whose tiles all failed in a break that is over at once is there', { tag: '@sw' }, async ({ page }) => {
+  const server = await tileServer();
+  try {
+    await start(page);
+    await controlled(page);
+    await page.evaluate(FAR);
+    await useServer(page, server.origin);
+    await settled(page);
+    server.calls.length = 0;
+    // refused until the server is called, which is once all of them have failed (to the page the same as no connection)
+    server.refuse = () => !server.calls.includes('HEAD /');
+    await page.evaluate(() => MB.test.setView(40, -100, 15));
+    await expect.poll(() => coveredOf(page), { timeout: 10000 }).toBeGreaterThan(0.98);
+    await settled(page);
+    expect(await page.evaluate(() => MB.test.baseMapLacks())).toBe(0);
+    expect(tilesOf(server, 15).length, 'the level looked at, once more').toBe(2 * new Set(tilesOf(server, 15)).size);
+  } finally { await server.close(); }
+});
+
+test('a server that refuses every tile is asked one round more, and no other as the map is moved', { tag: '@sw' }, async ({ page }) => {
+  const server = await tileServer();
+  try {
+    await start(page);
+    await controlled(page);
+    await page.evaluate(FAR);
+    server.refuse = () => true;
+    await useServer(page, server.origin);
+    await settled(page);
+    // (of the level looked at: the coarsest of all are the same in every view, and the engine asks for them each time)
+    const times = () => { const n = {}; for (const c of tilesOf(server, 6)) n[c] = (n[c] || 0) + 1; return Object.values(n); };
+    expect(Math.max(...times()), 'the first view').toBe(2);
+    const twice = times().filter(n => n > 1).length;
+    for (const lng of [40, 80, 120]) { await page.evaluate(x => MB.test.setView(10, x, 6), lng); await settled(page); }
+    expect(times().filter(n => n > 1).length, 'and none of the next ones').toBe(twice);
+    const at = server.calls.length;
+    await page.waitForTimeout(1500);
+    expect(server.calls.slice(at)).toEqual([]);
+  } finally { await server.close(); }
+});
+
 test('back with relief and 3D on, the tiles that failed are fetched too', { tag: '@sw' }, async ({ page }) => {
   const server = await tileServer();
   try {
