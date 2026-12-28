@@ -203,6 +203,26 @@ for (const scale of [1, 2]) {
   });
 }
 
+// The page hears of a loss a moment after it: the export puts the density back in that moment, which resizes the map.
+test('lost in the middle of drawing a 2x picture, before the page is told: the picture is sharp and the map whole', async ({ page }) => {
+  await start(page, { tiles: true });
+  await shape(page, 300, 200, '#ff0000');
+  await settled(page);
+  await openExport(page, 2);
+  await page.evaluate(() => MB.test.loseEngineContextInRender(300));
+  const { colors, said } = await exported(page, 2, [{ x: 340, y: 240 }, { x: 340, y: 400 }]);
+  expect(await page.evaluate(() => MB.test.framesAsked), 'the first one was lost').toBeGreaterThan(1);
+  expect(colors[0]).toEqual(RED);
+  expect(isTile(colors[1]), 'and the base map: ' + colors[1]).toBe(true);
+  expect(said, 'the sharper tiles were waited for').not.toContain('at screen detail');
+  expect(said).not.toContain(GAPS);
+
+  await settled(page);
+  expect(await pixel(page, { x: 340, y: 240 }), 'the map on screen').toEqual(RED);
+  expect(isTile(await pixel(page, { x: 340, y: 400 }))).toBe(true);
+  expect(await wrongTiles(page)).toBe(1);
+});
+
 // After a loss every tile is fetched a second time. `how` answers those: late (longer than a frame is waited for), or never.
 for (const [what, how] of [['come late are in the picture', 'late'], ['do not come are said to be missing', 'never']]) {
   test('lost while a picture is exported, tiles that ' + what, async ({ page }) => {

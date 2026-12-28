@@ -339,6 +339,15 @@ window.MB = window.MB || {};
         return frame;
       };
     },
+    // Taken away while the next picture is being drawn, before the page can have heard of it.
+    loseEngineContextInRender(ms) {
+      const read = MB.map._readFrame;
+      MB.test.framesAsked = 0;
+      MB.map._readFrame = function (ratio) {
+        if (!MB.test.framesAsked++) MB.map.engine().once('render', () => { MB.test.loseEngineContext(); setTimeout(() => MB.test.giveEngineContextBack(), ms); });
+        return read.call(this, ratio);
+      };
+    },
     // A shape moved by so many pixels, straight on the map: no tool, no undo step.
     shiftShape(id, dx, dy) {
       const l = at(id);

@@ -1306,6 +1306,23 @@ test('the engine is built to draw as large a picture as the device will', () => 
   assert.equal(side[0] >= 4096, true, 'and never less than the engine\'s own default');
 });
 
+test('a canvas resized while its context was going does not leave the map one pixel wide', () => {
+  const { map, gl } = loadMap(VIEW);
+  const lose = most => {
+    gl._maxCanvasSize = most;
+    gl._lostContextStyle = { style: {}, images: {} };
+    gl.fire('webglcontextlost');
+    return plain(gl._maxCanvasSize);
+  };
+  const whole = plain(gl.options.maxCanvasSize);
+  assert.deepEqual(lose([0, 0]), whole, 'read from a context that was gone: what the engine was built with');
+  assert.deepEqual(lose([1, 0]), whole);
+  assert.deepEqual(lose([8192, 6000]), [8192, 6000], 'a limit the card really has is kept');
+  assert.equal(map.timesLost(), 3);
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.ok(engine.includes('this._maxCanvasSize=[e.drawingBufferWidth,e.drawingBufferHeight]'), 'the name is still the engine\'s own');
+});
+
 // The clock of the page, wound on by hand: a wait of a second is over when the test says so.
 function handClock() {
   let waiting = [];

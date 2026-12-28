@@ -502,6 +502,13 @@ window.MB = window.MB || {};
         this._styleAway = { style: this._styleAway ? this._styleAway.style : EMPTY_STYLE(), images: (copy && copy.images) || {} };
         this._gl._lostContextStyle = this._styleAway;
       }
+      // Resized between the loss and this moment, it has read a drawing buffer of nothing at all as the most the card
+      // will give, and the map would come back one pixel wide. (it finds the real limit again when it is resized)
+      const most = this._gl._maxCanvasSize;
+      if (most && !(most[0] > 1 && most[1] > 1)) {
+        const side = framePixels(this._container.ownerDocument);
+        this._gl._maxCanvasSize = [side, side];
+      }
       this._styleLoaded = false;
       this._timesLost++;
     },

@@ -272,6 +272,11 @@ window.MB = window.MB || {};
         if (map.timesLost() === lost) return;
       }
     };
+    // A frame that never was, because the context is lost: the page may only hear of that a moment later, and until
+    // then every tile still counts as there. So that is waited for, a second at most.
+    const lossTold = async lost => {
+      for (let k = 0; k < 50 && map.styleReady() && map.timesLost() === lost; k++) await new Promise(r => setTimeout(r, 20));
+    };
     try {
       await allIn(false);
       if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
@@ -285,9 +290,9 @@ window.MB = window.MB || {};
       for (let tries = 0; tries < 2; tries++) {
         const size = map.getSize();
         // (counted before as well as after: a tile that came while the picture was being drawn is not in all of it)
-        const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing();
+        const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing(), lost = map.timesLost();
         const made = await capture(c, size, status);
-        if (!made) { await allIn(true); tries--; continue; }
+        if (!made) { await lossTold(lost); await allIn(true); tries--; continue; }
         const bare = lacked + missing();
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
