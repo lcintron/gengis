@@ -582,6 +582,30 @@ for (const [how, scale] of [['Esc', 1], ['Cancel', 1], ['Esc', 2], ['Cancel', 2]
   });
 }
 
+// The key pressed with the keyboard where the export left it, in the dialog: it reaches the dialog's own Esc as well.
+test('one Esc calls the export off, the next closes the dialog, and the selection is kept', async ({ page }) => {
+  await newYork(page);
+  const id = await addFeature(page, SHAPE);
+  await click(page, await center(page, id));
+  const go = await holdTiles(page);
+  try {
+    await openExport(page, 'png', 2);
+    const dlg = page.locator('#exportDialog'), status = dlg.locator('.export-status');
+    await dlg.locator('[data-act="export"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(status).toContainText('to go');
+    await page.keyboard.press('Escape');
+    await expect(status).toHaveText('Canceled: nothing was saved.');
+    await page.waitForTimeout(300);
+    await expect(dlg, 'still there, with what became of it').toBeVisible();
+    await expect(dlg.locator('[data-act="export"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dlg).toBeHidden();
+    expect((await selected(page) || {}).id).toBe(id);
+    expect(await page.evaluate(() => window.savedFiles.length)).toBe(0);
+  } finally { go(); await letSaveAgain(page); }
+});
+
 for (const [scale, most] of [[1, 24000], [2, 30000]]) {
   test(`tiles that never answer hold up a picture at ${scale}x for ${most / 1000} seconds at most`, async ({ page }) => {
     await newYork(page);

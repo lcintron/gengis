@@ -398,7 +398,8 @@ window.MB = window.MB || {};
       // ✕, Cancel, Esc and the backdrop close it. While exporting the first three call the export off, and the dialog
       // stays; the backdrop, which is easily hit by mistake, does nothing.
       dlg.addEventListener('click', e => { if (this.busy && e.target.closest('[data-act="close"]')) { e.stopImmediatePropagation(); this.cancel(); } });
-      dlg.addEventListener('keydown', e => { if (this.busy && e.key === 'Escape') this.cancel(); });
+      // (Kept from the dialog's own listener: by the time that one hears a real key the export is over, and it would close.)
+      dlg.addEventListener('keydown', e => { if (this.busy && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); this.cancel(); } });
       MB.ui.wireDialog(dlg, { canClose: () => !this.busy });
       dlg.addEventListener('click', e => { if (!this.busy && e.target.closest('[data-act="export"]')) this.run(); });
     },
