@@ -367,6 +367,49 @@ test('another window in front leaves the box of a text just placed open for what
   assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Hello']);
 });
 
+test('an empty box waits while another window is in front, and is decided when it is really left', () => {
+  // a text just placed
+  let a = app(), text = a.placeText();
+  const away = t => t.pm.textArea.dispatch('blur'), back = t => t.pm.textArea.dispatch('focus');
+  away(text);
+  assert.equal(a.MB.featureLayers[text.mb.id], text, 'the box is still there');
+  assert.equal(a.MB.features.isDraft(text), true);
+  back(text);
+  text.pm.type('Copied');
+  text.pm.blur();
+  assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Copied'], 'and takes the words the user came back with');
+
+  a = app(); text = a.placeText();
+  away(text); back(text);
+  text.pm.blur();
+  assert.equal(a.MB.featureLayers[text.mb.id], undefined, 'left empty, it goes without a trace as before');
+  assert.equal(a.labels().length, 1);
+
+  // a text emptied to be written anew
+  a = app(); text = a.placeText();
+  text.pm.type('Old');
+  a.MB.commitDebounced.flush();
+  text.pm.type('');
+  away(text);
+  assert.equal(a.MB.featureLayers[text.mb.id], text, 'an emptied one waits as well');
+  assert.deepEqual(a.toasts, []);
+  back(text);
+  text.pm.blur();
+  assert.equal(a.MB.featureLayers[text.mb.id], undefined);
+  assert.match(a.toasts.join(' '), /Undo brings it back/, 'and is a deletion once it is left');
+});
+
+test('a layer hidden while another window is in front takes the empty box on it along', () => {
+  const a = app();
+  const { MB } = a;
+  const text = a.placeText(), ta = text.pm.textArea;
+  ta.dispatch('blur');
+  ta.handlers.blur = []; // the browser announces no blur while the page has not got the keyboard
+  MB.setLayerVisible(MB.activeLayer().id, false);
+  assert.equal(MB.featureLayers[text.mb.id], undefined);
+  assert.equal(MB.features.draft(), null);
+});
+
 test('picking a text opens its box and leaves the keyboard where it was', () => {
   const a = app();
   const { MB } = a;

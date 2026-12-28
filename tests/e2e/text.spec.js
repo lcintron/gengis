@@ -320,6 +320,18 @@ test('a text being written in is still written in after a switch to another wind
   await page.keyboard.type('lo');
   await tool(page, 'select');
   expect(await texts(page), 'the letters went into the words, not to the tools').toEqual(['Hello']);
+
+  // a box still empty waits as well: the words that belong in it may be what the other window is for
+  await tool(page, 'text');
+  await page.locator('#map').click({ position: { x: 480, y: 360 } });
+  await expect(page.locator('#map textarea:focus')).toHaveCount(1);
+  await page.evaluate(() => {
+    document.activeElement.dispatchEvent(new FocusEvent('blur'));
+    if (document.activeElement.tagName === 'TEXTAREA') document.activeElement.dispatchEvent(new FocusEvent('focus'));
+  });
+  await page.keyboard.type('Pasted');
+  await tool(page, 'select');
+  expect((await texts(page)).sort()).toEqual(['Hello', 'Pasted']);
 });
 
 test('with the Text tool still in hand, a click in the box being written in is the caret\'s: no second text', async ({ page }) => {

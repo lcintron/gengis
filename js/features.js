@@ -202,7 +202,11 @@ window.MB = window.MB || {};
    * going(layer): whether that text is one of those that go (left out: whichever it is). */
   MB.features.leaveText = function (going) {
     const l = Object.values(MB.featureLayers).find(boxFocused);
-    if (l && (!going || going(l)) && l.pm.disable) l.pm.disable();
+    if (!l || (going && !going(l)) || !l.pm.disable) return;
+    l.pm.disable();
+    // With another window in front the browser says nothing of a box that is left, so the rules are asked here (after
+    // a blur that was heard there is nothing left for them to do).
+    textWentOut(l);
   };
 
   /* ---------- the project being rebuilt ----------
@@ -603,6 +607,9 @@ window.MB = window.MB || {};
     if (!decides(layer)) return;
     const txt = shownText(layer), had = layer._mbTextHad;
     if (txt.trim()) { layer.mb.text = txt; layer._mbTextHad = txt; MB.commit('text'); return; }
+    // Only another window in front (to copy the words that belong here, say): the box is still what the page's
+    // keyboard is in, and an empty one waits for its words. What it means is decided when it is really left.
+    if (boxFocused(layer)) return;
     layer._mbTextHad = null;
     if (MB.features.isDraft(layer)) { MB.features.dropDraft(layer); return; }
     if (had && had.trim()) {
