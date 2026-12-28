@@ -567,14 +567,19 @@ window.MB = window.MB || {};
 
       // The drag itself is ground, not screen: how far the pointer has moved is measured on the plane.
       const dr = { start: planeOf(p), snaps: targets.map(snapshot) };
+      // A pin is taken by its head, and on standing ground what is behind the head is another hill: there it goes by
+      // its foot, as far as the pointer goes on the screen, and the others with it.
+      const held = MB.map.hasTerrain && MB.map.hasTerrain() ? targets.find(l => this.on(l, e, p)) : null;
+      const foot = held && (held.mb.type === 'marker' || held.mb.type === 'text') ? screenCp(held.getLatLng()).subtract(p) : L.point(0, 0);
+      const ground = q => planeOf(q.add(foot));
       const one = dr.snaps.length === 1 ? dr.snaps[0] : null;
       // a marker or a text is one point, so it is what the drag can drop onto a catch
       const magnet = one && (one.layer.mb.type === 'marker' || one.layer.mb.type === 'text') ? one : null;
       MB.edit.gesture(e, {
         holds: () => dr.snaps.map(sn => sn.layer), // what an undo or a delete under the drag would take away
-        start: () => { this.drag = dr; },
+        start: () => { this.drag = dr; dr.start = ground(p); },
         move: (q, ev) => {
-          const d = planeOf(q).subtract(dr.start); // q is where the pointer is on screen; the move is of the ground
+          const d = ground(q).subtract(dr.start); // q is where the pointer is on screen; the move is of the ground
           dr.snaps.forEach(sn => transform(sn, pt => pt.add(d), 1));
           if (magnet) {
             // the catches are looked for where the object now is on screen, which is where the user sees them

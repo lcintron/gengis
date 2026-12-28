@@ -390,6 +390,8 @@ window.MB = window.MB || {};
     glideTo(lat, lng, zoom) { MB.map.setView([lat, lng], zoom, { animate: true }); },
     // Whether the eye has a place in sight, and no hill in front of it.
     inSight(lat, lng) { return MB.map.inSight([lat, lng]); },
+    // How see-through an object drawn on the page is: faint while a hill is in front of it.
+    faint(id) { const l = at(id), el = l && l.getElement && l.getElement(); return el ? +getComputedStyle(el).opacity : null; },
     // Where the camera itself is: degrees, and meters above the sea.
     eye() { const tr = MB.map.engine().transform, at = tr.getCameraLngLat(); return { lat: at.lat, lng: at.lng, up: tr.getCameraAltitude() }; },
     // How far off its pixel a place comes back that was read at one, over the whole view, at the worst.

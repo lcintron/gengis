@@ -772,7 +772,7 @@ window.MB = window.MB || {};
     // The + and - buttons step to the next whole level, wherever the wheel has left the map between two: a whole
     // level shows its own tiles, unscaled. They count from the zoom a running animation is going to, not from the
     // frame being drawn, so two quick presses are two levels - as they were with the previous library.
-    _aimZoom() { return this._zoomAim === null ? this.getZoom() : this._zoomAim; },
+    _aimZoom() { return this._zoomAim !== null ? this._zoomAim : this.flatZoom ? this.flatZoom() : this.getZoom(); },
     zoomIn(delta, options) { return this.setZoom(Math.floor(this._aimZoom() + 1e-6) + (delta || this.options.zoomDelta), options); },
     zoomOut(delta, options) { return this.setZoom(Math.ceil(this._aimZoom() - 1e-6) - (delta || this.options.zoomDelta), options); },
 

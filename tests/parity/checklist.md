@@ -202,6 +202,11 @@ over.
 | ELEV-17 | On standing ground shapes, lines, pins and texts lie where the ground is; a click, a drawn corner, a dragged corner and a moved shape go by the place under the pointer; nothing behind a hill is caught through it | e2e:ground.spec.js | | |
 | ELEV-18 | The camera goes on evenly as the ground comes up, goes down or passes under a flight, above and below the sea | e2e:ground.spec.js + unit:terrain.test.js | | |
 | ELEV-19 | 3D terrain is saved with the project, only when on, and stands again after a lost graphics context | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-20 | A pin, text or label with a hill in front of it is faint and lets the pointer through, but for one that is selected or being edited; whole again once nothing hides it | e2e:ground.spec.js | | |
+| ELEV-21 | Drags over hills leave the flat map the zoom it had; a zoom asked for meanwhile counts | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-22 | 3D terrain switched off or on while the map is tilted: the ground sinks or comes up, and the camera with it | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-23 | The zoom after tilting, untilting and switching 3D off is the zoom before, from 13 to 19, on level ground at any height and below the sea | e2e:ground.spec.js | | |
+| ELEV-24 | A pin or text on a crest dragged by its head goes as far as the pointer; heights that arrive during a drag wait until it is let go | e2e:ground.spec.js + unit:terrain.test.js | | |
 
 ## Data and live
 

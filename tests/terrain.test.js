@@ -23,6 +23,8 @@ function ready(net) {
     });
     ctx.window.maplibregl.addProtocol = (scheme, fn) => { a.protocols[scheme] = fn; };
   }));
+  a.context = context;
+  context.Date = Object.assign(function () {}, { now: () => a.now });
   a.listeners = {};
   context.document.addEventListener = (t, fn) => { a.listeners[t] = fn; };
   // a clock of its own: the waits before a tile is asked for again are what is looked at
@@ -178,25 +180,30 @@ test('six downloads at a time, and two while the base map is still loading', asy
   assert.deepEqual([a.called.length, a.map.reliefMissing()], [12, 0], 'switched off, all is called off');
 });
 
-test('while the view keeps changing nothing is downloaded; what the device has is given at once, and the first view waits for nothing', async () => {
+test('a tile is downloaded once it has been wanted for a moment, whether the view moves or not; the first view waits for nothing', async () => {
   const a = ready();
   a.map.setRelief(true);
-  a.gl.fire('move');
   await a.refuse(11, 1, 1);
   await a.tick(1);
   assert.deepEqual(a.asked, ['11/1/1'], 'just switched on');
   await a.tick(1000);
   a.stored.set('11/5/5', TILE);
+  // a quick zoom: each is out of the view again before its time
   for (let i = 0; i < 5; i++) {
     a.gl.fire('move');
     await a.refuse(11, 2, i);
     assert.ok((await a.tile(11, 5, 5)).data, 'from this device');
-    if (i < 4) a.letGo(11, 2, i);
     await a.tick(60);
+    a.letGo(11, 2, i);
   }
   assert.deepEqual(a.asked, ['11/1/1'], 'nothing for what was passed over');
-  await a.tick(60);
-  assert.deepEqual(a.asked, ['11/1/1', '11/2/4'], 'and the last view once it is left alone');
+  // a long slow pan: a new one now and then, and never a pause
+  for (let i = 0; i < 40; i++) {
+    a.gl.fire('move');
+    if (i % 10 === 0) await a.refuse(11, 3, i / 10);
+    await a.tick(16);
+  }
+  assert.deepEqual(a.asked.slice(1), ['11/3/0', '11/3/1', '11/3/2', '11/3/3']);
 });
 
 test('the coarser tiles the engine asks for meanwhile come from this device or not at all, until the view needs them', async () => {
@@ -244,7 +251,7 @@ test('tiles that did not come are asked for again, less and less often, until al
   a.net = () => { when.push(a.now / 1000 - from); return { bytes: null, status: 0, reason: 'limit' }; };
   await a.refuse(11, 7, 7);
   await a.tick(6000);
-  assert.deepEqual(when, [0, 5]);
+  assert.deepEqual(when.map(s => Math.round(s * 10) / 10), [0.1, 5.1]);
 });
 
 test('nobody is asked again while the page is hidden, relief is off, or the tile is out of the view', async () => {
@@ -262,7 +269,7 @@ test('nobody is asked again while the page is hidden, relief is off, or the tile
   await a.tick(3600000);
   assert.equal(a.asked.length, 2);
   await a.refuse(11, 5, 7);
-  await a.tick();
+  await a.tick(100);
   a.map.setRelief(false);
   await a.tick(3600000);
   assert.equal(a.asked.length, 3);
@@ -343,7 +350,11 @@ function standing(heights, z) {
   gl.painter = { terrainFacilitator: { depthDirty: false } };
   gl.stop = () => {};
   gl.handlers = {};
-  gl.transform = { elevation: 0, center: { lng: 0, lat: 0 }, tileZoom: z, setElevation(e) { this.elevation = e; } };
+  // (its zoom is the engine's own; the end of a drag over hills adds `a.hill` to it for ground at its whole height)
+  const Transform = function () { Object.assign(this, { elevation: 0, center: { lng: 0, lat: 0 }, tileZoom: z }); };
+  Transform.prototype = { get zoom() { return gl._zoom; }, setZoom(v) { gl._zoom = v; }, setElevation(e) { this.elevation = e; }, recalculateZoomAndCenter(t) { gl._zoom += a.hill * t.exaggeration; } };
+  gl.transform = new Transform();
+  a.hill = 0;
   gl.getTerrain = () => gl.terrain && gl.terrain.options;
   gl.setTerrain = o => {
     a.told.push(o && Object.assign({}, o));
@@ -358,6 +369,8 @@ function standing(heights, z) {
   a.lo = 0; a.hi = 1000;
   a.tilt = pitch => { gl._pitch = pitch; gl.fire('move'); if (!a.moving) gl.fire('moveend'); };
   gl.isMoving = () => !!a.moving;
+  // switched on or off while tilted: the frames until it is up or gone, and the share of its height at each
+  a.sink = () => { const seen = []; for (let i = 0; i < 1000 && a.map._groundTurn && a.map._ground && (a.map._groundRise > 0 && a.map._groundRise < 1 || !i); i++) { a.now += 40; a.frame(); if (gl.terrain) seen.push(gl.terrain.exaggeration); } return seen; };
   return a;
 }
 
@@ -376,6 +389,8 @@ test('the ground stands only while the map is tilted, and off or flat it asks th
   assert.deepEqual([a.map.hasTerrain(), a.told.length, a.told[1]], [false, 2, null]);
   a.tilt(30);
   a.map.setGround(false);
+  assert.ok(a.map.hasTerrain(), 'it sinks');
+  a.sink();
   assert.deepEqual([a.map.hasTerrain(), a.map._groundSource, Object.keys(a.gl.sources).filter(k => /ground/.test(k))], [false, null, []]);
 });
 
@@ -404,7 +419,7 @@ test('an animation carries the middle over the ground; a drag and its glide are 
   a.map.setGround(true);
   a.moving = true;
   a.tilt(40);
-  const held = (handlers, ease) => { a.gl._elevationFreeze = true; a.gl.transform.elevation = 7; a.gl.handlers = handlers; a.gl._easeOptions = ease; a.gl.fire('move'); return [a.gl._elevationFreeze, a.gl.transform.elevation]; };
+  const held = (handlers, ease) => { a.gl._elevationFreeze = true; a.gl.transform.elevation = 7; a.gl.handlers = handlers; a.gl._easeOptions = ease; a.gl._easeFrameId = 1; a.gl.fire('move'); return [a.gl._elevationFreeze, a.gl.transform.elevation]; };
   assert.deepEqual(held({}, {}), [false, 100]);
   assert.deepEqual(held({ _terrainMovement: true }, {}), [true, 7]);
   assert.deepEqual(held({}, { freezeElevation: true }), [true, 7]);
@@ -425,6 +440,7 @@ test('the two share what is wanted: a tile comes to both, and one switched off l
   a.map.setRelief(false);
   assert.deepEqual(a.refreshed, ['11/2/1'], 'the ground asks for its own again');
   a.map.setGround(false);
+  a.sink();
   assert.equal(a.map.reliefMissing(), 0);
 });
 
@@ -440,11 +456,115 @@ test('with the graphics context lost the engine holds no ground, and it stands a
   assert.deepEqual([a.map.hasTerrain(), a.gl.terrain.exaggeration], [true, 1]);
 });
 
+test('switched off while the map is tilted the ground sinks, and switched on it comes up; changed again on the way it turns round', () => {
+  const a = standing(() => 0, 1);
+  a.tilt(40);
+  a.map.setGround(true);
+  assert.equal(a.gl.terrain.exaggeration, 0, 'from nothing');
+  const up = a.sink();
+  assert.ok(up.length > 5 && up.every((v, i) => !i || v >= up[i - 1]) && up[up.length - 1] === 1);
+  a.map.setGround(false);
+  for (let i = 0; i < 4; i++) { a.now += 40; a.frame(); }
+  const half = a.gl.terrain.exaggeration;
+  assert.ok(half > 0.1 && half < 0.9);
+  a.map.setGround(true);
+  assert.ok(Math.abs(a.gl.terrain.exaggeration - half) < 1e-9, 'from where it was');
+  a.sink();
+  a.map.setGround(false);
+  const down = a.sink();
+  assert.ok(down.every((v, i) => !i || v <= down[i - 1]) && down[0] > 0.9);
+  assert.deepEqual([a.map.hasTerrain(), a.map._groundSource, a.gl.terrain], [false, null, null]);
+});
+
+test('switched off and on again in one go the ground stays up', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  a.map.setGround(false);
+  a.map.setGround(true);
+  a.sink();
+  for (let i = 0; i < 20; i++) { a.now += 40; a.frame(); }
+  assert.deepEqual([a.map.hasTerrain(), a.gl.terrain.exaggeration], [true, 1]);
+});
+
+test('a map made flat while the ground is coming up or sinking has it whole the next time', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  for (const first of [false, true]) {
+    a.map.setGround(first);
+    a.now += 100; a.frame();
+    a.map.setGround(true);
+    a.tilt(0);
+    a.now += 100; a.frame();
+    a.tilt(40);
+    assert.equal(a.gl.terrain.exaggeration, 1);
+  }
+});
+
+test('the zoom a drag over hills leaves is the ground\'s, and goes with it; a zoom somebody asked for stays', () => {
+  const a = standing(() => 0, 1), told = [];
+  a.gl.on('zoomend', () => told.push(a.gl._zoom));
+  a.map.setGround(true);
+  a.tilt(40);
+  const drag = hill => { a.hill = hill; a.gl.transform.recalculateZoomAndCenter(a.gl.terrain); a.gl.fire('moveend'); };
+  drag(-0.13);
+  drag(-0.04);
+  assert.ok(Math.abs(a.map.getZoom() - 11.83) < 1e-9);
+  assert.equal(a.map.flatZoom(), 12, 'what + and - count from');
+  assert.equal(told.length, 2, 'and what grows with the map is told');
+  a.tilt(10);
+  assert.ok(a.map.getZoom() > 11.85 && a.map.getZoom() < 12);
+  a.tilt(0);
+  assert.equal(a.map.getZoom(), 12, 'flat it is whole again');
+  a.tilt(40);
+  assert.equal(a.map.getZoom(), 12, 'and the hill is forgotten');
+  drag(0.2);
+  a.gl._zoom = 9;
+  a.gl.fire('move');
+  a.tilt(0);
+  assert.equal(a.map.getZoom(), 10, 'zoomed meanwhile: that counts');
+});
+
+test('a tile the engine is about to give a new texture hands back the one it has', () => {
+  const a = standing(() => 0, 1), handed = [], tile = { demTexture: 'old', needsTerrainPrepare: true, clearTextures(p) { handed.push([this.demTexture, p]); this.demTexture = null; } };
+  const real = a.gl.setTerrain;
+  a.gl.setTerrain = o => { real(o); if (o) Object.assign(a.gl.terrain, { painter: 'painter', getTerrainData(id) { if (!tile.demTexture || tile.needsTerrainPrepare) tile.demTexture = 'new'; tile.needsTerrainPrepare = false; return id; } }); if (o) a.gl.terrain.tileManager.getSourceTile = () => tile; };
+  a.map.setGround(true);
+  a.tilt(40);
+  assert.equal(a.gl.terrain.getTerrainData('id'), 'id');
+  assert.deepEqual([handed, tile.demTexture], [[['old', 'painter']], 'new']);
+  a.gl.terrain.getTerrainData('id');
+  assert.equal(handed.length, 1, 'and only then');
+});
+
+test('heights that arrive while something is held on the ground are let in when it is let go', async () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  await a.refuse(11, 1, 1);
+  a.map.holdGround(true);
+  await a.tick(200);
+  assert.deepEqual([a.asked, a.refreshed], [['11/1/1'], []], 'it came, and waits');
+  a.stored.set('11/7/7', TILE);
+  let given = false;
+  const from = a.tile(11, 7, 7).then(() => { given = true; });
+  await a.tick(50);
+  assert.equal(given, false, 'and so does one of this device');
+  a.map.holdGround(false);
+  await from;
+  assert.deepEqual([given, a.refreshed], [true, ['11/1/1']]);
+  a.tilt(0);
+  a.map.holdGround(true);
+  assert.ok((await a.tile(11, 7, 7)).data, 'on a flat map nothing waits');
+  a.map.holdGround(false);
+});
+
 // The engine's insides the ground is read from: another version of it that names one of them otherwise is found here.
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */

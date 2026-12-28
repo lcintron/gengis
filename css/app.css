@@ -622,6 +622,9 @@ path.mb-selected { filter: drop-shadow(0 0 3px rgba(29,179,169,.95)); }
    takes every touch of its own - and so does the object a drag moves under the Select tool (a marker, a text, a
    pinned picture: js/scaletool.js). Under the Move tool the whole map does (:275). */
 .mb-edit-h, .mb-handle, #map .mb-marker-icon.mb-selected { touch-action: none; }
+/* A pin, text or label with a hill in front of it (js/mapkit/terrain.js). */
+#map .mb-behind { opacity: .25; pointer-events: none; }
+#map .mb-behind * { pointer-events: none; }
 /* A vertex is a white dot ringed in the accent color, as every vertex of this app has been; the point between two
    of them is the same dot, smaller and dimmer, so the points the object really has stand out from the ones a drag
    would make; a circle's knobs are squares. (Nothing here casts a shadow or carries a second color: an outline of

@@ -69,6 +69,7 @@ window.MB = window.MB || {};
     const off = HANDLERS.filter(k => MB.map[k] && MB.map[k].enabled());
     off.forEach(k => MB.map[k].disable());
 
+    if (MB.map.holdGround) MB.map.holdGround(true); // (no heights arrive under what is being moved)
     const g = live = { h, pointer: e.pointerId, from: at(e), last: at(e), started: false, off, target };
     const slop = g.h.slop == null ? 3 : g.h.slop;
     const call = (name, a, b) => { const fn = g.h[name]; if (typeof fn === 'function') fn(a, b); };
@@ -120,6 +121,7 @@ window.MB = window.MB || {};
     function stop() {
       if (live !== g) return;
       live = null;
+      if (MB.map.holdGround) MB.map.holdGround(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
