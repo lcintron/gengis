@@ -33,11 +33,11 @@ window.MB = window.MB || {};
 
   MB.ui = {};
 
-  // Map tiles fade in (the default) or appear the moment they are ready (Settings > Interface, to compare).
+  // Map tiles appear the moment they are ready (the default) or fade in (Settings > Interface).
   const TILE_FADE_MS = 200;
   MB.applyTileFade = function () {
     if (!MB.map) return;
-    const on = !(MB.settings && MB.settings.tileFade === false) && L.Browser.any3d;
+    const on = !!(MB.settings && MB.settings.tileFade === true) && L.Browser.any3d;
     MB.map.setTileFade(on ? TILE_FADE_MS : 0);
   };
 
@@ -1995,7 +1995,7 @@ window.MB = window.MB || {};
         <div class="field"><label class="field-label" for="setTipDelay">Tooltip delay</label><select id="setTipDelay">${[0, 500, 1000, 2000, 3000, 5000].map(ms => `<option value="${ms}"${MB.tooltipDelay() === ms ? ' selected' : ''}>${ms === 0 ? 'Immediate' : (ms / 1000) + ' s'}</option>`).join('')}</select></div>
         <div class="field"><label class="field-label" for="setPrefetch">Preload the next ${MB.zoomIcon} level</label><select id="setPrefetch" aria-describedby="setPrefetchHint">${[['off', 'Off (fastest map)'], ['on', 'On, after the map is still']].map(([v, t]) => `<option value="${v}"${((MB.settings && MB.settings.prefetchTiles) === 'on' ? 'on' : 'off') === v ? ' selected' : ''}>${t}</option>`).join('')}</select>
           <p class="field-hint" id="setPrefetchHint">Never on volunteer-run map servers.</p></div>
-        <label class="check"><input type="checkbox" id="setTileFade"${MB.settings && MB.settings.tileFade === false ? '' : ' checked'}> Fade in map tiles</label>
+        <label class="check"><input type="checkbox" id="setTileFade"${MB.settings && MB.settings.tileFade === true ? ' checked' : ''}> Fade in map tiles</label>
         ${clockSettingsHtml()}
       </div>
       <div class="section"><h3>Drawing</h3>

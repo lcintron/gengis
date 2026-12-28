@@ -324,13 +324,23 @@ test('a base map this device does not know falls back to the default, as it alwa
   assert.equal(MB.state.basemap, 'esriSat');
 });
 
-test('how long a tile takes to fade in is the map\'s own paint property, set before or after the base map', () => {
+test('a tile appears the moment it is ready, unless a fade was asked for', () => {
   const { MB, gl } = loadApp();
-  MB.map.setTileFade(0);
+  // The engine takes the length of a fade from a change of the property, and not from a layer as it is added.
+  const fading = {};
+  const set = gl.setPaintProperty;
+  gl.setPaintProperty = (id, k, v) => { if (k === 'raster-fade-duration' && gl.paint[id][k] !== v) fading[id] = v; set(id, k, v); };
   MB.setBasemap('osm');
-  assert.equal(paintOf(MB)['raster-fade-duration'], 0, 'set before there was a layer, it is in the layer');
+  assert.equal(paintOf(MB)['raster-fade-duration'], 0);
   MB.map.setTileFade(200);
-  assert.equal(paintOf(MB)['raster-fade-duration'], 200, 'and after, on the layer that is there');
+  assert.equal(paintOf(MB)['raster-fade-duration'], 200);
+  assert.equal(fading[MB.baseLayer.id], 200, 'asked for, on the base map that is there');
+  MB.setBasemap('topo');
+  assert.equal(paintOf(MB)['raster-fade-duration'], 200);
+  assert.equal(fading[MB.baseLayer.id], 200, 'and on the next one');
+  MB.map.setTileFade(0);
+  assert.equal(fading[MB.baseLayer.id], 0);
+  assert.match(read('js/ui.js'), /const on = !!\(MB\.settings && MB\.settings\.tileFade === true\)/, 'off until it is asked for');
   assert.match(read('js/ui.js'), /MB\.map\.setTileFade\(on \? TILE_FADE_MS : 0\)/, 'Settings > Interface switches it');
 });
 

@@ -320,8 +320,11 @@ window.MB = window.MB || {};
       // project is drawn, and it has to land underneath it rather than over everything (js/mapkit/map.js).
       map.addEngineLayer({
         id: base.id, type: 'raster', source: base.id,
-        paint: { 'raster-fade-duration': map._fadeMs === undefined ? 200 : map._fadeMs }
+        paint: { 'raster-fade-duration': 0 }
       }, 'base');
+      // A fade is asked for afterwards: the engine takes it from a change of this property and not from the layer as
+      // it is added, so given above it would be written down and never drawn.
+      if (map._fadeMs) gl.setPaintProperty(base.id, 'raster-fade-duration', map._fadeMs);
     });
     // The map follows the base map's own zoom range, as it always has.
     map.setZoomRange(base.options.minZoom === undefined ? 0 : base.options.minZoom,
@@ -410,7 +413,9 @@ window.MB = window.MB || {};
     // Whether the base map is really on the map now: its own layer is there, which it is not until the style is up
     // (the tests wait on this before they ask the map for a tile address).
     baseMapOnMap() { return !!(this._baseMap && this.engine().getLayer(this._baseMap.id)); },
-    // How long a tile takes to fade in (0: the moment it is ready). Settings > Interface switches it.
+    // How long a tile takes to fade in; a map that is never told shows it the moment it is ready. Settings > Interface
+    // switches it. The engine has one length for the whole layer, so a tile that was on the device already would fade
+    // like one from the network.
     setTileFade(ms) {
       this._fadeMs = ms;
       const gl = this.engine();
