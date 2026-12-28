@@ -120,11 +120,24 @@ window.MB = window.MB || {};
     if (!shown) return null;
     return elRect(shown, plane);
   }
+  // Whether a circle on a turned or tilted map lies inside a box already, told by the four corners of the upright box
+  // around it: far quicker than its whole ring (rectOf), and among many circles nearly every one does. (A place
+  // behind the camera is drawn above the horizon, which is never on the screen: a corner above the screen tells
+  // nothing, and the ring is taken.)
+  function circleInside(u, circle, plane) {
+    const b = circle.getBounds(), to = plane ? cp : screenCp, top = !plane && MB.map.getPitch() ? 0 : -Infinity;
+    return [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].every(c => {
+      const q = to(c);
+      return q.y >= top && q.x >= u.x0 && q.x <= u.x1 && q.y >= u.y0 && q.y <= u.y1;
+    });
+  }
   // The box around several (the shown ones).
   function unionRect(layers, plane) {
     let u = null;
+    const turned = turnedMap();
     layers.forEach(l => {
       if (!MB.map.hasLayer(l)) return;
+      if (turned && u && l instanceof L.Circle && circleInside(u, l, plane)) return;
       const r = rectOf(l, plane);
       if (!r) return;
       u = u ? { x0: Math.min(u.x0, r.x0), y0: Math.min(u.y0, r.y0), x1: Math.max(u.x1, r.x1), y1: Math.max(u.y1, r.y1) } : r;

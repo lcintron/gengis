@@ -546,6 +546,40 @@ test('a marker dragged with the Move tool catches what it is let go near; a line
   win.fire('pointerup', up(140, 60));
 });
 
+test('the box around many circles on a turned and tilted map is that of their rings, without drawing every one', () => {
+  const { MB, map, kit } = loadMove();
+  // the ground 100 px to a degree, turned by 30 degrees and seen in perspective: the farther up, the closer together
+  let asked = 0;
+  const screen = ll => {
+    const x = ll.lng * 100, y = -ll.lat * 100, c = Math.cos(0.5236), s = Math.sin(0.5236), u = x * c - y * s, v = x * s + y * c, k = 1 / (1 - v / 2000);
+    return kit.point(400 + u * k, 300 + v * k);
+  };
+  Object.assign(map, { getBearing: () => 30, getPitch: () => 40, hasLayer: () => true, toScreen: ll => { asked++; return screen(ll); } });
+  const RING = 128;
+  kit.draw = { circleRing(center, r) { // as js/mapkit/draw.js makes it
+    const s = kit.circleShape(center, r), ring = [];
+    for (let i = 0; i <= RING; i++) {
+      const a = i / RING * 2 * Math.PI, p = kit.unproject(kit.point(s.center.x + s.rx * Math.cos(a), s.center.y + s.ry * Math.sin(a)), s.zoom);
+      ring.push([p.lng, p.lat]);
+    }
+    return ring;
+  } };
+  const circles = [];
+  for (let i = 0; i < 200; i++) circles.push(Object.assign(new kit.Circle([((i * 37) % 200) / 100 - 1, ((i * 53) % 200) / 100 - 1], { radius: 1000 + i * 40 }), { mb: { id: 'c' + i, type: 'circle', style: {} } }));
+  const pts = [];
+  circles.forEach(l => kit.draw.circleRing(l.getLatLng(), l.getRadius()).forEach(([lng, lat]) => pts.push(screen({ lat, lng }))));
+  const x = pts.map(p => p.x), y = pts.map(p => p.y), left = Math.min(...x), top = Math.min(...y);
+
+  MB.scaler.targets = circles;
+  MB.scaler.place();
+  const box = MB.scaler.box.style, near = (a, b, what) => assert.ok(Math.abs(parseFloat(a) - b) < 0.01, `${what}: ${a}, ${b}`);
+  near(box.left, left, 'left');
+  near(box.top, top, 'top');
+  near(box.width, Math.max(...x) - left, 'width');
+  near(box.height, Math.max(...y) - top, 'height');
+  assert.ok(asked < circles.length * RING / 4, 'most of them were told by their four corners: ' + asked + ' places asked for');
+});
+
 test('a drag on a turned and tilted map moves the ground under the pointer, not the picture of it', () => {
   const { MB, win, container, map, kit } = loadMove();
   const marker = featureAt('m', 'marker', 0, 1);
