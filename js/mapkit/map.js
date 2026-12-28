@@ -321,7 +321,12 @@ window.MB = window.MB || {};
       // A tile that will not load must never put its address anywhere: a provider's key can be in it. The engine's
       // own error channel is read and dropped here, counted and nothing more.
       this._tileErrors = 0;
-      this._gl.on('error', () => { this._tileErrors++; });
+      // And one more frame is asked for: the engine draws none for a tile that was refused, and it only says that it
+      // is idle after a frame - so with the last tiles refused, "Loading map tiles" stayed up until the map was moved.
+      this._gl.on('error', e => {
+        this._tileErrors++;
+        if (e && e.tile) this._gl.triggerRepaint();
+      });
 
       /* The graphics context, lost and either coming back or not. A driver reset, a laptop switching cards or too
        * many WebGL pages at once take the context away; the browser normally hands it back a moment later and the

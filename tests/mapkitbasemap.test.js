@@ -434,7 +434,7 @@ test('a tile that fails is refused with a message that holds no address at all',
     assert.equal(/secret-key-abc|cartocdn|https?:/.test(e.message), false, 'with nothing of the address in it');
   });
   // nor is one logged: the engine's own error channel is read and dropped, counted and nothing more
-  assert.match(read('js/mapkit/map.js'), /this\._gl\.on\('error', \(\) => \{ this\._tileErrors\+\+; \}\);/);
+  assert.match(read('js/mapkit/map.js'), /this\._gl\.on\('error', e => \{\s*this\._tileErrors\+\+;\s*if \(e && e\.tile\) this\._gl\.triggerRepaint\(\);\s*\}\);/);
   assert.equal(/console\.(log|warn|error)/.test(read('js/mapkit/basemap.js')), false, 'and js/mapkit/basemap.js logs nothing');
 });
 

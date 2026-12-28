@@ -6,7 +6,7 @@
 // the shell the page thinks it is in. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, blockOutside } = require('./support/app');
+const { guard, start, blockOutside, LOCAL } = require('./support/app');
 
 guard(test);
 
@@ -146,10 +146,28 @@ test('a graphics context that never comes back says so, and the open project can
   expect([data.basemap.name, data.features.map(f => f.name)]).toEqual(['Esri World Imagery', ['Drawn without a map']]);
 });
 
+// Every tile refused, but only when the map has long drawn its last frame without it.
+const refuseLate = page => page.route(url => !LOCAL.test(url.href), async route => {
+  await new Promise(r => setTimeout(r, 800));
+  await route.abort().catch(() => {}); // (the page may be closed by now)
+});
+
+test('map tiles that are refused late do not leave the map loading for ever', async ({ page }) => {
+  await start(page);
+  await refuseLate(page);
+  const pill = page.locator('.mb-busy');
+  await expect(pill).toBeHidden();
+  await page.evaluate(() => MB.test.setView(41, -101, 14));
+  await expect(pill).toContainText('Loading map tiles');
+  await expect(pill).toBeVisible();
+  await expect(pill, 'once the last of them is refused').toBeHidden({ timeout: 8000 });
+});
+
 test('a graphics context that comes back after the map was given up, and is lost again, does the page no harm', async ({ page }) => {
   await start(page);
   const lose = () => page.evaluate(() => MB.test.loseEngineContext());
   const giveBack = () => page.evaluate(() => MB.test.giveEngineContextBack());
+  await refuseLate(page); // the tiles asked for again are refused after the map's last frame
   expect(await giveBack(), 'nothing to give back yet').toBe(false);
 
   expect(await lose()).toBe(true);

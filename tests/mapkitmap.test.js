@@ -1407,6 +1407,19 @@ test('the engine is built to draw as large a picture as the device will', () => 
   assert.equal(side[0] >= 4096, true, 'and never less than the engine\'s own default');
 });
 
+test('a tile that is refused is followed by a frame, after which the engine can say that it is idle', () => {
+  const { map, gl } = loadMap(VIEW);
+  let frames = 0;
+  gl.triggerRepaint = () => { frames++; };
+  gl.fire('error', { error: new Error('refused'), tile: {} });
+  assert.equal(frames, 1);
+  gl.fire('error', { error: new Error('something else') });
+  assert.equal(frames, 1, 'an error that is no tile\'s asks for none: one raised by drawing would never end');
+  assert.equal(map._tileErrors, 2);
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.ok(engine.includes('this._source.fire(new Mt(te(t),{tile:e}))'), 'the engine still says which tile it was');
+});
+
 test('a canvas resized while its context was going does not leave the map one pixel wide', () => {
   const { map, gl } = loadMap(VIEW);
   const lose = most => {
