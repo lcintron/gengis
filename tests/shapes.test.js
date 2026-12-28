@@ -386,7 +386,9 @@ test('a drag does not skew a turned rectangle: it is squared up again when the d
 
 test('the Scale tool resizes a turned rectangle alike both ways (one axis would skew it)', () => {
   const scale = read('js/scaletool.js');
-  assert.match(scale, /const turnedRect = layer => layer\.mb\.type === 'rectangle' && layer\.getLatLngs && !MB\.isAxisRect\(/);
+  assert.match(scale, /const turnedRect = layer => layer\.mb\.type === 'rectangle' && layer\.getLatLngs && !uprightRect\(/);
+  // north-up that is upright against north; on a turned map, against the screen (tests/edit.test.js scales both)
+  assert.match(scale, /if \(!MB\.map\.getBearing\(\)\) return MB\.isAxisRect\(ring\);/);
   assert.match(scale, /const uniform = layer => \['circle', 'text', 'svg'\]\.includes\(layer\.mb\.type\) \|\| turnedRect\(layer\)/);
 });
 
