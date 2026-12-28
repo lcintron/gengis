@@ -814,6 +814,67 @@ test('the camera is copied at the end of a step only when there is terrain, or w
   assert.match(engine, /_elevateCameraIfInsideTerrain\(e\)\{if\(!this\.terrain&&e\.elevation>=0&&e\.pitch<=90\)return\{\};/, 'which is when nothing is lifted');
 });
 
+// A frame that is ready too late leaves every later one waiting a refresh for its turn, until one is left out.
+test('one frame of a movement is left out after a late one, and only where the browser would not do it by itself', () => {
+  const REFRESH = 1000 / 60;
+  const run = (version, frames) => {
+    let clock = 0, told = null;
+    const seen = { drawn: [], asked: 0 };
+    const { gl } = loadMap(VIEW, {
+      performance: { now: () => clock },
+      MessageChannel: function () { const port1 = {}; this.port1 = port1; this.port2 = { postMessage() { told = port1; } }; }
+    }, {
+      getVersion: version && (() => version),
+      made(engine) {
+        engine.moving = true;
+        engine.isMoving = () => engine.moving;
+        engine._render = function (now) { assert.equal(this, engine); seen.drawn.push(now); return this; };
+        engine.triggerRepaint = () => { seen.asked++; };
+      }
+    });
+    let at = 1000;
+    // each frame: how long the page is busy with it, which the browser says when it is over
+    const frame = ms => { at += REFRESH; clock = at; const was = seen.drawn.length; gl._render(at); clock = at + ms; if (told) { told.onmessage(); told = null; } return seen.drawn.length > was; };
+    return { gl, seen, frame, drawn: (frames || []).map(frame) };
+  };
+  const times = (n, ms) => Array.from({ length: n }, () => ms);
+  // Mostly quick, and one in five not quite: what the browser does not catch up from by itself.
+  const mixed = [5, 5, 5, 5, 10, 5, 5, 5, 5, 10];
+
+  const { seen, drawn, gl, frame } = run('5.24.2', [...mixed, 20, 5, 5, 5]);
+  assert.deepEqual(drawn, [...times(11, true), false, true, true], 'the one after the late one');
+  assert.equal(seen.asked, 1, 'and the next is asked for, so nothing the finger did is lost');
+
+  // late again at once: not before a few frames have been shown
+  assert.deepEqual([20, 5, 5, 5, 5, 5].map(frame), times(6, true));
+  assert.deepEqual([20, 5, 5].map(frame), [true, false, true]);
+
+  // at rest, and for a picture that is asked for at once, every frame is drawn
+  times(8, 5).forEach(frame);
+  frame(20);
+  let was = seen.drawn.length;
+  gl._render(0);
+  assert.equal(seen.drawn.length, was + 1, 'a redraw');
+  assert.equal(frame(5), true, 'and what was late before it is forgotten');
+  times(8, 5).forEach(frame);
+  frame(20);
+  gl.moving = false;
+  assert.equal(frame(5), true, 'the movement is over');
+  gl.moving = true;
+  assert.equal(frame(5), true);
+
+  assert.ok(run('5.24.2', [...times(20, 5), 20, ...times(20, 5)]).drawn.every(Boolean), 'one late frame among quick ones: the browser catches up by itself');
+  assert.ok(run('5.24.2', times(40, 14)).drawn.every(Boolean), 'a device that is always late keeps every frame');
+  assert.ok(run('5.24.2', times(40, 6)).drawn.every(Boolean), 'and so does one that never is');
+  for (const other of ['5.24.3', undefined]) assert.ok(run(other, [...mixed, 20, 5, 5]).drawn.every(Boolean), 'another engine is left alone: ' + other);
+
+  // what was read, in the vendored file: a frame that is asked for ends in _render, looked up on the map each time
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.ok(engine.includes('triggerRepaint(){this.style&&!this._frameRequest&&(this._frameRequest=new AbortController,rt.frame(this._frameRequest,(e=>{this._frameRequest=null;try{this._render(e)}'),
+    'this is another engine: read _render again (js/mapkit/map.js, catchUp)');
+  assert.ok(engine.includes('this._frameRequest=null),this._render(0)),this}'), 'a redraw has no time');
+});
+
 // The engine waits 40 ms after the first event of a gesture to tell a wheel from a trackpad. A notch of a mouse says
 // what it is, and starts at once; anything that could be a trackpad is left to the engine's own rule.
 test('the first notch of a wheel is not held back, and a trackpad is left to the engine', () => {

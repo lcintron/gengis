@@ -124,6 +124,54 @@ window.MB = window.MB || {};
     };
   }
 
+  /* A picture that is ready too late for the screen waits for its next refresh, and from then on every picture does: at
+   * each refresh the browser shows the one that is waiting, and the new one takes its place. One slow frame - the
+   * first of a pan, a row of tiles - so leaves the map a whole refresh behind the finger until the finger stops. One
+   * frame left out empties the queue: the waiting picture is shown in its place, so nothing on the screen stands still
+   * for it, and the next is on time again.
+   *
+   * The browser does that by itself while nearly all frames are quick, and not when one in ten is slow. So after a late
+   * frame of a movement one frame is left out here where it would not: never on a device that is always late either (it
+   * would only cost frames), and not again for a while. Nothing is lost by it: what the finger did meanwhile is in the
+   * next. The step is the engine's own private one, so this too is for the release it was read in, and for no other. */
+  const REFRESH_MS = 1000 / 60;
+  const IN_TIME = 0.66;         // how much of a refresh the page may take: the rest is the browser's own
+  const QUICK = 0.5;            // and how much nine in ten may take for the browser to catch up by itself
+  const CATCH_UP_EVERY_MS = 100;
+  const FRAMES_KNOWN = 30;      // what is usual is told from this many
+  function catchUp(gl) {
+    const lib = window.maplibregl, draw = gl._render;
+    if (!lib.getVersion || lib.getVersion() !== LIFT_READ_IN || typeof draw !== 'function' || typeof MessageChannel !== 'function') return;
+    const over = new MessageChannel(), took = [];
+    let refresh = REFRESH_MS, at = 0, before = 0, leftOut = 0, late = false;
+    // The browser comes to this once it has done everything else of the frame.
+    over.port1.onmessage = () => {
+      const ms = performance.now() - at, most = refresh * IN_TIME;
+      took.push(ms);
+      if (took.length > FRAMES_KNOWN) took.shift();
+      if (ms <= most || at - leftOut <= CATCH_UP_EVERY_MS) { late = false; return; }
+      const sorted = [...took].sort((a, b) => a - b), of = part => sorted[Math.floor((sorted.length - 1) * part)];
+      late = of(0.5) < most && of(0.9) > refresh * QUICK;
+    };
+    gl._render = function (now) { // (the time of the frame; none for a picture that is asked for at once: redraw)
+      if (late && now && this.isMoving()) {
+        late = false;
+        leftOut = now;
+        this.triggerRepaint();
+        return this;
+      }
+      late = false;
+      before = at;
+      const drawn = draw.call(this, now);
+      if (now && this.isMoving()) {
+        at = now;
+        if (now > before) refresh = Math.min(REFRESH_MS, now - before);
+        over.port2.postMessage(0);
+      }
+      return drawn;
+    };
+  }
+
   // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
   // kit asks the map's own drag about: whether a press has already moved the view, so that the click ending a drag
   // is not taken for a click on what was under it.
@@ -210,6 +258,7 @@ window.MB = window.MB || {};
         validateStyle: false
       });
       leaveOutTheLift(this._gl);
+      catchUp(this._gl);
 
       // The camera, written on the container for the page to read: one CSS variable, set once per frame while the
       // map turns, which is what turns everything drawn on the page that lies on the ground (.mb-ground-angle in
