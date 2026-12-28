@@ -657,6 +657,47 @@ test('a text the user empties is removed, undoably, and said so', () => {
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['Wrong'], 'undo brings it back with its words');
 });
 
+test('a text being written in is left before anything takes it off the map: its words stay, an empty box goes whole', () => {
+  // The browser blurs a box as it goes from the page, in the middle of its removal: an empty one would be removed a
+  // second time there, which the page answers with an error (tests/e2e/text.spec.js), and the words of any other
+  // would be saved in the step of what took them away. So by the time anything leaves the map, the box has been left.
+  const routes = {
+    'its layer hidden': MB => { MB.setLayerVisible(MB.activeLayer().id, false); MB.commit('layer visibility'); },
+    'its layer deleted': MB => { MB.removeLayer(MB.activeLayer().id); MB.commit('delete layer'); },
+    'hidden by itself': (MB, id) => MB.setFeatureVisible(id, false),
+    'moved to a hidden layer': (MB, id) => MB.moveFeatureToLayer(id, MB.createLayer('Other', { visible: false, activate: false }).id)
+  };
+  for (const [route, go] of Object.entries(routes)) {
+    for (const words of ['Typed', '']) {
+      const a = app();
+      const { MB } = a;
+      const text = a.placeText();
+      if (words) text.pm.type(words); // (and nothing saved of it yet)
+      const remove = MB.map.removeLayer, held = [];
+      MB.map.removeLayer = function (l) { held.push(text.pm.hasFocus()); return remove.call(this, l); };
+      go(MB, text.mb.id);
+      const what = route + (words ? ', written in' : ', still empty');
+      assert.ok(held.length && !held.includes(true), what + ': the keyboard has left the box first');
+      assert.equal(MB.features.draft(), null, what + ': no draft is left behind');
+      if (!words) { assert.equal(Object.keys(MB.featureLayers).length, 0, what + ': it goes without a trace'); continue; }
+      assert.equal(a.labels()[1], 'text', what + ': the words are a step of their own');
+      MB.undo();
+      assert.deepEqual(a.textsOf(MB.serializeProject()), ['Typed'], what + ': undoing the rest brings the text back');
+    }
+  }
+});
+
+test('an undo with a text emptied and not left yet takes the emptying back, not the text', () => {
+  const a = app();
+  const { MB } = a;
+  const text = a.placeText();
+  text.pm.type('Hello');
+  MB.commitDebounced.flush();
+  text.pm.type('');
+  MB.undo();
+  assert.deepEqual(a.textsOf(MB.serializeProject()), ['Hello']);
+});
+
 test('typing in a text saves what it says; a box off the map never writes what it holds into the model', () => {
   const a = app();
   const { MB } = a;

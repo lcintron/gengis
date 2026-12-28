@@ -334,3 +334,55 @@ test('with the Text tool still in hand, a click in the box being written in is t
   expect(await objects(page), 'the click placed nothing').toBe(1);
   expect(await selected(page), 'and picked nothing: the tool draws').toBe(null);
 });
+
+test('hiding or deleting the layer a text is being written on, and opening a project then, lose nothing and break nothing', async ({ page }) => {
+  // (guard above fails this on anything the page throws; what is asked for here is done with the keyboard still in
+  // the box, as a tap on some screens and the app's own doing leave it)
+  await start(page);
+  await addFeature(page, { type: 'marker', at: { x: 520, y: 420 } }); // an object of the same layer, which has to go and come back with it
+  const layer = () => page.evaluate(() => MB.state.activeLayerId);
+  let y = 200;
+  const write = async words => {
+    await tool(page, 'text');
+    await page.locator('#map').click({ position: { x: 320, y: y += 60 } }); // (a place of its own: a click on a text is that text's)
+    await expect(page.locator('#map textarea:focus')).toHaveCount(1);
+    if (words) await page.keyboard.type(words);
+  };
+
+  // a box still empty: it goes without a trace, and the rest of the layer is hidden with it
+  await write('');
+  await page.evaluate(id => { MB.setLayerVisible(id, false); MB.commit('layer visibility'); }, await layer());
+  expect(await onMap(page), 'nothing of the layer is left on the map').toBe(0);
+  await expect(box(page)).toHaveCount(0);
+  expect(await objects(page), 'the empty box is gone, the marker is only hidden').toBe(1);
+  await page.evaluate(id => { MB.setLayerVisible(id, true); MB.commit('layer visibility'); }, await layer());
+  expect(await onMap(page)).toBe(1);
+
+  // words typed a moment ago: a step of their own, which undoing the hiding leaves alone
+  await write('Hidden');
+  await page.evaluate(id => { MB.setLayerVisible(id, false); MB.commit('layer visibility'); }, await layer());
+  expect(await onMap(page)).toBe(0);
+  await page.evaluate(() => MB.undo());
+  expect(await texts(page)).toEqual(['Hidden']);
+  await expect(box(page), 'and it is on the map again').toHaveValue('Hidden');
+
+  // the same for the layer deleted
+  await write('Deleted');
+  await page.evaluate(id => { MB.removeLayer(id); MB.commit('delete layer'); }, await layer());
+  expect(await objects(page)).toBe(0);
+  await page.evaluate(() => MB.undo());
+  expect((await texts(page)).sort(), 'both texts are back').toEqual(['Deleted', 'Hidden']);
+
+  // and another project taking this one's place while a text is typed
+  await write('Kept');
+  const id = await page.evaluate(async () => {
+    const own = MB.state.projectId;
+    MB.state.projectName = 'Written on';
+    await MB.projects.confirmReplace('Open the other project', 'open');
+    MB.newProject();
+    return own;
+  });
+  expect(await objects(page), 'the new project holds nothing of it').toBe(0);
+  await page.evaluate(i => MB.projects.open(i), id);
+  expect((await texts(page)).sort(), 'and the words were saved with the project').toEqual(['Deleted', 'Hidden', 'Kept']);
+});

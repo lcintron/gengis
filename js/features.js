@@ -194,6 +194,17 @@ window.MB = window.MB || {};
     MB.emit('features');
     return true;
   };
+  /* The box the keyboard is in, left before its text goes from the map: a layer or an object hidden, a layer deleted,
+   * an undo, another project opened. The browser blurs a box as it goes from the page, and by then it is too late for
+   * the rules of a box that is left (textWentOut below): an empty one is removed in the middle of being removed, which
+   * the page answers with an error and the rest of the change is never done, and the words typed are committed in the
+   * same step as what took them away. So it is left first, as a click anywhere else leaves it.
+   * going(layer): whether that text is one of those that go (left out: whichever it is). */
+  MB.features.leaveText = function (going) {
+    const l = Object.values(MB.featureLayers).find(boxFocused);
+    if (l && (!going || going(l)) && l.pm.disable) l.pm.disable();
+  };
+
   /* ---------- the project being rebuilt ----------
    * Opening a project, an undo and a redo take every object off the map and build it again. A text box taken off the
    * map is blurred by the browser as it goes, and Geoman announces a blur of its own when the text leaves edit mode:
@@ -285,6 +296,8 @@ window.MB = window.MB || {};
     if (show && !g.hasLayer(l)) {
       g.addLayer(l); updateSegLabels(l); MB.updateLabel(l); MB.applyFeatureOrder(l.mb.layerId);
     } else if (!show) {
+      MB.features.leaveText(f => f === l);
+      if (MB.featureLayers[l.mb.id] !== l) return; // (it held nothing, and went with its box)
       removeSegLabels(l); if (g.hasLayer(l)) g.removeLayer(l); MB.updateLabel(l);
     }
   };
@@ -312,8 +325,9 @@ window.MB = window.MB || {};
   };
 
   MB.setFeatureVisible = function (id, visible) {
+    if (!visible) MB.features.leaveText(f => f.mb.id === id);
     const l = MB.featureLayers[id];
-    if (!l) return;
+    if (!l) return; // (an empty text goes with its box)
     l.mb.visible = !!visible;
     const g = MB.groups[l.mb.layerId];
     if (visible) {
@@ -398,6 +412,7 @@ window.MB = window.MB || {};
   };
 
   MB.moveFeatureToLayer = function (id, layerId) {
+    MB.features.leaveText(f => f.mb.id === id);
     const l = MB.featureLayers[id];
     if (!l || !MB.groups[layerId] || l.mb.layerId === layerId) return;
     const wasSelected = MB.selected === l;

@@ -223,6 +223,7 @@ window.MB = window.MB || {};
   MB.removeLayer = function (id) {
     const layer = MB.getLayer(id);
     if (!layer) return;
+    MB.features.leaveText(f => f.mb.layerId === id); // what was typed is a step of its own: undoing the delete brings it back
     const g = MB.groups[id];
     Object.keys(MB.featureLayers).forEach(fid => {
       const f = MB.featureLayers[fid];
@@ -246,6 +247,7 @@ window.MB = window.MB || {};
   MB.setLayerVisible = function (id, visible) {
     const layer = MB.getLayer(id), g = MB.groups[id];
     if (!layer) return;
+    if (!visible) MB.features.leaveText(f => f.mb.layerId === id); // while it is still shown (js/features.js)
     layer.visible = !!visible;
     if (visible) { g.addTo(MB.map); MB.applyZOrder(); }
     else {
@@ -379,6 +381,7 @@ window.MB = window.MB || {};
   MB.canRedo = () => history.redo.length > 0;
 
   MB.undo = function () {
+    MB.features.leaveText(); // a text emptied and not left yet is a deletion, and a step like any other
     MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
@@ -389,6 +392,7 @@ window.MB = window.MB || {};
   };
 
   MB.redo = function () {
+    MB.features.leaveText();
     MB.flushEdits(); // (a commit of its own empties redo, as any change does: there is nothing to redo after it)
     if (!MB.canRedo()) return;
     const snap = history.redo.pop();

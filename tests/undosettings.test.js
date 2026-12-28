@@ -42,7 +42,7 @@ function app() {
   // js/features.js, as much of it as a project load needs: the objects as records on their layers.
   let objects = {};
   MB.featureLayers = objects;
-  MB.features = { draft: () => null, settleDraft() {}, rebuild: fn => fn() };
+  MB.features = { draft: () => null, settleDraft() {}, leaveText() {}, rebuild: fn => fn() };
   MB.flushEdits = () => false;
   MB.clearAll = () => { Object.keys(objects).forEach(id => delete objects[id]); MB.state.layers = []; MB.groups = {}; MB.state.activeLayerId = null; };
   MB.restoreFeature = d => { const l = { mb: Object.assign({ id: d.id || MB.uid() }, d) }; objects[l.mb.id] = l; return l; };

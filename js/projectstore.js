@@ -216,6 +216,7 @@ window.MB = window.MB || {};
   // Ask before replacing a project that is not in the database (it would not be in Recent projects). icon: the
   // MB.ICON the "what" button leads with (what it is about to do: open a file, start a new map, restore a copy).
   P.confirmReplace = async function (what, icon) {
+    MB.features.leaveText(); // what the box being written in means for this project is decided before it is saved
     const safe = await P.flush();
     await fileCaughtUp(MB.desktopFiles); // its file too
     await fileCaughtUp(MB.browserFiles);

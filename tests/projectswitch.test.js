@@ -98,6 +98,7 @@ function sandbox(opts) {
     on: (ev, fn) => { (events[ev] = events[ev] || []).push(fn); },
     emit: (ev, v) => { (events[ev] || []).forEach(fn => fn(v)); },
     serializeProject: () => ({ id: MB.state.projectId, name: MB.state.projectName, features: [], savedAt: 'now' }),
+    features: { leaveText() { MB.leftAt = flushes.length; } }, // the box being written in, left (js/features.js)
     flushEdits: () => { flushes.push(MB.state.projectId); return false; }, // typing in a text, committed before a save (js/features.js)
     isProject: () => true,
     // (opts.keepHistory: a step of undo or redo; anything else is a project opened, and says so)
@@ -211,6 +212,7 @@ test('replacing a project commits typing that is still waiting: the last charact
   await settle();
   assert.deepEqual([out.done, out.value], [true, true]);
   assert.deepEqual(s.flushes, ['A'], 'the text being typed in was committed before the project was saved');
+  assert.equal(s.MB.leftAt, 0, 'and its box left before that, so that what an emptied one means is saved too');
 });
 
 test('replacing a project that could not be saved here still asks first, stalled file or not', async () => {
