@@ -1075,6 +1075,53 @@ test('the engine is built to draw as large a picture as the device will', () => 
   assert.equal(side[0] >= 4096, true, 'and never less than the engine\'s own default');
 });
 
+// The clock of the page, wound on by hand: a wait of a second is over when the test says so.
+function handClock() {
+  let waiting = [];
+  return {
+    setTimeout: (fn, ms) => { const t = { fn, ms }; waiting.push(t); return t; },
+    clearTimeout: t => { waiting = waiting.filter(w => w !== t); },
+    // so many seconds, one at a time, as a page that is awake counts them
+    seconds(n) { for (let i = 0; i < n; i++) this.wake(); },
+    // every wait that is running is over at once, however long it was: a computer waking from sleep
+    wake() { const due = waiting; waiting = []; for (const w of due) w.fn(); },
+    left: () => waiting.length
+  };
+}
+
+test('a graphics context that does not come back is told once, and only seconds on screen count', () => {
+  const clock = handClock();
+  const { map, gl, doc } = loadMap(VIEW, { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout });
+  let told = 0;
+  map.on('enginelost', () => told++);
+
+  gl.fire('webglcontextlost');
+  clock.seconds(3);
+  assert.equal(told, 0, 'given time to come back');
+  clock.seconds(1);
+  assert.equal(told, 1);
+  clock.seconds(5);
+  assert.equal(told, 1, 'and said once');
+
+  // in the background nothing comes back, however long it is there; shown again, it has the whole of its time
+  doc.hidden = true;
+  gl.fire('webglcontextlost');
+  clock.seconds(60);
+  assert.equal(told, 1, 'a page nobody is looking at does not give its map up');
+  doc.hidden = false;
+  clock.seconds(3);
+  assert.equal(told, 1);
+  gl.fire('webglcontextrestored');
+  clock.seconds(5);
+  assert.equal(told, 1, 'it came back: nothing is said');
+  assert.equal(clock.left(), 0, 'and nothing is still counting');
+
+  // asleep with the page on screen: whatever was waiting is over the moment the computer wakes
+  gl.fire('webglcontextlost');
+  clock.wake();
+  assert.equal(told, 1, 'and the context still has its chance');
+});
+
 test('the largest picture the device will draw is what the graphics driver says', () => {
   const { map, gl } = loadMap(VIEW);
   const says = (buffer, texture) => name => (name === 'webgl2' ? null : {

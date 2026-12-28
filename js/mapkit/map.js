@@ -88,8 +88,9 @@ window.MB = window.MB || {};
 
   // The engine's lowest and highest zoom, as it will take them.
   const ENGINE_MIN = -2, ENGINE_MAX = 24;
-  // How long a graphics context that was lost is given to come back before the map is called gone for good.
-  const ENGINE_LOST_AFTER = 4000;
+  // How long a graphics context that was lost is given to come back before the map is called gone for good: this many
+  // seconds with the page on screen.
+  const ENGINE_LOST_AFTER = 4;
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
   // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
@@ -212,10 +213,19 @@ window.MB = window.MB || {};
       /* The graphics context, lost and either coming back or not. A driver reset, a laptop switching cards or too
        * many WebGL pages at once take the context away; the browser normally hands it back a moment later and the
        * engine redraws by itself. When it does not come back, the map is over for this page, and the app is told
-       * once so that it can say so and let the user save their work (js/app.js, noMapMessage). */
+       * once so that it can say so and let the user save their work (js/app.js, noMapMessage).
+       * Only seconds with the page on screen count: a page in the background is not given its context back, so the
+       * count begins again when it is shown. And they are counted one at a time: a single wait that was running when
+       * the computer went to sleep would be over the moment it woke, before the browser had done anything. */
       this._gl.on('webglcontextlost', () => {
         clearTimeout(this._lostTimer);
-        this._lostTimer = setTimeout(() => { this._lostTimer = 0; this.fire('enginelost'); }, ENGINE_LOST_AFTER);
+        let left = ENGINE_LOST_AFTER;
+        const second = () => {
+          left = container.ownerDocument.hidden ? ENGINE_LOST_AFTER : left - 1;
+          this._lostTimer = left > 0 ? setTimeout(second, 1000) : 0;
+          if (!left) this.fire('enginelost');
+        };
+        this._lostTimer = setTimeout(second, 1000);
       });
       this._gl.on('webglcontextrestored', () => { clearTimeout(this._lostTimer); this._lostTimer = 0; });
 
