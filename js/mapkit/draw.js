@@ -887,6 +887,47 @@ window.MB = window.MB || {};
     return map.latLngToContainerPoint([c[1], c[0]]);
   }
 
+  /* What a tilted camera has behind it. A place back there still projects to a pixel, but a mirrored one: across the
+   * screen and above the horizon. So a line or a ring that reaches behind the camera is cut off in front of it
+   * before its points become pixels - which changes nothing to be seen, as the cut is always below the screen.
+   *
+   * Answers how far in front of the camera a place is, as a share of how far off the middle of the map is: linear
+   * over the ground, so where a side passes a given depth is a plain proportion. Null: flat, nothing is behind. */
+  function depthOf(map) {
+    const pitch = map.getPitch() * DEG;
+    if (!pitch) return null;
+    const zoom = map.getZoom(), middle = kit.project(map._rawCenter(), zoom), bearing = map.getBearing() * DEG;
+    const gl = map.engine(), fov = (gl.getVerticalFieldOfView ? gl.getVerticalFieldOfView() : FOV) * DEG;
+    const away = 0.5 / Math.tan(fov / 2) * map.getSize().y;
+    const ex = Math.sin(bearing) * Math.sin(pitch) / away, ey = -Math.cos(bearing) * Math.sin(pitch) / away;
+    return p => 1 + (p.x - middle.x) * ex + (p.y - middle.y) * ey;
+  }
+  const FOV = 36.87;             // the engine's own, in degrees
+  // The depth the cut is made at. The nearest ground on screen is at more than half the middle's, however far the
+  // map can be tilted (js/mapkit/map.js, MAX_PITCH).
+  const CUT_AT = 0.1;
+  // Where a side from p to q (pixels of the world) at the depths `dp` and `dq` passes that depth.
+  function cutPlace(p, q, dp, dq, zoom) {
+    const t = (CUT_AT - dp) / (dq - dp);
+    return kit.unproject(point(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t), zoom);
+  }
+
+  /* The sides of a path on screen, one after another: [{ a, b, i, j }], the two ends in pixels and which of the
+   * places each is - or -1 for an end that is where the side was cut. `places` are { lat, lng }; a `closed` path has
+   * a side from its last place back to its first. `at` turns a place into its pixel. */
+  function sidesOf(map, places, closed, at) {
+    const n = places.length, out = [], depth = depthOf(map), zoom = depth && map.getZoom();
+    if (n < 2) return out;
+    const world = depth && places.map(ll => kit.project(ll, zoom)), deep = depth && world.map(depth);
+    const px = places.map((ll, i) => (!depth || deep[i] >= CUT_AT ? at(ll) : null));
+    const cut = (i, j) => at(cutPlace(world[i], world[j], deep[i], deep[j], zoom));
+    for (let i = 0; i < (closed ? n : n - 1); i++) {
+      const j = (i + 1) % n, a = px[i], b = px[j];
+      if (a || b) out.push({ a: a || cut(i, j), b: b || cut(i, j), i: a ? i : -1, j: b ? j : -1 });
+    }
+    return out;
+  }
+
   /* What one look over a pane needs to know, worked out once for the whole look instead of once per object: where
    * the view's top-left corner is in the pixels of the world, and where the copies of the world fall. Flat and
    * north-up that is all a place needs to become a pixel, and it is the same arithmetic the map itself does
@@ -895,8 +936,8 @@ window.MB = window.MB || {};
    * nothing and every place goes through the engine, exactly as before. */
   function lookAt(map) {
     const touch = kit.Browser.touch ? TOUCH_PAD : 0;
-    if (map.getBearing() || map.getPitch()) return { flat: false, copies: ONE_COPY, shifts: copyShifts(map), touch };
-    return { flat: true, zoom: map.getZoom(), origin: map.getPixelOrigin(), copies: worldCopies(map), shifts: NO_SHIFTS, touch };
+    if (map.getBearing() || map.getPitch()) return { flat: false, depth: depthOf(map), copies: ONE_COPY, shifts: copyShifts(map), touch };
+    return { flat: true, depth: null, zoom: map.getZoom(), origin: map.getPixelOrigin(), copies: worldCopies(map), shifts: NO_SHIFTS, touch };
   }
   const copiesOf = (map, look) => (look ? look.copies : worldCopies(map));
 
@@ -963,15 +1004,39 @@ window.MB = window.MB || {};
     return half + ((r && num(r.tolerance, 0)) || 0) + (look ? look.touch : (kit.Browser.touch ? TOUCH_PAD : 0));
   }
 
+  // One ring or line of GeoJSON places, in pixels, added to `out`: whole, but for what a tilted camera has behind it.
+  // What is left of a ring is one ring still, closed along the cut; what is left of a line can be several.
+  function pathOnScreen(map, coords, look, shift, out, ring) {
+    if (!coords.length) return;
+    const depth = look ? look.depth : depthOf(map), at = c => screenOfLngLat(map, c, look, shift);
+    if (!depth) { out.push(coords.map(at)); return; }
+    const zoom = map.getZoom();
+    let part = [], before = null, was = 0;
+    for (const c of coords) {
+      const p = kit.project([c[1], c[0] + (shift || 0)], zoom), deep = depth(p);
+      if (before && (deep >= CUT_AT) !== (was >= CUT_AT)) {
+        const ll = cutPlace(before, p, was, deep, zoom);
+        part.push(screenOfLngLat(map, [ll.lng, ll.lat], look));
+        if (deep < CUT_AT && !ring) { out.push(part); part = []; }
+      }
+      if (deep >= CUT_AT) part.push(at(c));
+      before = p; was = deep;
+    }
+    if (!part.length) return;
+    if (ring && part[0] !== part[part.length - 1]) part.push(part[0]);
+    out.push(part);
+  }
+
   // Every ring and every line of the object, in pixels on screen - from the very geometry the engine was given, so
   // that what a click is tested against and what is drawn can never be two different shapes.
   function partsOf(layer, map, look, shift) {
     const g = geometryFor(layer);
     const out = [];
     if (!g) return out;
-    const push = coords => { const part = []; for (const c of coords) part.push(screenOfLngLat(map, c, look, shift)); if (part.length) out.push(part); };
-    if (g.type === 'Polygon') g.coordinates.forEach(push);
-    else if (g.type === 'MultiPolygon') g.coordinates.forEach(rings => rings.forEach(push));
+    const push = coords => pathOnScreen(map, coords, look, shift, out);
+    const ring = coords => pathOnScreen(map, coords, look, shift, out, true);
+    if (g.type === 'Polygon') g.coordinates.forEach(ring);
+    else if (g.type === 'MultiPolygon') g.coordinates.forEach(rings => rings.forEach(ring));
     else if (g.type === 'LineString') push(g.coordinates);
     else if (g.type === 'MultiLineString') g.coordinates.forEach(push);
     return out;
@@ -1003,9 +1068,15 @@ window.MB = window.MB || {};
   }
 
   // The four corners of a picture on the ground, in pixels: the box it covers, turned by whatever angle it holds.
-  function imageCorners(layer, map, shift) {
+  function imageCorners(layer, map, look, shift) {
     const places = groundCorners(layer);
-    return places ? places.map(ll => screenOf(map, ll, null, shift)) : null;
+    return places ? ringOnScreen(map, places.map(ll => [ll.lng, ll.lat]), look, shift) : null;
+  }
+  // A ring of a few corners, in pixels. Null where all of it is behind the camera.
+  function ringOnScreen(map, coords, look, shift) {
+    const out = [];
+    pathOnScreen(map, coords.concat([coords[0]]), look, shift, out, true);
+    return out[0] || null;
   }
 
   const hitTest = {
@@ -1028,7 +1099,7 @@ window.MB = window.MB || {};
         return new Bounds(p, p).pad(num(layer.options.radius, 10) + clickPad(layer, look));
       }
       if (layer instanceof ImageOverlay) {
-        const corners = imageCorners(layer, map, shift);
+        const corners = imageCorners(layer, map, look, shift);
         if (!corners) return null;
         const b = new Bounds();
         for (const c of corners) b.extend(c);
@@ -1037,10 +1108,16 @@ window.MB = window.MB || {};
       const box = boxOf(layer);
       if (!box) return null;
       const b = new Bounds();
-      b.extend(screenOfLngLat(map, [box[0], box[3]], look, shift));
-      b.extend(screenOfLngLat(map, [box[2], box[3]], look, shift));
-      b.extend(screenOfLngLat(map, [box[2], box[1]], look, shift));
-      b.extend(screenOfLngLat(map, [box[0], box[1]], look, shift));
+      if (look && !look.depth) {               // the usual case, and asked of every object there is
+        b.extend(screenOfLngLat(map, [box[0], box[3]], look, shift));
+        b.extend(screenOfLngLat(map, [box[2], box[3]], look, shift));
+        b.extend(screenOfLngLat(map, [box[2], box[1]], look, shift));
+        b.extend(screenOfLngLat(map, [box[0], box[1]], look, shift));
+      } else {
+        const corners = ringOnScreen(map, [[box[0], box[3]], [box[2], box[3]], [box[2], box[1]], [box[0], box[1]]], look, shift);
+        if (!corners) return null;
+        for (const c of corners) b.extend(c);
+      }
       return b.pad(clickPad(layer, look));
     },
 
@@ -1116,7 +1193,7 @@ window.MB = window.MB || {};
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
         return screenOf(map, layer.getLatLng(), look, shift).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
       }
-      if (layer instanceof ImageOverlay) return insideParts([imageCorners(layer, map, shift)], p);
+      if (layer instanceof ImageOverlay) { const c = imageCorners(layer, map, look, shift); return !!c && insideParts([c], p); }
       const parts = partsOf(layer, map, look, shift);
       if (!parts.length) return false;
       // A filled shape is hit anywhere inside it; an unfilled one, and a line, only near their own ink. (A ring
@@ -2115,6 +2192,11 @@ window.MB = window.MB || {};
       for (const pane of this.drawing().panes.values()) for (const run of pane.runs) if (run.kind === 'image') n++;
       return n;
     },
+    /* The sides of a path as the screen shows them: [{ a, b, i, j }], both ends in the pixels toScreen answers in
+     * (unrounded), and which of `places` each end is. What a tilted camera has behind it is cut off, where toScreen
+     * would answer with a pixel mirrored above the horizon: an end that is such a cut has -1 for its index, and a
+     * side that is all behind is left out. `closed`: with a side from the last place back to the first. */
+    screenSides(places, closed) { return sidesOf(this, places, closed, ll => this.toScreen(ll)); },
     // Which run of its pane an object is drawn in (null: it is not drawn). Objects of one run share a set of
     // layers, so where two of them must not be drawn in that set's order, they are in different runs.
     drawRunOf(layer) {

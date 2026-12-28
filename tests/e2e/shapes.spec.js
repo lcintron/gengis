@@ -316,6 +316,29 @@ test('sixty objects thrown over one another show in the order they were put down
   }
 });
 
+test('on a tilted map a line and a shape that reach far behind the viewer are clicked where they are drawn', async ({ page }) => {
+  await start(page);
+  // from 15 km south of the middle to 4 km north of it: close up and tilted, the south end is behind the camera
+  const ids = await page.evaluate(() => {
+    MB.test.setView(40, -100, 14);
+    const style = Object.assign(MB.deepClone(MB.currentStyle), { weight: 6, fill: true });
+    const south = 40 - 15 / 111.2, north = 40 + 4 / 111.2;
+    const area = MB.restoreFeature({ type: 'polygon', style, latlngs: [[[south, -100.2], [south, -99.8], [north, -99.8], [north, -100.2]]] });
+    const line = MB.restoreFeature({ type: 'line', style, latlngs: [[south, -100], [north, -100]] });
+    MB.commit('add');
+    return { area: area.mb.id, line: line.mb.id };
+  });
+  const size = await page.locator('#map').boundingBox();
+  const x = Math.round(size.width / 2), low = Math.round(size.height * 0.75);
+  for (const [bearing, pitch] of [[0, 0], [0, 40], [0, 60], [180, 60]]) {
+    await page.evaluate(c => MB.test.setCamera(c[0], c[1]), [bearing, pitch]);
+    await still(page);
+    const what = `turned ${bearing}, tilted ${pitch}`;
+    expect(await pickAt(page, { x, y: low }), 'the line, ' + what).toBe(ids.line);
+    expect(await pickAt(page, { x: x + 60, y: low }), 'the shape, ' + what).toBe(ids.area);
+  }
+});
+
 test('an object across the antimeridian is clicked where the map draws it', async ({ page }) => {
   await start(page);
   await page.evaluate(() => MB.test.setView(0, 179.99, 14));

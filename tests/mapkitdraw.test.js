@@ -1279,3 +1279,64 @@ test('an object is asked for in each copy the view shows, and found in the one i
   assert.equal(kit.hitTest.at(shape, near, look), true, 'and in its own copy as well');
   assert.equal(kit.hitTest.at(shape, kit.point(1000 + 179 + 1, 2000 - 40), look), false, 'and nowhere else');
 });
+
+// A camera as the engine has one: a perspective from above the ground, turned and tilted, that answers for a place
+// behind it with the pixel mirrored through the eye.
+function tilt(kit, map, gl, bearing, pitch) {
+  gl._bearing = bearing; gl._pitch = pitch;
+  const b = bearing * Math.PI / 180, t = pitch * Math.PI / 180, size = map.getSize();
+  const away = 1.5 * size.y, zoom = map.getZoom(), middle = kit.project(map.getCenter(), zoom);
+  gl.project = ll => {
+    const p = kit.project([ll[1], ll[0]], zoom), x = p.x - middle.x, y = p.y - middle.y;
+    const right = x * Math.cos(b) + y * Math.sin(b), ahead = x * Math.sin(b) - y * Math.cos(b);
+    const w = away + ahead * Math.sin(t);
+    return { x: size.x / 2 + away * right / w, y: size.y / 2 - away * ahead * Math.cos(t) / w };
+  };
+  gl.unproject = p => ({ lng: map.getCenter().lng + (p[0] - 640) / 1e5, lat: map.getCenter().lat });
+}
+
+test('tilted, what reaches behind the camera is hit where it is drawn, and nowhere else', () => {
+  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const south = 40 - 15 / 111.2, north = 40 + 2 / 111.2;
+  const line = kit.polyline([[south, -100], [north, -100]], { weight: 6 }).addTo(map);
+  const back = kit.polyline([[north, -100.001], [south, -100], [north, -99.999]], { weight: 6 }).addTo(map);
+  const area = kit.polygon([[south, -100.2], [south, -99.8], [north, -99.8], [north, -100.2]], { fill: true, weight: 6 }).addTo(map);
+  const behind = kit.polygon([[south, -100.1], [south, -99.9], [south + 0.01, -99.9]], { fill: true, weight: 6 }).addTo(map);
+  const picture = kit.imageOverlay('data:image/png;base64,AAAA', [[south, -100.2], [north, -99.8]]).addTo(map);
+  for (const [bearing, pitch] of [[0, 40], [0, 60], [30, 60], [200, 60]]) {
+    tilt(kit, map, gl, bearing, pitch);
+    const look = kit.draw.lookAt(map), on = (layer, p) => [look, undefined].map(l => kit.hitTest.at(layer, p, l));
+    for (const [away, from] of [[-0.004, 'nearer the eye'], [0, 'in the middle'], [0.004, 'further off']]) {
+      const at = map.toScreen([40 + away, -100]), what = `turned ${bearing}, tilted ${pitch}, ${from}`;
+      assert.deepEqual(on(line, at), [true, true], 'the line, ' + what);
+      assert.deepEqual(on(line, at.add([14, 0])), [false, false], 'and not beside it, ' + what);
+      assert.deepEqual(on(area, at), [true, true], 'the shape, ' + what);
+      assert.deepEqual(on(picture, at), [true, true], 'the picture, ' + what);
+    }
+    const left = map.toScreen([40, -100 - 0.001 * (40 - south) / (north - south)]);
+    assert.deepEqual(on(back, left), [true, true], 'a line that goes behind and comes back is there both ways');
+    assert.deepEqual(on(behind, kit.point(640, 400)), [false, false]);
+    if (!bearing && pitch === 60) assert.equal(kit.hitTest.box(behind), null, 'and what is all behind has no box');
+  }
+});
+
+test('the sides of a path on screen are cut where a tilted camera has them behind it', () => {
+  const { kit, map, gl } = loadDraw({ center: [40, -100], zoom: 14 });
+  const places = [[40.01, -100], [40, -99.99], [39.8, -100], [39.8, -100.01]].map(p => kit.latLng(p));
+  const ends = sides => Array.from(sides, s => [s.i, s.j]);
+  assert.deepEqual(ends(map.screenSides(places, true)), [[0, 1], [1, 2], [2, 3], [3, 0]], 'flat, every side is there');
+  assert.deepEqual(ends(map.screenSides(places)), [[0, 1], [1, 2], [2, 3]]);
+  assert.equal(map.screenSides(places)[1].b.x, map.toScreen(places[2]).x, 'in the very pixels toScreen answers in');
+
+  tilt(kit, map, gl, 0, 60);
+  assert.ok(map.toScreen(places[2]).y < -400, 'a place behind the camera is mirrored above the screen');
+  const sides = map.screenSides(places, true);
+  assert.deepEqual(ends(sides), [[0, 1], [1, -1], [-1, 0]], 'the side that is all behind is gone, the two into it are cut');
+  assert.equal(sides[0].a.y, map.toScreen(places[0]).y);
+  const low = map.getSize().y;
+  assert.ok(sides[1].b.y > low && sides[2].a.y > low, 'and cut below the screen, where nothing is seen');
+  // the cut end is on the side itself: seen from any place along it, both ends are in line
+  const mid = map.toScreen(kit.unproject(kit.project(places[1], 14).multiplyBy(0.99).add(kit.project(places[2], 14).multiplyBy(0.01)), 14));
+  const { a, b } = sides[1];
+  assert.ok(Math.abs((b.x - a.x) * (mid.y - a.y) - (b.y - a.y) * (mid.x - a.x)) / Math.hypot(b.x - a.x, b.y - a.y) < 0.01);
+});
