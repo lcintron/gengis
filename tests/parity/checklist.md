@@ -221,6 +221,7 @@ over.
 | ELEV-36 | Heights that arrive before, during or just after a Ctrl+drag close to the ground change neither the zoom nor the tilt, and a long drag gets them meanwhile | e2e:ground.spec.js + unit:terrain.test.js | | |
 | ELEV-37 | Grid and MGRS figures stand on their lines also on coming back to ground seen before, by the view or by a project | e2e:ground.spec.js + unit:terrain.test.js | | |
 | ELEV-38 | A 2x picture of standing ground has a half-transparent base map in it once, and the map on screen is as before afterwards | e2e:export.spec.js | | |
+| ELEV-39 | On hills the wheel, a double click, a double tap, a pinch and the keys zoom from the zoom that was chosen: flat again and saved it is the one the map would have without the hills | e2e:ground.spec.js + unit:terrain.test.js | | |
 
 ## Data and live
 

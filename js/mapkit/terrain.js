@@ -245,6 +245,7 @@ window.MB = window.MB || {};
     shaded = map;
     noteDrift(gl.transform);
     ownCamera(map);
+    countFromChosen(map);
     gl.setTerrain({ source: map._groundSource, exaggeration: share(map) });
     gl.terrain.mbDrift = (from, to) => drifted(map, from, to);
     ownTiles(map);
@@ -283,7 +284,7 @@ window.MB = window.MB || {};
   function lower(map) {
     if (!map._ground) return;
     grow(map);
-    map._ground = map._groundDrift = map._groundTurn = null;
+    map._ground = map._groundDrift = map._groundWheel = map._groundTurn = null;
     map._groundRise = 1; // (made flat on its way up or down: the next time it comes with the tilt)
     map.engine().setTerrain(null);
     map.removeEngineLayer(FLOOR);
@@ -339,7 +340,7 @@ window.MB = window.MB || {};
     proto.recalculateZoomAndCenter = function (terrain) {
       const from = this.zoom;
       was.call(this, terrain);
-      if (terrain && terrain.mbDrift && !same(from, this.zoom)) terrain.mbDrift(from, this.zoom);
+      if (terrain && terrain.mbDrift) terrain.mbDrift(from, this.zoom);
     };
     proto.recalculateZoomAndCenter.mbDrift = true;
   }
@@ -349,7 +350,11 @@ window.MB = window.MB || {};
     map._groundLift = null;
     if (lift && same(lift.to, from)) drifted(map, lift.from, lift.to);
     let d = map._groundDrift;
-    if (!d || !same(d.at, from)) d = map._groundDrift = { flat: from, by: 0, at: from };
+    const wheel = map._groundWheel;
+    map._groundWheel = null;
+    if (!d) { if (same(from, to)) return; d = map._groundDrift = { flat: from, by: 0, at: from }; }
+    // (zoomed by hand in this very movement: the chosen zoom goes along, and the ground's share stays)
+    if (!same(d.at, from)) { d.flat = wheel && wheel.to !== undefined ? wheel.to : d.flat + from - d.at; d.at = from; }
     d.by += (to - from) / Math.max(0.05, share(map));
     d.at = to;
   }
@@ -363,6 +368,37 @@ window.MB = window.MB || {};
     asked.setZoom(zoom);
     if (asked !== tr && !lifted) tr.setZoom(zoom);
     d.at = asked.zoom;
+  }
+  // What the hills have added to the zoom of the map as it is now, in a zoom by hand still what it was when that began.
+  const byHand = map => { const h = map.engine().handlers; return !!(h && h._terrainMovement); };
+  function hillShare(map) {
+    const d = map._ground && map._groundDrift;
+    return d && (byHand(map) || same(d.at, map.engine().transform.zoom)) ? d.at - d.flat : 0;
+  }
+  /* Zoomed by hand, the map counts from the zoom that was chosen, as + and - do. The engine counts from the camera's, and
+   * rounds it to quarters: what the hills had added would be taken for chosen, a little more each time. A double click, a
+   * double tap and the keys ask for the zoom in one place. The wheel reads the camera itself: it is shown one without the
+   * hills, and what it makes of that is a difference, which is the same for the real one. */
+  function countFromChosen(map) {
+    const gl = map.engine(), wheel = gl.scrollZoom, own = wheel && wheel._tr, frame = wheel && wheel.renderFrame;
+    if (map._groundHands || !own || !frame) return;
+    map._groundHands = true;
+    gl.mbAdded = () => hillShare(map);
+    Object.defineProperty(Object.getPrototypeOf(own), 'zoom', { configurable: true, get() { return this.transform.zoom - (this._map.mbAdded ? this._map.mbAdded() : 0); } });
+    wheel._tr = {
+      get center() { return own.center; },
+      get transform() {
+        const tr = own.transform, by = map._ground && map._groundWheel ? map._groundWheel.by : 0;
+        return by ? Object.create(tr, { zoom: { value: tr.zoom - by }, scale: { value: Math.pow(2, tr.zoom - by) }, applyConstrain: { value: (at, zoom) => tr.applyConstrain(at, zoom) } }) : tr;
+      }
+    };
+    wheel.renderFrame = function () {
+      const turned = this._delta !== 0;
+      if (turned && this._targetZoom === undefined) { const by = hillShare(map); map._groundWheel = by ? { by } : null; }
+      const out = frame.call(this);
+      if (turned && map._groundWheel) map._groundWheel.to = this._targetZoom;
+      return out;
+    };
   }
   // The engine says nothing of a zoom that changed in these ways, and texts and labels that grow with the map go by it.
   function tellZoom(map) {
@@ -699,7 +735,7 @@ window.MB = window.MB || {};
     // Whether the eye has that place in sight, and no ground in front of it.
     inSight(ll, near) { return !this._ground || this._ground.sees(kit.latLng(ll), near); },
     // The zoom without what the ground under the middle adds to it: the one + and - count from (js/mapkit/map.js).
-    flatZoom() { const d = this._groundDrift, z = this.getZoom(); return d && same(d.at, this.engine().getZoom()) ? z - d.at + d.flat : z; },
+    flatZoom() { return this.getZoom() - hillShare(this); },
     // The map's own zoom as it was saved beside the chosen one (js/project.js): it comes back with the ground, and goes
     // with it.
     setGroundZoom(zoom) {

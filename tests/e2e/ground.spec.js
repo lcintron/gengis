@@ -533,6 +533,56 @@ test('switched off while tilted, the ground sinks and the camera goes down with 
   expect(await ground(page)).toMatchObject({ engine: false, sources: 0 });
 });
 
+/* What the hills add to the zoom is never counted as chosen: zoomed by hand after a drag over them, the map has the zoom
+ * it would have without them, on the screen as soon as it is flat again and in what is saved. */
+const BY_HAND = {
+  'the wheel out': async (page, p) => { await page.mouse.move(p.x, p.y); for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(40); } },
+  'the wheel in, a notch at a time': async (page, p) => { await page.mouse.move(p.x, p.y); for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, -120); await page.waitForTimeout(700); } },
+  'a double click': async (page, p) => { await page.mouse.dblclick(p.x, p.y); },
+  'two fingers': async (page, p) => {
+    const cdp = await page.context().newCDPSession(page), touch = (type, half) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [-half, half].map((d, id) => ({ x: p.x + d, y: p.y, id })) });
+    await touch('touchStart', 60);
+    for (let half = 62; half <= 100; half += 2) { await touch('touchMove', half); await page.waitForTimeout(20); }
+    await page.waitForTimeout(300); // (held still: no glide)
+    await touch('touchEnd');
+    await cdp.detach();
+  },
+  // (the map has the keyboard since the drags)
+  'the + key': async page => { await page.keyboard.press('Equal'); },
+  'the arrow keys (moved, not zoomed)': async page => { await page.keyboard.press('ArrowUp'); }
+};
+for (const [what, zoom] of Object.entries(BY_HAND)) {
+  test('after drags over hills, zoomed by ' + what + ': counted from the zoom that was chosen', async ({ page }) => {
+    await hills(page, () => hillPng(512, 3000, 12));
+    const chosen = () => page.evaluate(() => MB.serializeProject().view.zoom), seen = [];
+    for (const threeD of [false, true]) {
+      await page.evaluate(on => { MB.terrain.setThreeD(on); MB.test.setCamera(0, 0); MB.test.setView(40.03, -100.05, 15.25); }, threeD);
+      await camera(page, 0, 50);
+      await still(page);
+      if (threeD) await settled(page);
+      for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await pull(page, { x: 420, y: 330 }, to); await still(page); }
+      if (threeD) { await settled(page); expect(Math.abs(await page.evaluate(() => MB.test.view().zoom) - 15.25), 'the hills change it').toBeGreaterThan(0.13); }
+      expect(await chosen()).toBe(15.25);
+      const list = [];
+      for (let i = 0; i < 2; i++) {
+        const was = JSON.stringify(await page.evaluate(() => MB.test.view()));
+        await zoom(page, await at(page, { x: 440, y: 350 }));
+        await page.waitForTimeout(500);
+        await still(page);
+        expect(JSON.stringify(await page.evaluate(() => MB.test.view())), 'it does something').not.toBe(was);
+        if (threeD) await settled(page);
+        list.push(await chosen());
+      }
+      await page.evaluate(() => MB.test.tiltTo(0));
+      await page.waitForFunction(() => !MB.test.camera().pitch);
+      await still(page);
+      list.push(await page.evaluate(() => MB.test.view().zoom));
+      seen.push(list);
+    }
+    for (const [i, z] of seen[0].entries()) expect(seen[1][i], 'as without the hills, ' + i + ' of ' + seen.join(' and ')).toBeCloseTo(z, 5);
+  });
+}
+
 test('drags over hills leave the flat map the whole zoom it had', async ({ page }) => {
   await hills(page);
   await page.evaluate(() => MB.test.setView(40.03, -100.05, 12));

@@ -611,6 +611,56 @@ test('the zoom a drag over hills leaves is the ground\'s, and goes with it; a zo
   assert.equal(a.map.getZoom(), 10, 'zoomed meanwhile: that counts');
 });
 
+test('zoomed by hand on hills the map counts from the chosen zoom: what the hills add is never taken for chosen', () => {
+  const a = standing(() => 0, 1), gl = a.gl, tr = gl.transform, seen = [];
+  // the engine's: its handlers' view of the camera, and a wheel that aims at the next quarter from what it is shown
+  class View { get transform() { return this._map.transform; } get center() { return this._map.transform.center; } get zoom() { return this.transform.zoom; } }
+  const view = Object.assign(new View(), { _map: gl });
+  tr.applyConstrain = (at, zoom) => ({ zoom: Math.min(18, zoom) });
+  gl.scrollZoom = { _tr: view, _delta: 0, renderFrame() {
+    const e = this._tr.transform;
+    if (this._delta) { const from = this._targetZoom === undefined ? e.zoom : this._targetZoom; assert.ok(Math.abs(Math.log2(e.scale || Math.pow(2, e.zoom)) - e.zoom) < 1e-9); this._targetZoom = e.applyConstrain(null, Math.round((from + this._delta) * 4) / 4).zoom; this._delta = 0; }
+    seen.push(e.zoom);
+    return { zoomDelta: this._targetZoom - e.zoom };
+  } };
+  a.map.setGround(true);
+  a.tilt(40);
+  const drag = hill => { a.hill = hill; tr.recalculateZoomAndCenter(gl.terrain); gl.fire('moveend'); };
+  const turn = (notches, hill) => { gl.handlers = { _terrainMovement: true }; for (const by of notches) { gl.scrollZoom._delta = by; gl._zoom += gl.scrollZoom.renderFrame().zoomDelta; gl.fire('move'); }
+    const during = a.map.flatZoom(); gl.scrollZoom._targetZoom = undefined; a.hill = hill; tr.recalculateZoomAndCenter(gl.terrain); gl.handlers = {}; gl.fire('moveend'); return during; };
+  const start = gl._zoom;
+  drag(-0.31);
+  assert.ok(Math.abs(view.zoom - start) < 1e-9, 'a double click and the keys');
+  assert.ok(Math.abs(turn([-0.25, -0.25], 0) - (start + 1 - 0.5)) < 1e-9, 'while it is zoomed');
+  assert.ok(Math.abs(gl._zoom - (start - 0.81)) < 1e-9, 'the hills keep their share');
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 0.5)) < 1e-9);
+  for (let i = 0; i < 20; i++) { drag(i % 2 ? 0.2 : -0.17); turn([i % 2 ? 0.25 : -0.25], 0.03); }
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 0.5)) < 1e-9, 'however often');
+  // fingers: by as much as they zoomed
+  gl.handlers = { _terrainMovement: true };
+  gl._zoom += 0.4;
+  gl.fire('move');
+  a.hill = 0;
+  tr.recalculateZoomAndCenter(gl.terrain);
+  gl.handlers = {};
+  gl.fire('moveend');
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 0.9)) < 1e-9);
+  a.tilt(0);
+  assert.ok(Math.abs(gl._zoom - (start - 0.1)) < 1e-9, 'flat it is the chosen one');
+  assert.ok(Math.abs(view.zoom - gl._zoom) < 1e-9);
+  // the ground taken off in the middle of a turn of the wheel: nothing of that turn is left for the next drag
+  a.tilt(40);
+  drag(0.3);
+  gl.scrollZoom._delta = 0.25;
+  gl._zoom += gl.scrollZoom.renderFrame().zoomDelta;
+  a.tilt(0);
+  gl.scrollZoom._targetZoom = undefined;
+  a.tilt(40);
+  const now = gl._zoom;
+  drag(0.2);
+  assert.ok(Math.abs(a.map.flatZoom() - 1 - now) < 1e-9);
+});
+
 test('what is laid out on the ground is told when it rests, and the floor under it lies only while it stands', async () => {
   const a = standing(() => 0, 1), told = [], floor = () => a.map.engineLayers().indexOf('mb-ground-floor');
   a.map.on('groundrest', () => told.push(1));
@@ -815,7 +865,7 @@ test('what a tile has risen to is what is drawn and what is read', () => {
 // The engine's insides the ground is read from: another version of it that names one of them otherwise is found here.
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
-  for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
+  for (const has of ['get zoom(){return this.transform.zoom}', 'this._tr=new tb(e)', 'const e=this._tr.transform;', 'e.applyConstrain(e.getCameraLngLat(),', '"number"!=typeof this._targetZoom?e.scale:', 'delete this._targetZoom', 'zoomDelta:n-e.zoom', 'getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
     'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
