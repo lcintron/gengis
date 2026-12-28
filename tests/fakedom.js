@@ -144,7 +144,10 @@ function makeDocument(ids) {
 
 // The globals a kit file is loaded with: a page, a window, and the few browser facts the kit reads.
 function makeWindow(doc, extra) {
+  // The window listens too: a press ends wherever on the page the button comes up.
+  const winEl = makeElement('div', doc);
   const win = Object.assign({
+    addEventListener: winEl.addEventListener, removeEventListener: winEl.removeEventListener, dispatch: winEl.dispatch,
     devicePixelRatio: 1,
     innerWidth: 1280,
     innerHeight: 800,

@@ -185,7 +185,7 @@ window.MB = window.MB || {};
       // pointer has passed the click tolerance, so this is exactly "the camera was dragged, not clicked".
       this._cameraDragged = false;
       this._gl.on('mousedown', () => { this._cameraDragged = false; });
-      this._gl.on('touchstart', () => { this._cameraDragged = false; this._press = null; });
+      this._gl.on('touchstart', () => { this._cameraDragged = false; this._pressStarts(null); });
       this._gl.on('rotatestart', () => { this._cameraDragged = true; });
       this._gl.on('pitchstart', () => { this._cameraDragged = true; });
 
@@ -849,6 +849,9 @@ window.MB = window.MB || {};
      *
      * The event is held until the button comes up, because a right press raises contextmenu before the drag on one
      * platform and after it on another, and only at the end is it known how far the hand went.
+     *
+     * The button comes up wherever the hand has got to - over the side panel as well as over the map - so the whole
+     * page is listened to for the end of a press, and for how far it went.
      */
     _relayMenu() {
       const host = this._gl.getCanvasContainer();
@@ -857,12 +860,26 @@ window.MB = window.MB || {};
       // is exactly the press this has to measure.
       this._press = null;
       host.addEventListener('mousedown', e => {
-        this._press = { x: e.clientX, y: e.clientY, far: 0, down: true, ended: 0, target: e.target };
+        this._pressStarts({ x: e.clientX, y: e.clientY, far: 0, down: true, ended: 0, target: e.target, button: e.button });
       }, true);
-      host.addEventListener('mousemove', e => {
+      const measure = e => {
         const p = this._press;
         if (p && p.down) p.far = Math.max(p.far, Math.abs(e.clientX - p.x), Math.abs(e.clientY - p.y));
-      }, true);
+      };
+      window.addEventListener('mousemove', measure, true);
+      const released = e => {
+        const p = this._press;
+        if (!p || !p.down || e.button !== p.button) return;
+        measure(e);
+        this._pressEnds();
+      };
+      window.addEventListener('mouseup', released, true);
+      window.addEventListener('pointerup', released, true);
+      // Taken away from the hand rather than let go of (a pen's press the browser took over, another window coming
+      // up): it is over, and what waited for its end never happens.
+      const broken = () => { this._pressEnders = null; this._pressEnds(); };
+      window.addEventListener('pointercancel', broken, true);
+      window.addEventListener('blur', broken); // (the window's own: a box in the page losing the keyboard does not bubble)
       const open = e => {
         const press = this.pressNow();
         if (press && press.far > CLICK_PX) return; // a right-drag: it turned the map, and it opens nothing
@@ -885,18 +902,18 @@ window.MB = window.MB || {};
         // Held while the button is still down (the page raises its menu before the drag on one system and after it
         // on another): only at the end is it known how far the hand went. Raised by the keyboard - Shift+F10, the
         // menu key - or by a long press of a finger, there is no press to wait for and it opens at once.
-        if (this._press && this._press.down) this._menuWaiting = e;
-        else open(e);
+        this.whenPressEnds(() => open(e));
       });
-      this._gl.on('mouseup', () => {
-        if (this._press) { this._press.down = false; this._press.ended = Date.now(); }
-        const waiting = this._menuWaiting;
-        this._menuWaiting = null;
-        if (waiting) open(waiting);
-        const enders = this._pressEnders;
-        this._pressEnders = null;
-        if (enders) for (const fn of enders) fn();
-      });
+    },
+    // A press begins (null: a finger's, which is no press here). Whatever still waited for the end of the one before
+    // it is dropped: it must not happen at the end of a press it has nothing to do with.
+    _pressStarts(press) { this._pressEnders = null; this._press = press; },
+    _pressEnds() {
+      const p = this._press;
+      if (p && p.down) { p.down = false; p.ended = Date.now(); }
+      const enders = this._pressEnders;
+      this._pressEnders = null;
+      if (enders) for (const fn of enders) fn();
     },
 
     _relayEvents() {

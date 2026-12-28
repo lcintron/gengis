@@ -635,3 +635,35 @@ test('a right-drag that began on a vertex handle turns the map and takes no poin
     expect((await ringOf(page, line)).length, 'a right-click on a handle is still a right-click').toBe(was - 1);
   }
 });
+
+// Where the system raises the menu at the press (a Mac, Linux), what it asks for waits for the button to come up -
+// and the button can come up anywhere on the page. (The menu is raised by hand here, so that it is at the press on
+// every system the suite runs on.)
+test('a right-drag let go of over the side panel leaves nothing behind for the next click', async ({ page }) => {
+  await start(page);
+  const line = await addFeature(page, { type: 'line', name: 'Route', points: [{ x: 330, y: 260 }, { x: 450, y: 300 }, { x: 540, y: 380 }] });
+  await tool(page, 'select');
+  await click(page, await hitPoint(page, line));
+  await still(page);
+  const was = (await ringOf(page, line)).length;
+  const rightDragToPanel = async from => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down({ button: 'right' });
+    await page.evaluate(p => document.elementFromPoint(p.x, p.y).dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: p.x, clientY: p.y, button: 2 })), from);
+    await page.mouse.move(1200, 600, { steps: 4 });
+    expect(await page.evaluate(() => !!document.elementFromPoint(1200, 600).closest('#map')), 'off the map').toBe(false);
+    await page.mouse.up({ button: 'right' });
+    await setCamera(page, 0, 0);
+    await still(page);
+  };
+
+  const box = await page.locator('.mb-vertex, .mb-handle, [data-mb-handle]').first().boundingBox();
+  await rightDragToPanel({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  await click(page, { x: 640, y: 480 });
+  expect((await ringOf(page, line)).length, 'the point is still there').toBe(was);
+
+  await rightDragToPanel(await at(page, { x: 640, y: 480 }));
+  await click(page, { x: 640, y: 480 });
+  expect(await page.evaluate(() => MB.contextMenu.isOpen()), 'and a left click opens no menu').toBe(false);
+});

@@ -164,7 +164,7 @@ function loadMap(mapOptions, winExtra) {
   engine.getCanvasContainer().clientHeight = container.clientHeight;
   map.invalidateSize();
   engine.fire('load'); // the engine announcing that its style is parsed
-  return { kit, map, gl: engine, doc, container, maplibregl, madeCanvases };
+  return { kit, map, gl: engine, doc, win, container, maplibregl, madeCanvases };
 }
 
 const VIEW = { center: [40.7128, -74.006], zoom: 13, minZoom: 0, maxZoom: 19 };
@@ -455,7 +455,6 @@ test('every event the app listens for arrives, in the app\'s own words', () => {
   }
   // The menu is the app's own rule on the page's own event, not the engine's (see _relayMenu).
   gl.getCanvasContainer().dispatch('contextmenu', { clientX: 10, clientY: 10 });
-  gl.fire('mouseup', { point: { x: 10, y: 10 }, originalEvent: {} });
   gl.fire('zoomend');
   gl.resize();
   assert.deepEqual(seen.filter(t => t === 'viewreset').length, 1, 'the end of a zoom is the redraw the app calls viewreset');
@@ -787,7 +786,7 @@ test('a press that turned the map is not a press that clicked it', () => {
 });
 
 test('a right-press that stayed still opens the menu, and one that turned the map opens nothing', () => {
-  const { map, gl } = loadMap(VIEW);
+  const { map, gl, win } = loadMap(VIEW);
   const seen = [];
   map.on('contextmenu', e => seen.push(e.containerPoint));
   // The press as the page reports it: the hand's own movement, which is what the kit measures (the engine stops
@@ -795,10 +794,10 @@ test('a right-press that stayed still opens the menu, and one that turned the ma
   const host = gl.getCanvasContainer();
   const press = (from, to) => {
     host.dispatch('mousedown', { clientX: from.x, clientY: from.y, button: 2 });
-    host.dispatch('mousemove', { clientX: to.x, clientY: to.y });
+    win.dispatch('mousemove', { clientX: to.x, clientY: to.y });
     // the page raises its menu while the button is still down on some systems, and after it on others
     host.dispatch('contextmenu', { clientX: to.x, clientY: to.y });
-    gl.fire('mouseup', { point: to, originalEvent: {} });
+    win.dispatch('mouseup', { clientX: to.x, clientY: to.y, button: 2 });
   };
 
   press({ x: 300, y: 200 }, { x: 302, y: 203 });
@@ -814,15 +813,15 @@ test('a right-press that stayed still opens the menu, and one that turned the ma
 });
 
 test('a menu asked for by the keyboard or by a finger is not read against the last drag of the mouse', () => {
-  const { map, gl } = loadMap(VIEW);
+  const { map, gl, win } = loadMap(VIEW);
   const seen = [];
   map.on('contextmenu', e => seen.push(e.containerPoint));
   const host = gl.getCanvasContainer();
 
   // a drag of the mouse, over and done with
   host.dispatch('mousedown', { clientX: 100, clientY: 100, button: 0 });
-  host.dispatch('mousemove', { clientX: 400, clientY: 100 });
-  gl.fire('mouseup', { point: { x: 400, y: 100 }, originalEvent: {} });
+  win.dispatch('mousemove', { clientX: 400, clientY: 100 });
+  win.dispatch('mouseup', { clientX: 400, clientY: 100, button: 0 });
   map._press.ended = Date.now() - 5000;     // a while ago: another gesture entirely
 
   // Shift+F10, or the menu key: no press at all, and the menu opens where the page puts it
@@ -835,6 +834,54 @@ test('a menu asked for by the keyboard or by a finger is not read against the la
   host.dispatch('contextmenu', { clientX: 310, clientY: 220 });
   assert.equal(seen.length, 2);
   assert.deepEqual([seen[1].x, seen[1].y], [310, 220]);
+});
+
+// The button comes up wherever the hand has got to. Let go over the side panel, the press used to stay open - and
+// where the system raises the menu at the press (a Mac, Linux), what waited for its end was then done at the end of
+// the next one: a left click opened the menu, or took a point off a line.
+test('a right-press let go of outside the map is over, and leaves nothing for the next one', () => {
+  const { map, gl, win } = loadMap(VIEW);
+  const host = gl.getCanvasContainer();
+  let menus = 0, done = 0;
+  map.on('contextmenu', () => menus++);
+  const down = (x, button) => host.dispatch('mousedown', { clientX: x, clientY: 200, button });
+  const held = () => { host.dispatch('contextmenu', { clientX: 300, clientY: 200 }); map.whenPressEnds(() => { if (!map.pressDragged()) done++; }); };
+
+  // dragged onto the panel: the only move that is seen of it is the one it is let go of with
+  down(300, 2);
+  held();
+  assert.deepEqual([menus, done], [0, 0], 'held while the button is down');
+  win.dispatch('mouseup', { clientX: 1500, clientY: 200, button: 2 });
+  assert.equal(map.pressDragged(), true, 'it was a drag');
+  assert.deepEqual([menus, done], [0, 0], 'so it opens nothing and does nothing');
+  down(300, 0);
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0 });
+  assert.deepEqual([menus, done], [0, 0], 'and neither does the left click after it');
+
+  // another button coming up is not this one, and a press the page was never told the end of does not outlive the next
+  down(300, 2);
+  held();
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0 });
+  assert.deepEqual([menus, done], [0, 0]);
+  down(300, 0);
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0 });
+  assert.deepEqual([menus, done], [0, 0], 'dropped when the next press begins');
+
+  // taken away from the hand, by the browser or by another window
+  for (const how of ['pointercancel', 'blur']) {
+    down(300, 2);
+    held();
+    win.dispatch(how, {});
+    assert.deepEqual([menus, done], [0, 0], how + ': it never became a click');
+    assert.equal(map._press.down, false, how + ': and it is over');
+  }
+
+  // and one that stayed still still does both, once
+  down(300, 2);
+  held();
+  win.dispatch('pointerup', { clientX: 300, clientY: 200, button: 2 });
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 2 });
+  assert.deepEqual([menus, done], [1, 1]);
 });
 
 test('the menu is the app\'s own, and the browser\'s never appears over the map', () => {
