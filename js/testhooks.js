@@ -27,7 +27,7 @@ window.MB = window.MB || {};
   // the box the map places (that is what carries the turn). A line or a shape has no element of its own here.
   function drawnEl(l) {
     const t = l && l.mb && l.mb.type;
-    if (t === 'text') return (l.pm && l.pm.textArea) || null;
+    if (t === 'text') return (l.textBox && l.textBox.area) || null;
     if (t !== 'marker' && t !== 'svg') return null;
     const el = l.getElement ? l.getElement() : null;
     if (!el) return null;
@@ -484,7 +484,7 @@ window.MB = window.MB || {};
         const p = cp(l.getLatLng());
         return MB.markerShape(m.style) === 'pin' ? { x: p.x, y: p.y - 18 } : p;
       }
-      if (t === 'text') { const ta = l.pm && l.pm.textArea; return ta ? elBox(ta) : cp(l.getLatLng()); } // the middle of its box
+      if (t === 'text') { const ta = l.textBox && l.textBox.area; return ta ? elBox(ta) : cp(l.getLatLng()); } // the middle of its box
       if (t === 'svg') return m.svg && m.svg.mode === 'ground' ? MB.test.center(id) : cp(MB.svgCenter(l));
       if (t === 'circle') return cp(MB.destination(l.getLatLng(), 90, l.getRadius())); // on its edge, due east
       const v = MB.test.vertices(id); // a line, shape or stroke: the middle of its first edge
@@ -555,14 +555,14 @@ window.MB = window.MB || {};
     textOf(id) { const l = at(id); return l ? MB.features.textOf(l) : null; },
 
     // The box a text is typed in, while it is on the map.
-    textBox(id) { const l = at(id); return (l && l.pm && l.pm.textArea) || null; },
+    textBox(id) { const l = at(id); return (l && l.textBox && l.textBox.area) || null; },
 
     // Select the text and put the caret in its box, as a click into it leaves things.
     focusText(id) {
       const l = at(id);
       if (!l) return false;
       MB.selectFeature(l);
-      try { l.pm.focus(); } catch (e) { return false; }
+      try { l.textBox.focus(); } catch (e) { return false; }
       return true;
     },
 

@@ -132,7 +132,7 @@ window.MB = window.MB || {};
       return { x0: a.x, y0: a.y, x1: c.x, y1: c.y };
     }
     if (!MB.map.hasLayer(layer)) return null; // a point object hidden: nothing drawn to measure
-    const el = layer.mb.type === 'text' ? layer.pm && layer.pm.textArea : layer.getElement && layer.getElement();
+    const el = layer.mb.type === 'text' ? layer.textBox && layer.textBox.area : layer.getElement && layer.getElement();
     const shown = el && (el.querySelector && el.querySelector('img, svg')) || el;
     if (!shown) return null;
     // Outside the view an element is hidden where it last was (js/mapkit/html.js): its box is carried to its place.

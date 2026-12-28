@@ -262,7 +262,7 @@ svg.mi { flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke: currentC
 .mb-scale-box.below .mb-rot-h::before { top: auto; bottom: 100%; }
 .mb-scale-box.dragging .mb-rot-h { opacity: .6; cursor: grabbing; }
 .mb-scale-box.frame .mb-rot-h, .mb-scale-box.no-rotate .mb-rot-h { display: none; } /* the Move tool's frame, a circle, a plain marker */
-#map.mb-scale-tool .mb-interactive, #map.mb-scale-tool .mb-svg-pin, #map.mb-scale-tool .pm-text-marker { cursor: pointer !important; }
+#map.mb-scale-tool .mb-interactive, #map.mb-scale-tool .mb-svg-pin, #map.mb-scale-tool .mb-text-marker { cursor: pointer !important; }
 body.presenting .mb-scale-box { display: none !important; }
 @media (pointer: coarse) {
   .mb-scale-h { width: 18px; height: 18px; margin: -9px 0 0 -9px; }
@@ -447,7 +447,7 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 /* ...except a text box while it is being written in: it holds still under the keyboard, however the map is turned
    while the words are going in, and lies back down on the ground the moment it is left (js/edit/text.js focuses
    it; nothing else about it changes). */
-.pm-textarea.mb-ground-angle:focus { rotate: none; }
+.mb-text-box.mb-ground-angle:focus { rotate: none; }
 
 /* ---------- what the map shows as HTML (js/mapkit/html.js) ----------
    A pane is a box of no size at the map's top-left corner, and everything in it is placed from there by a transform
@@ -654,12 +654,12 @@ path.mb-selected { filter: drop-shadow(0 0 3px rgba(29,179,169,.95)); }
   .mb-edit-h::after { content: ''; position: absolute; left: 50%; top: 50%; width: 32px; height: 32px; margin: -16px 0 0 -16px; }
 }
 
-.pm-text-marker .pm-textarea {
+.mb-text-marker .mb-text-box {
   font-family: var(--font); font-weight: 600; /* its shadow: the text's style (features.js) */
   border: 1px solid transparent; outline: none; resize: none; box-sizing: content-box;
 }
-.pm-text-marker .pm-textarea:not(.pm-disabled) { border-color: var(--accent); cursor: text; }
-.pm-text-marker .pm-textarea.pm-disabled { cursor: pointer; }
+.mb-text-marker .mb-text-box.mb-text-open { border-color: var(--accent); cursor: text; }
+.mb-text-marker .mb-text-box:not(.mb-text-open) { cursor: pointer; }
 
 /* ---------- sidebar ---------- */
 #sidebar {
@@ -954,7 +954,7 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
 .mb-scale-labels span:nth-child(3) { right: 0; }
 
 /* ---------- move tool ---------- */
-#map.mb-move .mb-interactive, #map.mb-move .mb-svg-pin, #map.mb-move .pm-text-marker { cursor: move !important; }
+#map.mb-move .mb-interactive, #map.mb-move .mb-svg-pin, #map.mb-move .mb-text-marker { cursor: move !important; }
 /* a line, shape, circle or picture the map draws itself: it is no element, so the cursor comes from the map, which
    says when the pointer is over one (js/mapkit/draw.js) */
 #map.mb-move.mb-over-object .maplibregl-canvas-container,

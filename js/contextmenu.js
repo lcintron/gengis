@@ -126,7 +126,7 @@ window.MB = window.MB || {};
         { sep: true }
       ];
       if (m.type === 'text') {
-        items.push({ label: 'Edit text', disabled: locked, action: () => { MB.tools.set('select'); MB.selectFeature(layer); try { layer.pm.focus(); } catch (e) { /* ignore */ } } });
+        items.push({ label: 'Edit text', disabled: locked, action: () => { MB.tools.set('select'); MB.selectFeature(layer); try { layer.textBox.focus(); } catch (e) { /* ignore */ } } });
       }
       items.push(
         { label: 'Rename…', disabled: locked, action: async () => {
@@ -232,7 +232,7 @@ window.MB = window.MB || {};
         { label: 'Add text here', action: () => {
           const f = MB.restoreFeature({ type: 'text', latlng: [ll.lat, ll.lng], text: 'Label', style: MB.deepClone(MB.currentStyle) });
           MB.commit('add text'); MB.tools.set('select'); MB.noteAdded(f);
-          if (f) { MB.selectFeature(f); try { f.pm.focus(); f.pm.textArea.select(); } catch (err) { /* ignore */ } }
+          if (f) { MB.selectFeature(f); try { f.textBox.focus(); f.textBox.area.select(); } catch (err) { /* ignore */ } }
         } },
         { label: 'Place image here', disabled: !hasSvg, action: () => {
           const id = (MB.svgPlace.svgId && MB.state.svgLibrary[MB.svgPlace.svgId]) ? MB.svgPlace.svgId : Object.keys(MB.state.svgLibrary)[0];

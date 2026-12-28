@@ -54,10 +54,9 @@ test('a marker is drawn, restyled and labelled by its shape; Properties offers t
 });
 
 test('a right-click on a marker, text or circle opens its menu and never takes it off the map', () => {
-  // Geoman's edit mode removed a marker (and a circle, and a text) on contextmenu unless preventMarkerRemoval: it
-  // was gone from the map but still in the project, unseen and saved. Nothing of the app's own ever does that -
-  // under a pick tool a right-click is the object's menu, and in a drawing tool it does nothing at all. (A vertex
-  // of a line or a shape is still taken away by a right-click on its handle: js/edit/handles.js.)
+  // One that did would be gone from the map but still in the project, unseen and saved. Under a pick tool a
+  // right-click is the object's menu, and in a drawing tool it does nothing at all. (A vertex of a line or a shape is
+  // taken away by a right-click on its handle: js/edit/handles.js.)
   const features = read('js/features.js');
   const menu = features.match(/layer\.on\('contextmenu', e => \{[\s\S]*?\n    \}\);/)[0];
   assert.match(menu, /if \(!MB\.tools\.picks\(MB\.tools\.current\)\) return;/, 'in a drawing tool: nothing');
@@ -66,24 +65,13 @@ test('a right-click on a marker, text or circle opens its menu and never takes i
 });
 
 test('a right-click on a marker never takes it off the map: no edit mode in a draw tool, and no removal handler', () => {
-  // The marker tool put every marker into edit mode (Geoman's markerEditable defaults to true), and setGlobalOptions
-  // re-registered edit mode's contextmenu removal on a marker it had just disabled: the listener leaked, so a
-  // right-click on the pin removed the marker from the map while the project kept it.
-  const tools = read('js/tools.js');
   // The marker tool makes a plain marker and hands it over (js/edit/draw.js): there is no edit mode in any of the
   // drawing modes at all, so none of them can leave a removal handler on a pin.
   const draw = read('js/edit/draw.js');
   assert.match(draw, /MB\.tools\.created\('marker', L\.marker\(ll, \{ icon: style\(\)\.markerStyle\.icon \}\)\);/);
-  // the one thing left in the drawing modes that still wears the plugin's name is the box a text is written in,
-  // which is the text's own and is asked for nothing but the keyboard (js/edit/text.js)
-  assert.equal(draw.split('\n').filter(l => /\.pm\b/.test(l)).length, 2, 'on two lines, and nowhere else');
-  assert.match(draw, /if \(layer\.pm && layer\.pm\.enable\) layer\.pm\.enable\(\);\s*\n\s*if \(layer\.pm && layer\.pm\.focus\) layer\.pm\.focus\(\);/);
-  // The plugin whose edit mode removed a marker on a right-click is not in this build at all: nothing loads it, and
-  // js/tools.js holds no patch of its prototypes any more. What keeps the guarantee is the two things above - no
-  // edit mode in any drawing mode, and nothing in the object's own menu that removes it.
-  assert.doesNotMatch(tools, /L\.PM/, 'js/tools.js reaches for no plugin');
-  const scripts = (read('index.html').match(/<script[^>]*>/gi) || []).join(' ');
-  assert.doesNotMatch(scripts, /geoman|leaflet/i, 'and the page loads none');
+  // the box a text is written in is asked for the keyboard and for nothing else (js/edit/text.js)
+  assert.equal(draw.split('\n').filter(l => /\.textBox\b/.test(l)).length, 2, 'on two lines, and nowhere else');
+  assert.match(draw, /if \(layer\.textBox && layer\.textBox\.enable\) layer\.textBox\.enable\(\);\s*\n\s*if \(layer\.textBox && layer\.textBox\.focus\) layer\.textBox\.focus\(\);/);
 });
 
 test('a click on an object with attributes shows them, with no data under it too', () => {
@@ -128,7 +116,7 @@ test('review fixes: a description with no line break tags keeps its lines; a fil
     assert.equal(MB.markerIcon({ markerShape: bad }).options.className, 'mb-pin');
   }
   // the move cursor is the tool's own, on the map itself, so a marker given a new icon mid-drag keeps it
-  assert.match(read('css/app.css'), /#map\.mb-move \.mb-interactive, #map\.mb-move \.mb-svg-pin, #map\.mb-move \.pm-text-marker \{ cursor: move !important; \}/);
+  assert.match(read('css/app.css'), /#map\.mb-move \.mb-interactive, #map\.mb-move \.mb-svg-pin, #map\.mb-move \.mb-text-marker \{ cursor: move !important; \}/);
 });
 
 test('the click that ends a drag of an object opens no popup', () => {

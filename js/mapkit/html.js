@@ -553,7 +553,7 @@ window.MB = window.MB || {};
         // place): what this element is, is only the 12 px box a plain div icon has always been, which is what the
         // words are placed around. Sized differently - or not at all - every text in an existing project is drawn
         // a few pixels off where it was drawn before.
-        o.icon = new kit.DivIcon({ className: 'pm-text-marker', html: '' });
+        o.icon = new kit.DivIcon({ className: 'mb-text-marker', html: '' });
       }
       const icon = o.icon.createIcon(this._icon);
       let fresh = false;
@@ -580,7 +580,7 @@ window.MB = window.MB || {};
       if (fresh) this.getPane().appendChild(this._icon);
       this._initInteraction();
       if (shadow && freshShadow) { const under = this.getPane('shadowPane'); under.appendChild(this._shadow); this._map._htmlPane(under); }
-      if (this.options.textMarker) textBox(this);
+      if (this.options.textMarker) drawTextBox(this);
     },
     _removeIcon() {
       if (this.options.riseOnHover) this.off({ mouseover: this._bringToFront, mouseout: this._resetZIndex });
@@ -830,11 +830,11 @@ window.MB = window.MB || {};
   /* ---------------------------------------------------------------- a text, shown
    * A text object is a marker whose element holds the box its words are in. Here is the box: read-only, with the
    * size, the scaling and the turn the project gives it - which is what js/features.js styles and js/testhooks.js
-   * reads, through the same members the previous drawing plugin offered (pm.textArea, pm.getText, pm.setText).
+   * reads, through what the marker carries (marker.textBox: the box's element, and what it says).
    * Writing in it is the editor's (js/edit/text.js), which is handed the box at the end of this. */
-  function textBox(marker) {
+  function drawTextBox(marker) {
     const el = marker._icon;
-    el.classList.add('pm-text-marker');
+    el.classList.add('mb-text-marker');
     // The same box, whatever element the marker is drawn with. A text taken off the map and put back (a hidden
     // layer, an undo, a project rebuilt) is given a new element, and a new box in it would come back empty and
     // unstyled: the app styles a text once, when it is added, and never again.
@@ -842,7 +842,7 @@ window.MB = window.MB || {};
     if (ta && ta.parentNode !== el) el.appendChild(ta);
     if (!ta) {
       ta = document.createElement('textarea');
-      ta.className = 'pm-textarea pm-disabled';
+      ta.className = 'mb-text-box'; // (and mb-text-open while it is open for writing: js/edit/text.js)
       ta.readOnly = true;
       ta.rows = 1;
       ta.wrap = 'off'; // a text keeps the lines it was written in: nothing is wrapped for it
@@ -859,25 +859,25 @@ window.MB = window.MB || {};
     }
     marker._mbTextArea = ta;
     // Every answer is about the box this object has now, never the one it had the first time it was drawn: a text
-    // hidden and shown again, or restyled, is given a new element, and a `pm` that had closed over the old box
+    // hidden and shown again, or restyled, is given a new element, and a textBox that had closed over the old one
     // would answer for a box no longer on the page (which reads as a text with no words in it).
-    marker.pm = marker.pm || {
-      textArea: null,
-      getText() { return this.textArea ? this.textArea.value : ''; },
+    marker.textBox = marker.textBox || {
+      area: null,
+      getText() { return this.area ? this.area.value : ''; },
       setText(v) {
-        if (!this.textArea) return this;
-        this.textArea.value = v == null ? '' : String(v);
-        sizeTextArea(this.textArea);
+        if (!this.area) return this;
+        this.area.value = v == null ? '' : String(v);
+        sizeTextArea(this.area);
         return this;
       },
       enable() { return this; },
       disable() { return this; },
       enabled() { return false; }
     };
-    marker.pm.textArea = ta;
-    marker.pm.setText(marker.options.text || '');
-    // Writing in it is the editor's (js/edit/text.js): it puts the rest of `pm` there - enable, disable, focus - and
-    // everything the box tells the app while it is written in. Without it the box is a box of words and read-only.
+    marker.textBox.area = ta;
+    marker.textBox.setText(marker.options.text || '');
+    // Writing in it is the editor's (js/edit/text.js): it puts the rest of `textBox` there - enable, disable, focus -
+    // and everything the box tells the app while it is written in. Without it the box is words, and read-only.
     if (MB.edit && MB.edit.text && MB.edit.text.attach) MB.edit.text.attach(marker);
   }
   // The box is as large as the words in it, and never smaller than the box every text has always had. The size is

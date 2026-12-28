@@ -160,20 +160,15 @@ function loadGeometry() {
       bindTooltip(t) { this.text = t; }, setTooltipContent(t) { this.text = t; }, addTo() { return this; } })
   };
   const on = {};
-  // The plugin's draw tools, each of which remembers the last catch it announced (vendor/geoman: _snapLatLng, which
-  // it keeps through its own disable and enable - what finishing a shape with the tool kept active does).
-  const Draw = { shapes: ['Marker', 'Line', 'Polygon', 'Rectangle', 'Circle', 'Text'] };
-  Draw.shapes.forEach(sh => { Draw[sh] = {}; });
   const removed = [];
   M.map = {
     createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer(l) { removed.push(l); },
-    on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); },
-    pm: { Draw }
+    on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); }
   };
   const ctx = { MB: M, L, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
   vm.runInNewContext(snap + '\n' + geo, ctx, { filename: 'js/geometry.js (snap, geometry)' });
   M.geometry.init();
-  return { MB: M, Draw, removed, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
+  return { MB: M, removed, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
 }
 
 const D2R = Math.PI / 180;
@@ -350,7 +345,6 @@ test('a turned rectangle keeps its corners through a save, an undo, a copy and a
   assert.ok(rect, 'js/features.js restores a rectangle in a case of its own');
   assert.match(rect[1], /const ring = MB\.rectRing\(all\)/, 'the corners to keep, or null for the box');
   assert.match(rect[1], /layer\.setLatLngs\(ring\.map\(p => L\.latLng\(p\.lat, p\.lng\)\)\)/);
-  assert.match(rect[1], /layer\.pm\._setAngle\(MB\.ringAngle\(ring\)\)/, 'and its angle, so dragging a corner keeps it rectangular');
   assert.match(rect[1], /L\.rectangle\(L\.latLngBounds\(all\), st\)/, 'an upright one is still built from its bounds');
   // the strict test is for an import only: a polygon tagged "rectangle" that is not one keeps its shape
   assert.match(read('js/storage.js'), /const rect = p\.type === 'rectangle' && MB\.isRectRing\(rings\[0\], true\);/);

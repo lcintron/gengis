@@ -893,7 +893,7 @@ test('a text in a group keeps its place in it, however often the group is scaled
     MB.textShownSize = st => st.textSize;
     const out = () => map.toScreen(text.getLatLng()).y > 600;
     map.hiddenAt = l => (l === text && out() ? kit.point(0, 0) : null);
-    text.pm = { textArea: Object.assign(element(), { getBoundingClientRect() {
+    text.textBox = { area: Object.assign(element(), { getBoundingClientRect() {
       const p = out() ? kit.point(0, 0) : map.toScreen(text.getLatLng()), h = text.mb.style.textSize * 1.2 + 6, w = 60 + h;
       return { left: p.x - w / 2, top: p.y - h / 2, right: p.x + w / 2, bottom: p.y + h / 2, width: w, height: h };
     } }) };
@@ -1111,7 +1111,7 @@ test('a marker, a stroke of ink and a picture have no handles, and a text is giv
   // A text is written in instead, and a refresh must never put its box out again: the caret is in it.
   const text = shape('t', 'text', []);
   let enabled = 0, disabled = 0;
-  text.pm = { enable() { enabled++; }, disable() { disabled++; } };
+  text.textBox = { enable() { enabled++; }, disable() { disabled++; } };
   text.getLatLng = () => ({ lat: 0, lng: 0 });
   MB.featureLayers.t = text;
   MB.edit.handles.attach(text);

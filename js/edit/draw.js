@@ -376,8 +376,8 @@ window.MB = window.MB || {};
         const layer = L.marker(ll, { textMarker: true, text: '' });
         MB.tools.created('text', layer);
         // the box takes the keyboard the moment it is there, so what is typed next goes into the text just placed
-        if (layer.pm && layer.pm.enable) layer.pm.enable();
-        if (layer.pm && layer.pm.focus) layer.pm.focus();
+        if (layer.textBox && layer.textBox.enable) layer.textBox.enable();
+        if (layer.textBox && layer.textBox.focus) layer.textBox.focus();
         return;
       }
       MB.tools.created('marker', L.marker(ll, { icon: style().markerStyle.icon }));

@@ -64,11 +64,9 @@ const RULES = [
   // a private member (the app's own data keys are not one)
   [new RegExp(`[\\w$)\\]]\\s*\\.\\s*_(?!(${DATA_KEYS})\\b)[A-Za-z_$]`), 'a private member (._x)'],
   [new RegExp(`\\[\\s*['"]_(?!(${DATA_KEYS})\\b)[A-Za-z_$]`), 'a private member, by name (["_x"])'],
-  // the drawing plugin
-  [/\.\s*pm\b/, 'the drawing plugin on a layer (.pm)'],
-  [/\[\s*['"]pm['"]/, 'the drawing plugin, by name (["pm"])'],
-  [/(^|[^\w$])pm-[a-z]/i, 'a pm-* class'],
-  [/(^|[^\w$])pm:[a-z]/i, 'a pm: event'],
+  // the box a text is written in, on the layer that carries it (MB.test.textBox(id) is the hook for it)
+  [/\.\s*textBox\b(?!\s*\()/, 'a text\'s box on its layer (.textBox)'],
+  [/\[\s*['"]textBox['"]/, 'a text\'s box, by name (["textBox"])'],
   // asking a layer object for anything at all, whichever way it was reached (MB.selected, a multi-selection, a restore)
   [new RegExp(`\\.\\s*(${ACCESSORS})\\s*\\(`), 'a library accessor'],
   // a point the library holds in its own kind of object, read off something of the app's (MB.locate.fix, an event).
@@ -81,7 +79,7 @@ const RULES = [
   [new RegExp(`(querySelector(All)?|locator|\\$\\$?)\\(\\s*['"](${ELEMENTS})['"]`), 'an element of the library\'s own drawing'],
   [new RegExp(`['"](${ELEMENTS})\\s*[.#[:]`), 'a selector on an element of the library\'s own drawing'],
   [/cursor-marker/, 'the draw cursor\'s own class'],
-  [/\[[^\]]*=\s*['"][^'"\]]*(leaflet|geoman|maplibre|pm-)/i, 'an attribute selector naming the library']
+  [/\[[^\]]*=\s*['"][^'"\]]*(leaflet|geoman|maplibre)/i, 'an attribute selector naming the library']
 ];
 
 // The first rule a line breaks, or null.
@@ -117,9 +115,7 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'page.locator(\'[class*="leaflet"]\')',
     "page.locator('.leaflet-control-zoom-in')",
     "page.locator('.leaflet-marker-icon')",
-    "page.locator('.pm-textarea')",
     "page.locator('#map .cursor-marker')",
-    "page.locator('[data-x=\"pm-text\"]')",
     // the map and its layers, however they are reached
     'MB.map.setView([40, -100], 14)',
     'MB.map.eachLayer(fn)',
@@ -140,13 +136,12 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.locate.fix.latlng.lat',
     "const east = info.latlng.lng;",
     'MB.search.marker._latlng.lat',
-    // the library global and the drawing plugin
+    // the library global, and a text's box
     "L['marker'](latlng)",
     'new L.Marker(latlng)',
     'L.circle(ll, { radius: 5 })',
-    "layer['pm'].enable()",
-    'layer.pm.focus()',
-    "map.on('pm:create', fn)"
+    "layer['textBox'].enable()",
+    'layer.textBox.focus()'
   ];
   const allowed = [
     // the app's own markup and classes
@@ -167,6 +162,7 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.test.ring(id)',
     'MB.test.onMap(id)',
     'MB.test.shownAngle(id)',
+    'MB.test.textBox(id).value',
     'MB.serializeProject().features',
     'MB.test.location().at.lat',
     'MB.selected.mb.type',
@@ -179,8 +175,6 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     "test.skip(await page.evaluate(() => MB.test.engine) !== 'leaflet');",
     // names that only read like the library's
     '{ rpm: 90, alt: 100 }',
-    "const when = '3:15 pm: sunset';",
-    '// shown at 5pm: nothing else',
     'const L = points.length;',
     'expect(L.toFixed(1)).toBe(\'12.0\');',
     'const id = f.attributes._id;',

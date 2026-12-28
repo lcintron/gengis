@@ -228,7 +228,7 @@ test('a marker\'s color is a color or the default: a file\'s own value never wri
 test('a placed icon marker takes the automatic palette color, as every new object does: never the picker\'s', () => {
   const tools = read('js/tools.js'), icons = read('js/icons.js');
   const place = tools.match(/MB\.iconPlace = \{[\s\S]*?\n  \};/)[0];
-  // the marker tool's color, from Geoman's pm:create, and the icon tool's: the same call
+  // the marker tool's color (MB.tools.created), and the icon tool's: the same call
   assert.match(tools, /MB\.addFeature\(layer, \{ type, layerId: MB\.activeLayer\(\)\.id, style: MB\.newShapeStyle\(true\) \}\)/);
   assert.match(place, /const style = Object\.assign\(MB\.newShapeStyle\(true\), \{ markerShape: 'icon', markerIcon: icon\.name, markerHalo: icon\.halo !== false \}\)/);
   assert.doesNotMatch(place, /color:|MB\.icons/, 'no color of the picker\'s is put on the marker');

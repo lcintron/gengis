@@ -851,13 +851,13 @@ test('a text object is a box of its words, read-only until the editor lands', ()
   const { kit, map } = load();
   const t = kit.marker([40, -100], { textMarker: true, text: 'Two\nlines' }).addTo(map);
   const el = t.getElement();
-  assert.ok(el.classList.contains('pm-text-marker'), 'the class the app styles a text by');
+  assert.ok(el.classList.contains('mb-text-marker'), 'the class the app styles a text by');
   const ta = el.querySelector('textarea');
   assert.ok(ta, 'with the box its words are in');
   assert.equal(ta.value, 'Two\nlines');
   assert.equal(ta.readOnly, true, 'which is only written in once the editor opens it (js/edit/text.js)');
-  assert.equal(t.pm.getText(), 'Two\nlines', 'and the app reads it the way it always has');
-  t.pm.setText('Other');
+  assert.equal(t.textBox.getText(), 'Two\nlines', 'and the app reads it the way it always has');
+  t.textBox.setText('Other');
   assert.equal(ta.value, 'Other');
   // The element is the 12 px box a plain div icon has always been, placed around the text's own point; the words
   // sit in the box inside it, which sizes itself (where they sit around the point is the text's own anchoring).
@@ -878,14 +878,14 @@ test('a text object is a box of its words, read-only until the editor lands', ()
 test('a text hidden and shown again still says what it says, and still takes a new text', () => {
   const { kit, map } = load();
   const t = kit.marker([40, -100], { textMarker: true, text: 'First words' }).addTo(map);
-  const firstBox = t.pm.textArea;
+  const firstBox = t.textBox.area;
   t.remove();            // (a hidden layer, an undo, a project rebuilt: the element goes)
   t.addTo(map);
-  const box = t.pm.textArea;
+  const box = t.textBox.area;
   assert.equal(box, firstBox, 'the box it was drawn with comes back with it, words, styling and all');
   assert.equal(box.parentNode, t.getElement(), 'inside the element the map places now');
-  assert.equal(t.pm.getText(), 'First words', 'and it still says what it said');
-  t.pm.setText('Rewritten');
+  assert.equal(t.textBox.getText(), 'First words', 'and it still says what it said');
+  t.textBox.setText('Rewritten');
   assert.equal(box.value, 'Rewritten', 'and Properties still changes it');
 });
 
@@ -893,11 +893,11 @@ test('a text styled while it is outside the view is still sized by its words', (
   const { kit, map } = load();
   // far enough out to be culled (a project load styles every text it holds, wherever the view is)
   const t = kit.marker([40, -140], { textMarker: true, text: 'Hidden but measured' }).addTo(map);
-  const ta = t.pm.textArea;
+  const ta = t.textBox.area;
   assert.equal(t.getElement().style.visibility, 'hidden', 'it is hidden, not taken out of the page');
   ta.scrollWidth = 180;
   ta.scrollHeight = 30;
-  t.pm.setText('Hidden but measured');
+  t.textBox.setText('Hidden but measured');
   assert.equal(ta.style.width, '181px', 'the browser could still measure it');
   assert.equal(ta.style.height, '30px');
 });
@@ -909,19 +909,19 @@ test('the box a text is written in is never smaller than the box a text has alwa
   // those words two pixels off where they have always been.
   const { kit, map } = load();
   const t = kit.marker([40, -100], { textMarker: true, text: 'Hello' }).addTo(map);
-  const ta = t.pm.textArea;
+  const ta = t.textBox.area;
   ta.scrollWidth = 9; ta.scrollHeight = 13;      // what a 10 px font on one line really needs
-  t.pm.setText('Hello');
+  t.textBox.setText('Hello');
   assert.deepEqual([ta.style.width, ta.style.height], ['17px', '21px'], 'the two floors, and the pixel the width takes');
   ta.scrollWidth = 121; ta.scrollHeight = 30;    // a 24 px font: its words ask for more than the floors
-  t.pm.setText('Hello');
+  t.textBox.setText('Hello');
   assert.deepEqual([ta.style.width, ta.style.height], ['122px', '30px']);
   // With a background the padding is added around what is set here, and the browser's own measurements already hold
   // it - both paddings in the height, only the left one in the width. The floors are read before that, as they were.
   ta.style.boxSizing = 'content-box';
   ta.style.paddingTop = '2px'; ta.style.paddingBottom = '2px'; ta.style.paddingLeft = '6px';
   ta.scrollWidth = 76; ta.scrollHeight = 21;
-  t.pm.setText('Hello');
+  t.textBox.setText('Hello');
   assert.deepEqual([ta.style.width, ta.style.height], ['71px', '17px'], 'which is the box of a 14 px text with a background');
 });
 

@@ -17,9 +17,7 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 // An object of the project as the editing still holds one: a test watches whether anything is pushed at it.
 function fakeLayer(type) {
-  const l = { mb: { id: 'f1', type }, pm: { options: {}, sets: [] } };
-  l.pm.setOptions = o => { l.pm.sets.push(Object.assign({}, o)); Object.assign(l.pm.options, o); };
-  return l;
+  return { mb: { id: 'f1', type } };
 }
 
 // MB.tools' own snapping methods, run over stubs for everything else they touch (the style of tests/shapes.test.js).
@@ -180,7 +178,7 @@ test('the setting reaches the tool in hand and the object being edited the momen
   g.tools.current = 'select';
   g.tools.applySnapping();
   assert.deepEqual(g.refreshed, [line], 'its handles are put out again');
-  assert.deepEqual(line.pm.sets, [], 'and the object is told nothing at all');
+  assert.deepEqual(Object.keys(line), ['mb'], 'and nothing is put on the object itself');
 
   // on again, the same way round
   g.MB.state.snapping = true;

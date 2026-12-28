@@ -69,7 +69,7 @@ window.MB = window.MB || {};
     const px = SIZE[kind] || 14;
     const h = L.marker(ll, {
       icon: L.divIcon({ className: 'mb-edit-h mb-' + kind, iconSize: [px, px], iconAnchor: [px / 2, px / 2] }),
-      keyboard: false, zIndexOffset: 2000, bubblingMouseEvents: false, pmIgnore: true, pane: 'mb-edit'
+      keyboard: false, zIndexOffset: 2000, bubblingMouseEvents: false, pane: 'mb-edit'
     }).addTo(MB.map);
     h._mb = Object.assign({ kind, path: [], i: 0 }, info || {});
     const el = h.getElement();
@@ -365,7 +365,7 @@ window.MB = window.MB || {};
       onRemove = () => edit.handles.detach();
       layer.on('remove', onRemove);
       if (layer.mb.type === 'text') {
-        try { if (layer.pm && layer.pm.enable) layer.pm.enable(); } catch (err) { console.warn(err); }
+        try { if (layer.textBox && layer.textBox.enable) layer.textBox.enable(); } catch (err) { console.warn(err); }
         return;
       }
       build(layer);
@@ -379,7 +379,7 @@ window.MB = window.MB || {};
       if (onRemove) layer.off('remove', onRemove);
       onRemove = null;
       if (layer.mb.type === 'text') {
-        try { if (layer.pm && layer.pm.disable) layer.pm.disable(); } catch (err) { console.warn(err); }
+        try { if (layer.textBox && layer.textBox.disable) layer.textBox.disable(); } catch (err) { console.warn(err); }
       }
     },
 

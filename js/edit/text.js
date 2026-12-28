@@ -2,12 +2,12 @@
  * and the box keeping the size of what it holds.
  *
  * The box itself belongs to the map (js/mapkit/html.js draws a text as a marker whose element holds a textarea, and
- * sizes it); what is here is everything about writing in one, which is what the previous drawing plugin did:
+ * sizes it); what is here is everything about writing in one:
  *
  *   - enable() opens it for writing, disable() closes it again. Only the object the Select tool has picked is open
  *     (js/edit/handles.js), so a press anywhere else is a press on the map, as it always was.
- *   - the box says what happens to it in the three events the app listens for: pm:textchange while it is written
- *     in, pm:textfocus and pm:textblur as the keyboard arrives and leaves. js/features.js decides what each means
+ *   - the box says what happens to it in the three events the app listens for: textchange while it is written
+ *     in, textfocus and textblur as the keyboard arrives and leaves. js/features.js decides what each means
  *     for the project - a draft that holds nothing leaves no trace, words typed are one undo step, a text emptied
  *     on purpose is removed and says so.
  *   - while it is open the press in it is the caret's: the map neither pans nor draws from it, a click in it is not
@@ -23,7 +23,7 @@ window.MB = window.MB || {};
   'use strict';
 
   const edit = MB.edit = MB.edit || {};
-  const boxOf = marker => (marker && marker.pm && marker.pm.textArea) || null;
+  const boxOf = marker => (marker && marker.textBox && marker.textBox.area) || null;
   const focused = ta => !!(ta && typeof document !== 'undefined' && document.activeElement === ta);
 
   // Where in the words a point on the page is, as a place in the box's text: the browser's own answer, which inside
@@ -72,10 +72,10 @@ window.MB = window.MB || {};
   // Opened for writing: the caret may go in, the words may change, and the presses in it are the box's own.
   function enable(marker) {
     const ta = boxOf(marker);
-    if (!ta) return marker.pm;
+    if (!ta) return marker.textBox;
     marker._mbTextOn = true;
     ta.readOnly = false;
-    ta.classList.remove('pm-disabled');
+    ta.classList.add('mb-text-open');
     ta.style.userSelect = '';
     // A click in the box of the picked text is the caret's and goes no further (js/mapkit/html.js reads this). Open
     // but not picked - a text just placed with the Text tool, once that tool has handed over to Select - the click is
@@ -84,26 +84,26 @@ window.MB = window.MB || {};
     // The keyboard stays where it is. A text is picked in many ways - the Layers list, a search, the attribute table,
     // Ctrl+D, a layer unlocked - and with the caret in its words Backspace would take a letter and not the object,
     // and the letter that arms a tool would be written into the text. Who means to write says so: a click in the
-    // words (caretFromClick), the Text tool and "Edit text" (pm.focus).
+    // words (caretFromClick), the Text tool and "Edit text" (textBox.focus).
     // A box that has the keyboard already - a text put back into edit mode while the caret is in it, which is what
     // clicking inside a box just written in does - says so here: nothing else would, and the app would never hear
     // that the box was left.
-    if (focused(ta)) marker.fire('pm:textfocus');
-    return marker.pm;
+    if (focused(ta)) marker.fire('textfocus');
+    return marker.textBox;
   }
 
   // Closed again: the keyboard goes first, so that what the box says is still its words when the app is told it was
   // left (js/features.js decides there whether a text was emptied on purpose).
   function disable(marker) {
     const ta = boxOf(marker);
-    if (!ta) return marker.pm;
+    if (!ta) return marker.textBox;
     marker._mbTextOn = false;
     if (focused(ta)) ta.blur();
     ta.readOnly = true;
-    ta.classList.add('pm-disabled');
+    ta.classList.remove('mb-text-open');
     ta.style.userSelect = 'none';
     ta._mbDisableClick = false;
-    return marker.pm;
+    return marker.textBox;
   }
 
   // The caret into the box. It throws when the text is not open for writing, which is what every caller is written
@@ -112,7 +112,7 @@ window.MB = window.MB || {};
     const ta = boxOf(marker);
     if (!ta || !marker._mbTextOn) throw new Error('The text is not open for writing');
     ta.focus({ preventScroll: true });
-    return marker.pm;
+    return marker.textBox;
   }
 
   /* The box being written in stays in sight when the map gets smaller: a phone's keyboard takes the lower half of the
@@ -189,13 +189,13 @@ window.MB = window.MB || {};
 
     ta.addEventListener('input', () => {
       const text = ta.value;
-      // sized to what it holds now, by the map's own sizing (pm.setText writes the value and sizes the box)
-      try { marker.pm.setText(text); } catch (err) { /* no box of its own yet */ }
-      marker.fire('pm:textchange', { text });
+      // sized to what it holds now, by the map's own sizing (setText writes the value and sizes the box)
+      try { marker.textBox.setText(text); } catch (err) { /* no box of its own yet */ }
+      marker.fire('textchange', { text });
     });
-    ta.addEventListener('focus', () => { watchSize(); marker.fire('pm:textfocus'); });
+    ta.addEventListener('focus', () => { watchSize(); marker.fire('textfocus'); });
     ta.addEventListener('blur', () => {
-      marker.fire('pm:textblur');
+      marker.fire('textblur');
       // The keyboard has left a box nobody has picked: it is a plain box again. A text placed with the Text tool is
       // written in without being selected (js/edit/draw.js asks its box for the keyboard as it places it), so
       // without this nothing would ever close that one - and an open box takes every press that lands in it, so the
@@ -242,14 +242,14 @@ window.MB = window.MB || {};
   edit.text = {
     // The box of a text, as the map has just drawn it: what writing in it is made of (js/mapkit/html.js calls this).
     attach(marker) {
-      const pm = marker && marker.pm;
-      if (!pm) return;
-      pm.enable = () => enable(marker);
-      pm.disable = () => disable(marker);
-      pm.enabled = () => !!marker._mbTextOn;
-      pm.focus = () => focus(marker);
-      pm.blur = () => { const ta = boxOf(marker); if (focused(ta)) ta.blur(); return pm; };
-      pm.hasFocus = () => focused(boxOf(marker));
+      const box = marker && marker.textBox;
+      if (!box) return;
+      box.enable = () => enable(marker);
+      box.disable = () => disable(marker);
+      box.enabled = () => !!marker._mbTextOn;
+      box.focus = () => focus(marker);
+      box.blur = () => { const ta = boxOf(marker); if (focused(ta)) ta.blur(); return box; };
+      box.hasFocus = () => focused(boxOf(marker));
       wire(marker);
       // It was open when the map drew it again (a restyle replaces the element): it stays open, and the box it is
       // open on is the one on the page now.

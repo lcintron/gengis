@@ -549,7 +549,7 @@ test('the Text tool places an empty box and asks it for the keyboard, and catche
   // the box a text is written in (js/edit/text.js): the one js/mapkit/html.js draws is read-only until it opens it
   const asked = [];
   g.MB.tools.created = (type, layer) => {
-    layer.pm = { enable() { asked.push('enable'); }, focus() { asked.push('focus'); } };
+    layer.textBox = { enable() { asked.push('enable'); }, focus() { asked.push('focus'); } };
     g.made.push({ type, layer, info: {} });
     return layer;
   };
