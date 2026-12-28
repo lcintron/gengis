@@ -63,6 +63,7 @@ function load() {
     getSize: () => kit.point(800, 600),
     getCenter: () => kit.latLng(0, 0),
     getZoom: () => 14,
+    getPitch: () => 0, // (a flat map: what is caught on a tilted one is tests/edit.test.js's)
     toScreen: ll => kit.point(ll.lng * 100, -ll.lat * 100),
     fromScreen: p => kit.latLng(-kit.point(p).y / 100, kit.point(p).x / 100),
     // the map's own projection, which a rectangle's corners are worked out in: this map is flat, so it is the same
