@@ -2,7 +2,8 @@
  * corners, a circle's center and the knob on its edge.
  *
  * One object at a time has them (what the Select tool picked), and they are markers of the map's own - placed by
- * their place, so the map moving or zooming carries them along with no code of ours. Dragging one is MB.edit.gesture
+ * their place, so the map moving or zooming carries them along with no code of ours, and a pan moves the pane they
+ * are in and none of them (js/mapkit/html.js). Dragging one is MB.edit.gesture
  * and what it catches is MB.edit.snap (js/edit/core.js), so Escape, a lost pointer, a second finger, a zoom and an
  * undo all end a drag the same way they end any other, and one gesture is one undo step.
  *
@@ -30,8 +31,6 @@ window.MB = window.MB || {};
   let attached = null;   // the object whose handles are out
   let marks = [];        // its handles, each with _mb: { kind, path, i }
   let onRemove = null;   // the listener that takes them off when the object leaves the map
-  let parked = false;    // the box is holding a pan of its own (see moved below)
-  let placedAt = null;   // the camera the handles were last placed at: { ref, at, zoom, bearing, pitch }
   let pressLive = false; // a press on a handle that has not been given up
 
   const deep = ll => (Array.isArray(ll) ? ll.map(deep) : L.latLng(ll.lat, ll.lng));
@@ -70,10 +69,6 @@ window.MB = window.MB || {};
       keyboard: false, zIndexOffset: 2000, bubblingMouseEvents: false, pmIgnore: true, pane: 'mb-edit'
     }).addTo(MB.map);
     h._mb = Object.assign({ kind, path: [], i: 0 }, info || {});
-    // While the whole box is taking a pan, no handle is placed on its own: the box has the movement already (see
-    // moved below).
-    const placeOne = h._mbPlace;
-    h._mbPlace = function (project, size) { if (!parked) placeOne.call(this, project, size); };
     const el = h.getElement();
     if (el) {
       // The engine pans from mousedown and touchstart, so a press that is the handle's is kept from it there rather
@@ -123,49 +118,6 @@ window.MB = window.MB || {};
     }
   }
 
-  /* ---------------------------------------------------------------- the map moving under them
-   * A handle is placed by its place, so the map carries it along with no code of ours - but the map places
-   * everything it draws as HTML on every frame, and an outline of two thousand points has four thousand handles on
-   * it. Writing four thousand positions a frame is most of a frame; the previous library wrote none, because it
-   * moved the pane they sat in and placed them again when the map came to rest. That is what this does: while the
-   * map is panning they are moved together, as one box, and each is placed again at the end.
-   *
-   * Only a pan: the moment the zoom changes they are placed one by one again (a scale cannot be shared out that
-   * way), which is what every other frame of the app does anyway. */
-
-  const paneEl = () => MB.map.getPane('mb-edit');
-  const camera = () => ({ zoom: MB.map.getZoom(), bearing: MB.map.getBearing(), pitch: MB.map.getPitch() });
-
-  // Every handle where its point is now, with the box they are in square again - and the camera they were placed at
-  // written down, because that is what the next frame asks about.
-  function place() {
-    const el = paneEl();
-    parked = false;
-    if (el && el.style.transform) { el.style.transform = ''; el.style.willChange = ''; }
-    marks.forEach(m => m.update());
-    if (!marks.length) { placedAt = null; return; }
-    const ref = MB.map.getCenter();
-    placedAt = Object.assign({ ref, at: MB.map.toScreen(ref) }, camera());
-  }
-
-  // A frame of a movement. The box may take the whole of it only when nothing but the place the camera looks at has
-  // changed since the handles were placed: a flat map, at the same zoom and bearing, moves every point on the ground
-  // by the same pixels. A zoom, a turn, a tilt, and any movement while the map is tilted move each of them
-  // differently, so each is placed - and so is every frame while a handle is in hand, which has to follow the
-  // pointer whatever the map does under it.
-  function moved() {
-    if (!marks.length) return;
-    const now = camera(), p = placedAt;
-    const shareable = p && !MB.edit.busy() && !now.pitch &&
-      p.zoom === now.zoom && p.bearing === now.bearing && p.pitch === now.pitch;
-    if (!shareable) { place(); return; }
-    const d = MB.map.toScreen(p.ref).subtract(p.at);
-    const el = paneEl();
-    if (!el) return;
-    if (!parked) { parked = true; el.style.willChange = 'transform'; } // one layer, moved, rather than redrawn
-    el.style.transform = 'translate3d(' + d.x + 'px,' + d.y + 'px,0)';
-  }
-
   /* ---------------------------------------------------------------- dragging one */
 
   // Whether this press is the handle's at all: the rule the gesture itself starts by (js/edit/core.js), read for a
@@ -182,9 +134,6 @@ window.MB = window.MB || {};
     if (!layer || MB.isFeatureLocked(layer)) return; // a locked object is picked and read, never reshaped
     if (!MB.edit.canStart(e)) return;                // Ctrl, the right button, a second finger: the map's, not ours
     pressLive = true;
-    // The map may still be gliding from a flick: the handles are placed one by one from here on, so the one in hand
-    // follows the pointer rather than the box it sits in.
-    if (parked) place();
     const kind = h._mb.kind;
     if (kind === 'center') grabCenter(layer, h, e);
     else if (kind === 'radius') grabRadius(layer, h, e);
@@ -393,12 +342,9 @@ window.MB = window.MB || {};
     get marks() { return marks.slice(); }, // (the tests read what is out; nothing in the app does)
 
     init() {
-      // A box of their own, above what the map draws and below the snap ring, so they can be moved as one while the
-      // map is panned (park above) without carrying every other marker with them.
+      // A box of their own, above what the map draws and below the snap ring.
       const pane = MB.map.createPane('mb-edit');
       pane.style.zIndex = 620;
-      MB.map.on('move zoom rotate pitch', moved);
-      MB.map.on('moveend zoomend rotateend pitchend viewreset resize', place);
       // Escape with a handle pressed but not yet dragged: the press is given up, and the point a midpoint would have
       // made is not made (the gesture itself says nothing, having never begun). Capture, and before any gesture's
       // own listener, so the key is seen whatever that does with it.
@@ -420,17 +366,12 @@ window.MB = window.MB || {};
         return;
       }
       build(layer);
-      place(); // (which writes down the camera they stand at: every frame of a movement is read against it)
     },
 
     detach() {
       const layer = attached;
       attached = null;
       marks.slice().forEach(drop);
-      parked = false;                                      // (nothing is left of a pan in hand: the box is square again)
-      placedAt = null;
-      const pane = MB.map.getPane && paneEl();
-      if (pane) { pane.style.transform = ''; pane.style.willChange = ''; }
       if (!layer) return;
       if (onRemove) layer.off('remove', onRemove);
       onRemove = null;

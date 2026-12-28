@@ -11,7 +11,7 @@
 // business leaving anything there. (tests/e2e/elevation.spec.js stops the same click for the same reason.)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, addFeature, click, selected, TILE_PNG } = require('./support/app');
+const { guard, start, addFeature, click, drag, still, selected, TILE_PNG } = require('./support/app');
 
 guard(test);
 
@@ -149,6 +149,39 @@ test('a PNG at 1x is the size of the map, with the shape\'s own fill on it and t
     // The map's controls are no part of it, so where the zoom buttons sit there is nothing but that same map -
     // pixel for pixel what the patch of bare map shows (a button drawn in would be its own light color).
     expect(rgb(controls), 'the map, not its controls, where the zoom buttons are').toEqual(rgb(bare));
+  } finally { await letSaveAgain(page); }
+});
+
+// A pan is taken by the box the pins are in, not by each pin (js/mapkit/html.js), and the picture is made from a copy
+// of the page: a pin has to be in it where the map has been dragged to.
+test('after a pan a pin is in the picture where it is on the map', async ({ page }) => {
+  await start(page, { tiles: true });
+  const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 }, style: { color: '#ff00ff', fillColor: '#ff00ff' } });
+  await catchSaves(page);
+  // The middle of everything magenta in the picture, from the place the pin stands on.
+  const inkFrom = async at => {
+    const ink = await page.evaluate(async i => {
+      const bitmap = await createImageBitmap(window.savedFiles[i].blob);
+      const el = document.createElement('canvas');
+      el.width = bitmap.width; el.height = bitmap.height;
+      const ctx = el.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0);
+      const px = ctx.getImageData(0, 0, el.width, el.height).data;
+      let n = 0, x = 0, y = 0;
+      for (let k = 0; k < px.length; k += 4) if (px[k] > 200 && px[k + 1] < 60 && px[k + 2] > 200) { n++; x += (k / 4) % el.width; y += Math.floor(k / 4 / el.width); }
+      return { n, x: x / n, y: y / n };
+    }, at);
+    const pin = await center(page, id);
+    return { n: ink.n, x: ink.x - pin.x, y: ink.y - pin.y, pin };
+  };
+  try {
+    const before = await inkFrom((await exportMap(page, 'png', 1)).at);
+    expect(before.n, 'the pin is in the picture').toBeGreaterThan(50);
+    await drag(page, { x: 600, y: 450 }, { x: 687, y: 511 });
+    await still(page);
+    const after = await inkFrom((await exportMap(page, 'png', 1)).at);
+    expect(Math.hypot(after.pin.x - before.pin.x, after.pin.y - before.pin.y), 'the map was dragged').toBeGreaterThan(80);
+    expect(Math.hypot(after.x - before.x, after.y - before.y), 'and the pin stands on its place in the picture as before').toBeLessThanOrEqual(1);
   } finally { await letSaveAgain(page); }
 });
 

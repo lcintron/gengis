@@ -52,6 +52,57 @@ test('a pin is drawn where the engine draws the ground under it, through a pan a
   await agrees(page, id, 'in the frame the move is drawn in');
 });
 
+// A pan is taken by the boxes things are in and not by the things (js/mapkit/html.js), so where each really is has to
+// be read while the map is moving: in every frame of a flick and of the glide after it, off the page as it is drawn.
+for (const bearing of [0, 35]) {
+  test(`a pin, a text and the handles of a line stay on the ground in every frame of a flick (bearing ${bearing})`, async ({ page }) => {
+    await start(page);
+    const pin = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 } });
+    const text = await addFeature(page, { type: 'text', name: 'Words', at: { x: 520, y: 260 } });
+    const line = await addFeature(page, { type: 'line', points: [{ x: 300, y: 420 }, { x: 420, y: 470 }, { x: 560, y: 410 }] });
+    await tool(page, 'select');
+    await page.evaluate(b => MB.test.setCamera(b, 0), bearing);
+    await still(page);
+    await click(page, await page.evaluate(id => MB.test.hitPoint(id), line));
+    await expect(page.locator('#map .mb-edit-h.mb-vertex')).toHaveCount(3);
+    await still(page);
+
+    await page.evaluate(([ids, lineId]) => {
+      const watch = window.panWatch = { moved: 0, worst: 0, what: '', missed: 0, stop: false };
+      const map = document.getElementById('map').getBoundingClientRect();
+      const off = (what, p, q) => { const d = Math.hypot(p.x - q.x, p.y - q.y); if (!(d <= watch.worst)) { watch.worst = d; watch.what = what; } };
+      const places = ids.map(id => MB.test.ring(id)[0]), points = MB.test.ring(lineId);
+      let last = '';
+      const look = () => {
+        if (watch.stop) return;
+        const v = JSON.stringify(MB.test.view());
+        if (v !== last) { watch.moved++; last = v; }
+        ids.forEach((id, i) => {
+          const drawn = MB.test.drawnAt(id), ground = MB.test.enginePoint(places[i].lat, places[i].lng);
+          if (drawn) off(id, drawn, ground); else watch.missed++;
+          // and it can be pressed there, just above its foot (a glide may take it under the app's own panels)
+          const under = drawn ? document.elementsFromPoint(map.left + drawn.x, map.top + drawn.y - 12) : [];
+          if (i === 0 && !under.some(el => el.closest('.mb-marker-pane'))) watch.missed++;
+        });
+        document.querySelectorAll('#map .mb-edit-h.mb-vertex').forEach((el, i) => {
+          const r = el.getBoundingClientRect(), g = MB.test.enginePoint(points[i].lat, points[i].lng);
+          off('handle ' + i, { x: r.left + r.width / 2 - map.left, y: r.top + r.height / 2 - map.top }, g);
+        });
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, [[pin, text], line]);
+    await drag(page, { x: 640, y: 200 }, { x: 480, y: 330 }, { steps: 6 }); // let go while it is moving: it glides on
+    await page.waitForTimeout(300);
+    await drag(page, { x: 300, y: 200 }, { x: 460, y: 180 }, { steps: 25 });
+    await still(page);
+    const seen = await page.evaluate(() => { window.panWatch.stop = true; return window.panWatch; });
+    expect(seen.moved, 'the map was read while it moved').toBeGreaterThan(8);
+    expect(seen.missed, 'the pin could be pressed where it stood, in every frame').toBe(0);
+    expect(seen.worst, 'the furthest anything was from its place: ' + seen.what).toBeLessThanOrEqual(0.1);
+  });
+}
+
 test('a click picks a marker and is not also a click on the map', async ({ page }) => {
   await start(page);
   const id = await addFeature(page, { type: 'marker', at: { x: 420, y: 300 } });

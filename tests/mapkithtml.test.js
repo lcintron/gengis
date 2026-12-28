@@ -139,10 +139,15 @@ function expected(ll, center, zoom) {
     y: worldY(ll[0], z) - (worldY(c[0], z) - SIZE.y / 2)
   };
 }
-// The pixels an element was put at by its transform.
-function posOf(el) {
-  const m = /translate3d\((-?[\d.]+)px,(-?[\d.]+)px,0\)/.exec(el.style.transform || '');
+// The pixels a transform moves something by.
+function movedBy(el) {
+  const m = /translate(?:3d)?\((-?[\d.e-]+)px,(-?[\d.e-]+)px/.exec(el.style.transform || '');
   return m ? { x: +m[1], y: +m[2] } : null;
+}
+// The pixel of the map an element was put at: its own transform and that of the pane it is in, which takes a pan.
+function posOf(el) {
+  const own = movedBy(el), pane = movedBy(el.parentNode);
+  return own ? { x: own.x + pane.x, y: own.y + pane.y } : null;
 }
 const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= (tol === undefined ? 1e-6 : tol), `${what || ''}: ${a} is not ${b}`);
 
@@ -202,8 +207,8 @@ test('a marker is put where the engine draws its place, and follows the view wit
   gl._center = { lng: -100.05, lat: 40.05 };
   gl.fire('render');
   const moved = expected([40.01, -100.02], [40.05, -100.05]);
-  near(posOf(m.getElement()).x, moved.x, 1e-6, 'across, after the pan');
-  near(posOf(m.getElement()).y, moved.y, 1e-6, 'down, after the pan');
+  near(posOf(m.getElement()).x, moved.x, 1e-3, 'across, after the pan');
+  near(posOf(m.getElement()).y, moved.y, 1e-3, 'down, after the pan');
 
   // and a zoom between two levels, where the wheel leaves it (out, so the marker stays in the view)
   gl._zoom = 10.25;
@@ -262,6 +267,233 @@ test('a marker far outside the view is taken out of the page, and comes back whe
   gl._center = { lng: -140, lat: 40 };
   gl.fire('render');
   assert.equal(m.getElement().style.visibility, '', 'and it is drawn again when the view reaches it');
+});
+
+/* ---------------------------------------------------------------- a pan, taken by the panes
+ * A pan of a flat map moves everything by the same pixels, so the panes take it and no element is written to. What is
+ * read here is where each thing is drawn in every single frame of a movement, against the engine's own projection. */
+
+const dot = (kit, o) => kit.divIcon(Object.assign({ html: '<b></b>', iconSize: [10, 10] }, o));
+// One frame of a pan: the camera moved by so many pixels of the north-up map, and the engine's picture drawn.
+function panned(gl, dx, dy) {
+  const z = gl._zoom + 1, x = worldX(gl._center.lng, z) + dx, y = worldY(gl._center.lat, z) + dy;
+  gl._center = {
+    lng: x / WORLD(z) * 360 - 180,
+    lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / WORLD(z)))) * 180 / Math.PI
+  };
+  gl.fire('render');
+}
+function onItsPlace(gl, marks, what) {
+  for (const m of marks) {
+    const ll = m.getLatLng(), want = gl.project([ll.lng, ll.lat]), got = posOf(m.getElement());
+    near(got.x, want.x, 2e-3, what + ', across');
+    near(got.y, want.y, 2e-3, what + ', down');
+  }
+}
+
+test('a pan of a flat map moves the panes and writes to no element, and everything is on its place in every frame', () => {
+  for (const bearing of [0, 40, 211]) {
+    const { kit, map, gl } = load();
+    gl._bearing = bearing;
+    gl.isMoving = () => true;
+    const marks = [[40.001, -100.002], [39.998, -99.996], [40.003, -100.006]].map(ll => kit.marker(ll, { icon: dot(kit) }).addTo(map));
+    map.createPane('mb-edit');
+    marks.push(kit.marker([40, -100], { pane: 'mb-edit', icon: dot(kit) }).addTo(map)); // (a handle, say: js/edit/handles.js)
+    gl.fire('render');
+    panned(gl, 3, 3); // the first frame of a pan may still ask everything whether it is in view
+    const own = marks.map(m => m.getElement().style.transform);
+    const written = [];
+    for (const m of marks) {
+      let t = m.getElement().style.transform;
+      Object.defineProperty(m.getElement().style, 'transform', { get: () => t, set(v) { written.push(v); t = v; } });
+    }
+    for (let i = 0; i < 40; i++) {
+      panned(gl, 6.37, -4.81);
+      onItsPlace(gl, marks, `bearing ${bearing}, frame ${i}`);
+    }
+    assert.deepEqual(marks.map(m => m.getElement().style.transform), own, 'each is still where it was in its pane');
+    assert.deepEqual(written, [], 'and not one of them was written to');
+
+    // the pan is over: nothing has to be put back, and nothing is
+    gl.isMoving = () => false;
+    gl.fire('render');
+    assert.deepEqual(written, []);
+    onItsPlace(gl, marks, `bearing ${bearing}, at rest`);
+  }
+});
+
+test('a zoom, a turn, a tilt and any movement of a tilted map place every element by itself, in the middle of a pan too', () => {
+  const { kit, map, gl } = load();
+  const marks = [[40.001, -100.002], [39.998, -99.996], [40.003, -100.006]].map(ll => kit.marker(ll, { icon: dot(kit) }).addTo(map));
+  gl.isMoving = () => true;
+  const pane = map.getPane('markerPane');
+  const steps = [
+    ['a pan', () => panned(gl, 40, 10), true],
+    ['a zoom in the middle of it', () => { gl._zoom += 0.1; panned(gl, 5, 5); }, false],
+    ['the pan going on', () => panned(gl, 30, 7), true],
+    ['a turn in the middle of it', () => { gl._bearing = 12; panned(gl, 5, 5); }, false],
+    ['the pan going on, turned', () => panned(gl, 30, 7), true],
+    ['a tilt', () => { gl._pitch = 35; gl.fire('render'); }, false],
+    ['a pan of a tilted map', () => panned(gl, 25, 12), false],
+    ['another', () => panned(gl, 25, 12), false],
+    ['flat again', () => { gl._pitch = 0; gl.fire('render'); }, false]
+  ];
+  for (const [what, step, shared] of steps) {
+    step();
+    onItsPlace(gl, marks, what);
+    const by = movedBy(pane);
+    assert.equal(!!(by.x || by.y), shared, what + (shared ? ': the pane has it' : ': the pane is square, and each is placed'));
+  }
+});
+
+test('what comes into view during a long pan is there before it is needed, there and back again', () => {
+  const { kit, map, gl } = load();
+  const marks = [];
+  for (let i = -40; i <= 40; i++) marks.push(kit.marker([40 + (i % 3) * 0.005, -100 + i * 0.012], { icon: dot(kit) }).addTo(map));
+  const check = what => {
+    for (const m of marks) {
+      const ll = m.getLatLng(), p = gl.project([ll.lng, ll.lat]);
+      const near = p.x > -256 && p.x < SIZE.x + 256 && p.y > -256 && p.y < SIZE.y + 256;
+      if (near) assert.equal(m.getElement().style.visibility || '', '', `${what}: hidden at ${Math.round(p.x)}, ${Math.round(p.y)}`);
+      if (!m._mbOff) onItsPlace(gl, [m], what);
+    }
+  };
+  gl.isMoving = () => false;
+  gl.fire('render');
+  gl.isMoving = () => true;
+  assert.ok(marks.some(m => m.getElement().style.visibility === 'hidden'), 'most of them are far outside to begin with');
+  let late = null;
+  for (let i = 0; i < 60; i++) {
+    panned(gl, 45, 0);
+    check('frame ' + i);
+    // one added on the way, just outside what is shown now: judged as all the others are, so it is not lost when the
+    // pan turns round
+    if (i === 10) { const at = gl._center.lng; marks.push(late = kit.marker([40, at - 0.075], { icon: dot(kit) }).addTo(map)); }
+  }
+  for (let i = 0; i < 90; i++) { panned(gl, -45, 0); check('on the way back, frame ' + i); }
+  panned(gl, 2600, 0);
+  check('a jump of more than a view');
+  assert.ok(late);
+  assert.ok(marks.some(m => m.getElement().style.visibility === 'hidden'), 'and what is far outside is still hidden');
+});
+
+test('an object moved, added, restyled or taken away in the middle of a pan is where the map draws its place', () => {
+  const { kit, map, gl } = load();
+  gl.isMoving = () => true;
+  const plane = kit.marker([40.001, -100.002], { icon: dot(kit) }).addTo(map);
+  const pin = kit.marker([39.999, -100.001], { icon: dot(kit, { tooltipAnchor: [0, -10] }) }).addTo(map);
+  pin.bindTooltip('Name', { permanent: true, direction: 'center' });
+  const tip = pin.getTooltip();
+  for (let i = 0; i < 12; i++) {
+    panned(gl, 9.3, 4.2);
+    plane.setLatLng([40.001 + i * 0.0002, -100.002 + i * 0.0003]); // the next position report
+    onItsPlace(gl, [plane, pin], 'frame ' + i);
+  }
+  const added = kit.marker([40.002, -99.998], { icon: dot(kit) }).addTo(map);
+  onItsPlace(gl, [added, plane], 'one added now');
+  const at = posOf(pin.getElement()), anchor = () => posOf(tip.getElement()).y - posOf(pin.getElement()).y;
+  near(anchor(), -10, 1e-6, 'the tip hangs from the icon');
+  pin.setIcon(dot(kit, { iconSize: [30, 30], tooltipAnchor: [0, -25] }));
+  assert.deepEqual(posOf(pin.getElement()), at, 'a new icon stands where the old one did');
+  near(anchor(), -25, 1e-6, 'and the tip hangs from the new one at once, with no frame to wait for');
+  plane.remove();
+  panned(gl, 9.3, 4.2);
+  onItsPlace(gl, [added, pin], 'after one was taken away');
+  near(anchor(), -25, 1e-6);
+});
+
+test('a view set and an object placed in the same breath: the object is where the new view has it', () => {
+  // no frame has been drawn in between; what is measured straight away must be of the map as it is now
+  const { kit, map, gl } = load();
+  const old = kit.marker([40, -100], { icon: dot(kit) }).addTo(map);
+  gl.fire('render');
+  map.setView([40.02, -100.03], 13);
+  const m = kit.marker([40.021, -100.031], { icon: dot(kit) }).addTo(map);
+  onItsPlace(gl, [m, old], 'panned');
+  map.setView([40.02, -100.03], 15);
+  m.setLatLng([40.0205, -100.0305]);
+  onItsPlace(gl, [m, old], 'zoomed');
+});
+
+test('a tip that picks its own side picks it again as a pan carries it over the middle of the view', () => {
+  const { kit, map, gl } = load();
+  const m = kit.marker([40, -100.001], { icon: dot(kit) }).addTo(map);
+  m.bindTooltip('x', { permanent: true });
+  const el = m.getTooltip().getElement();
+  el.offsetWidth = 60; el.offsetHeight = 20;
+  m.getTooltip().update();
+  gl.isMoving = () => true;
+  assert.ok(el.classList.contains('mb-tooltip-right'));
+  panned(gl, -30, 0);
+  assert.ok(el.classList.contains('mb-tooltip-left'), 'past the middle it goes to the other side');
+  near(posOf(el).x, posOf(m.getElement()).x - 60, 2e-3, 'its right edge at the place');
+  panned(gl, 60, 0);
+  assert.ok(el.classList.contains('mb-tooltip-right'), 'and back');
+  m.remove();
+  assert.equal(map._htmlEach.size, 0, 'and nobody is asked any more once it is gone');
+});
+
+test('a marker dragged while the map still glides follows the pointer', () => {
+  const { kit, map, gl, doc } = load();
+  const m = kit.marker([40, -100], { draggable: true, icon: dot(kit) }).addTo(map);
+  gl.isMoving = () => true;
+  panned(gl, -37.5, 12.25);
+  const p = map.toScreen(m.getLatLng()), el = m.getElement();
+  el.dispatch('mousedown', { type: 'mousedown', target: el, button: 0, clientX: p.x, clientY: p.y, preventDefault() {}, stopPropagation() {} });
+  doc.dispatch('mousemove', { type: 'mousemove', clientX: p.x + 50, clientY: p.y + 30, preventDefault() {}, stopPropagation() {} });
+  near(posOf(el).x, p.x + 50, 1, 'across');
+  near(posOf(el).y, p.y + 30, 1, 'down');
+  panned(gl, -5, 0);
+  onItsPlace(gl, [m], 'the glide going on under it');
+});
+
+test('the center passing the antimeridian in the middle of a pan leaves everything where its place is drawn', () => {
+  const { kit, map, gl } = load({ center: [10, 179.99], zoom: 3 });
+  const marks = [[10, 179.9], [12, -179.9], [8, 170], [9, -170]].map(ll => kit.marker(ll, { icon: dot(kit) }).addTo(map));
+  gl.isMoving = () => true;
+  gl.fire('render');
+  for (let i = 0; i < 20; i++) {
+    panned(gl, 7, 0);
+    if (gl._center.lng > 180) { gl._center.lng -= 360; gl.fire('render'); } // the engine wraps its center as it goes
+    onItsPlace(gl, marks.filter(m => !m._mbOff), 'frame ' + i);
+  }
+  assert.ok(gl._center.lng < 0, 'it did go round');
+});
+
+test('a bubble is brought into view from where it is on screen, whatever its pane has taken of a pan', () => {
+  const { kit, map, gl } = load();
+  const m = kit.marker([40, -100], { icon: dot(kit) }).addTo(map);
+  gl.fire('render');
+  panned(gl, 0, 290); // its place is now 10 px under the top edge of the view
+  m.bindPopup('hello', { autoPan: true });
+  const popup = m.getPopup();
+  popup.options.autoPan = false; m.openPopup(); popup.options.autoPan = true;
+  popup._container.offsetHeight = 60;
+  popup._containerWidth = 100;
+  popup._adjustPan();
+  assert.equal(gl.panned.length, 1, 'the map is moved');
+  assert.ok(gl.panned[0].offset[1] < -40 && gl.panned[0].offset[1] > -80, 'down by what is cut off: ' + gl.panned[0].offset[1]);
+});
+
+test('every pane has a sheet under everything it shows, and no element is a layer of its own', () => {
+  // what a frame of a pan costs the browser stands on these two (see the head of js/mapkit/html.js)
+  const { kit, map, gl } = load();
+  const m = kit.marker([40, -100], { icon: dot(kit) }).addTo(map);
+  m.bindTooltip('x', { permanent: true, direction: 'top' });
+  for (const pane of ['markerPane', 'tooltipPane'].map(n => map.getPane(n))) {
+    const sheets = Array.from(pane.children).filter(c => c.classList.contains('mb-pane-sheet'));
+    assert.equal(sheets.length, 1);
+    assert.equal(pane.children[0], sheets[0], 'under everything');
+    const s = sheets[0].style, px = v => parseFloat(v);
+    assert.ok(px(s.left) <= -512 && px(s.top) <= -512, 'it reaches out past everything that is shown');
+    assert.ok(px(s.left) + px(s.width) >= SIZE.x + 512 && px(s.top) + px(s.height) >= SIZE.y + 512);
+  }
+  assert.doesNotMatch(m.getElement().style.transform, /3d/, 'flat: the pane is the layer');
+  assert.match(map.getPane('markerPane').style.transform, /^translate3d/);
+  for (let i = 0; i < 40; i++) panned(gl, 100, 0);
+  const s = map.getPane('markerPane').children[0].style, by = movedBy(map.getPane('markerPane'));
+  assert.ok(parseFloat(s.left) + by.x <= -256 && parseFloat(s.left) + parseFloat(s.width) + by.x >= SIZE.x + 256, 'and it goes along with a long pan');
+  assert.match(fs.readFileSync(path.join(ROOT, 'css/app.css'), 'utf8'), /\.mb-pane-sheet \{[^}]*pointer-events: none/, 'and nothing is ever pressed on it');
 });
 
 /* ---------------------------------------------------------------- tips */

@@ -118,7 +118,7 @@ function load() {
       else fn();
     },
     mouseEventToContainerPoint: e => kit.point(e.clientX, e.clientY),
-    // The boxes the map draws in, and the one the handles are moved as one in while the map is panned.
+    // The boxes the map draws in.
     createPane(name) { return (panes[name] = panes[name] || element()); },
     getPane(name) { return panes[name] || null; },
     // On the map, off the map: an object a test marks `onMap: false` is one a layer or a zoom rule hides.
@@ -900,8 +900,6 @@ function loadHandles() {
       getElement: () => el,
       getLatLng() { return m._latlng; },
       setLatLng(p) { m._latlng = kit.latLng(p.lat, p.lng); return m; },
-      update() { m.placed = (m.placed || 0) + 1; m.at = app.map.toScreen(m._latlng); return m; }, // (placed where its place is now)
-      _mbPlace() {},
       addTo(map) { map.addLayer(m); return m; }
     };
     return m;
@@ -1131,54 +1129,6 @@ test('the handles go when what they are on is hidden, by its own eye or by its l
   assert.deepEqual(Array.from(MB.map.getPane('mb-edit').children), [], 'and the box they were in is empty');
 });
 
-test('a handle is on its point in every frame of a pan, a turn, a tilt and a pan while tilted', () => {
-  // The box may take a movement whole only when every point on the ground moves by the same pixels: a flat map, at
-  // the zoom and bearing the handles were placed at. A turn, a tilt, a zoom and any movement while the map is
-  // tilted move each point differently, and then each handle is placed. What is read here is where a handle really
-  // is while the map is moving, not only where it ends up: the box's own shift plus where each was last placed.
-  const app = loadHandles();
-  const { MB, map } = app;
-  const ring = shape('p', 'polygon', lls([[0, 0], [0, 1], [-1, 1], [-1, 0]]).map(x => x), 'polygon');
-  MB.featureLayers.p = ring;
-  MB.edit.handles.attach(ring);
-
-  // the box's own movement, as the page would draw it
-  const shift = () => {
-    const t = map.getPane('mb-edit').style.transform || '';
-    const m = /translate3d\((-?[\d.]+)px,(-?[\d.]+)px/.exec(t);
-    return m ? { x: +m[1], y: +m[2] } : { x: 0, y: 0 };
-  };
-  // how far the worst handle is from the point it stands for, as both are drawn now
-  const drift = () => {
-    const d = shift();
-    return Math.max(...Array.from(MB.edit.handles.marks).map(h => {
-      const want = map.toScreen(h.getLatLng());
-      return Math.hypot(h.at.x + d.x - want.x, h.at.y + d.y - want.y);
-    }));
-  };
-  const placedSoFar = () => Array.from(MB.edit.handles.marks).reduce((n, h) => n + (h.placed || 0), 0);
-
-  const moves = [
-    ['a pan', [{ center: { lat: 0, lng: 0.1 } }, { center: { lat: 0.05, lng: 0.3 } }, { center: { lat: 0.2, lng: 0.6 } }], 'move', true],
-    ['a turn', [{ bearing: 5 }, { bearing: 20 }, { bearing: 45 }], 'rotate', false],
-    ['a tilt', [{ pitch: 10 }, { pitch: 30 }, { pitch: 55 }], 'pitch', false],
-    ['a pan while tilted', [{ center: { lat: 0.3, lng: 0.9 } }, { center: { lat: 0.4, lng: 1.2 } }], 'move', false],
-    ['a zoom', [{ zoom: 13.5 }, { zoom: 14 }], 'zoom', false]
-  ];
-  for (const [what, frames, event, shared] of moves) {
-    const before = placedSoFar();
-    for (const f of frames) {
-      Object.assign(map, f);
-      map.fire(event);
-      assert.ok(drift() < 0.001, what + ': a handle is off its point by ' + drift().toFixed(2) + ' px mid-movement');
-    }
-    if (shared) assert.equal(placedSoFar(), before, what + ': the box took it, and no handle was placed on its own');
-    else assert.ok(placedSoFar() > before, what + ': every handle was placed, the box being no use for it');
-    map.fire(event + 'end');
-    assert.ok(drift() < 0.001, what + ': and it is on its point once the map rests');
-  }
-});
-
 test('a press a handle refuses is left for the map, and one it takes is kept from it', () => {
   // Ctrl, the right button and a second finger turn, pinch and pan the camera, wherever they land: a handle must
   // not swallow them (the engine pans and zooms from mousedown and touchstart, so that is where they are kept).
@@ -1218,7 +1168,7 @@ test('Escape with a handle pressed and not yet dragged gives the press up: a mid
   assert.deepEqual(MB.commits, [], 'and nothing is saved');
 });
 
-test('a handle grabbed while the map is still gliding is placed on its own again, and follows the pointer', () => {
+test('a handle grabbed while the map is still gliding follows the pointer', () => {
   const app = loadHandles();
   const { MB, map } = app;
   const line = shape('l', 'line', lls([[0, 0], [0, 1], [-1, 1]]));
@@ -1228,42 +1178,15 @@ test('a handle grabbed while the map is still gliding is placed on its own again
 
   map.center = { lat: 0, lng: 0.2 };   // the glide a flick left behind
   map.fire('move');
-  assert.ok(map.getPane('mb-edit').style.transform, 'the box is holding the pan');
 
   const h = markOf(MB, 'vertex', 1);
   const at = map.toScreen(h.getLatLng());
   h.el.dispatch('pointerdown', press({ clientX: at.x, clientY: at.y, target: h.el }));
-  assert.equal(map.getPane('mb-edit').style.transform, '', 'the press puts every handle back on its own point');
   app.win.fire('pointermove', move(at.x + 40, at.y + 60));
   const moved = map.toScreen(h.getLatLng());
   assert.ok(Math.abs(moved.x - (at.x + 40)) < 1e-6 && Math.abs(moved.y - (at.y + 60)) < 1e-6, 'and it follows the pointer');
   app.win.fire('pointerup', up(at.x + 40, at.y + 60));
   assert.deepEqual(MB.commits, ['edit']);
-});
-
-test('while the map is panned the handles are moved as one, and placed again where it rests', () => {
-  // The map places everything it draws as HTML on every frame; four thousand handles are four thousand positions a
-  // frame. They are moved by their own box instead while a pan is under way, and placed one by one at the end.
-  const app = loadHandles();
-  const { MB, map } = app;
-  const line = shape('l', 'line', lls([[0, 0], [0, 1], [-1, 1]]));
-  MB.featureLayers.l = line;
-  MB.edit.handles.attach(line);
-  const pane = map.getPane('mb-edit');
-  const where = () => Array.from(MB.edit.handles.marks).map(m => px(map.toScreen(m.getLatLng()).x));
-  const placed = () => Array.from(MB.edit.handles.marks).filter(m => m.placed).length;
-
-  map.fire('movestart');
-  Array.from(MB.edit.handles.marks).forEach(m => { m.placed = 0; });
-  map.center = { lat: 0, lng: 0.5 };            // the map panned half a degree east
-  map.fire('move');
-  assert.equal(pane.style.transform, 'translate3d(-50px,0px,0)', 'the box they are in took the whole pan');
-  assert.equal(placed(), 0, 'and not one of them was placed on its own');
-
-  map.fire('moveend');
-  assert.equal(pane.style.transform, '', 'the box is square again');
-  assert.equal(placed(), Array.from(MB.edit.handles.marks).length, 'and every handle is placed where its point is');
-  assert.deepEqual(where(), [-50, 50, 50, 0, 50], 'which is where the map now draws those points');
 });
 
 test('a right-drag that began on a handle turns the map and takes no point away', () => {

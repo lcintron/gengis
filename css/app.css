@@ -432,6 +432,8 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-zoomctl a.mb-disabled { cursor: default; }
 /* the boxes the map draws its own things in (js/mapkit/map.js): one per pane, stacked by their own z-index */
 .mb-pane { position: absolute; left: 0; top: 0; }
+/* what lies under everything in a pane, with nothing to see and nothing to press: it keeps a pan cheap (js/mapkit/html.js) */
+.mb-pane-sheet { position: absolute; z-index: -2147483648; pointer-events: none; }
 /* The pointer over a line, shape, circle or picture the map has drawn (js/mapkit/draw.js finds it and sets this):
    objects drawn by the engine are not elements, so the cursor cannot come from one. */
 #map.mb-over-object .maplibregl-canvas-container,

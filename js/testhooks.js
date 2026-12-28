@@ -141,13 +141,15 @@ window.MB = window.MB || {};
     // The middle of the object, in pixels relative to #map.
     center(id) { const l = at(id), c = l && MB.featureCenter(l); return c ? cp(c) : null; },
 
-    // Where the object's drawing really is on screen, read off the element the map placed (null: nothing is drawn
-    // there - it is off the map, hidden, or too far outside the view to be worth drawing).
+    // Where the object's drawing really is on screen, read off the element the map placed and the pane it is in,
+    // which is what takes a pan (null: nothing is drawn there - it is off the map, hidden, or too far outside the
+    // view to be worth drawing).
     drawnAt(id) {
       const l = at(id), el = l && l.getElement && l.getElement();
       if (!el || !el.isConnected || el.style.visibility === 'hidden') return null;
       const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-      return { x: m.e, y: m.f };
+      const pane = new DOMMatrixReadOnly(getComputedStyle(el.parentNode).transform);
+      return { x: m.e + pane.e, y: m.f + pane.f };
     },
     // Where the engine itself puts a place, which is where it draws the ground. Any difference between this and
     // drawnAt for the same place is drift against the base map: what the eye sees as jitter while the map moves.

@@ -206,7 +206,7 @@ window.MB = window.MB || {};
       const el = marker.options.icon.createIcon();
       if (marker._extraClass) el.classList.add(marker._extraClass);
       el.style.visibility = 'hidden';
-      el.style.transform = 'translate3d(0px,0px,0)';
+      el.style.transform = map._htmlCorner(pane); // on whole pixels, wherever a pan has taken the pane
       pane.appendChild(el);
       built.push({ job, el, map });
     }

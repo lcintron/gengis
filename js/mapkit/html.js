@@ -11,18 +11,35 @@
  * north. An icon's size and anchor, and a tip's direction and offset, are worked out by the same arithmetic as before.
  *
  * ---------------------------------------------------------------- how they are placed
- * The previous library slid a pane as a whole while the map was panned and scaled it while it zoomed; this engine
- * redraws its own picture every frame instead, so there is nothing to slide against. Every element is therefore
- * placed afresh on the engine's 'render' - once for all of them, from one listener, never one listener each - with a
- * transform, and the arithmetic is the engine's own: flat and north-up it is the one linear formula the engine draws
- * its tiles with (so nothing can drift against the base map by a pixel), and the moment the camera is turned or
- * tilted it is the engine's projection itself. Positions are not rounded: a whole pixel per frame is exactly the
- * jitter a pan would show.
+ * Everything follows the engine's 'render' - one listener for all of it, never one each - with transforms, and the
+ * arithmetic is the engine's own: flat and north-up it is the one linear formula the engine draws its tiles with (so
+ * nothing can drift against the base map by a pixel), and the moment the camera is turned or tilted it is the
+ * engine's projection itself. Positions are not rounded: a whole pixel per frame is exactly the jitter a pan would
+ * show.
  *
- * An element further than one screen outside the view is hidden until it comes back, and not placed while it is: a
- * project of thousands of labels then costs one comparison each, not a style write. Hidden and not taken out of the
- * page, because what is drawn in it still has to be measurable - a text's box is sized from the words in it, and a
- * project load styles every text it holds, wherever the view happens to be.
+ * A pan of a flat map moves every place on the ground by the same pixels, so it is not shared out: the panes take it
+ * whole, one transform each, and the elements in them stay as they are - two thousand of them cost what one does.
+ * What an element's own transform holds is therefore its place in its pane: the pixel it had for the camera
+ * everything was last placed at (_frame), which is what every later frame is read against. Never the camera the
+ * movement began with, which is a frame older. The panes keep what they took when the pan is over - nothing has to
+ * be put back - until a zoom, a turn, a tilt, or any movement of a tilted map, which move each place differently:
+ * then the panes are square again and every element is placed by itself.
+ * So nothing outside this file reads a place on screen from an element's transform alone; its box answers that.
+ *
+ * Only the panes are drawn as layers of the browser's own. An element with a layer to itself (translate3d) is one
+ * more thing for the browser to lay over the map on every frame the map draws, moved or not, and two thousand of
+ * them are most of a phone's frame; the pane's one layer holds them all. What that costs is that the browser keeps,
+ * for each layer, the area where a touch or a wheel is the map's (the engine takes both), and adding up two thousand
+ * boxes scattered over a pane takes it longer still. So every pane has a sheet under everything in it - nothing to
+ * see and nothing to press (.mb-pane-sheet in css/app.css), as large as what is shown - and with that the area is one
+ * box from the start.
+ *
+ * An element well outside the view is hidden until it comes back, and not placed while it is: a project of thousands
+ * of labels then costs one comparison each, not a style write. Hidden and not taken out of the page, because what is
+ * drawn in it still has to be measurable - a text's box is sized from the words in it, and a project load styles
+ * every text it holds, wherever the view happens to be. While a pan runs nobody asks: a map at rest shows a wider
+ * ring around the view than it needs (SPARE_PAD), and only when the pan has used that up are they all asked again -
+ * those that stay as they are, are not written to, so nothing is seen of it.
  *
  * ---------------------------------------------------------------- pointers and the keyboard
  * One dispatcher, on the engine's canvas container, finds what was pressed by walking up from the element the event
@@ -39,14 +56,19 @@ window.MB = window.MB || {};
   const kit = MB.kit;
   const { DomUtil, DomEvent, point, latLng, stamp, extend } = kit;
 
-  // How far outside the view an element is still placed, in px. Beyond it nothing is drawn and nothing is measured.
+  // How far outside the view an element is always shown, in px. Beyond it nothing is drawn and nothing is measured.
   const OFF_SCREEN_PAD = 256;
+  // And how much further out they are shown ahead of a pan: how far the map can go before they are all asked again.
+  const SPARE_PAD = 256;
+  // The panes are put square again after this many px of panning, so that their pixels stay small numbers.
+  const FAR_SHIFT = 32768;
 
   /* ---------------------------------------------------------------- where everything is placed
-   * The map keeps one list of what it draws as HTML. Each of them answers _mbPlace(project, size), with the frame's
-   * own projection, and is free to do nothing if it has no element yet. */
+   * The map keeps one list of what it draws as HTML. Each of them answers _mbPlace(project, view) - a place to a
+   * pixel of its pane, and what of those pixels is on screen and what is shown (_htmlView) - and is free to do
+   * nothing if it has no element yet. */
 
-  /* The frame's projection: a place to a pixel of the map's element.
+  /* The camera's projection: a place to a pixel of the map's element.
    *
    * Flat, the ground is a plane on the screen however the map is turned, so the whole pass is arithmetic over the
    * Web Mercator pixel of each place:
@@ -56,31 +78,51 @@ window.MB = window.MB || {};
    *     here, so whatever the engine does with the camera is what the elements follow.
    * Tilted, the ground is no longer a plane on screen and only the engine can answer, so it is asked per element.
    *
-   * `one` says this is for a single element (a marker that has just moved): setting a turn up costs more than
-   * projecting one point, so that case asks the engine straight away. */
+   * What comes back is that camera and the two questions asked of it: where a place is (project), and how far the
+   * ground has moved on the screen since (shift) - which has an answer only while the camera has done nothing but pan
+   * over a flat map. */
   const TILE = 256;
-  function projector(map, one) {
-    const gl = map.engine();
+  function cameraFrame(map) {
+    const gl = map.engine(), size = map.getSize(), center = map._rawCenter();
+    const zoom = map.getZoom(), bearing = gl.getBearing(), pitch = gl.getPitch();
     const direct = ll => { const p = latLng(ll), s = gl.project([p.lng, p.lat]); return point(s.x, s.y); };
-    if (gl.getPitch() !== 0 || (one && gl.getBearing() !== 0)) return direct;
-    const zoom = map.getZoom();
-    if (gl.getBearing() === 0) {
-      const origin = kit.project(map._rawCenter(), zoom)._subtract(map.getSize().divideBy(2));
-      return ll => kit.project(ll, zoom)._subtract(origin);
+    // The same camera but for the place it looks at (a map of another size has its middle somewhere else).
+    const panned = () => {
+      const s = map.getSize();
+      return map.getZoom() === zoom && gl.getBearing() === bearing && gl.getPitch() === pitch && s.x === size.x && s.y === size.y;
+    };
+    if (pitch !== 0) {
+      return {
+        project: direct,
+        shift() {
+          if (!panned()) return null;
+          const c = map._rawCenter();
+          return c.lat === center.lat && c.lng === center.lng ? { x: 0, y: 0 } : null;
+        }
+      };
     }
-    const center = map._rawCenter();
     const origin = kit.project(center, zoom);
+    const moved = () => origin.subtract(kit.project(map._rawCenter(), zoom)); // on the map's own plane
+    if (bearing === 0) {
+      const corner = origin.subtract(size.divideBy(2));
+      return { project: ll => kit.project(ll, zoom)._subtract(corner), shift: () => (panned() ? moved() : null) };
+    }
     const mid = direct(center);
     // One tile east and one tile south of the middle, in the map's own plane: where those land says how the plane
     // lies on the screen.
     const east = kit.unproject(origin.add(point(TILE, 0)), zoom), south = kit.unproject(origin.add(point(0, TILE)), zoom);
     const ex = direct(east)._subtract(mid), sy = direct(south)._subtract(mid);
     const ax = ex.x / TILE, ay = ex.y / TILE, bx = sy.x / TILE, by = sy.y / TILE;
-    return ll => {
-      const p = kit.project(ll, zoom)._subtract(origin);
-      return point(mid.x + p.x * ax + p.y * bx, mid.y + p.x * ay + p.y * by);
+    const laid = p => point(p.x * ax + p.y * bx, p.x * ay + p.y * by);
+    return {
+      project: ll => laid(kit.project(ll, zoom)._subtract(origin))._add(mid),
+      shift: () => (panned() ? laid(moved()) : null)
     };
   }
+
+  // A shift as the page is told it: to the thousandth of a pixel, which no screen can show and which keeps a pan of
+  // whole pixels a pan of whole pixels (the arithmetic alone leaves -49.9999999998 behind).
+  const fine = v => Math.round(v * 1000) / 1000 || 0;
 
   kit.Map.include({
     /* The map listens for pointers from the moment it exists, not from the first thing it draws as HTML: what a
@@ -90,6 +132,13 @@ window.MB = window.MB || {};
       if (this._htmlOn) return;
       this._htmlOn = true;
       this._htmlDrawn = new Set();
+      this._htmlEach = new Set();          // those that are asked on every frame of a pan as well (a tip that picks its side)
+      this._htmlPanes = new Map();         // the panes that hold any of it, which are what a pan moves, and their sheets
+      this._htmlShift = { x: 0, y: 0 };    // how far they have been moved since everything was placed
+      this._htmlAsked = { x: 0, y: 0 };    // how far they had been when everything was last asked whether it is in view,
+      this._htmlPad = OFF_SCREEN_PAD;      // how far outside the view it was shown then,
+      this._htmlBox = null;                // and the box, in the panes' pixels, that comes to
+      this._frame = null;                  // the camera everything was placed at (cameraFrame)
       this._targets = this._targets || {};
       // One listener for every element there will ever be. The engine fires this once a frame while anything moves.
       this.engine().on('render', () => this._placeHtml());
@@ -98,23 +147,82 @@ window.MB = window.MB || {};
 
     _htmlAdd(obj) {
       this._htmlStart();
+      this._htmlPane(obj.getPane());
       this._htmlDrawn.add(obj);
-      const size = this.getSize();
-      obj._mbPlace(projector(this), size);
+      this._placeOne(obj);
     },
-    _htmlRemove(obj) { if (this._htmlDrawn) this._htmlDrawn.delete(obj); },
+    _htmlRemove(obj) { if (this._htmlDrawn) { this._htmlDrawn.delete(obj); this._htmlEach.delete(obj); } },
+    // A pane that holds something drawn here, and so moves with a pan from now on. (It carries its transform from
+    // the start: a pane given its first one in the middle of a pan has everything in it laid out for it anew.)
+    _htmlPane(pane) {
+      if (!pane || this._htmlPanes.has(pane)) return;
+      const sheet = DomUtil.create('div', 'mb-pane-sheet');
+      pane.insertBefore(sheet, pane.firstChild || null);
+      this._htmlPanes.set(pane, sheet);
+      movePane(pane, this._htmlShift);
+      if (this._htmlBox) laySheet(sheet, this._htmlBox);
+    },
+    // What puts an element of someone else's at the very corner of the map's own element, whatever its pane has
+    // taken of a pan (js/mapkit/picture.js measures one there).
+    _htmlCorner(pane) {
+      const s = this._htmlPanes && this._htmlPanes.has(pane) ? this._htmlShift : { x: 0, y: 0 };
+      return moveTo(-s.x || 0, -s.y || 0);
+    },
 
-    // One pass for everything the map draws as HTML.
+    // A frame the engine has drawn: everything where that frame's camera puts it.
     _placeHtml() {
       if (!this._htmlDrawn || !this._htmlDrawn.size) return;
-      const project = projector(this), size = this.getSize();
-      for (const obj of this._htmlDrawn) obj._mbPlace(project, size);
+      if (this._followCamera()) return;
+      // A frame of a map at rest asks everything again, and widens the ring that is shown ahead of the next pan.
+      if (!this.isMoving()) this._placeAll(OFF_SCREEN_PAD + SPARE_PAD);
     },
 
-    // One object placed again now, outside the frame's pass (it was just moved, or its icon was replaced).
+    /* The page brought to the camera as it is now. A pan is the panes'; anything else is every element's own, and so
+     * is the pan that has used up the ring of elements shown ahead of it. Answers whether every element was placed. */
+    _followCamera() {
+      const d = this._frame && this._frame.shift();
+      if (!d || Math.abs(d.x) > FAR_SHIFT || Math.abs(d.y) > FAR_SHIFT) {
+        this._frame = cameraFrame(this);
+        this._movePanes(0, 0);
+        this._placeAll(OFF_SCREEN_PAD + (this.isMoving() ? 0 : SPARE_PAD));
+        return true;
+      }
+      const x = fine(d.x), y = fine(d.y), was = this._htmlShift, asked = this._htmlAsked;
+      if (x === was.x && y === was.y) return false;
+      this._movePanes(x, y);
+      if (Math.max(Math.abs(x - asked.x), Math.abs(y - asked.y)) > this._htmlPad - OFF_SCREEN_PAD) {
+        this._placeAll(OFF_SCREEN_PAD + SPARE_PAD);
+        return true;
+      }
+      const view = this._htmlView();
+      for (const obj of this._htmlEach) obj._mbPlace(this._frame.project, view);
+      return false;
+    },
+    _movePanes(x, y) {
+      const s = this._htmlShift;
+      if (s.x === x && s.y === y) return;
+      this._htmlShift = { x, y };
+      for (const pane of this._htmlPanes.keys()) movePane(pane, this._htmlShift);
+    },
+    // The middle of the view in the panes' pixels as they are now, and the box things are shown in - which stays the
+    // one everything was last asked about, so that one object placed in between is judged as the others were.
+    _htmlView() { return { middle: this.getSize().x / 2 - this._htmlShift.x, box: this._htmlBox }; },
+    _placeAll(pad) {
+      const s = this._htmlShift, size = this.getSize();
+      this._htmlPad = pad;
+      this._htmlAsked = s;
+      this._htmlBox = { left: -s.x - pad, top: -s.y - pad, right: size.x - s.x + pad, bottom: size.y - s.y + pad };
+      for (const sheet of this._htmlPanes.values()) laySheet(sheet, this._htmlBox);
+      const project = this._frame.project, view = this._htmlView();
+      for (const obj of this._htmlDrawn) obj._mbPlace(project, view);
+    },
+
+    // One object placed again now, outside the frame's pass (it was just moved, or its icon was replaced) - for the
+    // camera as it is, which may have been moved since the last frame.
     _placeOne(obj) {
       if (!this._htmlOn) return;
-      obj._mbPlace(projector(this, true), this.getSize());
+      this._followCamera();
+      obj._mbPlace(this._frame.project, this._htmlView());
     },
 
     /* ---------------------------------------------------------------- what was pressed */
@@ -439,7 +547,7 @@ window.MB = window.MB || {};
       if (o.opacity < 1) this._updateOpacity();
       if (fresh) this.getPane().appendChild(this._icon);
       this._initInteraction();
-      if (shadow && freshShadow) this.getPane('shadowPane').appendChild(this._shadow);
+      if (shadow && freshShadow) { const under = this.getPane('shadowPane'); under.appendChild(this._shadow); this._map._htmlPane(under); }
       if (this.options.textMarker) textBox(this);
     },
     _removeIcon() {
@@ -470,6 +578,8 @@ window.MB = window.MB || {};
       this.options.icon = icon;
       if (this._sunk) this._touchDrawing();
       else if (this._map) { this._initIcon(); this._map._placeOne(this); }
+      // A tip hangs from the icon's anchor, and the new icon may have another one.
+      if (this._tooltip && this._tooltip._map) this._tooltip._map._placeOne(this._tooltip);
       if (this._popup) this.bindPopup(this._popup, this._popup.options);
       return this;
     },
@@ -496,11 +606,11 @@ window.MB = window.MB || {};
       return this.fire('move', { oldLatLng, latlng: this._latlng });
     },
 
-    _mbPlace(project, size) {
+    _mbPlace(project, view) {
       const el = this._icon;
       if (!el) return;
-      const p = project(this._latlng);
-      const off = p.x < -OFF_SCREEN_PAD || p.y < -OFF_SCREEN_PAD || p.x > size.x + OFF_SCREEN_PAD || p.y > size.y + OFF_SCREEN_PAD;
+      const p = project(this._latlng), box = view.box;
+      const off = p.x < box.left || p.y < box.top || p.x > box.right || p.y > box.bottom;
       // Hidden, not taken out of the page: an element with display:none has no size, and a text's box is sized from
       // the words in it the moment it is styled - which happens on every project load, for every object outside the
       // view. Hidden it still lays out and still measures, and it still takes no pointer and paints nothing.
@@ -530,7 +640,24 @@ window.MB = window.MB || {};
     }
   });
 
-  // One element at one pixel of the map. Written only when it has really moved, so an idle frame costs nothing.
+  const moveTo = (x, y) => 'translate3d(' + x + 'px,' + y + 'px,0)';
+  function movePane(pane, by) { pane.style.transform = moveTo(by.x, by.y); }
+  // The sheet under a pane, around everything the pane shows: the box it is shown in, and room for what is drawn
+  // around a place at its edge. In whole steps, so that zooming and panning hardly ever change it.
+  const SHEET_STEP = 512;
+  function laySheet(sheet, box) {
+    const down = v => (Math.floor(v / SHEET_STEP) - 1) * SHEET_STEP, up = v => (Math.ceil(v / SHEET_STEP) + 1) * SHEET_STEP;
+    const x = down(box.left), y = down(box.top), w = up(box.right) - x, h = up(box.bottom) - y;
+    const now = x + ' ' + y + ' ' + w + ' ' + h;
+    if (sheet._mbLaid === now) return;
+    sheet._mbLaid = now;
+    sheet.style.left = x + 'px';
+    sheet.style.top = y + 'px';
+    sheet.style.width = w + 'px';
+    sheet.style.height = h + 'px';
+  }
+
+  // One element at one pixel of its pane. Written only when it has really moved, so an idle frame costs nothing.
   function setPos(el, p, owner) {
     const x = p.x, y = p.y;
     if (owner) {
@@ -538,7 +665,7 @@ window.MB = window.MB || {};
       if (was && was.x === x && was.y === y) return;
       owner._mbPos = { x, y };
     }
-    el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+    el.style.transform = 'translate(' + x + 'px,' + y + 'px)'; // (no layer of its own: see the head of this file)
   }
 
   // Bring a place into view with a margin around it, as the previous library's panInside did.
@@ -813,15 +940,19 @@ window.MB = window.MB || {};
       return point(a || [0, 0]);
     },
 
+    _picksSide() { return !['top', 'bottom', 'center', 'right', 'left'].includes(this.options.direction); },
     // Which side of its place the tip sits on, and how far: the same arithmetic as before, with 'auto' putting it on
     // the side of the view that has the room.
-    _mbPlace(project, size) {
+    _mbPlace(project, view) {
       if (!this._container) return;
       const p = project(this._latlng);
       // Measured once and kept, because a project can hold hundreds of permanent labels - but a tip measured while
       // nothing of it was on screen measured nothing, so a width of zero is asked again until it is a real one.
       if (this._mbW === undefined || (!this._mbW && this._container.offsetWidth)) this._updateLayout();
       const w = this._mbW, h = this._mbH;
+      // The side it picks for itself is a question of where it is on screen, so a pan asks it on every frame - and so
+      // is a tip not measured yet, until it has been.
+      if (this._map) { const each = this._map._htmlEach; if (!w || this._picksSide()) each.add(this); else each.delete(this); }
       const offset = point(this.options.offset), anchor = this._getAnchor();
       let direction = this.options.direction, subX, subY;
       if (direction === 'top') { subX = w / 2; subY = h; }
@@ -829,7 +960,7 @@ window.MB = window.MB || {};
       else if (direction === 'center') { subX = w / 2; subY = h / 2; }
       else if (direction === 'right') { subX = 0; subY = h / 2; }
       else if (direction === 'left') { subX = w; subY = h / 2; }
-      else if (p.x < size.x / 2) { direction = 'right'; subX = 0; subY = h / 2; }
+      else if (p.x < view.middle) { direction = 'right'; subX = 0; subY = h / 2; }
       else { direction = 'left'; subX = w + (offset.x + anchor.x) * 2; subY = h / 2; }
       if (direction !== this._mbDir) {
         const c = this._container;
@@ -939,7 +1070,9 @@ window.MB = window.MB || {};
       const marginBottom = parseInt(window.getComputedStyle(this._container).marginBottom, 10) || 0;
       const height = this._container.offsetHeight + marginBottom;
       const width = this._containerWidth;
-      const at = point(this._containerLeft, -height - this._containerBottom).add(point(this._mbPos || { x: 0, y: 0 }));
+      map._placeOne(this); // (for the camera as it is now, so that what is read here is where the box really is)
+      const shift = map._htmlShift, pos = this._mbPos;
+      const at = point(this._containerLeft + pos.x + shift.x, pos.y + shift.y - height - this._containerBottom);
       const pad = point(this.options.autoPanPadding);
       const padTL = point(this.options.autoPanPaddingTopLeft || pad);
       const padBR = point(this.options.autoPanPaddingBottomRight || pad);
