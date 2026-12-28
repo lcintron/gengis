@@ -1895,7 +1895,10 @@ test('a failure is logged with what went wrong, and never with the address it we
     ['Request failed: ?a=1&to\nken=secret-key', 'secret-key'],
     ['Request failed: password=sec\nret-key', 'ret-key'],
     ['Request failed\nkey=secret-key', 'secret-key'],
-    ['Login failed for admin:sec\nret-key@gateway', 'ret-key']
+    ['Login failed for admin:sec\nret-key@gateway', 'ret-key'],
+    ['Failed to parse URL from https://t.example.com/wms?a=1&to\n    ken=secret-key', 'secret-key'],
+    ['Refused https://a.example/b then\ndata:text/plain;base64,secret-key', 'secret-key'],
+    ['Refused https://a.example/b by\nlocalhost/t/secret-key/1', 'secret-key']
   ];
   for (const [message, secret] of shapes) {
     const one = offlineApp(), O1 = one.MB.offline;

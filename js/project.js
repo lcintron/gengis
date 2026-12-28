@@ -29,7 +29,8 @@ window.MB = window.MB || {};
     'auth', 'authorization', 'signature', 'sig', 'secret', 'clientsecret', 'appid', 'ticket', 'session', 'sessionid',
     'password', 'passwd', 'pass', 'pwd']);
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
-  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_\t\n\r]/g, ''));
+  // (spaces too: the indentation of a file that wraps its lines, around a name or in the middle of it)
+  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_\s]/g, ''));
   // An address as the browser reads it: a tab or a line break in it is no part of it (a file that wraps its lines).
   // Everything here reads an address this way first: a credential's name may be the word that is broken in two.
   const unwrapped = u => String(u || '').replace(/[\t\n\r]+/g, '').trim();

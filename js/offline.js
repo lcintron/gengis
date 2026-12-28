@@ -681,7 +681,7 @@ window.MB = window.MB || {};
   // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
   const SECRET = '(?:x[-_]?)?api[-_]?key|auth[-_]?key|map[-_]?key|subscription[-_]?key|key|(?:access|auth|id)[-_]?token|token|auth|authorization|' +
     'signature|sig|(?:client[-_]?)?secret|app[-_]?id|ticket|session(?:[-_]?id)?|pass(?:word|wd)?|pwd';
-  const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*(?:[\\t\\n\\r]+\\S+)*', 'gi'); // (the value may go on after a line break)
+  const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*(?:[\\t\\n\\r]\\s*\\S+)*', 'gi'); // (the value may go on after a line break)
   const SAY = 1000; // how much of a message is read at all: a console line is 200 characters, so this is room enough
   const why = e => {
     const name = (e && e.name) || 'Error';
@@ -706,8 +706,10 @@ window.MB = window.MB || {};
       .replace(/\?[\w.%+-]+=\S*/g, '<address>');                        // a query of its own, with a name=value in it
     // An address may be broken over lines, in the middle of a key's name too, and the browser says it as it was given:
     // it is looked for with the breaks taken out as well. (First the values under a name that starts a line, which is
-    // no name of its own once it has the line before against it.)
-    const flat = said.replace(/[\t\n\r]+/g, ''), found = flat === said ? '' : hide(said.replace(SECRET_VALUE, '<address>').replace(/[\t\n\r]+/g, ''));
+    // no name of its own once it has the line before against it. And what is known by the word it starts with keeps
+    // a space there.) The indentation of the next line goes with the break.
+    const join = t => t.replace(/[\t\n\r]\s*(?=data:|localhost\b|www\.)/gi, ' ').replace(/[\t\n\r]\s*/g, '');
+    const flat = join(said), found = flat === said ? '' : hide(join(said.replace(SECRET_VALUE, '<address>')));
     const text = (found && found !== flat ? found : hide(said)).slice(0, 200).trim();
     return text ? name + ': ' + text : name;
   };

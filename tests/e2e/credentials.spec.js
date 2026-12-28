@@ -139,7 +139,7 @@ test('a project an earlier version saved with it opens with its map, and is kept
 // A file that wraps its lines: the browser drops the breaks from an address, so the map works here - and has to on the
 // other device as well, with nothing of the key whose name is broken in two in what goes there.
 test('a map source whose address is wrapped over lines draws here and on another device, without its key there', async ({ page, browser }) => {
-  const xml = XML.replace('https://wms.example.com/wms?api_key=SECRET-A', '\n    https://wms.exam\nple.com/\n\twms?api\n_key=SECRET-A\n').replace('&amp;token', '\n&amp;to\nken');
+  const xml = XML.replace('https://wms.example.com/wms?api_key=SECRET-A', '\n    https://wms.exam\n    ple.com/\n\twms?api\n    _key=SECRET-A\n').replace('&amp;token', '\n    &amp;to\n    ken');
   const { asked } = await start(page);
   await page.evaluate(async t => {
     await MB.mapSources.importFiles([new File([t], 'ours.xml')]);

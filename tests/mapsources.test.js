@@ -45,6 +45,17 @@ test('an address wrapped over lines is taken without the breaks: tiles, blended 
   assert.deepEqual(p.wmsParams, { token: 'T', MAP: '/maps/roads.map', TITLE: 'two words' });
 });
 
+test('the indentation of the lines goes with the breaks, and a space within a line is kept', () => {
+  const read = xml => plain(app().mapSources.parseSource(xml)).p;
+  assert.equal(read(tiles('\n      https://t.example.com/{$z}/{$x}/\n     {$y}.png?a=b c&amp;\r\n\t  k=1\n   ')).url, 'https://t.example.com/{z}/{x}/{y}.png?a=b c&k=1');
+  const p = read(wms('https://w.example.com/\n      wms?map=a&amp;\n      SERVICE=WMS', '\n      &amp;to\n    ken=T\n      &amp;MAP=/maps/\n      roads.map\n      &amp;TITLE=two words\n    '));
+  assert.equal(p.url, 'https://w.example.com/wms?map=a');
+  assert.deepEqual(p.wmsParams, { token: 'T', MAP: '/maps/roads.map', TITLE: 'two words' });
+  const t0 = Date.now();
+  for (const long of ['\n'.repeat(9e5), ('\n' + ' '.repeat(50)).repeat(17000), ' '.repeat(9e5)]) read(tiles('https://t.example.com/{$z}/{$x}/{$y}?a=' + long + '1'));
+  assert.ok(Date.now() - t0 < 2000, (Date.now() - t0) + ' ms');
+});
+
 test('a source an earlier version took with the breaks in it is updated by the same file, not added again', async () => {
   const xyz = { id: 'x', key: 'K', type: 'xyz', url: 'https://t.example.com/\n{z}/{x}/{y}.png' };
   let MB = app([xyz]);
@@ -57,6 +68,17 @@ test('a source an earlier version took with the breaks in it is updated by the s
   MB = app([was]);
   await MB.take(wms(stored.replace('&', '&amp;')));
   assert.deepEqual([MB.settings.providers.length, was.id, was.url], [1, 'w', stored]);
+
+  // with the indentation in its address too, or only that (as a project brought it here): found, and put right
+  const url = 'https://t.example.com/{$z}/{$x}/\n     {$y}.png';
+  for (const left of ['\n     ', '     ']) {
+    const old = { id: 'x', key: 'K', type: 'xyz', url: 'https://t.example.com/{z}/{x}/' + left + '{y}.png' };
+    const map = { id: 'w', key: '', type: 'wms', layers: 'roads', url: 'https://w.example.com/' + left + 'wms?map=a&' + left + 'SERVICE=WMS' };
+    MB = app([old, map]);
+    await MB.take(tiles(url));
+    await MB.take(wms('https://w.example.com/\n     wms?map=a&amp;\n     SERVICE=WMS'));
+    assert.deepEqual(MB.settings.providers.map(p => [p.id, p.url]), [['x', 'https://t.example.com/{z}/{x}/{y}.png'], ['w', 'https://w.example.com/wms?map=a']]);
+  }
 
   // and one with no breaks is told apart as it always was
   MB = app([{ id: 'w', key: '', type: 'wms', layers: 'roads', url: 'https://w.example.com/wms?map=a&SERVICE=WMS' }]);

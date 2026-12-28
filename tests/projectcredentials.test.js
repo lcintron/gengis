@@ -267,3 +267,18 @@ test('an address wrapped over lines is the same one: on both devices, saved by e
   // any other control character: no address, as before
   assert.equal(opens([], saved(source('w', 'map=\u0000a'))).count, 0);
 });
+
+test('a credential is seen with the indentation of a wrapped line around its name or in it, in every copy that is written', () => {
+  for (const q of ['map=a&      token=SECRET', 'map=a&to\n    ken=SECRET', 'token   =SECRET', '%20token=SECRET', 'map=a&\n      api_\n      key=SECRET']) {
+    const def = source('w', q, { wmsParams: { '  token': 'SECRET', 'to\n    ken': 'SECRET', MAP: 'a b' } });
+    const MB = page([plain(def)]), p = plain(MB.serializeProject()), stored = Object.assign(plain(p), { basemap: Object.assign({}, p.basemap, { tiles: def.url }), tileProviders: [plain(def)] });
+    for (const out of [p, plain(MB.withoutCredentials(stored)), plain(MB.projectForFile(stored))]) {
+      assert.ok(!JSON.stringify(out).includes('SECRET'), JSON.stringify(q) + ' -> ' + JSON.stringify(out.tileProviders));
+      assert.deepEqual(out.tileProviders[0].wmsParams, { MAP: 'a b' });
+    }
+    // and the source here is found again by what was written
+    MB.state.basemap = 'osm';
+    MB.loadProject(p);
+    assert.deepEqual([MB.state.basemap, MB.settings.providers.length], ['custom:w', 1]);
+  }
+});

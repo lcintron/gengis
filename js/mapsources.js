@@ -44,8 +44,9 @@ window.MB = window.MB || {};
     const lo = parseInt(val(el, 'minZoom'), 10), hi = parseInt(val(el, 'maxZoom'), 10);
     return { minZoom: isFinite(lo) ? Math.max(0, Math.min(24, lo)) : 0, maxZoom: isFinite(hi) ? Math.max(1, Math.min(24, hi)) : 19 };
   };
-  // An address in a file that wraps its lines: a tab or a line break is no part of it, as the browser reads it.
-  const unwrapped = u => String(u || '').replace(/[\t\n\r]+/g, '');
+  // An address in a file that wraps its lines: a tab or a line break is no part of it, as the browser reads it, nor
+  // is the indentation of the line after.
+  const unwrapped = u => String(u || '').replace(/[\t\n\r]\s*/g, '');
   function httpUrl(el) {
     const url = unwrapped(val(el, 'url'));
     if (!/^https?:\/\//i.test(url)) throw new Error('its address is not an http(s) address');
@@ -203,9 +204,9 @@ window.MB = window.MB || {};
   }
 
   /* ---------- importing ---------- */
-  // (one an earlier version imported may still have its address wrapped, and a WMS one its own parameters left in it)
-  const isWrapped = p => unwrapped(p.url) !== String(p.url || '');
-  const addressOf = p => (p.type === 'wms' && isWrapped(p) ? wmsBase(unwrapped(p.url)) : unwrapped(p.url)).replace(/[?&]+$/, '');
+  // (one an earlier version imported may still have its address wrapped, or only the indentation left of that, and a
+  // WMS one its own parameters in it as well)
+  const addressOf = p => { const u = String(p.url || ''), s = u.replace(/\s+/g, ''); return (p.type === 'wms' && s !== u ? wmsBase(s) : s).replace(/[?&]+$/, ''); };
   const sameSource = (a, b) => a.type === b.type && addressOf(a) === addressOf(b) && String(a.layers || '') === String(b.layers || '');
 
   MB.mapSources = {
@@ -255,8 +256,9 @@ window.MB = window.MB || {};
       found.forEach(({ p, keyed }) => {
         const was = list.find(x => sameSource(x, p));
         if (was) {
-          // (a wrapped WMS address stays as it is: the offline tiles of a WMS source are named by it, as it stands)
-          const id = was.id, key = was.key, url = was.type === 'wms' && isWrapped(was) ? was.url : p.url;
+          // (a WMS address stays as it is, breaks and all: the offline tiles of a WMS source are named by it, as it
+          // stands. Not one with spaces in it, which a server is asked for as well.)
+          const id = was.id, key = was.key, url = was.type === 'wms' && !/ /.test(was.url) ? was.url : p.url;
           Object.assign(was, p, { id, key, url }); updated++;
         }
         else { list.push(Object.assign({ id: MB.uid(), key: '' }, p)); added++; }
