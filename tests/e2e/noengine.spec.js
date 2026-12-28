@@ -146,14 +146,16 @@ test('a graphics context that never comes back says so, and the open project can
   expect([data.basemap.name, data.features.map(f => f.name)]).toEqual(['Esri World Imagery', ['Drawn without a map']]);
 });
 
-// Every tile refused, but only when the map has long drawn its last frame without it.
+// Every tile refused, but only when the map has long drawn its last frame without it. (The coarser ones are then asked
+// for a level at a time, down to level 4: this long for each.)
 const refuseLate = page => page.route(url => !LOCAL.test(url.href), async route => {
-  await new Promise(r => setTimeout(r, 800));
+  await new Promise(r => setTimeout(r, 400));
   await route.abort().catch(() => {}); // (the page may be closed by now)
 });
 
 test('map tiles that are refused late do not leave the map loading for ever', async ({ page }) => {
   await start(page);
+  await page.waitForFunction(() => MB.test.baseMapIn()); // (refused at once, those of the view it opens with)
   await refuseLate(page);
   const pill = page.locator('.mb-busy');
   await expect(pill).toBeHidden();
