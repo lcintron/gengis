@@ -82,17 +82,17 @@ function fakeEngine(container, options) {
   gl.lose = () => {
     const { sources, layers, order, images } = gl;
     gl._lostContextStyle = { style: style === 'up' ? JSON.stringify({ sources, layers, order }) : undefined, images: Object.assign({}, images) };
+    for (const id in images) delete images[id];           // (the very object it was given back with, if it was)
     style = 'gone';
     Object.assign(gl, { sources: {}, layers: {}, order: [] });
     gl.fire('webglcontextlost');
   };
   let copy = null;
-  gl.giveBack = () => { copy = gl._lostContextStyle; gl._lostContextStyle = { style: null, images: null }; gl.fire('webglcontextrestored'); };
+  gl.giveBack = () => { copy = gl._lostContextStyle; gl._lostContextStyle = { style: null, images: null }; gl.images = copy.images || {}; gl.fire('webglcontextrestored'); };
   gl.parsed = () => {
     if (!copy || !copy.style) return;                     // (a style that is none is never parsed)
     const was = typeof copy.style === 'string' ? JSON.parse(copy.style) : Object.assign({ order: [] }, copy.style, { layers: {} });
     style = 'up';
-    gl.images = copy.images;
     Object.assign(gl, { sources: {}, layers: was.layers, order: was.order });
     for (const id in was.sources) gl.addSource(id, was.sources[id]);
     gl.fire('style.load');

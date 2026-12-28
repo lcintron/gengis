@@ -1237,40 +1237,54 @@ test('a picture at another density leaves the map following the screen again', (
   });
 });
 
-test('a picture whose graphics context is lost on the way is read once the map is back', async () => {
+test('there is no picture of a map whose graphics context is lost on the way, and the density is let go of', async () => {
   const { map, gl, madeCanvases } = loadMap(VIEW);
   madeCanvases.length = 0;
   const wait = () => new Promise(r => setTimeout(r, 5));
-  const lose = () => { gl._lostContextStyle = { style: {}, images: {} }; gl._loaded = false; gl.fire('webglcontextlost'); };
+  const lose = () => { gl._lostContextStyle = { style: {}, images: {} }; gl.fire('webglcontextlost'); };
+  const back = () => { gl.fire('webglcontextrestored'); gl.fire('style.load'); };
+  // before it is drawn
   const draws = gl.triggerRepaint;
-  gl.triggerRepaint = () => {};               // the frame asked for, and lost before it is drawn
-  let done = false;
-  const picture = map.frame(2).then(c => { done = true; return c; });
+  gl.triggerRepaint = () => {};
+  let picture = map.frame(2);
   await wait();
   assert.equal(gl.getPixelRatio(), 2);
   lose();
-  await wait();
-  assert.equal(gl.getPixelRatio(), 1, 'the density is let go of meanwhile');
-  gl.triggerRepaint = draws;
-  gl.fire('webglcontextrestored');
-  gl.fire('render');
-  await wait();
-  assert.deepEqual([done, madeCanvases.length], [false, 0], 'an empty frame is no picture');
-  gl.fire('style.load');
-  await wait();
-  assert.equal(done, false, 'nor one that is not drawn yet');
-  gl._loaded = true;
-  gl.fire('idle');
-  assert.equal((await picture).drawn.length, 1);
+  assert.equal(await picture, null);
   assert.equal(gl.getPixelRatio(), 1);
+  assert.equal(await map.frame(2), null, 'nor while there is none');
+  gl.triggerRepaint = draws;
+  back();
+  // lost and back while the map was still drawing: its tiles are on their way a second time
+  gl._loaded = false;
+  picture = map.frame(1);
+  lose(); back();
+  gl.fire('idle');
+  assert.equal(await picture, null);
+  gl._loaded = true;
+  assert.equal(map.timesLost(), 2);
+  assert.equal(madeCanvases.length, 0, 'nothing was read');
+  assert.equal((await map.frame(1)).drawn.length, 1, 'and asked again there is one');
+});
 
-  // not coming back at all: said, not waited for
+test('whoever waits for the map to be back is told when it is, and when it will not be', async () => {
+  const { map, gl } = loadMap(VIEW);
+  const lose = () => { gl._lostContextStyle = { style: {}, images: {} }; gl.fire('webglcontextlost'); };
+  await map.whenBack();
   lose();
-  const never = map.frame(1);
+  let back = false;
+  const waits = map.whenBack().then(() => { back = true; });
+  gl.fire('webglcontextrestored');
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(back, false, 'not before its style is');
+  gl.fire('style.load');
+  await waits;
+  lose();
+  const never = map.whenBack();
   map._engineOver = true;
   map.fire('enginelost');
   await assert.rejects(() => never, /can no longer be drawn/);
-  await assert.rejects(() => map.frame(1), /can no longer be drawn/);
+  await assert.rejects(() => map.whenBack(), /can no longer be drawn/);
 });
 
 test('the app hears nothing of the map being resized for a picture', async () => {

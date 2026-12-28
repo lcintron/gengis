@@ -1551,6 +1551,7 @@ window.MB = window.MB || {};
     this.frame = 0;
     this.hover = null;
     this.opacity = new Map();     // how see-through each pane is drawn (setPaneOpacity)
+    this.fading = new Set();      // and the panes the engine is still to be told it of
     this.hoverFrame = 0;
     this.pointerAt = null;         // the last pointer event, for working the hover out again after a move
     this.hlDirty = false;
@@ -1747,7 +1748,10 @@ window.MB = window.MB || {};
       const v = Math.max(0, Math.min(1, num(value, 1)));
       if (this.opacity.get(name) === v) return this;
       this.opacity.set(name, v);
+      if (this.fading.has(name)) return this;       // it waits for the engine's style already
+      this.fading.add(name);
       this.map.whenStyleReady(() => {
+        this.fading.delete(name);
         const pane = this.panes.get(name);
         if (!pane) return;                          // nothing drawn there yet: it is read when something is
         for (const spec of pane.on) {

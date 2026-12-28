@@ -16,11 +16,12 @@ function drawn(opts) {
   const a = loadDraw(Object.assign({}, VIEW, opts));
   a.base = a.map.setBaseMap(SPEC('one'));
   a.objs = {
-    shape: a.kit.polygon(sq(0, 0), { fill: true, weight: 2 }), over: a.kit.polygon(sq(1, 0), { fill: true, weight: 4 }),
+    shape: a.kit.polygon(sq(0, 0), { fill: true, weight: 2, fillPattern: 'diag' }), over: a.kit.polygon(sq(1, 0), { fill: true, weight: 4 }),
     line: a.kit.polyline(sq(5, 5), { weight: 3 }), dot: a.kit.circleMarker([40.001, -100.001], { radius: 6 }),
     picture: a.kit.imageOverlay(PIXEL, [[40, -100], [40.01, -99.99]])
   };
   Object.values(a.objs).forEach(o => o.addTo(a.map));
+  a.gl.addImage('a label', { width: 1 }, {});
   a.map.drawNow();
   a.frame();
   return a;
@@ -117,9 +118,36 @@ test('one change that fails does not cost the map the ones after it', () => {
   assert.equal(a.said.length, 1);
 });
 
+test('the pictures and patterns are there after any number of losses, and those made while waiting too', () => {
+  const a = drawn(), images = () => Object.keys(a.gl.images).sort();
+  const had = images();
+  assert.ok(had.includes('a label'));
+  for (const times of [1, 2, 3, 4]) {
+    a.gl.lose();
+    a.map.whenStyleReady(() => a.gl.addImage('made at ' + times, {}, {}));
+    for (let k = 1; k < times; k++) { a.gl.giveBack(); a.gl.lose(); }
+    a.gl.back();
+    had.push('made at ' + times);
+    assert.deepEqual(images(), had.slice().sort(), times + ' in a row');
+  }
+});
+
+test('a pane whose opacity is dragged while the context is lost waits once, and has the last of them', () => {
+  const a = drawn();
+  a.gl.lose();
+  a.map.drawing().setPaneOpacity('overlayPane', 0.9);
+  const n = a.map._styleWaiting.length;
+  for (let k = 0; k < 50; k++) a.map.drawing().setPaneOpacity('overlayPane', k / 100);
+  assert.equal(a.map._styleWaiting.length, n);
+  a.gl.back();
+  const want = drawn();
+  want.map.drawing().setPaneOpacity('overlayPane', 0.49);
+  assert.deepEqual(holds(a), holds(want));
+});
+
 // The engine's own name for the copy it puts aside, which the map hands back to it (js/mapkit/map.js, _styleGone).
 test('the vendored engine keeps its copy of the style where the map looks for it', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['this._lostContextStyle=this._getStyleAndImages()', 'this._lostContextStyle.style&&this.setStyle(this._lostContextStyle.style,{diff:!1})',
-    'this.style=null,this.fire(new It("webglcontextlost"', 'serialize(){if(!this._loaded)return;']) assert.ok(engine.includes(has), has);
+    'this.style=null,this.fire(new It("webglcontextlost"', 'serialize(){if(!this._loaded)return;', 'this.style.imageManager.images=this._lostContextStyle.images']) assert.ok(engine.includes(has), has);
 });

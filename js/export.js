@@ -69,10 +69,11 @@ window.MB = window.MB || {};
   const loadImage = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('image')); i.src = src; });
 
   // The map with every tile of the view in it, or as near as it gets in the time given: a picture must never be a
-  // half-drawn map. Answers whether it really arrived.
+  // half-drawn map. Answers whether it really arrived. (No longer waited for once the graphics context is lost: see
+  // allIn.)
   async function whenTilesIn(ms) {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
+    const until = Date.now() + ms, lost = MB.map.timesLost();
+    while (Date.now() < until && MB.map.timesLost() === lost) {
       if (MB.map.baseMapLoaded()) return true;
       await sleep(80);
     }
@@ -149,7 +150,8 @@ window.MB = window.MB || {};
   }
 
   // The map itself and the page over it, drawn once, at the size given. Both are read from the same map in the same
-  // breath; whether that map stayed the same size for the length of it is the caller's to check (see render).
+  // breath; whether that map stayed the same size for the length of it is the caller's to check (see render). Null: the
+  // graphics context was lost before the map was drawn.
   async function capture(c, size, status) {
     const map = MB.map, el = map.getContainer(), s = c.scale;
     status('Drawing the map…');
@@ -158,6 +160,7 @@ window.MB = window.MB || {};
     if (map.drawNow) map.drawNow();
     // The engine's own picture first, then the page over it.
     const frame = await timeout(map.frame(s), 60000, 'Drawing the map took too long. Try a lower resolution.');
+    if (!frame) return null;
     // What was really drawn: a graphics driver that will not give a picture this large draws a smaller one, and the
     // page over it is then drawn to match rather than the whole thing stretched to the size that was asked for.
     const real = Math.min(s, frame.width > 0 && size.x > 0 ? frame.width / size.x : s);
@@ -216,12 +219,17 @@ window.MB = window.MB || {};
     const onScreen = map.baseMap();
     let borrowed = null;   // the sharper base map, while it is lying over the one on screen
     let sharp = false;
-    try {
-      if (deeper) {
+    let gaps = false;      // tiles that did not come when all of them were fetched again (below)
+    // The counts of the two base maps when each was last seen whole: what failed since is missing.
+    let sharpSeen = { got: 0, failed: 0 }, seen = map.baseMapTally();
+    // `again`: the graphics context was lost, number `lost`, and the map fetches every tile of the view a second time.
+    // Lost once more meanwhile, nothing is concluded: it is all looked at anew.
+    const baseMapIn = async (again, lost) => {
+      if (deeper && (borrowed || !again)) {
         status('Loading sharper map tiles…');
         // Over the one on screen, not in its place: the map the user is looking at stays on screen while the deeper
         // tiles come in, instead of going black for as long as that takes - which on a slow line is the whole wait.
-        borrowed = holdBaseMap(map.setBaseMap(deeper, { over: true }));
+        if (!borrowed) borrowed = holdBaseMap(map.setBaseMap(deeper, { over: true }));
         // Every one of its tiles really arrived, whole. The engine calls a source loaded the moment nothing is in
         // flight, and a tile that came back 404 is not in flight either - so past the provider's deepest level, or
         // with the device offline, this was a picture with no base map in it at all, saved without a word. A tile
@@ -229,26 +237,43 @@ window.MB = window.MB || {};
         // overlay and say nothing. Where the base map on screen lacks it as well - the overlay is down, or ends
         // there - the sharper map is no worse, and there is nothing to fall back to.
         const in20 = await whenTilesIn(20000);
+        if (map.timesLost() !== lost) return;
         const tally = map.baseMapTally();
-        sharp = in20 && tally.got > 0 && !tally.failed;
+        sharp = in20 && tally.got > sharpSeen.got && tally.failed === sharpSeen.failed;
+        sharpSeen = tally;
         if (sharp && tally.partial > 0) {
           const k = deeper.options.zoomOffset - (onScreen.spec.options.zoomOffset || 0);
           sharp = !losesOverlay(borrowed, tally, onScreen, k);
         }
         // Drawn in full: the one underneath stops showing through it, so what the picture holds is the sharper
         // base map and nothing of the one it was laid over.
-        if (sharp) map.coverBaseMap(borrowed);
-        if (!sharp) {
-          // The screen's own level for the whole picture, rather than a map with holes in it.
-          status('Loading map tiles…');
-          holdBaseMap(map.dropBaseMap(borrowed));
-          borrowed = null;
-          await whenTilesIn(5000);
-        }
-      } else {
-        await whenTilesIn(5000); // the map as it is, with its tiles in it
+        if (sharp) { map.coverBaseMap(borrowed); gaps = false; seen = map.baseMapTally(onScreen); return; }
+        // The screen's own level for the whole picture, rather than a map with holes in it.
+        holdBaseMap(map.dropBaseMap(borrowed));
+        borrowed = null;
       }
-      if (MB.terrain && (MB.terrain.relief || map.hasTerrain())) { status('Loading the terrain…'); await whenReliefIn(5000); }
+      if (deeper || again) status('Loading map tiles…');
+      const all = await whenTilesIn(again ? 20000 : 5000); // the map as it is, with its tiles in it
+      if (map.timesLost() !== lost) return;
+      const tally = map.baseMapTally();
+      gaps = again && (!all || tally.failed > seen.failed);
+      seen = tally;
+    };
+    // Everything the picture is made of, in: however often the context is lost on the way, but not for ever.
+    let losses = 0;
+    const allIn = async again => {
+      for (;; again = true) {
+        if (again && ++losses > 5) throw new Error('The map was interrupted again and again while the picture was being made. Try again.');
+        if (!map.styleReady()) status('Waiting for the map…');
+        await map.whenBack();
+        const lost = map.timesLost();
+        await baseMapIn(again, lost);
+        if (map.timesLost() === lost && MB.terrain && (MB.terrain.relief || map.hasTerrain())) { status('Loading the terrain…'); await whenReliefIn(5000); }
+        if (map.timesLost() === lost) return;
+      }
+    };
+    try {
+      await allIn(false);
       if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
       /* One size for the whole picture.
        *
@@ -262,10 +287,11 @@ window.MB = window.MB || {};
         // (counted before as well as after: a tile that came while the picture was being drawn is not in all of it)
         const missing = () => (map.reliefMissing ? map.reliefMissing() : 0), lacked = missing();
         const made = await capture(c, size, status);
+        if (!made) { await allIn(true); tries--; continue; }
         const bare = lacked + missing();
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
-        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0 });
+        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0, gaps });
         status('The window changed size: drawing the map again…');
       }
       throw new Error('The window kept changing size while the picture was being made. Try again.');
@@ -389,7 +415,7 @@ window.MB = window.MB || {};
       this.busy = true;
       this.dlg.querySelectorAll('button, input, select').forEach(x => { x.dataset.wasDisabled = x.disabled ? '1' : ''; x.disabled = true; });
       try {
-        const { canvas, blurry, bare, scale, size } = await render(c, t => this.status(t));
+        const { canvas, blurry, bare, gaps, scale, size } = await render(c, t => this.status(t));
         this.status(c.format === 'pdf' ? 'Writing the PDF…' : 'Writing the image…');
         let blob;
         if (c.format === 'png') blob = await toBlob(canvas, 'image/png');
@@ -405,6 +431,7 @@ window.MB = window.MB || {};
         if (!(await MB.download(out, blob))) { this.status(''); return; } // the app's share sheet: cancelled, or it failed (said there)
         this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` +
           (blurry ? ' · the sharper map tiles did not load: the map is at screen detail' : '') +
+          (gaps ? ' · some of the map tiles did not load' : '') +
           (bare ? ' · some of the terrain did not load' : '') +
           (scale < c.scale - 0.01 ? ` · this device drew it at ${Math.round(scale * 10) / 10}×` : ''));
         MB.toast('Exported ' + out);

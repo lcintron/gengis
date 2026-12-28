@@ -272,6 +272,7 @@ window.MB = window.MB || {};
       // Whether the engine's style is up, and what is waiting for it (see whenStyleReady).
       this._styleLoaded = false;
       this._styleWaiting = [];
+      this._timesLost = 0;
       this._styleAway = null; // the engine's copy of the style, from a lost context until the style is back
       this._gl.on('load', () => this._styleUp());
       this._gl.on('style.load', () => { if (this._styleAway) this._styleUp(); });
@@ -322,13 +323,13 @@ window.MB = window.MB || {};
      * holds what was just drawn - the engine is started without preserveDrawingBuffer, because keeping every frame
      * around costs memory on every frame of every pan for the sake of the few that are ever read.
      * The density is put back whatever happens: a map left at an export's density would go on drawing four times
-     * the pixels for the rest of the session. */
-    // A context lost on the way: the frame is read once the map is back and drawn again, never blank.
+     * the pixels for the rest of the session.
+     * Null where the graphics context is lost, or was on the way: the map then fetches every tile of the view again,
+     * and whether they are there is the caller's to look at (whenBack) before it asks for another. */
     frame(pixelRatio, waitMs) {
-      return this._engineBack()
-        .then(() => this.whenDrawn(waitMs === undefined ? 10000 : waitMs))
-        .then(() => (this._styleLoaded ? this._readFrame(pixelRatio) : null))
-        .then(canvas => canvas || this.frame(pixelRatio, waitMs));
+      const lost = this._timesLost;
+      if (!this._styleLoaded) return Promise.resolve(null);
+      return this.whenDrawn(waitMs === undefined ? 10000 : waitMs).then(() => (this._timesLost === lost ? this._readFrame(pixelRatio) : null));
     },
     /* Everything the map was asked to draw, drawn. A source given new data parses it away from the page and goes on
      * drawing what it had until that comes back, so a frame read in the same breath as a change is a frame of the
@@ -497,13 +498,17 @@ window.MB = window.MB || {};
       const copy = this._gl._lostContextStyle;
       if (copy && copy.style) this._styleAway = copy;
       else {
-        this._styleAway = this._styleAway || { style: EMPTY_STYLE(), images: {} };
+        // (its pictures are in the new one all the same, and only there: the engine empties the ones it began again with)
+        this._styleAway = { style: this._styleAway ? this._styleAway.style : EMPTY_STYLE(), images: (copy && copy.images) || {} };
         this._gl._lostContextStyle = this._styleAway;
       }
       this._styleLoaded = false;
+      this._timesLost++;
     },
+    // How often the graphics context has been lost.
+    timesLost() { return this._timesLost; },
     // Resolves once the engine can be drawn with; rejects if its context is not coming back.
-    _engineBack() {
+    whenBack() {
       if (this._styleLoaded) return Promise.resolve();
       return new Promise((resolve, reject) => {
         const over = () => { this.off('enginelost', over); reject(new Error('The map can no longer be drawn. Reload the page and try again.')); };

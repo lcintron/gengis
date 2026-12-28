@@ -463,8 +463,9 @@ window.MB = window.MB || {};
     // `partial` is how many tiles are short of a sublayer now.
     // "Loaded" above is the engine's own answer and means only that nothing is in flight - a tile that came back
     // 404 is not in flight either - so a picture of the map asks this as well (js/export.js).
-    baseMapTally() {
-      const base = this._baseMap;
+    // (Of the one on screen, or of one it lies over.)
+    baseMapTally(of) {
+      const base = of || this._baseMap;
       const t = base && tallies.get(base._gen);
       return { asked: t ? t.asked : 0, got: t ? t.got : 0, failed: t ? t.failed : 0, canceled: t ? t.canceled : 0, partial: base ? base._short.size : 0 };
     }

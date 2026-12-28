@@ -70,6 +70,35 @@ test('a grid with its labels, a measurement and an ink stroke made while the con
   expect(isTile(await pixel(page, { x: 400, y: 480 })), 'on the base map').toBe(true);
 });
 
+test('labels, fill patterns and a picture made meanwhile are there after two and three losses in a row', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.evaluate(() => MB.grids.setSystem('mgrs'));
+  const dotted = x => addFeature(page, { type: 'polygon', points: box(x, 200, 80), style: Object.assign(FILLED('#0000ff'), { fillPattern: 'dots' }) });
+  // the colors in one: a pattern is several, and one that is gone shows the bare map
+  const across = x => page.evaluate(async from => {
+    const seen = new Set();
+    for (let i = 5; i < 75; i += 2) seen.add((await MB.test.mapPixel(from + i, 205 + (i * 5) % 67)).join());
+    return seen.size;
+  }, x);
+  const labels = () => page.evaluate(() => MB.test.symbolsRendered('mb-mgrs'));
+  await dotted(300);
+  await settled(page);
+  await expect.poll(labels).toBeGreaterThan(0);
+  const had = { labels: await labels(), across: await across(300) };
+  expect(had.across).toBeGreaterThan(2);
+  for (const times of [2, 3]) {
+    await lose(page);
+    const x = 300 + 110 * times;
+    await dotted(x);
+    for (let k = 1; k < times; k++) await page.evaluate(() => MB.test.loseEngineContextAgain());
+    await giveBack(page);
+    await settled(page);
+    await expect.poll(labels, `${times} in a row`).toBe(had.labels);
+    expect(await across(300)).toBeGreaterThan(2);
+    expect(await across(x), 'the one drawn meanwhile').toBeGreaterThan(2);
+  }
+});
+
 test('another project opened while the context is lost is the one on the map, also after a second loss', async ({ page }) => {
   await start(page, { tiles: true });
   await shape(page, 300, 200, '#ff0000');
@@ -128,11 +157,8 @@ test('lost while the map is dragged, the map is not stuck afterwards', async ({ 
   expect((await view(page)).lng, 'and it is dragged as ever').toBeGreaterThan(was.lng);
 });
 
-test('lost while a picture is exported, the picture has the map in it', async ({ page }) => {
-  await start(page, { tiles: true });
-  await shape(page, 300, 200, '#ff0000');
-  await settled(page);
-  // nothing reaches the disk: the file is caught at its last click
+// The Export dialog with a PNG at that resolution chosen, and the file caught at its last click: nothing reaches the disk.
+async function openExport(page, scale) {
   await page.evaluate(() => {
     const made = URL.createObjectURL.bind(URL), anchor = HTMLAnchorElement.prototype, clicked = anchor.click;
     URL.createObjectURL = blob => { window.lastBlob = blob; return made(blob); };
@@ -141,19 +167,61 @@ test('lost while a picture is exported, the picture has the map in it', async ({
   await page.locator('#moreBtn').click();
   await page.locator('#moreMenu [data-act="export"]').click();
   await page.locator('#exportDialog [data-k="format"][data-v="png"]').click();
-  await page.locator('#exportDialog [data-k="scale"][data-v="1"]').click();
-  await page.evaluate(() => MB.test.loseEngineContextInFrame(500));
+  await page.locator(`#exportDialog [data-k="scale"][data-v="${scale}"]`).click();
+}
+// The picture made: its colors at those places of the map, and what the dialog says of it.
+async function exported(page, scale, places) {
   await page.locator('#exportDialog [data-act="export"]').click();
-  await page.waitForFunction(() => window.saved, null, { timeout: 30000 });
-  const [red, tile] = await page.evaluate(async () => {
+  await page.waitForFunction(() => window.saved, null, { timeout: 45000 });
+  await expect(page.locator('#exportDialog')).toContainText('Saved:');
+  const colors = await page.evaluate(async ([s, at]) => {
     const bitmap = await createImageBitmap(window.saved), c = document.createElement('canvas');
     c.width = bitmap.width; c.height = bitmap.height;
     const ctx = c.getContext('2d');
     ctx.drawImage(bitmap, 0, 0);
-    return [[340, 240], [340, 400]].map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3));
+    return at.map(p => Array.from(ctx.getImageData(p.x * s, p.y * s, 1, 1).data).slice(0, 3));
+  }, [scale, places]);
+  return { colors, said: await page.locator('#exportDialog').innerText() };
+}
+const GAPS = 'some of the map tiles did not load';
+
+for (const scale of [1, 2]) {
+  test(`lost while a picture is exported at ${scale}x, the picture has the map in it`, async ({ page }) => {
+    await start(page, { tiles: true });
+    await shape(page, 300, 200, '#ff0000');
+    await settled(page);
+    await openExport(page, scale);
+    await page.evaluate(() => MB.test.loseEngineContextInFrame(500));
+    const { colors, said } = await exported(page, scale, [{ x: 340, y: 240 }, { x: 340, y: 400 }]);
+    expect(await page.evaluate(() => MB.test.framesAsked), 'the first one was lost').toBeGreaterThan(1);
+    expect(colors[0]).toEqual(RED);
+    expect(isTile(colors[1]), 'and the base map: ' + colors[1]).toBe(true);
+    expect(said).not.toContain(GAPS);
+    expect(said).not.toContain('did not load');
+    expect(await page.evaluate(() => MB.test.densityForced())).toBe(false);
+    expect(await wrongTiles(page), 'and only the one base map is left on the map').toBe(1);
   });
-  expect(await page.evaluate(() => MB.test.framesAsked), 'the first one was lost').toBeGreaterThan(1);
-  expect(red).toEqual(RED);
-  expect(isTile(tile), 'and the base map: ' + tile).toBe(true);
-  expect(await page.evaluate(() => MB.test.densityForced())).toBe(false);
-});
+}
+
+// After a loss every tile is fetched a second time. `how` answers those: late (longer than a frame is waited for), or never.
+for (const [what, how] of [['come late are in the picture', 'late'], ['do not come are said to be missing', 'never']]) {
+  test('lost while a picture is exported, tiles that ' + what, async ({ page }) => {
+    test.setTimeout(70000);
+    await start(page, { tiles: true });
+    let second = false;
+    await page.route(url => !/^https?:\/\/localhost/.test(url.href), async route => {
+      if (second && how === 'never') return route.abort();
+      if (second) await new Promise(r => setTimeout(r, 12000));
+      return route.fallback();
+    });
+    await shape(page, 300, 200, '#ff0000');
+    await settled(page);
+    await openExport(page, 1);
+    second = true;
+    await page.evaluate(() => MB.test.loseEngineContextInFrame(300));
+    const { colors, said } = await exported(page, 1, [{ x: 340, y: 240 }, { x: 340, y: 400 }]);
+    expect(colors[0]).toEqual(RED);
+    expect(isTile(colors[1])).toBe(how === 'late');
+    expect(said.includes(GAPS)).toBe(how === 'never');
+  });
+}

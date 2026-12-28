@@ -305,12 +305,21 @@ window.MB = window.MB || {};
         MB.test._lost.restoreContext();
       });
     },
-    // Given back, and taken again before the map has read what it was drawing. Resolves once it is gone again.
+    // Given back, and taken again before the map has read what it was drawing, which it does on the next frame: so no
+    // frame comes in between. Resolves once it is gone again.
     loseEngineContextAgain() {
-      const gl = MB.map.engine();
+      const gl = MB.map.engine(), ask = window.requestAnimationFrame, cancel = window.cancelAnimationFrame, held = new Map();
+      let n = 0;
+      window.requestAnimationFrame = fn => { held.set(--n, fn); return n; };
+      window.cancelAnimationFrame = id => { if (!held.delete(id)) cancel.call(window, id); };
       return new Promise(resolve => {
         gl.once('webglcontextrestored', () => {
-          gl.once('webglcontextlost', () => setTimeout(() => resolve(true), 100));
+          gl.once('webglcontextlost', () => setTimeout(() => {
+            window.requestAnimationFrame = ask;
+            window.cancelAnimationFrame = cancel;
+            held.forEach(fn => window.requestAnimationFrame(fn));
+            resolve(true);
+          }, 100));
           MB.test.loseEngineContext();
         });
         MB.test._lost.restoreContext();
