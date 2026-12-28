@@ -349,6 +349,21 @@ test('the box of a text the Text tool placed is open and has the keyboard, and c
   assert.equal(text.pm.enabled(), true, 'the picked text keeps a box that can be written in');
 });
 
+test('another window in front leaves the box of a text just placed open for what is typed next', () => {
+  const a = app();
+  const text = a.placeText();
+  text.pm.type('Hel');
+  // what a window losing the keyboard does: the box hears a blur, and is still the page's active element
+  text.pm.textArea.dispatch('blur');
+  assert.equal(text.pm.enabled(), true, 'the box is still open');
+  assert.equal(text.pm.hasFocus(), true, 'and the keyboard is still its own when the window is back');
+  text.pm.textArea.dispatch('focus');
+  text.pm.type('Hello');
+  text.pm.blur(); // left for good
+  assert.equal(text.pm.enabled(), false);
+  assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Hello']);
+});
+
 test('picking a text opens its box and leaves the keyboard where it was', () => {
   const a = app();
   const { MB } = a;

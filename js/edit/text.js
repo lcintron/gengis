@@ -125,7 +125,9 @@ window.MB = window.MB || {};
       // without this nothing would ever close that one - and an open box takes every press that lands in it, so the
       // next click on the same spot would go to it instead of placing the next text. A box whose text is the one
       // picked stays open, so clicking back into it is writing in it again.
-      if (MB.selected !== marker) disable(marker);
+      // Switching to another window is no such leaving: the box is still what the page's keyboard is in, and the
+      // browser gives it back with the window. Closed, the next letter typed would pick a tool instead.
+      if (MB.selected !== marker && !focused(ta)) disable(marker);
     });
 
     // While the box is open, the press in it belongs to the caret: it is kept from the engine (which pans from

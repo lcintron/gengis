@@ -302,3 +302,20 @@ test('a text picked from the Layers list keeps the keyboard off its words: lette
   await box(page).click();
   await expect(box(page), 'and so it is after a click in them').toBeFocused();
 });
+
+test('a text being written in is still written in after a switch to another window and back', async ({ page }) => {
+  await start(page);
+  await tool(page, 'text');
+  await page.locator('#map').click({ position: { x: 320, y: 240 } });
+  await expect(box(page)).toBeFocused();
+  await page.keyboard.type('Hel');
+  // what the browser does when the window loses the keyboard: a blur on the box, which stays the active element
+  // (a test's own page always has the keyboard, so there is no other window to switch to)
+  await page.evaluate(() => {
+    document.activeElement.dispatchEvent(new FocusEvent('blur'));
+    if (document.activeElement.tagName === 'TEXTAREA') document.activeElement.dispatchEvent(new FocusEvent('focus'));
+  });
+  await page.keyboard.type('lo');
+  await tool(page, 'select');
+  expect(await texts(page), 'the letters went into the words, not to the tools').toEqual(['Hello']);
+});
