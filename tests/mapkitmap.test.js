@@ -815,58 +815,76 @@ test('the camera is copied at the end of a step only when there is terrain, or w
 });
 
 // A frame that is ready too late leaves every later one waiting a refresh for its turn, until one is left out.
-test('one frame of a movement is left out after a late one, and only where the browser would not do it by itself', () => {
+test('one frame of a movement is left out once a few have been quick after a late one, and never where it would only cost frames', () => {
   const REFRESH = 1000 / 60;
-  const run = (version, frames) => {
-    let clock = 0, told = null;
-    const seen = { drawn: [], asked: 0 };
+  const CHROME = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36';
+  // Frames of so many ms each, and which of them were drawn, as a string: '.' drawn, 'x' left out.
+  const run = (frames, { version = '5.24.2', step = REFRESH, browser = CHROME } = {}) => {
+    let clock = 0, told = null, at = 1000;
+    const seen = { drawn: 0, asked: 0 };
     const { gl } = loadMap(VIEW, {
       performance: { now: () => clock },
+      navigator: { userAgent: browser },
       MessageChannel: function () { const port1 = {}; this.port1 = port1; this.port2 = { postMessage() { told = port1; } }; }
     }, {
-      getVersion: version && (() => version),
+      getVersion: () => version,
       made(engine) {
         engine.moving = true;
         engine.isMoving = () => engine.moving;
-        engine._render = function (now) { assert.equal(this, engine); seen.drawn.push(now); return this; };
+        engine._render = function () { assert.equal(this, engine); seen.drawn++; return this; };
         engine.triggerRepaint = () => { seen.asked++; };
       }
     });
-    let at = 1000;
     // each frame: how long the page is busy with it, which the browser says when it is over
-    const frame = ms => { at += REFRESH; clock = at; const was = seen.drawn.length; gl._render(at); clock = at + ms; if (told) { told.onmessage(); told = null; } return seen.drawn.length > was; };
-    return { gl, seen, frame, drawn: (frames || []).map(frame) };
+    const frame = (ms, after = step) => {
+      at += after; clock = at;
+      const was = seen.drawn;
+      gl._render(at);
+      clock = at + ms;
+      if (told) { told.onmessage(); told = null; }
+      return seen.drawn > was ? '.' : 'x';
+    };
+    const go = (list, after) => list.map((ms, i) => frame(ms, i ? step : after)).join('');
+    return { gl, seen, go, drawn: go(frames) };
   };
   const times = (n, ms) => Array.from({ length: n }, () => ms);
-  // Mostly quick, and one in five not quite: what the browser does not catch up from by itself.
-  const mixed = [5, 5, 5, 5, 10, 5, 5, 5, 5, 10];
+  const quick = times(12, 6), late = 20;
 
-  const { seen, drawn, gl, frame } = run('5.24.2', [...mixed, 20, 5, 5, 5]);
-  assert.deepEqual(drawn, [...times(11, true), false, true, true], 'the one after the late one');
+  const { seen, drawn, gl, go } = run([...quick, late, ...quick]);
+  assert.equal(drawn, '............' + '.' + '.....x......', 'after five quick ones in a row, and once');
   assert.equal(seen.asked, 1, 'and the next is asked for, so nothing the finger did is lost');
+  assert.equal(go([late, 6, 6, 12, 6, 6, 6, 6, 6, 6]), '.........x', 'not while frames are still slow');
 
-  // late again at once: not before a few frames have been shown
-  assert.deepEqual([20, 5, 5, 5, 5, 5].map(frame), times(6, true));
-  assert.deepEqual([20, 5, 5].map(frame), [true, false, true]);
+  // the start of a movement is late by itself, on all but a fast device
+  const rest = r => { r.gl.moving = false; const was = r.go([6]); r.gl.moving = true; return was; };
+  assert.equal(rest({ gl, go }), '.', 'the movement is over: drawn, always');
+  assert.equal(go(times(8, 6), 500), '.....x..', 'the next one');
+  const fast = run([...times(12, 2)]);
+  rest(fast);
+  assert.equal(fast.go(times(12, 2), 500), '............', 'a fast device');
+  assert.equal(fast.go([late, ...times(8, 2)]), '......x..', 'unless a frame of it was late');
 
-  // at rest, and for a picture that is asked for at once, every frame is drawn
-  times(8, 5).forEach(frame);
-  frame(20);
-  let was = seen.drawn.length;
+  // the finger held still after a late frame: what waited has long been shown
+  assert.equal(go([late, 6, 6, 6, 6, 6]), '......');
+  assert.equal(go(times(10, 6), 600), '..........', 'the drag going on is drawn from its first frame');
+
+  // a picture that is asked for at once is no frame of the movement
+  go([late, 6, 6, 6, 6, 6]);
+  const was = seen.drawn;
   gl._render(0);
-  assert.equal(seen.drawn.length, was + 1, 'a redraw');
-  assert.equal(frame(5), true, 'and what was late before it is forgotten');
-  times(8, 5).forEach(frame);
-  frame(20);
-  gl.moving = false;
-  assert.equal(frame(5), true, 'the movement is over');
-  gl.moving = true;
-  assert.equal(frame(5), true);
+  assert.equal(seen.drawn, was + 1, 'a redraw is always drawn');
+  assert.equal(go([6]), 'x');
 
-  assert.ok(run('5.24.2', [...times(20, 5), 20, ...times(20, 5)]).drawn.every(Boolean), 'one late frame among quick ones: the browser catches up by itself');
-  assert.ok(run('5.24.2', times(40, 14)).drawn.every(Boolean), 'a device that is always late keeps every frame');
-  assert.ok(run('5.24.2', times(40, 6)).drawn.every(Boolean), 'and so does one that never is');
-  for (const other of ['5.24.3', undefined]) assert.ok(run(other, [...mixed, 20, 5, 5]).drawn.every(Boolean), 'another engine is left alone: ' + other);
+  const all = (frames, how) => assert.doesNotMatch(run(frames, how).drawn, /x/);
+  const often = [...quick, late, ...quick, late, ...quick];
+  all([6, 6, 6, 6, 6, ...times(40, 13)]);                      // a device that is mostly late
+  all([].concat(...times(12, 0).map(() => [12, 13, 14, 6, 6, 6, 20])));
+  all(often, { step: 2 * REFRESH });                           // every other refresh only: a battery saver
+  assert.match(run([...times(12, 4), 14, ...times(12, 4)], { step: 1000 / 90 }).drawn, /x/, 'and at 90 Hz as at 60');
+  // where nobody has measured that it helps, and an engine nobody has read
+  all(often, { browser: 'Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0' });
+  all(often, { browser: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
+  all(often, { version: '5.24.3' });
 
   // what was read, in the vendored file: a frame that is asked for ends in _render, looked up on the map each time
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');

@@ -124,48 +124,63 @@ window.MB = window.MB || {};
     };
   }
 
-  /* A picture that is ready too late for the screen waits for its next refresh, and from then on every picture does: at
-   * each refresh the browser shows the one that is waiting, and the new one takes its place. One slow frame - the
-   * first of a pan, a row of tiles - so leaves the map a whole refresh behind the finger until the finger stops. One
-   * frame left out empties the queue: the waiting picture is shown in its place, so nothing on the screen stands still
-   * for it, and the next is on time again.
+  /* A picture that is ready too late for the screen waits for its next refresh, and from then on every picture does,
+   * however quick: at each refresh the browser shows the one that is waiting, and the new one takes its place. One slow
+   * frame - the first of a pan, a row of tiles - so leaves the map a whole refresh behind the finger until the finger
+   * stops. One frame left out empties the queue: the waiting picture is shown in its place, and the next is on time
+   * again. The queue also hid the slow frames that come after, though: with nothing waiting, each of those is seen as
+   * one picture standing for two refreshes.
    *
-   * The browser does that by itself while nearly all frames are quick, and not when one in ten is slow. So after a late
-   * frame of a movement one frame is left out here where it would not: never on a device that is always late either (it
-   * would only cost frames), and not again for a while. Nothing is lost by it: what the finger did meanwhile is in the
-   * next. The step is the engine's own private one, so this too is for the release it was read in, and for no other. */
+   * So once a frame of a movement was late, one is left out as soon as a few in a row have been quick: earlier, while
+   * whatever made it late is still going on, the map would only fall behind again. The start of a movement counts as
+   * late unless the device is a fast one: the first touch does work of its own before the first frame, which no frame's
+   * time shows. Never on a device that is mostly late, nor on a page that is given every other refresh only (a battery
+   * saver): it would only cost frames. Nor after the finger has held still, when nothing waits any more. Nothing is lost
+   * by it: what the finger did meanwhile is in the next.
+   *
+   * The step is the engine's own private one, so this too is for the release it was read in, and for no other. The queue
+   * is Chromium's, and that is where it was measured: no other browser gets it. */
   const REFRESH_MS = 1000 / 60;
-  const IN_TIME = 0.66;         // how much of a refresh the page may take: the rest is the browser's own
-  const QUICK = 0.5;            // and how much nine in ten may take for the browser to catch up by itself
-  const CATCH_UP_EVERY_MS = 100;
-  const FRAMES_KNOWN = 30;      // what is usual is told from this many
+  const LATE = 0.9;        // the part of a refresh after which a frame is too late for it,
+  const QUICK = 0.66;      // the part that is well in time,
+  const FAST = 0.2;        // and what a frame usually takes where even the start of a movement is in time
+  const QUICK_FRAMES = 5;  // so many quick ones in a row, and one is left out
+  const FRAMES_KNOWN = 30; // what is usual is told from this many
   function catchUp(gl) {
     const lib = window.maplibregl, draw = gl._render;
     if (!lib.getVersion || lib.getVersion() !== LIFT_READ_IN || typeof draw !== 'function' || typeof MessageChannel !== 'function') return;
-    const over = new MessageChannel(), took = [];
-    let refresh = REFRESH_MS, at = 0, before = 0, leftOut = 0, late = false;
+    if (!/Chrome\//.test((window.navigator || {}).userAgent)) return;
+    const over = new MessageChannel(), took = [], steps = [];
+    const know = (list, ms) => { list.push(ms); if (list.length > FRAMES_KNOWN) list.shift(); };
+    const of = (list, part) => [...list].sort((a, b) => a - b)[Math.floor((list.length - 1) * part)];
+    // The time of the last frame drawn, how long it took, and how many have been quick since one was not.
+    let refresh = REFRESH_MS, at = 0, last = 0, quick = 0, behind = false, moving = false;
     // The browser comes to this once it has done everything else of the frame.
     over.port1.onmessage = () => {
-      const ms = performance.now() - at, most = refresh * IN_TIME;
-      took.push(ms);
-      if (took.length > FRAMES_KNOWN) took.shift();
-      if (ms <= most || at - leftOut <= CATCH_UP_EVERY_MS) { late = false; return; }
-      const sorted = [...took].sort((a, b) => a - b), of = part => sorted[Math.floor((sorted.length - 1) * part)];
-      late = of(0.5) < most && of(0.9) > refresh * QUICK;
+      last = performance.now() - at;
+      know(took, last);
+      quick = last < refresh * QUICK ? quick + 1 : 0;
+      if (last > refresh * LATE) behind = true;
     };
     gl._render = function (now) { // (the time of the frame; none for a picture that is asked for at once: redraw)
-      if (late && now && this.isMoving()) {
-        late = false;
-        leftOut = now;
+      if (!now) return draw.call(this, now);
+      const step = now - at, still = step - last > 2.5 * refresh; // nothing drawn for a while: nothing waits any more
+      if (step > 1.5 * refresh) quick = 0;
+      if (still || !this.isMoving()) behind = false;
+      if (behind && quick >= QUICK_FRAMES && of(took, 0.5) < refresh * QUICK && of(steps, 0.25) < 1.5 * REFRESH_MS) {
+        behind = false;
         this.triggerRepaint();
         return this;
       }
-      late = false;
-      before = at;
-      const drawn = draw.call(this, now);
-      if (now && this.isMoving()) {
+      const drawn = draw.call(this, now), begun = !moving;
+      moving = this.isMoving();
+      if (moving) {
+        if (begun && of(took, 0.5) > refresh * FAST) behind = true;
+        if (step > 0 && !still) {
+          know(steps, step);
+          refresh = Math.min(REFRESH_MS, step);
+        }
         at = now;
-        if (now > before) refresh = Math.min(REFRESH_MS, now - before);
         over.port2.postMessage(0);
       }
       return drawn;
