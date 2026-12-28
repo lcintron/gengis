@@ -283,3 +283,44 @@ test('arguments for cmd.exe are quoted when they need it', () => {
   assert.equal(cmdQuote('C:\\Program Files\\x\\gradlew.bat'), '"C:\\Program Files\\x\\gradlew.bat"');
   assert.equal(cmdQuote("C:\\it's & more\\"), '"C:\\it\'s & more\\\\"');
 });
+
+/* ---------------------------------------------------------------- what the two packages carry */
+
+// The files electron-builder takes by package.json's build.files, whose patterns are all of three kinds: a file,
+// everything under a folder, and either of those left out again.
+function desktopFiles() {
+  const { build } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const all = [];
+  const walk = dir => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(dir + '/' + e.name); else all.push(dir + '/' + e.name);
+    }
+  };
+  const top = build.files.filter(p => !p.startsWith('!'));
+  for (const p of top) {
+    if (p.endsWith('/**')) walk(p.slice(0, -3)); else { assert.ok(!/[*{]/.test(p), 'a pattern this reads: ' + p); all.push(p); }
+  }
+  const out = build.files.filter(p => p.startsWith('!')).map(p => {
+    assert.match(p, /^![\w/-]+\/\*\*$/, 'a pattern this reads: ' + p);
+    return p.slice(1, -2);
+  });
+  return all.filter(f => !out.some(dir => f.startsWith(dir)));
+}
+
+test('both packages carry everything the app loads, and no library it does not', () => {
+  const { webFiles } = require(path.join(ROOT, 'scripts', 'build-web.js'));
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const shell = /const SHELL = \[([\s\S]*?)\n\];/.exec(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8'))[1];
+  const loaded = [...html.matchAll(/<script src="([^"]+)">/g), ...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g),
+    ...shell.matchAll(/'\.\/([^']+)'/g)].map(m => m[1]);
+  assert.ok(loaded.includes('vendor/maplibre/maplibre-gl-csp.js') && loaded.includes('vendor/maplibre/maplibre-gl-csp-worker.js'),
+    'the map engine and its worker are among what the app loads');
+  for (const [name, files] of [['desktop', desktopFiles()], ['Android', webFiles()]]) {
+    const has = new Set(files);
+    for (const f of loaded) assert.ok(has.has(f), 'the ' + name + ' package carries ' + f);
+    const libraries = [...new Set(files.filter(f => f.startsWith('vendor/')).map(f => f.split('/')[1]))].sort();
+    assert.deepEqual(libraries, ['html-to-image', 'maplibre', 'polygon-clipping'], 'the libraries in the ' + name + ' package');
+    // each library's own license travels with it
+    for (const l of libraries) assert.ok(files.some(f => f.startsWith('vendor/' + l + '/LICENSE')), l + "'s license is in the " + name + ' package');
+  }
+});
