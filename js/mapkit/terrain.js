@@ -390,9 +390,9 @@ window.MB = window.MB || {};
   // The engine does not end that movement by itself, or it reckons the zoom from ground that is not there.
   function keepShare(map) {
     const by = hillShare(map), h = map.engine().handlers, zoom = map.engine().getZoom();
-    if (map._groundDrift) { map._groundDrift.flat = zoom - by; map._groundDrift.at = zoom; }
+    if (map._groundDrift && !map._groundEase) { map._groundDrift.flat = zoom - by; map._groundDrift.at = zoom; } // (a glide goes on)
     if (h) h._terrainMovement = false;
-    map._groundWheel = map._groundEase = null;
+    map._groundWheel = null;
   }
   /* Zoomed by hand, the map counts from the zoom that was chosen. The engine counts from the camera's, and rounds it to
    * quarters: what the hills had added would be taken for chosen, a little more each time. And the hills keep their share:
@@ -427,7 +427,7 @@ window.MB = window.MB || {};
   function easeOnHills(map) {
     const gl = map.engine(), ease = gl.easeTo;
     gl.easeTo = function (o, data) {
-      const byKeys = data && data.originalEvent && !o.freezeElevation; // (a map let go of glides by its own zoom)
+      const byKeys = data && data.originalEvent && !o.freezeElevation; // (a map let go of: below)
       if (!map._ground || !map._groundDrift || o.zoom === undefined || !(o.chosen || byKeys)) return ease.call(this, o, data);
       this.stop();
       map._groundEase = null;
@@ -442,6 +442,18 @@ window.MB = window.MB || {};
       try { ease.call(this, opts, data); } finally { gl._zoomSnap = snap; }
       if (map._groundEase) map._groundEase.running = gl._onEaseEnd;
       return this;
+    };
+    // Fingers let go while they still move: the map glides on to a quarter of a zoom, which is one of the chosen zoom too.
+    const inertia = gl.handlers && gl.handlers._inertia, glideOn = inertia && inertia._onMoveEnd;
+    if (glideOn) inertia._onMoveEnd = function (pan) {
+      const by = hillShare(map), snap = gl.getZoomSnap();
+      if (!by || !snap) return glideOn.call(this, pan);
+      gl._zoomSnap = 0;
+      let to;
+      try { to = glideOn.call(this, pan); } finally { gl._zoomSnap = snap; }
+      if (!to || to.zoom === undefined) return to;
+      const quarters = (to.zoom - by) / snap; // (onward, as the engine rounds it)
+      return Object.assign(to, { chosen: true, zoom: (to.zoom > gl.transform.zoom ? Math.ceil(quarters - 1e-9) : Math.floor(quarters + 1e-9)) * snap });
     };
   }
   // The chosen zoom goes along with such a glide, wherever it is ended. Whether one is running.
@@ -739,6 +751,7 @@ window.MB = window.MB || {};
     gl.on('dataabort', e => { const c = ours(e) && e.coord && e.coord.canonical; if (c) unwant(c.z + '/' + c.x + '/' + c.y); });
     // (while the map is tilted the ground follows the camera, and what is asked of it is asked of this very frame)
     gl.on('move', () => {
+      alongWithEase(map); // (also while the graphics context is lost)
       if (!map._ground && !(map._groundWanted && gl.getPitch())) return;
       follow(map);
       if (map._ground) { carryMiddle(map); map._ground.changed(); }

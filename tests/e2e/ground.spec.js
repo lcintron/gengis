@@ -603,6 +603,27 @@ test('before a mountainside a double click, the keys and the buttons zoom from w
   }
 });
 
+// (which quarter of a zoom the glide ends at goes by how fast the fingers were: here by how fast the machine is)
+test('two fingers let go in motion before a mountainside: the glide goes on from the chosen zoom, onward and to a quarter', async ({ page }) => {
+  await facing(page);
+  const p = await at(page, { x: 440, y: 350 }), cdp = await page.context().newCDPSession(page);
+  const touch = (type, half) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [-half, half].map((d, id) => ({ x: p.x + d, y: p.y, id })) });
+  for (const [from, to] of [[110, 70], [60, 100]]) {
+    const way = Math.sign(to - from), before = await page.evaluate(() => MB.chosenZoom());
+    await touch('touchStart', from);
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', from + (to - from) * i / 8); await page.waitForTimeout(16); }
+    await page.evaluate(() => { const seen = window.seen = [], look = () => { seen.push(MB.chosenZoom()); if (seen.length < 2000 && !window.enough) requestAnimationFrame(look); }; window.enough = false; look(); });
+    await touch('touchEnd');
+    await page.waitForTimeout(100);
+    await settled(page);
+    const seen = await page.evaluate(() => { window.enough = true; return window.seen; }), end = await page.evaluate(() => MB.chosenZoom());
+    expect((end - before) * way, 'zoomed').toBeGreaterThan(0.25);
+    expect(Math.abs(end - before), 'and not by what the hills add').toBeLessThan(1.6);
+    expect(end * 4 % 1, 'a quarter: ' + end).toBe(0);
+    for (let i = 1; i < seen.length; i++) expect((seen[i] - seen[i - 1]) * way, 'onward, at ' + i + ' of ' + seen.length).toBeGreaterThan(-1e-5);
+  }
+});
+
 /* What the hills add to the zoom is never counted as chosen: zoomed by hand after a drag over them, the map has the zoom
  * it would have without them, on the screen as soon as it is flat again and in what is saved. */
 const BY_HAND = {

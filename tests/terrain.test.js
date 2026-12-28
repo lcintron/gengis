@@ -730,6 +730,35 @@ test('a key, a double click and the buttons zoom from where the camera is, by as
   assert.equal(gl._zoom, 9.5);
 });
 
+test('fingers let go in motion: the glide goes to a quarter of the chosen zoom, onward, and the hills keep their share', () => {
+  const a = standing(() => 0, 1), gl = a.gl, tr = gl.transform, round = [];
+  Object.assign(gl, { _zoomSnap: 0.25, getZoomSnap: () => gl._zoomSnap, scrollZoom: { _tr: Object.create({ get zoom() { return 0; } }), renderFrame() {} } });
+  gl.easeTo = o => { round.push(o); gl._apply(o); gl.fire('move'); };
+  // the engine's: as far again as the fingers would have gone, and on to the next quarter
+  gl.handlers = { _inertia: { _onMoveEnd: by => {
+    if (by === null) return undefined;
+    if (!by) return { center: [0, 0], duration: 300 };
+    const to = gl._zoom + by, s = gl._zoomSnap;
+    return { zoom: s ? (by > 0 ? Math.ceil(to / s - 1e-9) : Math.floor(to / s + 1e-9)) * s : to, duration: 300 };
+  } } };
+  const fling = by => { const o = gl.handlers._inertia._onMoveEnd(by); if (o) gl.easeTo(Object.assign(o, { freezeElevation: true }), { originalEvent: {} }); gl.fire('moveend'); return [Math.round(gl._zoom * 1e6) / 1e6, Math.round((a.map.flatZoom() - 1) * 1e6) / 1e6]; };
+  a.map.setGround(true);
+  a.tilt(40);
+  assert.deepEqual(fling(0.1), [11.25, 11.25], 'no hills: the engine\'s own');
+  a.hill = 0.47;
+  tr.recalculateZoomAndCenter(gl.terrain);
+  gl.fire('moveend');
+  assert.deepEqual(fling(0.3), [12.22, 11.75]);
+  assert.deepEqual(fling(-0.3), [11.72, 11.25]);
+  assert.deepEqual(fling(0.25), [11.97, 11.5], 'a quarter reached is a quarter');
+  assert.deepEqual([round[round.length - 1].duration, round[round.length - 1].freezeElevation, gl._zoomSnap], [300, true, 0.25], 'glides as it would');
+  const count = round.length;
+  assert.deepEqual(fling(0), [11.97, 11.5], 'only moved');
+  assert.equal('zoom' in round[count], false);
+  assert.deepEqual(fling(null), [11.97, 11.5], 'held still before');
+  assert.equal(round.length, count + 1);
+});
+
 test('at the greatest zoom the hills let go of what the camera cannot show, and the way back begins at once', () => {
   const a = standing(() => 0, 1), gl = a.gl, tr = gl.transform;
   Object.assign(gl, { _zoomSnap: 0.25, getZoomSnap: () => gl._zoomSnap, scrollZoom: { _tr: Object.create({ get zoom() { return 0; } }), renderFrame() {} } });
@@ -763,12 +792,22 @@ test('a graphics context lost in the middle of a zoom keeps the zoom it had, and
   assert.equal(a.map.hasTerrain(), true);
   assert.ok(Math.abs(gl._zoom - (start + 1.9)) < 1e-9);
   assert.ok(Math.abs(a.map.flatZoom() - (start + 1.4)) < 1e-9);
+  // a glide goes on without the context, and the chosen zoom with it
+  const share = gl._zoom + 1 - a.map.flatZoom(), from = gl._zoom;
+  a.map._groundEase = { from: start + 0.4, to: start + 1, at: from, end: from + 0.6, running: gl._onEaseEnd = () => {} };
+  gl.lose();
+  gl._zoom = from + 0.6;
+  gl.fire('move');
+  delete gl._onEaseEnd;
+  gl.back();
+  assert.ok(Math.abs(a.map.flatZoom() - (start + 2)) < 1e-9);
+  assert.ok(Math.abs(gl._zoom + 1 - a.map.flatZoom() - share) < 1e-9);
   // switched off while it is away: the flat map has the chosen zoom
   gl.lose();
   a.map.setGround(false);
   gl.back();
   assert.equal(a.map.hasTerrain(), false);
-  assert.ok(Math.abs(gl._zoom - (start + 0.4)) < 1e-9);
+  assert.ok(Math.abs(gl._zoom - (start + 1)) < 1e-9);
 });
 
 test('what is laid out on the ground is told when it rests, and the floor under it lies only while it stands', async () => {
@@ -976,7 +1015,7 @@ test('what a tile has risen to is what is drawn and what is read', () => {
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['get zoom(){return this.transform.zoom}', 'this._tr=new tb(e)', 'const e=this._tr.transform;', 'e.applyConstrain(e.getCameraLngLat(),', '"number"!=typeof this._targetZoom?e.scale:', 'delete this._targetZoom', 'zoomDelta:n-e.zoom', 'getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'easeTo(e,t){this._stop(!1,e.easeId),"zoom"in', 'this._zoomSnap&&(e.zoom=Ce(e.zoom,this._zoomSnap))', 'getZoomSnap(){return this._zoomSnap}', 'const e=this._onEaseEnd;delete this._onEaseEnd,', 'this._onEaseEnd=t', '{duration:300,zoom:Ce(this._tr.zoom+', ',{originalEvent:e}', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'this.deltaZoom=1', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_getOverscaledTileIDFromLngLatZoom(e,t){', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'easeTo(e,t){this._stop(!1,e.easeId),"zoom"in', 'this._zoomSnap&&(e.zoom=Ce(e.zoom,this._zoomSnap))', 'getZoomSnap(){return this._zoomSnap}', 'const e=this._onEaseEnd;delete this._onEaseEnd,', 'this._onEaseEnd=t', '_onMoveEnd(e){', 'this._inertia._onMoveEnd(', 'r.zoom=Ce(this._map.transform.zoom+e.amount,this._map.getZoomSnap(),e.amount)', '{duration:300,zoom:Ce(this._tr.zoom+', ',{originalEvent:e}', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */
