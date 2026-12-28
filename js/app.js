@@ -173,6 +173,7 @@
     // service worker, not through the engine, so they start as they always have.
     MB.offline.init();
     MB.elevation.init();
+    MB.terrain.init();
     MB.on('offline', () => MB.offline.renderSection());
     MB.busy.init();
     MB.tilePrefetch.init();

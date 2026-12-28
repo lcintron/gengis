@@ -174,7 +174,7 @@
       <li><b>FAA data</b>: <a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UAS Data Delivery System</a>. <b>Borders</b>: <a href="https://livingatlas.arcgis.com/" target="_blank" rel="noopener">Esri Living Atlas</a>.</li>
       <li><b>Magnetic declination</b>: NOAA's <a href="https://www.ncei.noaa.gov/products/world-magnetic-model" target="_blank" rel="noopener">World Magnetic Model</a>, computed on the device. <b>Place names</b>: <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>.</li>
       <li><b>Live traffic</b>: aircraft from <a href="https://github.com/adsbfi/opendata" target="_blank" rel="noopener">adsb.fi</a> (personal, non-commercial use) or <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL); vessels from <a href="https://aisstream.io" target="_blank" rel="noopener">aisstream.io</a> with your own key; or your own receivers.</li>
-      <li><b>Elevation</b> (Settings → Terrain, off until you turn it on): <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, open data, with its sources listed at mapterhorn.com/attribution; or <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">AWS Terrain Tiles</a>, which require this attribution:
+      <li><b>Elevation</b> and <b>relief shading</b> (Settings → Terrain, off until you turn them on or open a project saved with relief on): <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, open data (Copernicus GLO-30 and national data), with its sources listed at mapterhorn.com/attribution; or <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">AWS Terrain Tiles</a>, which require this attribution:
         <ul class="about-credit">
           <li>Mapzen</li>
           <li>ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;</li>
@@ -223,6 +223,7 @@
 <script src="js/mapkit/html.js"></script>
 <script src="js/mapkit/picture.js"></script>
 <script src="js/mapkit/basemap.js"></script>
+<script src="js/mapkit/terrain.js"></script>
 <script src="js/mapkit/draw.js"></script>
 <script src="js/util.js"></script>
 <script src="js/native.js"></script>
@@ -279,6 +280,7 @@
 <script src="js/tiles.js"></script>
 <script src="js/elevation.js"></script>
 <script src="js/elevstore.js"></script>
+<script src="js/terrainui.js"></script>
 <script src="js/export.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/testhooks.js"></script>

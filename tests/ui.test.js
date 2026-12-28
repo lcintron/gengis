@@ -1196,7 +1196,7 @@ test('the status line shows the height of the ground beside the coordinates it b
 
 test('Settings → Terrain: the switch, the source, and a hint naming the host that is contacted', () => {
   const ui = js['ui.js'], el = js['elevation.js'];
-  assert.match(ui, /<div class="section"><h3>Terrain<\/h3><div id="elevationSection"><\/div><\/div>/);
+  assert.match(ui, /<div class="section"><h3>Terrain<\/h3><div id="terrainSection"><\/div><div id="elevationSection"><\/div><\/div>/);
   assert.ok(ui.indexOf('id="overlaySection"') < ui.indexOf('id="elevationSection"'), 'after Map overlays');
   assert.match(ui, /if \(MB\.elevation && MB\.elevation\.renderSection\) MB\.elevation\.renderSection\(\);/, 'filled in beside the other sections');
 
@@ -1218,10 +1218,10 @@ test('Settings → Terrain: the switch, the source, and a hint naming the host t
   }
   // ticking it is the whole consent, so what it costs is said where it is asked for and in the privacy policy
   const privacy = read('privacy.html');
-  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\)\./);
+  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\), or open a project saved with relief shading on \(Mapterhorn\)\./);
   assert.match(read('README.md'), /^\| Elevation \| .*Mapterhorn.*AWS Terrain Tiles.*Settings → Terrain \|$/m);
   // the About panel names the sources, with the attribution the terrain tiles require word for word
-  assert.match(html, /<li><b>Elevation<\/b> \(Settings → Terrain, off until you turn it on\)/);
+  assert.match(html, /<li><b>Elevation<\/b> and <b>relief shading<\/b> \(Settings → Terrain, off until you turn them on or open a project saved with relief on\)/);
   for (const required of [
     'Mapzen',
     'ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;',

@@ -127,9 +127,9 @@ window.MB = window.MB || {};
   // (the slots below), placed at the height of the pane it belongs to.
   const PANE_Z = { tilePane: 200, overlayPane: 400, shadowPane: 500, markerPane: 600, tooltipPane: 650, popupPane: 700 };
 
-  // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, what the app
-  // draws over it, and the selection glow over all of it.
-  const SLOTS = ['base', 'draw', 'top'];
+  // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, the relief
+  // shading on it, what the app draws over both, and the selection glow over all of it.
+  const SLOTS = ['base', 'relief', 'draw', 'top'];
 
   const KitMap = Evented.extend({
     options: {
@@ -384,8 +384,8 @@ window.MB = window.MB || {};
 
     /* ---------------------------------------------------------------- the stack of what the engine draws
      * Every layer the engine is given goes in a slot, and the slots are the stack: the base map at the bottom, the
-     * project and the data over it, the selection glow over all of it. A caller names its slot rather than the
-     * layer it wants to sit under, because the two things that stack change at different moments - a base map is
+     * relief shading on it, the project and the data over both, the selection glow over all of it. A caller names its
+     * slot rather than the layer it wants to sit under, because the things that stack change at different moments - a base map is
      * swapped long after a project has been drawn, and it must still land underneath it, not on top of everything.
      * `before` picks a place inside the slot (js/mapkit/draw.js keeps its panes in order that way).
      * The order is kept here rather than read back from the engine: reading it means serializing the whole style,

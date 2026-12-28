@@ -100,7 +100,8 @@ window.MB = window.MB || {};
     return Array.from(places.values()).some(n => noneWhole || n === Math.pow(4, k));
   }
   // The base map's credits, as plain text (they may be links). The elevation credit is left out: it belongs to the
-  // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit.
+  // readout under the pointer (js/elevation.js), and a picture has neither pointer nor readout to credit. The relief's
+  // (js/terrainui.js) is another text and stays: its shading is in the picture.
   function credits() {
     const a = MB.map.attributionControl, t = document.createElement('div');
     const elev = MB.elevation && MB.elevation.creditNow ? MB.elevation.creditNow() : '';

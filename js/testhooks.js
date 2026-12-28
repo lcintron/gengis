@@ -281,6 +281,15 @@ window.MB = window.MB || {};
       return a < b;
     },
 
+    // The relief shading as the engine holds it: its layers and sources, and whether it lies right on the base map with
+    // everything drawn over it.
+    relief() {
+      const gl = MB.map.engine(), stack = MB.map.engineLayers(), its = id => id.indexOf('mb-relief-') === 0;
+      const i = stack.findIndex(its);
+      return { layers: stack.filter(its).length, sources: Object.keys(gl.getStyle().sources).filter(its).length,
+        onBase: i > 0 && stack.slice(0, i).every(id => id.indexOf('mb-basemap') === 0) && !stack.slice(i + 1).some(id => id.indexOf('mb-basemap') === 0) };
+    },
+
     // How many of a pane's labels the engine is really drawing at this moment (it answers for what is on screen).
     symbolsRendered(pane) {
       const gl = MB.map.engine();

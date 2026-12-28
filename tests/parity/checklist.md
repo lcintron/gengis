@@ -192,6 +192,10 @@ over.
 | ELEV-07 | A stored tile is shown at once and without the network, on a second visit too; a place with no data is remembered, a failure is not | e2e:elevstore.spec.js + unit:elevstore.test.js + unit:elevation.test.js | | |
 | ELEV-08 | Settings says how much elevation is stored and Clear deletes it; while elevation is off the database is never opened | e2e:elevstore.spec.js + unit:elevation.test.js + unit:elevstore.test.js | | |
 | ELEV-09 | A browser that keeps no database, or takes it away, still shows heights | e2e:elevstore.spec.js + unit:elevstore.test.js | | |
+| ELEV-10 | Relief shading: off by default with nothing requested; switched on in Settings it lies on the base map and under every object, whichever base map comes; off again leaves nothing behind | e2e:terrain.spec.js + unit:terrain.test.js | | |
+| ELEV-11 | Relief is credited while on, on the map and in an exported picture | e2e:terrain.spec.js + unit:terrain.test.js | | |
+| ELEV-12 | Relief is saved with the project, only when on; undo leaves it alone | unit:terrain.test.js + e2e:terrain.spec.js | | |
+| ELEV-13 | Ground seen before is shaded with no connection; ground never seen is simply not shaded, and is once the connection is back | e2e:terrain.spec.js + unit:terrain.test.js | | |
 
 ## Data and live
 

@@ -224,6 +224,8 @@ window.MB = window.MB || {};
       p.mgrsGrid = { enabled: !!(s.mgrsGrid && s.mgrsGrid.on) };
       p.latlonGrid = { enabled: !!(s.latlonGrid && s.latlonGrid.on) };
       p.gridLabels = s.gridLabels === 'center' ? 'center' : 'edges';
+      const terrain = MB.terrain ? MB.terrain.forProject() : null;
+      if (terrain) p.terrain = terrain;
       // the defaults for new objects: the color-variation toggle and the styles (a pinned color included)
       p.autoColor = s.autoColor !== false;
       p.defaults = { shape: clone(MB.currentStyle), measure: clone(MB.measureStyle) };
@@ -251,7 +253,7 @@ window.MB = window.MB || {};
     liveTraffic: { sources: SOURCES, hiddenTypes: 0, labels: 0, ground: 0 },
     vesselTraffic: { sources: SOURCES, hiddenTypes: 0, labels: 0, stationary: 0 },
     drones: 'connection uri enabled labels trails', placeLabels: 'countries cities marine',
-    magneticDeclination: 'enabled', mgrsGrid: 'enabled', latlonGrid: 'enabled', gridLabels: 0,
+    magneticDeclination: 'enabled', mgrsGrid: 'enabled', latlonGrid: 'enabled', gridLabels: 0, terrain: 'relief',
     autoColor: 0, defaults: 'shape measure'
   };
   function only(v, rule) {
@@ -437,6 +439,8 @@ window.MB = window.MB || {};
         : (opts.keepHistory && MB.state.mgrsGrid ? MB.state.mgrsGrid : { on: false }),
       latlonGrid: p.latlonGrid && typeof p.latlonGrid === 'object' ? { on: !!p.latlonGrid.enabled }
         : (opts.keepHistory && MB.state.latlonGrid ? MB.state.latlonGrid : { on: false }),
+      // relief shading: a project without the field has none; undo snapshots carry none and leave it alone
+      terrain: opts.keepHistory && MB.state.terrain ? MB.state.terrain : (MB.terrain ? MB.terrain.fromProject(p.terrain) : { relief: false }),
       gridLabels: p.gridLabels === 'center' || p.gridLabels === 'edges' ? p.gridLabels : (opts.keepHistory ? MB.state.gridLabels : 'edges')
     });
     if (p.defaults && typeof p.defaults === 'object') {
