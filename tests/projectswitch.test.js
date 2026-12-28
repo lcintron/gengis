@@ -1022,3 +1022,44 @@ test('source: a project\'s extras (base map, opacity, live sources, view) cannot
   assert.match(tail, /MB\.map\.setCamera\(\{ bearing: Number\.isFinite\(v\.bearing\) \? v\.bearing : 0, pitch: Number\.isFinite\(v\.pitch\) \? v\.pitch : 0 \}\);/);
   assert.match(tail, /MB\.emit\('units', MB\.state\.units\);\s*MB\.emit\('layers'\);\s*MB\.emit\('features'\);\s*MB\.emit\('project'\);\s*\/\/[^\n]*\n\s*if \(!opts\.keepHistory\) \{ MB\.resetHistory\(\); MB\.emit\('project-opened'\); \}\s*\}$/);
 });
+
+/* ---------- the projects on this device, with no map to open them on (js/app.js) ---------- */
+
+// Alpha as the database has it (saved at 1000) and as localStorage has it (saved at mirrorAt).
+function twoCopies(mirrorAt, mirrorId) {
+  const s = sandbox({ seed: { 'gengis-projects': { snapshots: [], projects: [
+    { id: 'A', name: 'Alpha', objects: 0, savedAt: 1000, data: { id: 'A', name: 'Alpha', from: 'database' } },
+    { id: 'B', name: 'Beta', objects: 0, savedAt: 5000, data: { id: 'B', name: 'Beta', from: 'database' } }] } } });
+  const kept = { id: mirrorId || 'A', name: 'Alpha', from: 'browser storage', savedAt: new Date(mirrorAt).toISOString() };
+  s.MB.storedItem = k => (k === 'gengis.project' ? JSON.stringify(kept) : k === 'gengis.currentProject' ? kept.id : null);
+  s.MB.projectForFile = p => Object.assign({ readyForFile: true }, p); // (js/project.js: tests/undosettings.test.js)
+  return s;
+}
+const opened = async s => { // which copy start-up itself goes by
+  let from = '';
+  const load = s.MB.loadProject;
+  s.MB.loadProject = p => { from = p.from; load(p); };
+  s.P.loadMirror();
+  s.P.start();
+  await settle();
+  await s.clock.advance(100);
+  return from;
+};
+
+test('of a project\'s two copies the newer one is listed, by the rule start-up itself goes by', async () => {
+  for (const [mirrorAt, want] of [[500, 'database'], [1000, 'browser storage'], [9000, 'browser storage']]) {
+    const s = twoCopies(mirrorAt), list = await s.P.listWithMirror();
+    assert.deepEqual([...list.map(r => r.id)].sort(), ['A', 'B'], 'each project once');
+    const row = list.find(r => r.id === 'A'), data = row.data || await s.P.dataOf('A');
+    assert.equal(data.from, want, 'localStorage\'s copy saved at ' + mirrorAt + ', the database\'s at 1000');
+    assert.equal(data.readyForFile, true, 'and it is made ready for a file, whichever it is');
+    assert.equal(await opened(twoCopies(mirrorAt)), want, 'which is the copy start-up opens');
+  }
+  assert.deepEqual([...(await twoCopies(9000).P.listWithMirror()).map(r => r.id)], ['A', 'B'], 'the newest first');
+});
+
+test('a project only localStorage holds is listed beside the database\'s', async () => {
+  const list = await twoCopies(9000, 'C').P.listWithMirror();
+  assert.deepEqual([...list.map(r => r.id)], ['C', 'B', 'A']);
+  assert.equal(list[0].data.from, 'browser storage');
+});

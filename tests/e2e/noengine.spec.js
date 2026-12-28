@@ -69,6 +69,51 @@ test('with no WebGL the map\'s box says so, and the projects on the device can s
   expect(Array.isArray(data.layers)).toBe(true);
 });
 
+test('with no WebGL every project is listed, in its newer copy, and a very old one leaves its keys behind', async ({ page }) => {
+  await catchSaves(page);
+  await start(page);
+  await page.evaluate(() => { MB.state.projectName = 'Field survey'; MB.autosave(); });
+  await page.waitForFunction(() => MB.projects.archived && JSON.parse(localStorage.getItem('gengis.project')).name === 'Field survey');
+  // a dozen more in the database, and the open one saved once more where the database never heard of it
+  const kept = await page.evaluate(async () => {
+    const data = JSON.parse(localStorage.getItem('gengis.project'));
+    await new Promise((res, rej) => {
+      const r = indexedDB.open('gengis-projects');
+      r.onsuccess = () => {
+        const t = r.result.transaction('projects', 'readwrite');
+        for (let i = 1; i <= 12; i++) t.objectStore('projects').put({ id: 'p' + i, name: 'Project ' + i, objects: 0, savedAt: i, data: Object.assign({}, data, { id: 'p' + i, name: 'Project ' + i }) });
+        t.oncomplete = res; t.onerror = rej;
+      };
+    });
+    return Object.assign(data, { name: 'Field survey, later', savedAt: new Date(Date.now() + 60000).toISOString() });
+  });
+  // what localStorage holds when the page next starts, whatever this one writes there as it goes
+  const setKept = text => page.addInitScript(t => localStorage.setItem('gengis.project', t), text);
+  await setKept(JSON.stringify(kept));
+  await noWebGL(page);
+  await page.reload();
+  const rows = page.locator('.mb-no-map-list li');
+  await expect(rows.first()).toBeVisible();
+  const names = (await page.locator('.mb-no-map-list li > span').allTextContents()).filter(n => n !== 'Untitled map'); // (the map the app started on)
+  expect(names, 'all of them, newest first, the open one once and in the copy that is ahead')
+    .toEqual(['Field survey, later'].concat(Array.from({ length: 12 }, (_, i) => 'Project ' + (12 - i))));
+  await rows.first().locator('button').click();
+  await page.waitForFunction(() => window.savedFiles.length > 0);
+  expect(JSON.parse(await savedText(page, 0)).name).toBe('Field survey, later');
+
+  // an autosave of a version before 0.3.0, with the definitions it used in it, keys and all
+  await setKept(JSON.stringify({ app: 'map-builder', version: 1, projectName: 'Old survey', basemap: 'custom:o', layers: [], features: [],
+    display: { providers: [{ id: 'o', name: 'Old', type: 'xyz', key: 'SECRET', url: 'https://t.example.com/{z}/{x}/{y}.png?key=SECRET' }] } }));
+  await page.reload();
+  const old = page.locator('.mb-no-map-list li', { hasText: 'Old survey' });
+  await expect(old, 'under the name it was given').toHaveCount(1);
+  await old.locator('button').click();
+  await page.waitForFunction(() => window.savedFiles.length > 0);
+  const text = await savedText(page, 0);
+  expect(text, 'no key in the file').not.toContain('SECRET');
+  expect(JSON.parse(text).name).toBe('Old survey');
+});
+
 test('the advice fits the shell the app is running in', async ({ page }) => {
   // the Android app: the same page inside a WebView, which no one can swap for another browser
   await noWebGL(page);

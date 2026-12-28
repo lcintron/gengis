@@ -276,6 +276,11 @@ window.MB = window.MB || {};
 
   /* ---------- start-up ---------- */
 
+  // Which of a project's two copies is the one to go by: the database's, only when it is newer than the one
+  // localStorage keeps (saved at mirrorAt). That one can be ahead: a page closed before the database had finished,
+  // or a database that takes no more writes.
+  const databaseNewer = (rec, mirrorAt) => rec.savedAt > mirrorAt;
+
   // Synchronous: open the project kept in localStorage, if it is there in full. Returns whether one was opened.
   let mirrorAt = 0, mirrorOpened = false;
   P.loadMirror = function () {
@@ -309,7 +314,7 @@ window.MB = window.MB || {};
       // the database copy when localStorage held none (a large project) or an older one
       const edited = startEdits > 0;
       startEdits = -1;
-      if (rec && (!mirrorOpened || rec.savedAt > mirrorAt) && !edited) MB.loadProject(rec.data);
+      if (rec && (!mirrorOpened || databaseNewer(rec, mirrorAt)) && !edited) MB.loadProject(rec.data);
       if (rec && rec.id === MB.state.projectId) P.fileBacked = !!rec.fileBacked;
     } catch (e) { /* no database: the localStorage copy stands */ }
     startEdits = -1;
@@ -363,15 +368,25 @@ window.MB = window.MB || {};
   /* One saved project exactly as a project file holds it, read and handed over - nothing is loaded onto the map.
    * What the no-map message saves with (js/app.js): with no engine there is no map to load a project into, and the
    * user still has to be able to get their work out of the device. */
-  P.dataOf = id => run('projects', 'readonly', s => done(s.get(id))).then(rec => (rec && rec.data) || null);
+  P.dataOf = id => run('projects', 'readonly', s => done(s.get(id))).then(rec => (rec && rec.data ? MB.projectForFile(rec.data) : null));
 
-  // And the copy localStorage keeps of the open project, for a device whose database cannot be read either.
+  // And the copy localStorage keeps of the project last open, the same way (null: none there in full).
   P.mirrorFile = function () {
     try {
       const raw = MB.storedItem(MIRROR, OLD_MIRROR);
       const p = raw && JSON.parse(raw);
-      return p && !p.inDatabase && MB.isProject(p) ? p : null;
+      return p && !p.inDatabase && MB.isProject(p) ? MB.projectForFile(p) : null;
     } catch (e) { return null; }
+  };
+
+  // Every project on this device, newest first: the database's, with localStorage's copy in place of its own older
+  // one, or as well where the database has none. That one comes with what it holds (data).
+  P.listWithMirror = async function () {
+    const list = await P.list(), kept = P.mirrorFile();
+    if (!kept) return list;
+    const at = Date.parse(kept.savedAt) || 0, own = kept.id ? list.find(r => r.id === kept.id) : null;
+    if (own && databaseNewer(own, at)) return list;
+    return list.filter(r => r !== own).concat({ id: kept.id, name: kept.name, savedAt: at, data: kept }).sort((a, b) => b.savedAt - a.savedAt);
   };
 
   P.open = async function (id) {

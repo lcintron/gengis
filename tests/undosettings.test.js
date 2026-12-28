@@ -628,3 +628,46 @@ test('after an undo the layers panel is told, so it marks the active layer that 
   assert.match(ui, /MB\.on\('layers', \(\) => \{ MB\.ui\.renderLayersSoon\(\);/, 'which the layers event puts on the screen');
   assert.match(read('js/tools.js'), /MB\.on\('layers', \(\) => this\.refreshDraw\(\)\);/, 'and the draw tool is armed for the kept layer');
 });
+
+/* ---------------------------------------------------------------- a stored project written to a file unopened */
+
+test('a very old autosave is lifted to today\'s schema on its way to a file, and no key goes with it', () => {
+  const { MB } = app();
+  const old = JSON.parse(read('tests/fixtures/projects/schema1.in.json'));
+  // every place a definition of that age can hold a credential, besides the key fields the fixture has
+  old.display.providers[0].url = 'https://user:SECRET@tiles.example.com/old/{z}/{x}/{y}.png?apikey=SECRET&v=2';
+  old.display.providers[0].key = 'SECRET';
+  old.display.dataServices[0].url += '?token=SECRET';
+  old.display.dataServices[0].key = 'SECRET';
+  old.display.basemapOptions.thunderforest = 'SECRET';
+  old.display.adsb.sources.dump1090.url = 'http://user:SECRET@10.0.0.5/aircraft.json';
+  old.dataLayers['custom:old-data'] = { on: true, off: [] };
+  MB.adsb = { sources: [{ id: 'dump1090', kind: 'receiver' }] };
+
+  const out = plain(MB.projectForFile(old));
+  assert.ok(!JSON.stringify(out).includes('SECRET'), 'not one of them is in the file');
+  assert.equal(out.format, MB.PROJECT_FORMAT);
+  assert.equal(out.schema, MB.PROJECT_SCHEMA);
+  assert.equal(out.name, 'Schema 1 project', 'the name it had, which that schema kept somewhere else');
+  assert.deepEqual(out.features.map(f => f.id), old.features.map(f => f.id), 'and everything drawn');
+  assert.equal(out.tileProviders[0].url, 'https://tiles.example.com/old/{z}/{x}/{y}.png?apikey={key}&v=2');
+  assert.equal(out.basemap.tiles, out.tileProviders[0].url, 'the base map is still the one it used');
+  assert.equal(out.dataSources.find(d => d.name === 'Old service').enabled, true);
+  assert.ok(JSON.stringify(old).includes('SECRET'), 'the stored copy itself is left as it was');
+});
+
+test('an old autosave that names this device\'s own base map does not take its key along', () => {
+  const { MB } = app();
+  MB.getProvider = () => ({ id: 'mine', name: 'Mine', url: 'https://t.example.com/{z}/{x}/{y}.png?key=SECRET', key: 'SECRET' });
+  const out = plain(MB.projectForFile({ app: 'map-builder', projectName: 'Old', basemap: 'custom:mine', layers: [], features: [] }));
+  assert.equal(out.basemap.tiles, 'https://t.example.com/{z}/{x}/{y}.png?key={key}');
+  assert.ok(!JSON.stringify(out).includes('SECRET'));
+});
+
+test('a project saved by this version goes to a file exactly as it is stored', () => {
+  const { MB } = app();
+  for (const name of ['shapes', 'markers-text', 'images-ink', 'settings']) {
+    const saved = JSON.parse(read('tests/fixtures/projects/' + name + '.gengis'));
+    assert.equal(JSON.stringify(MB.projectForFile(saved)), JSON.stringify(saved), name);
+  }
+});

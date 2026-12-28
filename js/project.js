@@ -226,6 +226,30 @@ window.MB = window.MB || {};
 
   MB.isProject = p => !!p && typeof p === 'object' && (p.format === FORMAT || p.app === 'map-builder');
 
+  /* A stored project as it may be written to a file without being opened first (js/app.js: with no map there is
+   * nothing to open it on). Opening a project and saving it again is what lifts an old one to today's schema and
+   * takes the credentials out; this does both to the stored copy itself. */
+  MB.projectForFile = function (p) {
+    const out = Object.assign({}, migrate(p));
+    const definitions = list => (Array.isArray(list) ? list.filter(d => d && realUrl(d.url)).map(exportable) : []);
+    const address = u => (realUrl(u) ? sanitizeUrl(u) : '');
+    const clean = o => (o && typeof o === 'object' && 'uri' in o ? Object.assign({}, o, { uri: address(o.uri) }) : o);
+    const sources = t => (t && Array.isArray(t.sources) ? Object.assign({}, t, { sources: t.sources.map(clean) }) : t);
+    if (out.tileProviders) out.tileProviders = definitions(out.tileProviders);
+    if (out.customDataSources) out.customDataSources = definitions(out.customDataSources);
+    if (Array.isArray(out.dataSources)) out.dataSources = out.dataSources.map(clean);
+    if (out.liveTraffic) out.liveTraffic = sources(out.liveTraffic);
+    if (out.vesselTraffic) out.vesselTraffic = sources(out.vesselTraffic);
+    if (out.drones) out.drones = clean(out.drones);
+    if (out.basemap) {
+      const b = out.basemap = Object.assign({}, out.basemap, { tiles: address(out.basemap.tiles) });
+      // only the options a project may carry: the settings they come from hold the API keys as well
+      const opts = b.options || {}, declared = declaredOptions();
+      if (b.options) b.options = Object.fromEntries(Object.keys(opts).filter(k => declared[k] && declared[k].includes(opts[k])).map(k => [k, opts[k]]));
+    }
+    return out;
+  };
+
   /* ---------- reading ---------- */
 
   // Add the definitions a project carries when this device lacks them. Existing ones (which may hold an API key)

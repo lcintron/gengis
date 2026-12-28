@@ -84,16 +84,12 @@
       box.querySelector('[data-act="save-open"]').addEventListener('click', () => MB.saveToFile());
       return;
     }
-    const saved = MB.projects && MB.projects.list ? MB.projects.list() : Promise.resolve([]);
-    saved.then(list => {
-      if (!list.length) {
-        const kept = MB.projects && MB.projects.mirrorFile && MB.projects.mirrorFile();
-        if (!kept) return;
-        list = [{ id: kept.id, name: kept.name, savedAt: Date.parse(kept.savedAt) || 0, mirror: true }];
-      }
+    MB.loadSettings(); // a very old project names the user's own sources by their id in the settings (js/project.js)
+    MB.projects.listWithMirror().then(list => {
+      if (!list.length) return;
       box.innerHTML = '<p>Your projects are still on this device. Save one as a file:</p><ul class="mb-no-map-list"></ul>';
       const ul = box.querySelector('ul');
-      list.slice(0, 10).forEach(r => {
+      list.forEach(r => {
         const li = document.createElement('li');
         li.innerHTML = '<span>' + MB.escapeHtml(r.name || 'Untitled map') + '</span>' +
           '<button type="button" class="btn small with-icon">' + MB.btnInner('download', 'Save as a file') + '</button>';
@@ -103,10 +99,10 @@
     }, () => { /* no storage to read: the message alone */ });
   }
 
-  // One saved project, written to a file with no map and no project model in between: the stored copy is already
+  // One saved project, written to a file with no map and no project model in between: what the store hands over is
   // exactly what a project file holds.
   async function saveStored(row) {
-    const data = row.mirror ? (MB.projects.mirrorFile && MB.projects.mirrorFile()) : await MB.projects.dataOf(row.id).catch(() => null);
+    const data = row.data || await MB.projects.dataOf(row.id).catch(() => null);
     if (!data) { MB.toast('That project could not be read'); return; }
     const name = (data.name || 'map').replace(/[^\w\- ]+/g, '_').trim() || 'map';
     if (await MB.download(name + MB.PROJECT_EXT, JSON.stringify(data, null, 1))) MB.toast('Project saved');
