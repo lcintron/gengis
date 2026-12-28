@@ -151,7 +151,8 @@ window.MB = window.MB || {};
   let tried = 0, idleAtSweep = 0;   // what a test reads to see that the shop is not spinning (stats)
 
   /* A picture for this marker: its record when it is ready, null while it is being made (the pane is drawn again
-   * when it arrives) - and null where none can be made, with the marker handed to the page. `onReady` is called with the pane's name once a batch has been measured.
+   * when it arrives) - and null where none can be made, with the marker handed to the page. `onReady` is called once
+   * for each pane that waits for the picture, whichever of them asked for it first.
    *
    * A record that is neither ready nor queued is a hole: the marker that asked for it may have left the map before
    * the batch ran, and every later marker of the same label would find the empty record and wait for a picture
@@ -165,18 +166,20 @@ window.MB = window.MB || {};
       have.used = true;
       if (have.id) return have;
       if (have.failed) { marker._drawAsElement(); return null; }   // it cannot be drawn: the page shows it instead
-      if (!have.queued) queue(have, marker, paneName, onReady);
+      queue(have, marker, paneName, onReady);
       return null;
     }
-    const rec = { key, id: null, used: true, idleAt: 0, tries: 0, queued: false, failed: false };
+    const rec = { key, id: null, used: true, idleAt: 0, tries: 0, queued: false, failed: false, waiting: new Map() };
     byKey.set(key, rec);
     queue(rec, marker, paneName, onReady);
     return null;
   }
 
   function queue(rec, marker, paneName, onReady) {
+    rec.waiting.set(paneName + '\u0000' + kit.stamp(marker._map), onReady);
+    if (rec.queued) return;
     rec.queued = true;
-    pending.push({ marker, rec, paneName, onReady, era });
+    pending.push({ marker, rec, era });
     if (!frame) frame = window.requestAnimationFrame ? window.requestAnimationFrame(measureBatch) : setTimeout(measureBatch, 0);
   }
 
@@ -196,7 +199,6 @@ window.MB = window.MB || {};
     const built = [];
     for (const job of batch) {
       const marker = job.marker, map = marker._map;
-      job.rec.queued = false;
       // The marker went before its picture was made, or everything was thrown away while this batch waited: the
       // record is given up, so the next marker that wants this label asks for it afresh.
       if (job.era !== era || job.rec.id) continue;
@@ -219,9 +221,13 @@ window.MB = window.MB || {};
     // a drawing has to be decoded before it can be painted
     await Promise.all(built.map(b => (b.shot && b.shot.svg) ? decode(b.shot) : null).filter(Boolean));
 
-    const told = new Set();
+    const waiting = new Map();
     for (const b of built) {
       const job = b.job;
+      // Everything was thrown away while the drawings were being decoded: this one is of a size nobody wants now,
+      // and handed to the engine it would stay there for good.
+      if (job.era !== era) continue;
+      job.rec.queued = false;   // (and not a moment earlier: a pane planned in the meantime must not ask for it twice)
       try {
         const made = b.shot && paint(b.shot);
         if (made) {
@@ -237,9 +243,10 @@ window.MB = window.MB || {};
       } catch (e) {
         cannotDraw(job.rec, e);
       }
-      const once = job.paneName + '\u0000' + kit.stamp(b.map);
-      if (!told.has(once)) { told.add(once); if (job.onReady) job.onReady(job.paneName, b.map); }
+      job.rec.waiting.forEach((tell, pane) => waiting.set(pane, tell));
+      job.rec.waiting.clear();
     }
+    waiting.forEach(tell => tell());
     if (!warned && byKey.size > WARN_AT) {
       warned = true;
       console.warn('The map is holding more than ' + WARN_AT + ' different labels: each one is a place in the engine\'s own atlas.');
@@ -248,8 +255,8 @@ window.MB = window.MB || {};
   }
 
   // A record nobody is making a picture for any more: out of the table, so the next marker that wants this label
-  // asks for it afresh.
-  function forget(rec) { if (!rec.id) byKey.delete(rec.key); }
+  // asks for it afresh - and so do the panes that were waiting for it.
+  function forget(rec) { byKey.delete(rec.key); rec.waiting.forEach(tell => tell()); }
 
   /* A label that could not be drawn. The record is kept with its count, so the next marker that wants this label
    * tries once more (a stylesheet or a font may only have arrived since) and then no more: it is marked as one

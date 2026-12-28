@@ -65,7 +65,7 @@ function shop() {
   const settle = () => new Promise(r => setImmediate(r));
   return {
     pictures, engine, label, images,
-    plan(markers) { let again = 0; const got = markers.map(m => pictures.need(m, 'mb-places', () => { again++; })); return { got, told: () => again }; },
+    plan(markers, pane) { let again = 0; const got = markers.map(m => pictures.need(m, pane || 'mb-places', () => { again++; })); return { got, told: () => again }; },
     // the next frame: what was asked for is measured, and its drawings are on their way
     async frame() { frames.splice(0).forEach(fn => fn()); await settle(); },
     // the drawings that are on their way arrive, whole or as an error
@@ -176,4 +176,53 @@ test('a label no picture can be made of is tried twice, and then every marker th
   assert.deepEqual([a.toPage, b.toPage], [1, 1], 'both are the page\'s now');
   await s.frame();
   assert.equal(s.images.length, 0, 'and nobody tries a third time');
+});
+
+test('a label asked for again while its drawing is on its way is not made a second time', async () => {
+  const s = shop();
+  const a = s.label();
+  s.plan([a]);
+  await s.frame();
+  s.plan([a]);               // the pane is planned again before the drawing has arrived
+  await s.frame();
+  assert.equal(s.images.length, 1, 'one drawing is on its way');
+  await s.arrive();
+  assert.equal(s.engine.held.size, 1, 'and one picture is in the engine');
+  const [rec] = s.plan([a]).got;
+  assert.ok(rec && s.engine.held.has(rec.id), 'which is the one the label is drawn with');
+});
+
+test('a drawing that arrives after the screen has changed its density leaves nothing behind', async () => {
+  const s = shop();
+  const a = s.label();
+  s.plan([a]);
+  await s.frame();
+  s.pictures.restyle();      // every picture is thrown away, and the panes are drawn again
+  const again = s.plan([a]);
+  await s.arrive();
+  assert.equal(s.engine.held.size, 0, 'the old one is not handed to the engine: nobody would ever take it back');
+  assert.equal(again.told(), 0);
+  await s.frame();
+  await s.arrive();
+  assert.equal(s.engine.held.size, 1, 'the new one is');
+  assert.equal(again.told(), 1, 'and the pane is told');
+  assert.ok(s.engine.held.has(s.plan([a]).got[0].id));
+});
+
+test('every pane that waits for a picture is told when it is there, whichever of them asked first', async () => {
+  const s = shop();
+  const one = s.plan([s.label()], 'mb-places'), two = s.plan([s.label()], 'mb-data-markers');
+  await s.frame();
+  const late = s.plan([s.label()], 'mb-imports');   // while the drawing is on its way
+  await s.arrive();
+  assert.deepEqual([one.told(), two.told(), late.told()], [1, 1, 1]);
+  assert.equal(s.engine.held.size, 1, 'one picture for the three of them');
+
+  // and when the marker the picture was to be made from has left the map: the others ask again
+  const html = '<svg viewBox="0 0 9 9"></svg>', gone = s.label(html);
+  s.plan([gone], 'mb-places');
+  const still = s.plan([s.label(html)], 'mb-data-markers');
+  gone._map = null;
+  await s.frame();
+  assert.equal(still.told(), 1);
 });
