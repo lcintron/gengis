@@ -55,11 +55,12 @@ window.MB = window.MB || {};
       const total = block * 2;
       const width = Math.round(this.options.maxWidth * total / (maxMeters * perMeter));
       // Tilted, the bar is true for the row of ground across the middle of the screen and nothing else: the
-      // nearer ground is drawn larger and the farther smaller, so the distance is said to be about that - once, at
-      // the end, and on a bar too short for that and the middle figure the middle one is left out.
+      // nearer ground is drawn larger and the farther smaller, so the distance is said to be about that, once, at
+      // the end.
       const tilted = !!(map.getPitch && map.getPitch());
       const mid = fmt(block), end = (tilted ? '\u2248\u2009' : '') + fmt(total) + ' ' + unit;
-      const showMid = !tilted || width / 2 >= (mid.length / 2 + end.length) * CHAR_PX + GAP_PX;
+      // On a bar too short for both, the middle figure is left out: the end one would cover it.
+      const showMid = width / 2 >= (mid.length / 2 + end.length) * CHAR_PX + GAP_PX;
       if (!this._labels) {
         this._el.innerHTML = '<div class="mb-scale-bar"><span></span><span></span></div><div class="mb-scale-labels"><span>0</span><span></span><span></span></div>';
         this._labels = this._el.querySelectorAll('.mb-scale-labels span');

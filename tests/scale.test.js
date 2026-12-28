@@ -73,7 +73,17 @@ test('tilted, the end figure alone says the distance is about that, and the midd
   };
   assert.deepEqual(at(2, 40), { mid: '200', midShown: true, end: '\u2248\u2009400 m', px: 200 }, 'room for both');
   assert.deepEqual(at(4.9, 40), { mid: '300', midShown: false, end: '\u2248\u2009600 m', px: 122 }, 'a short bar: the end figure alone');
-  assert.deepEqual(at(4.9, 0), { mid: '300', midShown: true, end: '600 m', px: 122 }, 'flat, it is the bar it always was');
+  assert.deepEqual(at(4.9, 0), { mid: '300', midShown: true, end: '600 m', px: 122 }, 'flat, the end figure is shorter and both fit');
+});
+
+test('flat, the middle figure goes only from a bar so short that the end one would cover it', () => {
+  const g = load(2);
+  g.bar.options.maxWidth = 120; // (a phone's: js/ui.js)
+  const mid = metersPerPixel => { g.bar._map = fakeMap(metersPerPixel); g.bar.update(); return [g.el.style.width, g.el.spans[1].style.display !== 'none']; };
+  assert.deepEqual(mid(7.3), ['82px', false], '600 m on a phone at zoom 14');
+  assert.deepEqual(mid(5.17), ['116px', true], 'and half a level closer, where there is room');
+  g.bar.options.maxWidth = 200;
+  assert.deepEqual(mid(2), ['200px', true]);
 });
 
 test('a figure the bar has written before is not written out again: a pan asks sixty times a second', () => {
