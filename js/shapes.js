@@ -54,6 +54,7 @@ window.MB = window.MB || {};
   // room (it can be on either side, and docked), the arrow keys walk its items, and it closes on Escape, a click
   // outside, the window resizing or any change of tool. opts: { item: the items' selector, cols: the grid's width,
   // mark: ticks the item in use, beside: what it opens beside instead of the toolbar }.
+  const flyouts = [];
   function flyout(btn, pal, opts) {
     document.getElementById('mapwrap').appendChild(pal);
     const api = {
@@ -90,9 +91,12 @@ window.MB = window.MB || {};
     pal.addEventListener('focusout', e => { if (!e.relatedTarget || !e.relatedTarget.closest(mine)) api.close(); }); // tabbed away
     window.addEventListener('resize', () => api.close());
     MB.on('tool', () => api.close());
+    flyouts.push(api);
     return api;
   }
   MB.flyout = flyout;
+  // The one that is open, closed: whether there was one (Android's back button, js/native.js).
+  MB.closeFlyout = () => { const open = flyouts.find(f => f.isOpen()); if (open) open.close(); return !!open; };
 
   MB.shapes = {
     presets: PRESETS,

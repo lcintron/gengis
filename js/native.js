@@ -119,6 +119,8 @@ window.MB = window.MB || {};
   /* ---------- the back button ---------- */
   const appPlugin = plugin('App');
   if (appPlugin) appPlugin.addListener('backButton', () => {
+    if (MB.contextMenu && MB.contextMenu.isOpen()) { MB.contextMenu.hide(); return; } // a menu lies over all else
+    if (MB.closeFlyout && MB.closeFlyout()) return;
     const shown = el => el && !el.classList.contains('hidden') && el.getClientRects().length;
     const dialogs = Array.from(document.querySelectorAll('.modal')).filter(shown);
     if (dialogs.length) {

@@ -200,3 +200,12 @@ test('the long-press menu has rows for a finger and stays on the screen, the lay
   await expect(menu).toBeHidden();
   expect(await page.evaluate(() => { const p = MB.serializeProject(); return p.layers.find(l => l.id === p.features[0].layerId).name; })).toBe('Layer 3');
 });
+
+test('the menu that hangs from a button is closed by what the Android back button asks', async ({ page }) => {
+  await start(page);
+  await page.locator('#terrainBtn').tap();
+  await expect(page.locator('#terrainMenu')).toBeVisible();
+  expect(await page.evaluate(() => MB.closeFlyout()), 'there was one').toBe(true);
+  await expect(page.locator('#terrainMenu')).toBeHidden();
+  expect(await page.evaluate(() => MB.closeFlyout()), 'and now there is none').toBe(false);
+});
