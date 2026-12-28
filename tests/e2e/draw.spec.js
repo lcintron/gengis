@@ -236,6 +236,24 @@ test('Shift and a click place a point, while Shift and a drag still zooms the ma
   expect((await features(page)).length, 'and nothing was placed by it').toBe(1);
 });
 
+test('Shift with the right or the middle button places no point and no marker', async ({ page }) => {
+  await start(page);
+  const others = async () => {
+    await page.keyboard.down('Shift');
+    await click(page, { x: 420, y: 320 }, { button: 'middle' });
+    await click(page, { x: 460, y: 340 }, { button: 'right' });
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(100);
+  };
+  await tool(page, 'line');
+  await click(page, { x: 300, y: 300 });
+  await others();
+  expect(await page.evaluate(() => MB.edit.draw.state().pts.length), 'the one point of the line').toBe(1);
+  await tool(page, 'marker');
+  await others();
+  expect(await features(page), 'and no marker').toEqual([]);
+});
+
 test('Shift held through the double-click that finishes a line leaves nothing behind for the next one', async ({ page }) => {
   await start(page);
   await tool(page, 'line');

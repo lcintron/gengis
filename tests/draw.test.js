@@ -413,6 +413,30 @@ test('Shift and a click place a point, while Shift and a drag are left to the ma
 
 /* ---------------------------------------------------------------- the rectangle's three modes */
 
+test('Shift with the right or the middle button places nothing; a finger and a pen are the first button', async () => {
+  for (const mode of ['line', 'marker']) {
+    const g = load();
+    g.MB.edit.draw.start(mode);
+    const placed = () => (mode === 'marker' ? g.made.length : g.MB.edit.draw.pts.length);
+    for (const button of [1, 2]) {
+      down(g, 300, 200, { shiftKey: true, button });
+      up(g, 300, 200, { shiftKey: true, button });
+      await tick();
+      assert.equal(placed(), 0, mode + ': button ' + button + ' is no press of a tool\'s');
+    }
+    // the other button let go in the middle of a press leaves that press alone
+    down(g, 300, 200, { shiftKey: true, button: 0 });
+    up(g, 300, 200, { shiftKey: true, button: 2 });
+    up(g, 300, 200, { shiftKey: true, button: 0 });
+    await tick();
+    assert.equal(placed(), 1, mode + ': the first button places as it did');
+    down(g, 500, 400, { shiftKey: true, button: 0, pointerType: 'pen' });
+    up(g, 500, 400, { shiftKey: true, button: 0, pointerType: 'pen' });
+    await tick();
+    assert.equal(placed(), 2, mode + ': and so does a pen');
+  }
+});
+
 test('the Diagonal mode: two opposite corners, and a corner that caught something keeps that catch', () => {
   const g = load();
   const target = { mb: { type: 'line' }, onMap: true, getLatLngs: () => [g.kit.latLng(-3, 4), g.kit.latLng(-3, 5)] };

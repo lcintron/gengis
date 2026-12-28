@@ -71,6 +71,9 @@ window.MB = window.MB || {};
     window.addEventListener('pointerdown', giveBack, true);
   }
 
+  // Whether a press of the map's was made with the first button, or with a finger or a pen, which say the same.
+  const firstButton = e => !(e.originalEvent && e.originalEvent.button);
+
   const style = () => MB.tools.drawOptions();
   // Nothing of the preview takes a pointer, and none of it belongs to the project (so nothing searches it either:
   // what can be caught is what the project holds, js/edit/core.js).
@@ -335,9 +338,12 @@ window.MB = window.MB || {};
     /* Shift and a press arms the engine's box zoom, and the engine then swallows the click that ends it however
      * short the press was - so Shift and a click, which is how a point was always placed with the selection kept,
      * would never arrive. The press itself is left alone, so Shift and a drag still zooms to a box; what happens
-     * here is that a press which went nowhere, and whose click never came, is taken as that click. */
-    onDown(e) { if (this.mode) this.pressed = e.containerPoint; },
+     * here is that a press which went nowhere, and whose click never came, is taken as that click.
+     * The first button's press, that is: the others place nothing, with Shift or without (a finger and a pen come
+     * here as the first button). */
+    onDown(e) { if (this.mode && firstButton(e)) this.pressed = e.containerPoint; },
     onUp(e) {
+      if (!firstButton(e)) return;
       const from = this.pressed;
       this.pressed = null;
       const oe = e.originalEvent;
