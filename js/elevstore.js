@@ -88,16 +88,26 @@ window.MB = window.MB || {};
     retryAt = wait ? S._now() + wait : 0;
   }
 
-  // fn(info, tiles) in one transaction; resolves once it has committed, with what fn's request answered.
+  // A page that is hidden may be gone before the browser commits what it wrote, and all of it with the page. So a
+  // transaction is then committed by hand, as soon as everything it writes has been asked for.
+  const hidden = () => document.visibilityState === 'hidden';
+  const unfinished = new Set(); // for each transaction that writes: commit it if that is due
+
+  // fn(info, tiles, after) in one transaction; resolves once it has committed, with what fn's request answered.
+  // A write that waits for an answer is made in after(request, answer => ...): the transaction is kept open for it.
   function run(d, mode, fn) {
     return new Promise((res, rej) => {
-      let t;
+      let t, asking = 1;
+      const commit = () => { if (!asking && hidden() && t.commit) try { t.commit(); } catch (e) { /* it is over already */ } };
+      const asked = () => { asking--; commit(); };
+      const after = (q, then) => { asking++; q.onsuccess = () => { then(q.result); asked(); }; };
       try { t = d.transaction(['info', 'tiles'], mode, { durability: 'relaxed' }); } catch (e) { lost(d, 0); rej(e); return; }
       let out, failed = null;
-      t.oncomplete = () => res(out && out.result);
-      t.onabort = () => rej(t.error || failed || new Error('the database gave up'));
+      if (mode === 'readwrite') unfinished.add(commit);
+      t.oncomplete = () => { unfinished.delete(commit); res(out && out.result); };
+      t.onabort = () => { unfinished.delete(commit); rej(t.error || failed || new Error('the database gave up')); };
       t.onerror = e => { failed = (e && e.target && e.target.error) || failed; };
-      try { out = fn(t.objectStore('info'), t.objectStore('tiles')); } catch (e) { failed = e; try { t.abort(); } catch (x) { rej(e); } }
+      try { out = fn(t.objectStore('info'), t.objectStore('tiles'), after); if (mode === 'readwrite') asked(); } catch (e) { failed = e; try { t.abort(); } catch (x) { rej(e); } }
     });
   }
   const infos = d => run(d, 'readonly', info => info.getAll());
@@ -150,12 +160,14 @@ window.MB = window.MB || {};
     if (!queue.has(rec.key)) touched.set(rec.key, now);
     wake();
   }
-  // Writes up to that many bytes of what waits, and sees to the rest later.
-  function write(most) {
-    if (writing) return writing;
-    if (!(queue.size || touched.size)) return Promise.resolve();
-    writing = batch(most).catch(() => {}).then(() => { writing = null; wake(); });
-    return writing;
+  // Writes up to that many bytes of what waits, and sees to the rest later. now: beside a write that is under way.
+  function write(most, now) {
+    if (writing && !now) return writing;
+    if (!(queue.size || touched.size)) return writing || Promise.resolve();
+    const p = writing = Promise.all([writing, batch(most).catch(() => {})]).then(() => {
+      if (writing === p) { writing = null; wake(); }
+    });
+    return p;
   }
   async function batch(most) {
     const d = await db();
@@ -170,16 +182,17 @@ window.MB = window.MB || {};
     }
     touched.clear();
     if (!recs.length && !used.length) return;
-    const put = () => run(d, 'readwrite', (info, tiles) => {
-      for (const r of recs) {
+    const store = (tilesOf, usedOf) => run(d, 'readwrite', (info, tiles, after) => {
+      for (const r of tilesOf) {
         info.put({ key: r.key, status: r.status, size: r.size, fetched: r.fetched, used: r.used });
         if (r.bytes) tiles.put(r.bytes, r.key); else tiles.delete(r.key);
       }
-      for (const [key, at] of used) { // a tile trimmed in the meantime stays gone
-        const q = info.get(key);
-        q.onsuccess = () => { if (q.result) info.put(Object.assign(q.result, { used: at })); };
+      for (const [key, at] of usedOf) { // a tile trimmed in the meantime stays gone
+        after(info.get(key), r => { if (r) info.put(Object.assign(r, { used: at })); });
       }
     });
+    // (with the page about to go, the tiles do not wait for the answers the times of use need)
+    const put = () => (hidden() && recs.length && used.length ? Promise.all([store(recs, []), store([], used)]) : store(recs, used));
     try {
       await put();
     } catch (e) {
@@ -289,7 +302,11 @@ window.MB = window.MB || {};
     if (listening) return;
     listening = true;
     // A page being put away may not come back: what waits is written now, all of it.
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') write(Infinity); });
+    document.addEventListener('visibilitychange', () => {
+      if (!hidden()) return;
+      unfinished.forEach(commit => commit());
+      write(Infinity, true);
+    });
   }
 
   const none = (reason, status) => ({ bytes: null, status: status || 0, reason, from: null });
@@ -367,10 +384,10 @@ window.MB = window.MB || {};
       try {
         const stay = (await infos(d)).filter(r => held(r.key));
         const keep = new Set(stay.map(r => r.key));
-        await run(d, 'readwrite', (info, tiles) => {
+        await run(d, 'readwrite', (info, tiles, after) => {
           if (!keep.size) { info.clear(); tiles.clear(); return; }
-          const all = info.getAllKeys(); // what another window has added since is cleared too
-          all.onsuccess = () => all.result.forEach(k => { if (!keep.has(k)) { info.delete(k); tiles.delete(k); } });
+          // what another window has added since is cleared too
+          after(info.getAllKeys(), keys => keys.forEach(k => { if (!keep.has(k)) { info.delete(k); tiles.delete(k); } }));
         });
         total = stay.reduce((n, r) => n + weight(r), 0); loose = 0; since = 0; full = false;
         counted();

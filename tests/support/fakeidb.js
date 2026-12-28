@@ -1,12 +1,15 @@
 // As much of IndexedDB as the elevation store uses, in memory: requests answered in later turns, a transaction that
-// commits once nothing more is asked of it and undoes everything when it is aborted. A test can make it misbehave:
+// commits once nothing more is asked of it, or when told to, and undoes everything when it is aborted. A test can make
+// it misbehave:
 //   refuse    open() throws (private browsing in some browsers), fails ('error') or never answers ('silent')
 //   quota     bytes the tiles may take before a write is answered with QuotaExceededError
-// and look at what happened: opens, transactions ({ mode, puts }), stores.
+//   byHand    false: a browser whose transactions have no commit()
+// let the page go (leave: what has not been committed by hand by then is undone), and look at what happened: opens,
+// transactions ({ mode, puts, committed }), stores.
 'use strict';
 
 module.exports = function fakeIndexedDB(opts) {
-  const db = Object.assign({ refuse: null, quota: Infinity, opens: 0, transactions: [], stores: {}, handles: [] }, opts);
+  const db = Object.assign({ refuse: null, quota: Infinity, byHand: true, live: new Set(), opens: 0, transactions: [], stores: {}, handles: [] }, opts);
   const sizeOf = v => (v && v.byteLength) || 0;
   const held = () => Array.from((db.stores.tiles || new Map()).values()).reduce((n, v) => n + sizeOf(v), 0);
   const named = name => Object.assign(new Error(name), { name });
@@ -21,22 +24,25 @@ module.exports = function fakeIndexedDB(opts) {
         if (d.closed) throw named('InvalidStateError');
         const before = names.map(n => [n, new Map(db.stores[n])]);
         const t = { error: null, open: 0, done: false };
-        const seen = { mode, puts: 0 };
+        const seen = { mode, puts: 0, committed: false };
         db.transactions.push(seen);
         t.abort = e => {
           if (t.done) return;
-          t.done = true; t.error = e || null;
+          t.done = true; t.error = e || null; db.live.delete(t);
           before.forEach(([n, was]) => { db.stores[n].clear(); was.forEach((v, k) => db.stores[n].set(k, v)); });
           setImmediate(() => t.onabort && t.onabort());
         };
+        db.live.add(t);
+        t.left = () => { if (!seen.committed) t.abort(); };
+        if (db.byHand) t.commit = () => { if (t.done || seen.committed) throw named('InvalidStateError'); seen.committed = true; };
         const ask = fn => {
+          if (t.done || seen.committed) throw named('TransactionInactiveError');
           const q = {};
           t.open++;
           setImmediate(() => {
             if (t.done) return;
             try { q.result = fn(); } catch (e) { t.abort(e); return; }
-            if (q.onsuccess) q.onsuccess();
-            t.open--;
+            try { if (q.onsuccess) q.onsuccess(); } finally { t.open--; }
           });
           return q;
         };
@@ -61,7 +67,7 @@ module.exports = function fakeIndexedDB(opts) {
           if (t.done) return;
           idle = t.open ? 0 : idle + 1;
           if (idle < 2) { setImmediate(turn); return; }
-          t.done = true;
+          t.done = true; db.live.delete(t);
           if (t.oncomplete) t.oncomplete();
         };
         setImmediate(turn);
@@ -85,6 +91,7 @@ module.exports = function fakeIndexedDB(opts) {
     });
     return r;
   };
+  db.leave = () => Array.from(db.live).forEach(t => t.left());
   // Another window asks for it to be let go of, and the browser throwing it away.
   db.upgrade = () => db.handles.forEach(d => { if (!d.closed) d.onversionchange(); });
   db.vanish = () => { db.stores = {}; db.handles.forEach(d => { if (!d.closed) { d.closed = true; d.onclose(); } }); };

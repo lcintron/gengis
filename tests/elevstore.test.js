@@ -328,6 +328,70 @@ test('a page being put away writes what is waiting at once', async () => {
   assert.equal(a.w.idb.stores.tiles.size, 4);
 });
 
+// The page goes in the very turn it is put away: only what has been committed by hand by then is kept.
+const leave = async a => { a.hide(); for (let i = 0; i < 20; i++) await null; a.w.idb.leave(); await settle(); };
+
+test('what a page put away writes is kept although the page is gone at once', async () => {
+  const a = win(world(), { idle: () => {} });
+  await T(a, 0);
+  await a.S.flush(); // (the database is open)
+  assert.ok(a.w.idb.transactions.every(t => !t.committed), 'while the page is shown the browser commits by itself');
+  for (let i = 1; i < 4; i++) await T(a, i);
+  await leave(a);
+  assert.equal(a.w.idb.stores.tiles.size, 4);
+  const b = win(a.w);
+  assert.equal((await T(b, 3)).from, 'database');
+});
+
+test('a page put away while it is writing: that write is kept, and so is what waited behind it', async () => {
+  const idle = [];
+  const a = win(world(), { idle: fn => idle.push(fn) });
+  await T(a, 0);
+  await a.S.flush();
+  a.net.answer = () => ({ status: 200, size: 800 * 1024 });
+  for (let i = 1; i < 5; i++) await T(a, i);
+  await a.w.tick(400);
+  idle.splice(0).forEach(fn => fn()); // the first megabyte
+  for (let i = 0; i < 20; i++) await null;
+  assert.equal(a.S._stats().queued, 3, 'a write is under way');
+  await leave(a);
+  assert.equal(a.w.idb.stores.tiles.size, 5);
+  await a.S.flush();
+  assert.equal(a.S._stats().queued, 0);
+  assert.equal(a.S.stored(), 4 * (800 * 1024 + 200) + 300, 'and each is counted once');
+});
+
+test('a page put away: when a tile was used is written before the commit, and the new tiles do not wait for it', async () => {
+  const w = world(), a = win(w, { idle: () => {} });
+  await T(a, 1);
+  const b = await nextVisit(a, { idle: () => {} });
+  const used = () => w.idb.stores.info.get(keyOf(1)).used, first = used();
+  await w.tick(2 * DAY);
+  await T(b, 1);
+  await T(b, 2);
+  b.hide();
+  await settle();
+  assert.equal(used(), first + 2 * DAY, 'the write that follows a look was not cut off');
+  assert.ok(w.idb.transactions.slice(-2).every(t => t.committed));
+
+  const c = win(w, { idle: () => {} });
+  await w.tick(2 * DAY);
+  await T(c, 1);
+  await T(c, 3);
+  await leave(c);
+  assert.ok(w.idb.stores.tiles.has(keyOf(3)), 'the tile is kept');
+  assert.equal(used(), first + 2 * DAY, 'only the time of use went with the page');
+});
+
+test('a browser that cannot be told to commit goes on as before', async () => {
+  const a = win(world(fakeIndexedDB({ byHand: false })), { idle: () => {} });
+  for (let i = 0; i < 4; i++) await T(a, i);
+  a.hide();
+  await settle();
+  assert.equal(a.w.idb.stores.tiles.size, 4);
+  assert.ok(a.w.idb.transactions.every(t => !t.committed));
+});
+
 test('when a tile was used is written at most once a day', async () => {
   const a = win(world());
   await T(a, 1);
