@@ -108,3 +108,14 @@ test('a file of an earlier version that still carries one opens with it, and is 
   assert.equal(old.tileProviders[0].wmsParams.token, 'SECRET', 'and it is left as it was');
   for (const odd of [null, {}, { tileProviders: 'x' }, { tileProviders: [null, 1] }]) assert.deepEqual(plain(MB.withoutCredentials(odd)), odd);
 });
+
+test('two sources told apart only by who asks: the project opens with the one it was saved with', () => {
+  const of = (id, user) => ({ id, name: id, type: 'wms', url: 'https://w.example.com/wms?user=' + user, layers: 'a', format: 'image/png', tileSize: 256 });
+  const MB = page([of('one', 'ann'), of('two', 'bob')]);
+  MB.state.basemap = 'custom:two';
+  const p = plain(MB.serializeProject());
+  MB.state.basemap = 'osm';
+  MB.loadProject(p);
+  assert.equal(MB.state.basemap, 'custom:two');
+  assert.equal(MB.settings.providers.length, 2);
+});
