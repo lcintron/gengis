@@ -307,7 +307,7 @@ function desktopFiles() {
 const ADAPTED = {
   leaflet: { sha1: '1b44d37275ae8f58211358cc8fab21fc6965e5db', holder: /Copyright \(c\) 2010-2023, Volodymyr Agafonkin/, name: 'Leaflet',
     files: ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js', 'js/mapkit/html.js',
-      'js/mapkit/draw.js', 'js/edit/core.js', 'js/tiles.js', 'js/scale.js'] },
+      'js/mapkit/draw.js', 'js/edit/core.js', 'js/tiles.js', 'js/scale.js', 'css/app.css'] },
   geoman: { sha1: '72c64f07f74efabf24510100228b1e9226aec0fc', holder: /Copyright \(c\) 2017 Sumit Kumar/, name: 'Leaflet-Geoman',
     files: ['js/mapkit/html.js', 'js/edit/core.js', 'js/edit/text.js'] }
 };

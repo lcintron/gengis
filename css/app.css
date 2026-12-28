@@ -451,6 +451,7 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-marker-draggable { cursor: move; }
 .mb-div-icon { background: #fff; border: 1px solid #666; }
 
+/* (The tips and the bubbles below are adapted from Leaflet 1.9.4's style sheet: BSD 2-Clause, js/mapkit/LICENSE-leaflet.) */
 /* a tip: the box, and the arrow on whichever side of its object it ended up on */
 .mb-tooltip {
   position: absolute; padding: 6px; background: #fff; border: 1px solid #fff; border-radius: 3px; color: #222;

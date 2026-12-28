@@ -732,10 +732,6 @@ window.MB = window.MB || {};
 
     project(ll, zoom) { return kit.project(ll, zoom === undefined ? this.getZoom() : zoom); },
     unproject(p, zoom) { return kit.unproject(p, zoom === undefined ? this.getZoom() : zoom); },
-    getPixelWorldBounds(zoom) {
-      const s = kit.scale(zoom === undefined ? this.getZoom() : zoom);
-      return { getSize: () => point(s, s) };
-    },
     // The world pixel the top-left corner of the map shows, on the pixel grid: the previous library rounded it, and
     // everything the app measures in screen pixels is measured from it (js/scaletool.js, the status line under the
     // pointer, js/elevation.js), so an unrounded origin would move every one of those by up to half a pixel - which
@@ -820,7 +816,6 @@ window.MB = window.MB || {};
     // Nothing is slid under the map between frames (the engine redraws instead), so a layer pixel and a container
     // pixel are the same pixel.
     containerPointToLayerPoint(p) { return point(p); },
-    layerPointToContainerPoint(p) { return point(p); },
     latLngToContainerPoint(ll) { return this.latLngToLayerPoint(ll); },
     containerPointToLatLng(p) { return this.layerPointToLatLng(p); },
 
@@ -828,7 +823,6 @@ window.MB = window.MB || {};
       const r = this._container.getBoundingClientRect();
       return point(e.clientX - r.left, e.clientY - r.top);
     },
-    mouseEventToLayerPoint(e) { return this.mouseEventToContainerPoint(e); },
     mouseEventToLatLng(e) { return this.containerPointToLatLng(this.mouseEventToContainerPoint(e)); },
 
     distance(a, b) { return kit.distance(a, b); },

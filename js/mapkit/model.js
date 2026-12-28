@@ -12,7 +12,6 @@
  * what was asked for. getElement answers null: there is no element, because nothing has been drawn. A tip and a
  * bubble are objects of their own (Tooltip, Popup): they hold their content, their options over the library's own
  * defaults and the object they belong to, and they are never open, because being open means being on a map.
- * Nothing in the app uses any of this yet.
  *
  * ---------------------------------------------------------------- the map this is waiting for
  * There is no map in the kit yet; the facade brings one. Everything here is written against the contract the
