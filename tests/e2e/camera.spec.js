@@ -1110,3 +1110,61 @@ test('a notch of the wheel zooms a quarter level about the pointer, and starts a
   expect(Math.hypot(now[0] - ground[0], now[1] - ground[1]), 'the ground under the pointer').toBeLessThan(2e-4);
   expect(await page.evaluate(() => window.held), 'none of them was held back').toEqual([false, false, false, false, false, false, false, false]);
 });
+
+// On flat ground the engine's own end of a step - three copies of the camera, for terrain that is not there - is left
+// out (js/mapkit/map.js, leaveOutTheLift). Where a movement ends must not depend on that. No two gestures of a hand are
+// the same twice, so it is not two runs that are compared: after every step of every movement the engine's own way is
+// taken as well (MB.test.cameraSteps), and it must find nothing to change, to the last digit of the last matrix.
+test('no step of any movement copies the camera, and the engine\'s own way would end each in the same place', async ({ page, context }) => {
+  await start(page);
+  await page.evaluate(() => MB.test.cameraSteps());
+  const seen = async what => {
+    await still(page);
+    const s = await page.evaluate(() => MB.test.cameraSteps());
+    expect(s.steps, what + ': the camera moved').toBeGreaterThan(0);
+    expect({ copies: s.copies, changed: s.changed }, `${what}, ${s.steps} steps`).toEqual({ copies: 0, changed: 0 });
+  };
+  await drag(page, { x: 640, y: 260 }, { x: 420, y: 400 }, { steps: 6 });
+  await seen('a flick and its glide');
+  const box = await page.locator('#map').boundingBox(), cdp = await context.newCDPSession(page);
+  const fingers = (type, apart, deg) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [0, 180].map((d, id) => ({
+    id, x: Math.round(box.x + 480 + apart * Math.cos((d + deg) * Math.PI / 180)), y: Math.round(box.y + 340 + apart * Math.sin((d + deg) * Math.PI / 180)) })) });
+  await fingers('touchStart', 60, 0);
+  for (let i = 1; i <= 12; i++) await fingers('touchMove', 60 + i * 7, i * 5);
+  await fingers('touchEnd');
+  await seen('two fingers apart and round');
+  expect((await camera(page)).bearing, 'which did turn the map').not.toBe(0);
+  await drag(page, { x: 480, y: 360 }, { x: 600, y: 260 }, { modifiers: ['Control'] });
+  await seen('a turn and a tilt');
+  await drag(page, { x: 480, y: 360 }, { x: 560, y: 300 }, { steps: 6 });
+  await seen('a flick of a turned and tilted map');
+  const p = await at(page, { x: 600, y: 300 });
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.wheel(0, -240);
+  await page.evaluate(() => MB.test.setCamera(200, 20)); // a camera set from outside, in the middle of the zoom
+  await seen('a wheel, broken into');
+  await page.evaluate(() => { MB.test.setCamera(0, 0); MB.test.setView(84.9, 179.99, 4); });
+  await seen('a jump to the edge of the world');
+  await drag(page, { x: 640, y: 260 }, { x: 420, y: 440 }, { steps: 6 });
+  await seen('a drag over the antimeridian and against the pole');
+  await page.locator('[data-mb-act="zoom-in"]').click();
+  await seen('the + button');
+});
+
+test('with terrain in the engine its camera steps are its own again, and without it they are not', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => MB.test.cameraSteps());
+  const copies = async () => {
+    await drag(page, { x: 560, y: 300 }, { x: 480, y: 360 });
+    await still(page);
+    const s = await page.evaluate(() => MB.test.cameraSteps());
+    expect(s.steps).toBeGreaterThan(0);
+    return s.copies / s.steps;
+  };
+  expect(await copies(), 'flat').toBe(0);
+  expect(await page.evaluate(() => MB.test.engineTerrain(true))).toBe(true);
+  expect(await copies(), 'terrain').toBeGreaterThanOrEqual(2);
+  expect(await page.evaluate(() => MB.test.engineTerrain(false))).toBe(false);
+  await page.evaluate(() => MB.test.cameraSteps()); // (taking it off is a step of its own)
+  expect(await copies(), 'flat again').toBe(0);
+});

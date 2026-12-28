@@ -109,6 +109,47 @@ window.MB = window.MB || {};
     // Where the camera is looking from, and turning or tilting it exactly (no animation, like setView above).
     camera() { const c = MB.map.camera(); return { bearing: Math.round(c.bearing * 10) / 10, pitch: Math.round(c.pitch * 10) / 10 }; },
     setCamera(bearing, pitch) { MB.map.setCamera({ bearing, pitch }); },
+    /* How the engine ends each step of a movement (js/mapkit/map.js, leaveOutTheLift). Asked the first time, it starts
+     * watching; asked again, it says what the steps since then were: how many, how many copies of the camera they made,
+     * and in how many of those made without a copy the engine's own way would have changed anything about the camera. */
+    cameraSteps() {
+      const gl = MB.map.engine(), was = gl._mbSteps;
+      const seen = gl._mbSteps = { steps: 0, copies: 0, changed: 0 };
+      if (was) return was;
+      const camera = Object.getPrototypeOf(gl.transform), clone = camera.clone;
+      let inStep = false;
+      camera.clone = function () { if (inStep) gl._mbSteps.copies++; return clone.apply(this, arguments); };
+      const all = () => {
+        const t = gl.transform, out = [];
+        for (const k of ['center', 'zoom', 'tileZoom', 'scale', 'bearing', 'pitch', 'roll', 'fov', 'elevation', 'padding', 'width', 'height',
+          'nearZ', 'farZ', 'autoCalculateNearFarZ', 'unmodified', 'renderWorldCopies', 'cameraToCenterDistance', 'cameraPosition',
+          'projectionMatrix', 'modelViewProjectionMatrix', 'inverseProjectionMatrix', 'mercatorMatrix']) {
+          const v = t[k];
+          out.push([k, v && v.length ? Array.from(v) : v]);
+        }
+        return JSON.stringify(out);
+      };
+      const step = gl._applyUpdatedTransform, engines = Object.getPrototypeOf(gl)._applyUpdatedTransform;
+      gl._applyUpdatedTransform = function (t) {
+        const now = gl._mbSteps, copies = now.copies;
+        now.steps++;
+        inStep = true;
+        try { step.call(this, t); } finally { inStep = false; }
+        if (now.copies !== copies) return;
+        const left = all();
+        engines.call(this, t);
+        if (all() !== left) now.changed++;
+      };
+      return seen;
+    },
+    // 3D terrain, on or off, straight in the engine: ground with no heights in it, for the one question whether its
+    // camera steps are then the engine's own.
+    engineTerrain(on) {
+      const gl = MB.map.engine();
+      if (on && !gl.getSource('mb-test-ground')) gl.addSource('mb-test-ground', { type: 'raster-dem', tiles: ['data:,{z}/{x}/{y}'], tileSize: 256 });
+      gl.setTerrain(on ? { source: 'mb-test-ground' } : null);
+      return !!gl.terrain;
+    },
     // Whether the press that is ending turned or tilted the map, which is what tells a right-drag that turned it
     // from a right-click that must open a menu.
     cameraDragged() { return MB.map.cameraDragged(); },

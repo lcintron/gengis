@@ -104,6 +104,25 @@ window.MB = window.MB || {};
   const ENGINE_LOST_AFTER = 4;
   const clampEngineZoom = z => Math.max(ENGINE_MIN, Math.min(ENGINE_MAX, z));
 
+  /* Every step of every movement, the engine lifts the camera out of the terrain it may have gone into: it copies the
+   * whole camera three times over, with all of its matrices, and writes the last copy back. That was about a fifth of what
+   * the scripts did in a frame of a pan. On flat ground nothing is lifted, and the step has been made on the camera
+   * itself, so what is written back is what was there: it is left out.
+   *
+   * What the engine would have lifted for is asked at every step, never once: terrain, the hook an app may give it to
+   * have a say in the camera (it is then handed a copy, which has to be written back), and a camera under the ground or
+   * past the zenith. It is the engine's own private step, so any other release than the one this was read in keeps it
+   * whole (tests/mapkitmap.test.js reads the vendored one; tests/e2e/camera.spec.js makes both ways of every step). */
+  const LIFT_READ_IN = '5.24.2';
+  function leaveOutTheLift(gl) {
+    const lib = window.maplibregl, whole = gl._applyUpdatedTransform;
+    if (!lib.getVersion || lib.getVersion() !== LIFT_READ_IN || typeof whole !== 'function') return;
+    gl._applyUpdatedTransform = function (camera) {
+      const flat = !this.terrain && !this.transformCameraUpdate && camera === this.transform && camera.elevation >= 0 && camera.pitch <= 90;
+      return flat ? undefined : whole.call(this, camera);
+    };
+  }
+
   // One of the engine's own handlers, behind the names the app switches them by. `moved` and `moving` are what the
   // kit asks the map's own drag about: whether a press has already moved the view, so that the click ending a drag
   // is not taken for a click on what was under it.
@@ -184,6 +203,7 @@ window.MB = window.MB || {};
         clickTolerance: CLICK_PX,       // nothing of the camera moves until the pointer has moved this far
         validateStyle: false
       });
+      leaveOutTheLift(this._gl);
 
       // The camera, written on the container for the page to read: one CSS variable, set once per frame while the
       // map turns, which is what turns everything drawn on the page that lies on the ground (.mb-ground-angle in

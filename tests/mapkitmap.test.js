@@ -125,7 +125,7 @@ function fakeEngine(container, options) {
 }
 
 // The kit as the page loads it, with that fake engine under it.
-function loadMap(mapOptions, winExtra) {
+function loadMap(mapOptions, winExtra, engineExtra) {
   const doc = makeDocument(['map']);
   // A canvas, as far as a picture of the map uses one: what was drawn onto it, and nothing else.
   const madeCanvases = [];
@@ -146,7 +146,8 @@ function loadMap(mapOptions, winExtra) {
   const maplibregl = {
     workerUrl: null,
     setWorkerUrl(u) { maplibregl.workerUrl = u; },
-    Map: function (options) { engine = fakeEngine(container, options); return engine; },
+    Map: function (options) { engine = fakeEngine(container, options); if (engineExtra && engineExtra.made) engineExtra.made(engine); return engine; },
+    getVersion: engineExtra && engineExtra.getVersion,
     LngLat: function (lng, lat) { return { lng, lat }; }, // what a camera rule hands back a place as
     addProtocol(scheme, handler) { maplibregl.protocols = Object.assign({}, maplibregl.protocols, { [scheme]: handler }); },
     removeProtocol(scheme) { delete maplibregl.protocols[scheme]; }
@@ -774,6 +775,43 @@ test('a drag turns the map the same way wherever the pointer is, a quarter turn 
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   assert.match(engine, /function\(\{enable:\w+,clickTolerance:\w+,aroundCenter:\w+=!0,minPixelCenterThreshold:\w+=100,rotateDegreesPerPixelMoved:\w+=\.8\},/,
     'the engine no longer reads aroundCenter and rotateDegreesPerPixelMoved: find what turns the map by the mouse now (js/mapkit/map.js)');
+});
+
+// The engine's private end of a camera step, which copies the camera for the sake of terrain.
+test('the camera is copied at the end of a step only when there is terrain, or whenever the engine is another one', () => {
+  const camera = { elevation: 0, pitch: 30 };
+  const at = version => {
+    const lib = { whole: 0 };
+    const { gl } = loadMap(VIEW, {}, {
+      getVersion: version && (() => version),
+      made(engine) { engine.transform = camera; engine._applyUpdatedTransform = function (c) { assert.equal(this, engine); lib.whole++; lib.with = c; }; }
+    });
+    return { gl, copied(c) { const was = lib.whole; gl._applyUpdatedTransform(c || camera); return lib.whole > was; } };
+  };
+  const { gl, copied } = at('5.24.2');
+  assert.equal(copied(), false, 'flat ground: there is nothing to lift the camera out of');
+  gl.terrain = {};
+  assert.equal(copied(), true, 'terrain, put on after the map was made');
+  gl.terrain = null;
+  assert.equal(copied(), false, 'and taken off again');
+  gl.transformCameraUpdate = () => ({});
+  assert.equal(copied(), true, 'somebody has a say in the camera');
+  gl.transformCameraUpdate = null;
+  assert.equal(copied({ elevation: 0, pitch: 30 }), true, 'the step was made on a copy, which has to be written back');
+  camera.elevation = -1;
+  assert.equal(copied(), true, 'under the ground');
+  camera.elevation = 0; camera.pitch = 91;
+  assert.equal(copied(), true, 'past the zenith');
+  camera.pitch = 30;
+
+  for (const other of ['5.24.3', '6.0.0', undefined]) assert.equal(at(other).copied(), true, 'another engine keeps its own way: ' + other);
+
+  // and what was read, in the vendored file
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  assert.ok(engine.includes('"5.24.2"'), 'this is another engine: read _applyUpdatedTransform again (js/mapkit/map.js, leaveOutTheLift)');
+  assert.ok(engine.includes('_getTransformForUpdate(){return this.transformCameraUpdate||this.terrain?(this._requestedCameraState||(this._requestedCameraState=this.transform.clone()),this._requestedCameraState):this.transform}'),
+    'a step is made on the camera itself unless there is terrain or a hook');
+  assert.match(engine, /_elevateCameraIfInsideTerrain\(e\)\{if\(!this\.terrain&&e\.elevation>=0&&e\.pitch<=90\)return\{\};/, 'which is when nothing is lifted');
 });
 
 // The engine waits 40 ms after the first event of a gesture to tell a wheel from a trackpad. A notch of a mouse says
