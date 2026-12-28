@@ -212,6 +212,20 @@ test('a box being typed in is not left for a cloud change', async () => {
   assert.equal(app.left, 0, 'the caret stays where it is');
 });
 
+test('what an earlier version stored with a credential in it is uploaded without, once, and is no change of its own', async () => {
+  const { server, app } = await connected();
+  app.save(project('p1', 'Alpha', 4, { secret: 'SECRET' }));
+  await app.settle();
+  assert.equal(content(server, 'Alpha.gengis.json').features.length, 4);
+  assert.ok(!server.live().some(f => f.content.toString().includes('SECRET')), 'the cloud never gets it');
+  assert.equal(linkOf(app, 'p1').state, 'synced');
+  const etag = linkOf(app, 'p1').etag;
+  app.MB.emit('saved', 'p1'); await app.settle();
+  await app.C.pull(true); await app.settle();
+  assert.equal(linkOf(app, 'p1').etag, etag, 'not uploaded again');
+  assert.equal(linkOf(app, 'p1').state, 'synced', 'and no conflict with itself');
+});
+
 async function inConflict() {
   const r = await connected();
   const f = fileOf(r.server, 'Alpha.gengis.json');

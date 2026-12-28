@@ -26,12 +26,13 @@ window.MB = window.MB || {};
   // by the {key} placeholder, which the app fills from the key stored on the device; the recipient enters their own.
   const SECRET_PARAM = /^(api[-_]?key|key|access[-_]?token|token|auth|authorization|signature|sig|secret|password|pass|app[-_]?id|client[-_]?secret)$/i;
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
+  const isSecret = name => SECRET_PARAM.test(decoded(name));
   function sanitizeUrl(u) {
     // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
     let s = String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
     const q = s.indexOf('?');
     if (q < 0) return s;
-    const params = s.slice(q + 1).split('&').map(part => { const i = part.indexOf('='); const name = i < 0 ? part : part.slice(0, i); return SECRET_PARAM.test(decoded(name)) ? name + '={key}' : part; });
+    const params = s.slice(q + 1).split('&').map(part => { const i = part.indexOf('='); const name = i < 0 ? part : part.slice(0, i); return isSecret(name) ? name + '={key}' : part; });
     return s.slice(0, q) + '?' + params.join('&');
   }
   MB.sanitizeUrl = sanitizeUrl;
@@ -95,14 +96,20 @@ window.MB = window.MB || {};
     Object.keys(declared).forEach(k => { out[k] = MB.builtinOption(k, declared[k][0]); });
     return out;
   }
-  // A definition as it may leave the device: no key field, no credentials in URLs.
+  // A definition as it may leave the device: no key field, no credentials in URLs, nor among what a WMS server is
+  // asked with besides (there it is known by its name, as in an address, and goes whole).
   function exportable(def) {
     const d = clone(def);
     delete d.key;
     if (d.url) d.url = sanitizeUrl(d.url);
     if (Array.isArray(d.sublayers)) d.sublayers = d.sublayers.map(s => Object.assign({}, s, { url: sanitizeUrl(s.url) })); // a blended map's layers
+    if (d.wmsParams) d.wmsParams = Object.fromEntries(Object.entries(d.wmsParams).filter(([k]) => !isSecret(k)));
     return d;
   }
+  // A project as it was stored here, on its way out as it stands (js/cloudsync.js): an earlier version may have
+  // stored a credential with the base map it uses.
+  MB.withoutCredentials = p => (p && Array.isArray(p.tileProviders)
+    ? Object.assign({}, p, { tileProviders: p.tileProviders.map(d => (d && typeof d === 'object' ? exportable(d) : d)) }) : p);
 
   // The base map in use -> { name, tiles, layers?, options }
   function basemapRef(key) {
@@ -265,11 +272,7 @@ window.MB = window.MB || {};
     const clean = o => { if ('uri' in o) o.uri = address(o.uri); };
     if (out.tileProviders) {
       out.tileProviders = definitions(out.tileProviders);
-      out.tileProviders.forEach(d => {
-        if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]);
-        // (what a WMS server is asked with besides: a credential among it is by its name what one in an address is)
-        if (d.wmsParams) d.wmsParams = Object.fromEntries(Object.entries(d.wmsParams).filter(([k]) => !SECRET_PARAM.test(k)));
-      });
+      out.tileProviders.forEach(d => { if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]); });
     }
     if (out.customDataSources) out.customDataSources = definitions(out.customDataSources);
     [out.dataSources, out.liveTraffic && out.liveTraffic.sources, out.vesselTraffic && out.vesselTraffic.sources].forEach(list => (list || []).forEach(clean));
@@ -295,6 +298,7 @@ window.MB = window.MB || {};
       if (!x || !realUrl(x.url)) return; // (an address with a control character in it is no address: see realUrl)
       if (providerLike(x)) return;
       const d = exportable(x);
+      if (x.wmsParams) d.wmsParams = clone(x.wmsParams); // (a file of an earlier version may need the credential in it: its map goes on working here, and no save writes it again)
       if (!d.id || MB.getProvider(d.id)) d.id = MB.uid();
       st.providers.push(d); changed = basemap = true;
     });

@@ -306,6 +306,7 @@ function makeApp(o) {
     flushEdits: () => { app.flushed = (app.flushed || 0) + 1; return false; },
     ask: async (message, yes, no, opts) => { app.asked.push({ message, yes, no, opts }); return app.answer; }, // (MB.ask: app.answer is the reply)
     escapeHtml: s => String(s),
+    withoutCredentials: p => Object.assign({}, p, p.secret ? { secret: 'left out' } : {}), // (js/project.js: here a field of that name)
     loadProject: (data) => { loaded.push(data); state.projectId = data.id; state.projectName = data.name; state.current = JSON.parse(JSON.stringify(data)); },
     // what the real app saves of the open project: with its own version, and this device's own live-traffic server
     serializeProject: () => Object.assign(JSON.parse(JSON.stringify(state.current || {})), { generator: { name: 'GenGIS', version: o.version || '1.0' }, liveTraffic: { sources: [{ kind: 'receiver', uri: 'http://' + tabId + '.local:8080' }] } })

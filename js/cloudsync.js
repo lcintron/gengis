@@ -276,7 +276,7 @@ window.MB = window.MB || {};
     if (!env.online()) { setState(l, 'offline'); await saveLink(l); return; }
     if (acc.state === 'signin') { setState(l, 'signin', acc.error); await saveLink(l); return; }
     setState(l, 'syncing');
-    const text = JSON.stringify(rec.data, null, 1);
+    const data = MB.withoutCredentials(rec.data), text = JSON.stringify(data, null, 1);
     try {
       // the account's folder, found first when this session has not yet (a new one: checkRoot has every project
       // uploaded to it again, and this one goes with them)
@@ -316,7 +316,7 @@ window.MB = window.MB || {};
       }
       if (out.adopted) { // this project's own file was already there (another device, or before a reconnect)
         Object.assign(l, { fileId: out.fileId, name: out.name, nameFor: rec.name, etag: out.etag, remoteEtag: null });
-        if (out.hash === hash) { Object.assign(l, { hash, syncedAt: env.now() }); retries.delete(projectId); refused.delete(projectId); setState(l, 'synced'); await saveLink(l); return; }
+        if (out.hash === hash || out.hash === await hashOf(data)) { Object.assign(l, { hash, syncedAt: env.now() }); retries.delete(projectId); refused.delete(projectId); setState(l, 'synced'); await saveLink(l); return; }
         l.hash = null; l.state = 'conflict'; l.error = ''; await saveLink(l); notify(l, 'conflict'); emit(); return;
       }
       Object.assign(l, { fileId: out.fileId, name: out.name, nameFor: rec.name, etag: out.etag, hash, syncedAt: env.now(), remoteEtag: null });

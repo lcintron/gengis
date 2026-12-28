@@ -684,6 +684,46 @@ test('an old autosave that names this device\'s own sources takes them along, so
   assert.equal(MB.settings.providers[0].key, 'SECRET', 'with the key left where it was');
 });
 
+test('a credential among what a WMS server is asked with stays on this device, where the map goes on using it', () => {
+  const { MB } = app();
+  const at = { lat: 1, lng: 2 };
+  MB.map = { getCenter: () => at, getZoom: () => 5, setView() {}, on() {}, addLayer() {}, removeLayer() {}, hasLayer: () => false };
+  MB.basemaps = {}; MB.builtinKeyGroups = {}; MB.setBasemap = key => { MB.state.basemap = key; };
+  MB.currentStyle = MB.measureStyle = MB.defaultStyle = MB.defaultMeasureStyle = {};
+  MB.safeAttribution = s => s || '';
+  MB.mapSources = { safeWmsParams: p => p };
+  const secrets = { token: 'SECRET', API_KEY: 'SECRET', 'access%5Ftoken': 'SECRET', Password: 'SECRET' };
+  const harmless = { MAP: '/maps/a.map', TIME: '2026', LAYERS: 'a', styles: 'dark', FORMAT: 'image/png', version: '1.3.0' };
+  const mine = { id: 'w', name: 'Ours', type: 'wms', url: 'https://w.example.com/wms', layers: 'a', styles: 'dark', format: 'image/png', version: '1.3.0',
+    wmsParams: Object.assign({}, secrets, harmless) };
+  MB.settings.providers = [mine];
+  MB.getProvider = id => MB.settings.providers.find(p => p.id === id);
+  MB.state.basemap = 'custom:w';
+
+  // an ordinary save: the saved file, the autosave, the files kept on disk and the cloud copy are all made of it
+  const p = plain(MB.serializeProject());
+  assert.ok(!JSON.stringify(p).includes('SECRET'), 'not one of them is in the project');
+  assert.deepEqual(p.tileProviders, [Object.assign({}, mine, { wmsParams: harmless })], 'and everything else is');
+
+  // opened again on this device: the same base map, still asked for with the credential
+  MB.loadProject(p);
+  assert.equal(MB.settings.providers.length, 1);
+  assert.equal(MB.state.basemap, 'custom:w');
+  assert.equal(MB.baseMapSpec('custom:w').params.token, 'SECRET');
+
+  // stored by an earlier version, credential and all: it goes out without, and the stored copy is left as it was
+  const stored = Object.assign({}, p, { tileProviders: [mine] });
+  assert.deepEqual(plain(MB.withoutCredentials(stored)), p);
+  assert.equal(stored.tileProviders[0].wmsParams.token, 'SECRET');
+  assert.deepEqual(plain(MB.withoutCredentials({ tileProviders: [null] })), { tileProviders: [null] });
+
+  // and such a file opened where the map is not known still draws it, and is not saved with it again
+  MB.settings.providers = [];
+  MB.loadProject(stored);
+  assert.equal(MB.baseMapSpec(MB.state.basemap).params.token, 'SECRET');
+  assert.ok(!JSON.stringify(MB.serializeProject()).includes('SECRET'));
+});
+
 test('what no save writes does not reach the file from a stored copy, wherever it is', () => {
   const { MB } = app();
   const saved = JSON.parse(read('tests/fixtures/projects/settings.gengis'));
