@@ -145,3 +145,20 @@ test('a graphics context that never comes back says so, and the open project can
   expect(data.name, 'the project that was open, written from the app and not from storage').toBe('Lost context');
   expect([data.basemap.name, data.features.map(f => f.name)]).toEqual(['Esri World Imagery', ['Drawn without a map']]);
 });
+
+test('a graphics context that comes back after the map was given up, and is lost again, does the page no harm', async ({ page }) => {
+  await start(page);
+  const lose = () => page.evaluate(() => MB.test.loseEngineContext());
+  const giveBack = () => page.evaluate(() => MB.test.giveEngineContextBack());
+  expect(await giveBack(), 'nothing to give back yet').toBe(false);
+
+  expect(await lose()).toBe(true);
+  const box = page.locator('#map .mb-no-map-box');
+  await expect(box).toBeVisible({ timeout: 15000 });
+  expect(await giveBack(), 'back, too late').toBe(true);
+  expect(await lose(), 'and lost once more').toBe(true);
+  expect(await giveBack()).toBe(true);
+
+  await expect(box, 'the message stays').toBeVisible();
+  await expect(box.locator('[data-act="save-open"]'), 'and so does the way out').toBeVisible();
+});

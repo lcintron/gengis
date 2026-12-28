@@ -287,19 +287,22 @@ window.MB = window.MB || {};
     },
 
     // The map's graphics context taken away, as a driver reset takes it. The browser may hand it back by itself;
-    // what a case checks is what the app does when it does not (js/app.js, noMapMessage).
+    // what a case checks is what the app does when it does not (js/app.js, noMapMessage). The canvas is the engine's
+    // own: the page no longer holds it once that message is up.
     loseEngineContext() {
-      const canvas = MB.map.getContainer().querySelector('canvas');
-      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      const canvas = MB.map.engine().getCanvas();
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
       const lose = gl && gl.getExtension('WEBGL_lose_context');
       if (!lose) return false;
       lose.loseContext();
       MB.test._lost = lose;
       return true;
     },
-    // And given back. Resolves once the map is drawn again.
+    // And given back. Resolves once the map is drawn again; false at once when it is not lost, as nothing would come.
     giveEngineContextBack() {
-      const gl = MB.map.engine();
+      const gl = MB.map.engine(), canvas = gl.getCanvas();
+      const context = canvas.getContext('webgl2') || canvas.getContext('webgl');
+      if (!MB.test._lost || !context.isContextLost()) return Promise.resolve(false);
       return new Promise(resolve => {
         gl.once('style.load', () => gl.once('idle', () => resolve(true)));
         MB.test._lost.restoreContext();
