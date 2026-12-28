@@ -27,7 +27,9 @@ test('a credential is known by its name, in any case and with "-", "_" or nothin
   for (const name of SECRETS) {
     for (const as of [name, name.toUpperCase(), name.replace(/[-_]/g, ''), name.replace(/[-_]/g, '-'), name.replace(/[-_]/g, '_')]) assert.ok(secret(as), as);
   }
-  for (const as of ['MapKey', 'map-key', 'subscriptionKey', 'X-Api-Key', 'session_id', 'map%5Fkey', 'auth%2Dkey']) assert.ok(secret(as), as);
+  for (const as of ['MapKey', 'map-key', 'subscriptionKey', 'X-Api-Key', 'session_id', 'map%5Fkey', 'auth%2Dkey',
+    // with the indentation of a file that wraps its lines, around it or in it
+    '      token', 'to    ken', 'token   ', '%20token', 'api_%20 key']) assert.ok(secret(as), as);
 });
 
 test('nothing a map server is asked with is taken for one, nor a name that only has one in it', () => {
@@ -41,7 +43,7 @@ test('nothing a map server is asked with is taken for one, nor a name that only 
     // ArcGIS services
     'f', 'where', 'outFields', 'geometry', 'geometryType', 'inSR', 'outSR', 'spatialRel', 'returnGeometry', 'resultRecordCount', 'resultOffset', 'maxAllowableOffset', 'layerDefs', 'imageSR', 'bboxSR',
     // who asks, and on what terms: the server may need it, and it opens nothing by itself
-    'user', 'username', 'login', 'license',
+    'user', 'username', 'login', 'license', ' map', 'la yers',
     // with one of the names in them, and not one
     'keyword', 'keywords', 'monkey', 'tokens', 'author', 'users', 'user_layer', 'signal', 'passes', 'sessions', 'mapkeys', 'keymap'];
   for (const name of harmless) for (const as of [name, name.toUpperCase()]) assert.ok(!secret(as), as);

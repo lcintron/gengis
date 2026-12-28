@@ -200,3 +200,65 @@ test('a source still waiting for its key never takes the place of one that has i
   assert.equal(opens([broken], saved(broken)).used.id, 'broken');
   assert.equal(opens([broken], saved(broken)).count, 1);
 });
+
+test('an address wrapped over lines is the same one: on both devices, saved by either, and its credential is still seen', () => {
+  const whole = 'https://w.example.com/wms?map=a&api_key=SECRET&token=SECRET', clean = 'https://w.example.com/wms?map=a&api_key={key}&token={key}';
+  const wrapped = 'https://w.exam\nple.com/\r\n\twms?map=a&api\n_key=SECRET&to\tken=SEC\nRET';
+  const mine = Object.assign(source('mine', ''), { url: wrapped, wmsParams: { 'to\nken': 'SECRET', MAP: 'a' } });
+
+  // the device that has it so: its projects are written without the breaks, and open with its own source again
+  const here = page([plain(mine)]), p = plain(here.serializeProject());
+  assert.equal(p.tileProviders[0].url, clean);
+  assert.equal(p.basemap.tiles, clean);
+  assert.deepEqual(p.tileProviders[0].wmsParams, { MAP: 'a' });
+  // and as 0.21.4 stored it, breaks and all, with the credential whose name is broken in two still in it
+  const older = Object.assign(plain(p), { basemap: Object.assign({}, p.basemap, { tiles: wrapped }), tileProviders: [plain(mine)] });
+  for (const file of [p, older]) {
+    here.state.basemap = 'osm';
+    here.loadProject(plain(file));
+    assert.equal(here.state.basemap, 'custom:mine');
+    assert.deepEqual(plain(here.settings.providers), [mine], 'as it was, and no second copy');
+  }
+
+  // another device: it is added, the map is its base map, and a save there keeps it
+  for (const [file, url] of [[p, clean], [older, whole]]) {
+    const { MB, used } = opens([], file);
+    assert.equal(used.url, url);
+    const again = plain(MB.serializeProject());
+    assert.equal(again.basemap.tiles, clean);
+    assert.deepEqual(again.tileProviders.map(d => d.url), [clean]);
+  }
+  // the copy for the cloud, of a project that is not opened first
+  const out = plain(here.withoutCredentials(older));
+  assert.equal(out.basemap.tiles, clean);
+  assert.deepEqual(out.tileProviders.map(d => d.url), [clean]);
+  assert.ok(!/SEC|RET/.test(JSON.stringify(out)));
+
+  // a blended map's layers, and a data layer
+  const layer = at => ({ type: 'xyz', url: 'https://' + at + '.example.com/{z}/\n{x}/{y}?to\nken=SECRET' });
+  const blended = { id: 'm', name: 'm', type: 'multi', url: layer('a').url, alphas: [1, 1], sublayers: [layer('a'), layer('b')] };
+  const { MB, used } = opens([], saved(blended));
+  assert.deepEqual(plain(used.sublayers).map(l => l.url), ['a', 'b'].map(at => 'https://' + at + '.example.com/{z}/{x}/{y}?token=SECRET'));
+  assert.deepEqual(plain(MB.serializeProject()).tileProviders[0].sublayers.map(l => l.url), ['a', 'b'].map(at => 'https://' + at + '.example.com/{z}/{x}/{y}?token={key}'));
+  const pads = Object.assign(saved(source('w', 'map=a')), { customDataSources: [{ id: 'c', name: 'Pads', url: 'https://d.example.com/\nFeatureServer/0?to\nken=SECRET' }] });
+  assert.equal(opens([], pads).MB.settings.dataServices[0].url, 'https://d.example.com/FeatureServer/0?token=SECRET');
+  assert.equal(plain(MB.withoutCredentials(pads)).customDataSources[0].url, 'https://d.example.com/FeatureServer/0?token={key}');
+});
+
+test('a credential is seen with the indentation of a wrapped line around its name or in it, in every copy that is written', () => {
+  for (const q of ['map=a&      token=SECRET', 'map=a&to\n    ken=SECRET', 'token   =SECRET', '%20token=SECRET', 'map=a&\n      api_\n      key=SECRET']) {
+    const def = source('w', q, { wmsParams: { '  token': 'SECRET', 'to\n    ken': 'SECRET', MAP: 'a b' } });
+    const MB = page([plain(def)]), p = plain(MB.serializeProject()), stored = Object.assign(plain(p), { basemap: Object.assign({}, p.basemap, { tiles: def.url }), tileProviders: [plain(def)] });
+    for (const out of [p, plain(MB.withoutCredentials(stored))]) {
+      assert.ok(!JSON.stringify(out).includes('SECRET'), JSON.stringify(q) + ' -> ' + JSON.stringify(out.tileProviders));
+      assert.deepEqual(out.tileProviders[0].wmsParams, { MAP: 'a b' });
+    }
+    // the source here is found again, by what was written and by what an earlier version stored, and keeps its key
+    for (const file of [p, stored]) {
+      MB.state.basemap = 'osm';
+      MB.loadProject(plain(file));
+      assert.equal(MB.state.basemap, 'custom:w');
+      assert.deepEqual(plain(MB.settings.providers), [def]);
+    }
+  }
+});
