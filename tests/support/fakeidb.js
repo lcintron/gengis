@@ -1,6 +1,7 @@
 // As much of IndexedDB as the elevation store uses, in memory: requests answered in later turns, a transaction that
-// commits once nothing more is asked of it, or when told to, and undoes everything when it is aborted. A test can make
-// it misbehave:
+// commits once nothing more is asked of it, or when told to, and undoes everything when it is aborted. As in a browser
+// it can be asked anything, and be told to commit, only in the turn it was made in and in the answers to its own
+// requests. A test can make it misbehave:
 //   refuse    open() throws (private browsing in some browsers), fails ('error') or never answers ('silent')
 //   quota     bytes the tiles may take before a write is answered with QuotaExceededError
 //   byHand    false: a browser whose transactions have no commit()
@@ -22,27 +23,30 @@ module.exports = function fakeIndexedDB(opts) {
       close() { d.closed = true; },
       transaction(names, mode) {
         if (d.closed) throw named('InvalidStateError');
-        const before = names.map(n => [n, new Map(db.stores[n])]);
-        const t = { error: null, open: 0, done: false };
+        const undo = []; // what this one has changed, and nobody else's writes
+        const change = (rows, k, fn) => { const had = rows.has(k), was = rows.get(k); undo.push(() => (had ? rows.set(k, was) : rows.delete(k))); fn(); };
+        const t = { error: null, open: 0, done: false, active: true };
+        setImmediate(() => { t.active = false; });
         const seen = { mode, puts: 0, committed: false };
         db.transactions.push(seen);
         t.abort = e => {
           if (t.done) return;
           t.done = true; t.error = e || null; db.live.delete(t);
-          before.forEach(([n, was]) => { db.stores[n].clear(); was.forEach((v, k) => db.stores[n].set(k, v)); });
+          while (undo.length) undo.pop()();
           setImmediate(() => t.onabort && t.onabort());
         };
         db.live.add(t);
         t.left = () => { if (!seen.committed) t.abort(); };
-        if (db.byHand) t.commit = () => { if (t.done || seen.committed) throw named('InvalidStateError'); seen.committed = true; };
+        if (db.byHand) t.commit = () => { if (!t.active || t.done || seen.committed) throw named('InvalidStateError'); seen.committed = true; };
         const ask = fn => {
-          if (t.done || seen.committed) throw named('TransactionInactiveError');
+          if (!t.active || t.done || seen.committed) throw named('TransactionInactiveError');
           const q = {};
           t.open++;
           setImmediate(() => {
             if (t.done) return;
             try { q.result = fn(); } catch (e) { t.abort(e); return; }
-            try { if (q.onsuccess) q.onsuccess(); } finally { t.open--; }
+            t.active = true;
+            try { if (q.onsuccess) q.onsuccess(); } finally { t.active = false; t.open--; }
           });
           return q;
         };
@@ -56,10 +60,10 @@ module.exports = function fakeIndexedDB(opts) {
               const key = rows.keyPath ? v[rows.keyPath] : k;
               if (held() - sizeOf(rows.get(key)) + sizeOf(v) > db.quota) throw named('QuotaExceededError');
               seen.puts++;
-              rows.set(key, v);
+              change(rows, key, () => rows.set(key, v));
             }),
-            delete: k => ask(() => { rows.delete(k); }),
-            clear: () => ask(() => { rows.clear(); })
+            delete: k => ask(() => change(rows, k, () => rows.delete(k))),
+            clear: () => ask(() => Array.from(rows.keys()).forEach(k => change(rows, k, () => rows.delete(k))))
           };
         };
         let idle = 0;

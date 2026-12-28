@@ -88,24 +88,20 @@ window.MB = window.MB || {};
     retryAt = wait ? S._now() + wait : 0;
   }
 
-  // A page that is hidden may be gone before the browser commits what it wrote, and all of it with the page. So a
-  // transaction is then committed by hand, as soon as everything it writes has been asked for.
-  const hidden = () => document.visibilityState === 'hidden';
-  const unfinished = new Set(); // for each transaction that writes: commit it if that is due
-
   // fn(info, tiles, after) in one transaction; resolves once it has committed, with what fn's request answered.
+  // A page may be gone before the browser commits what it wrote by itself, and all of it with the page. So a write is
+  // committed by hand as soon as everything in it has been asked for, whether the page is shown or not: once the page
+  // is put away it is too late, as a transaction takes that only in the turn it is made in and in its own answers.
   // A write that waits for an answer is made in after(request, answer => ...): the transaction is kept open for it.
   function run(d, mode, fn) {
     return new Promise((res, rej) => {
       let t, asking = 1;
-      const commit = () => { if (!asking && hidden() && t.commit) try { t.commit(); } catch (e) { /* it is over already */ } };
-      const asked = () => { asking--; commit(); };
+      const asked = () => { if (!--asking && t.commit) try { t.commit(); } catch (e) { /* the browser commits it, later */ } };
       const after = (q, then) => { asking++; q.onsuccess = () => { then(q.result); asked(); }; };
       try { t = d.transaction(['info', 'tiles'], mode, { durability: 'relaxed' }); } catch (e) { lost(d, 0); rej(e); return; }
       let out, failed = null;
-      if (mode === 'readwrite') unfinished.add(commit);
-      t.oncomplete = () => { unfinished.delete(commit); res(out && out.result); };
-      t.onabort = () => { unfinished.delete(commit); rej(t.error || failed || new Error('the database gave up')); };
+      t.oncomplete = () => res(out && out.result);
+      t.onabort = () => rej(t.error || failed || new Error('the database gave up'));
       t.onerror = e => { failed = (e && e.target && e.target.error) || failed; };
       try { out = fn(t.objectStore('info'), t.objectStore('tiles'), after); if (mode === 'readwrite') asked(); } catch (e) { failed = e; try { t.abort(); } catch (x) { rej(e); } }
     });
@@ -182,19 +178,22 @@ window.MB = window.MB || {};
     }
     touched.clear();
     if (!recs.length && !used.length) return;
-    const store = (tilesOf, usedOf) => run(d, 'readwrite', (info, tiles, after) => {
-      for (const r of tilesOf) {
+    const put = () => run(d, 'readwrite', (info, tiles) => {
+      for (const r of recs) {
         info.put({ key: r.key, status: r.status, size: r.size, fetched: r.fetched, used: r.used });
         if (r.bytes) tiles.put(r.bytes, r.key); else tiles.delete(r.key);
       }
-      for (const [key, at] of usedOf) { // a tile trimmed in the meantime stays gone
+    });
+    // The times of use need answers first: written apart, so that the tiles do not wait for them.
+    const note = () => run(d, 'readwrite', (info, tiles, after) => {
+      for (const [key, at] of used) { // a tile trimmed in the meantime stays gone
         after(info.get(key), r => { if (r) info.put(Object.assign(r, { used: at })); });
       }
-    });
-    // (with the page about to go, the tiles do not wait for the answers the times of use need)
-    const put = () => (hidden() && recs.length && used.length ? Promise.all([store(recs, []), store([], used)]) : store(recs, used));
+    }).catch(() => {}); // (then it counts as used when it was before)
     try {
-      await put();
+      const kept = recs.length ? put() : null, noted = used.length ? note() : null; // both asked for in this turn
+      await kept;
+      await noted;
     } catch (e) {
       if (!e || e.name !== 'QuotaExceededError') throw e; // (these tiles are not kept; the next ones are tried again)
       await count(true); // no room: give up what was used longest ago, once
@@ -303,9 +302,7 @@ window.MB = window.MB || {};
     listening = true;
     // A page being put away may not come back: what waits is written now, all of it.
     document.addEventListener('visibilitychange', () => {
-      if (!hidden()) return;
-      unfinished.forEach(commit => commit());
-      write(Infinity, true);
+      if (document.visibilityState === 'hidden') write(Infinity, true);
     });
   }
 

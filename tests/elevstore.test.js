@@ -335,7 +335,9 @@ test('what a page put away writes is kept although the page is gone at once', as
   const a = win(world(), { idle: () => {} });
   await T(a, 0);
   await a.S.flush(); // (the database is open)
-  assert.ok(a.w.idb.transactions.every(t => !t.committed), 'while the page is shown the browser commits by itself');
+  const byHand = mode => a.w.idb.transactions.filter(t => t.mode === mode).map(t => t.committed);
+  assert.deepEqual(byHand('readwrite'), [true], 'a write is committed by hand while the page is shown too');
+  assert.ok(byHand('readonly').every(c => !c), 'and there is nothing to commit in a look');
   for (let i = 1; i < 4; i++) await T(a, i);
   await leave(a);
   assert.equal(a.w.idb.stores.tiles.size, 4);
@@ -353,6 +355,7 @@ test('a page put away while it is writing: that write is kept, and so is what wa
   await a.w.tick(400);
   idle.splice(0).forEach(fn => fn()); // the first megabyte
   for (let i = 0; i < 20; i++) await null;
+  await new Promise(r => setImmediate(r)); // (the turn it was made in is over)
   assert.equal(a.S._stats().queued, 3, 'a write is under way');
   await leave(a);
   assert.equal(a.w.idb.stores.tiles.size, 5);
@@ -381,6 +384,23 @@ test('a page put away: when a tile was used is written before the commit, and th
   await leave(c);
   assert.ok(w.idb.stores.tiles.has(keyOf(3)), 'the tile is kept');
   assert.equal(used(), first + 2 * DAY, 'only the time of use went with the page');
+});
+
+test('a page put away while it writes tiles and times of use: the tiles did not wait for the times', async () => {
+  const w = world(), a = win(w, { idle: () => {} });
+  await T(a, 1);
+  await a.S.flush();
+  const idle = [], b = win(w, { idle: fn => idle.push(fn) });
+  await w.tick(2 * DAY);
+  await T(b, 1); // from the database: only its time of use is to be written
+  await T(b, 2);
+  await w.tick(400);
+  idle.splice(0).forEach(fn => fn());
+  for (let i = 0; i < 20; i++) await null;
+  assert.equal(b.S._stats().queued, 0, 'both are being written');
+  w.idb.leave();
+  await settle();
+  assert.ok(w.idb.stores.tiles.has(keyOf(2)));
 });
 
 test('a browser that cannot be told to commit goes on as before', async () => {
