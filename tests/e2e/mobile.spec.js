@@ -253,3 +253,79 @@ test('page text is not selected by touch, but fields and what is there to be cop
   expect(await pick('#aboutVersion'), 'the version, for a report').not.toBe('');
   expect(await pick('#aboutDialog code'), 'an address to be used').not.toBe('');
 });
+
+// A text of so many lines written in the middle of the map, and the page made as small as the keyboard leaves it.
+// Where the box stands on the map then, and the line being written (the caret is at the end).
+async function writeLines(page, lines) {
+  await page.evaluate(() => MB.tools.set('text'));
+  const s = (await fitted(page)).map, map = await boxOf(page, '#map');
+  await page.touchscreen.tap(map.x + Math.round(s.x / 2), map.y + Math.round(s.y / 2));
+  const box = page.locator('#map textarea[data-mb-text]').last();
+  await expect(box).toBeFocused();
+  for (let i = 1; i <= lines; i++) { await page.keyboard.type('Line ' + i); if (i < lines) await page.keyboard.press('Enter'); }
+  return box;
+}
+const settled = page => page.evaluate(() => new Promise(done => { let n = 6; const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); }));
+const placed = async (page, box, lines) => {
+  const b = await box.boundingBox(), m = await boxOf(page, '#map'), h = await boxOf(page, '#toolHint');
+  return { top: b.y - m.y, end: b.y + b.height - m.y, line: b.height / lines, hint: h ? h.y + h.height - m.y : 0, map: m.height };
+};
+
+test('of a text taller than the room the keyboard leaves, the line being written is in sight', async ({ page }) => {
+  await start(page);
+  const phone = page.viewportSize();
+  for (const [width, height, small, lines, fit] of [[839, 412, 215, 5, true], [839, 412, 215, 8, false], [839, 412, 127, 3, false], [412, 839, 509, 20, true], [412, 839, 509, 24, false]]) {
+    const name = `${lines} lines, ${width}x${height}`;
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => fits(page)).toBe(true);
+    const box = await writeLines(page, lines);
+    // (in three steps, as a keyboard slides in)
+    for (const h of [height - Math.round((height - small) / 3), height - Math.round((height - small) / 1.5), small]) await page.setViewportSize({ width, height: h });
+    await expect.poll(() => fits(page)).toBe(true);
+    await settled(page);
+    const p = await placed(page, box, lines);
+    expect(p.end, name + ': the last line is on the map').toBeLessThanOrEqual(p.map);
+    expect(p.end - p.line, name).toBeGreaterThanOrEqual(0);
+    if (fit) expect(Math.abs(p.top - p.hint - 8), name + ': all of it fits, from under the hint').toBeLessThan(3);
+    else expect(p.top, name + ': its top gives way').toBeLessThan(p.hint);
+    // with the caret in the first line it is the top that shows (from the middle of the map again)
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => fits(page)).toBe(true);
+    await settled(page);
+    const b = await box.boundingBox(), m = await boxOf(page, '#map');
+    await page.evaluate(c => { const ll = MB.test.toLatLng(c.x, c.y); MB.test.setView(ll.lat, ll.lng, 14); }, { x: b.x + b.width / 2 - m.x, y: b.y + b.height / 2 - m.y });
+    await box.evaluate(t => t.setSelectionRange(0, 0));
+    await settled(page);
+    await page.setViewportSize({ width, height: small });
+    await expect.poll(() => fits(page)).toBe(true);
+    await settled(page);
+    const first = await placed(page, box, lines);
+    expect(first.top, name + ', the caret at the start').toBeGreaterThanOrEqual(first.hint - 1);
+    expect(first.top + first.line, name).toBeLessThanOrEqual(first.map);
+    await page.evaluate(() => { MB.tools.set('select'); MB.newProject(); }); // (the next is written in the same place)
+  }
+  await page.setViewportSize(phone);
+});
+
+test('a text the map was moved away from does not pull it back when the page changes size', async ({ page }) => {
+  await start(page);
+  const phone = page.viewportSize(), small = { width: phone.width, height: Math.round(phone.height * 0.62) };
+  const box = await writeLines(page, 1);
+  await page.setViewportSize(small);
+  await expect.poll(() => fits(page)).toBe(true);
+  await settled(page);
+  const at = () => page.evaluate(() => { const v = MB.test.view(); return [v.lat, v.lng]; });
+  // moved to a place two screens away, the keyboard still in the text
+  await page.evaluate(() => { const c = MB.test.toLatLng(200, 1000); MB.test.setView(c.lat, c.lng, 14); });
+  await settled(page);
+  await expect(box, 'still written in').toBeFocused();
+  const there = await at();
+  await page.setViewportSize(phone); // the keyboard put away
+  await expect.poll(() => fits(page)).toBe(true);
+  await settled(page);
+  expect(await at(), 'larger').toEqual(there);
+  await page.setViewportSize(small); // and there again
+  await expect.poll(() => fits(page)).toBe(true);
+  await settled(page);
+  expect(await at(), 'smaller, with the text out of view').toEqual(there);
+});

@@ -426,3 +426,27 @@ test('a right-click in the words being written opens the browser\'s menu, and on
   await expect.poll(kept).toEqual([false, true]);
   await page.keyboard.press('Escape');
 });
+
+test('a window made narrower leaves the map where it was moved to, away from the text being written', async ({ page }) => {
+  await start(page);
+  await tool(page, 'text');
+  await page.locator('#map').click({ position: { x: 320, y: 240 } });
+  await page.keyboard.type('Far off');
+  const settled = () => page.evaluate(() => new Promise(done => { let n = 6; const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); }));
+  const at = () => page.evaluate(() => { const v = MB.test.view(); return [v.lat, v.lng]; });
+  const narrower = async by => {
+    const s = page.viewportSize(), was = await page.evaluate(() => MB.test.size().x);
+    await page.setViewportSize({ width: s.width - by, height: s.height });
+    await page.waitForFunction(w => MB.test.size().x < w, was);
+    await settled();
+  };
+  const near = await at();
+  await narrower(80);
+  expect(await at(), 'the text is in view, and nothing of it was lost').toEqual(near);
+  await page.evaluate(() => { const c = MB.test.toLatLng(2900, 240); MB.test.setView(c.lat, c.lng, 14); });
+  await settled();
+  await expect(box(page), 'the keyboard is still in the text').toBeFocused();
+  const there = await at();
+  await narrower(80);
+  expect(await at()).toEqual(there);
+});

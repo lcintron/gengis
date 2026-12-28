@@ -122,34 +122,60 @@ window.MB = window.MB || {};
    * as far as the middle does. (Again if need be: on standing ground the camera's height changes with the place.) */
   const EDGE = 8; // px of air around the box
   let watched = null, frame = 0;
+  // The box being written in, or null, and the height of a line of it and which line the caret is in (from 1).
+  const writing = () => {
+    const ta = typeof document !== 'undefined' && document.activeElement;
+    return ta && ta._mbWired && !ta.readOnly ? ta : null;
+  };
+  const linesIn = words => words.split('\n').length;
+  const lineOf = (ta, box) => ({ high: box.height / linesIn(ta.value), at: linesIn(ta.value.slice(0, ta.selectionEnd)) });
   function keepInSight() {
-    const ta = typeof document !== 'undefined' && document.activeElement, m = MB.map;
-    if (!ta || !ta._mbWired || ta.readOnly) return;
+    const ta = writing(), m = MB.map;
+    if (!ta) return;
     const ll = ta._mbText.getLatLng(), box = ta.getBoundingClientRect(), map = m.getContainer().getBoundingClientRect();
     const edge = (el, side) => { const r = el && el.getBoundingClientRect(); return r && r.height ? r[side] - map.top : null; }; // (no height while it is hidden)
     const hint = edge(document.getElementById('toolHint'), 'bottom');
     const feet = Array.from(m.getContainer().querySelectorAll('.mb-bottom'), el => edge(el, 'top')).filter(y => y !== null);
     const top = (hint || 0) + EDGE, bottom = Math.min(map.height, ...feet) - EDGE;
-    // the box around its own point, and where the point may stand so that all of the box shows (the top of a tall one)
+    // How far up a tall box goes, out at the top: not at all while the line being written is on the map, else until that
+    // line is clear of the credits (where not even a line has room between them and the hint, just on the map).
+    const line = lineOf(ta, box), down = line.at * line.high, foot = map.height - EDGE;
+    const lift = top + down <= foot ? 0 : top + down - (bottom - top >= line.high ? bottom : foot);
+    // the box around its own point, and where the point may stand so that all of the box shows, or that much of it
     const at = m.toScreen(ll), left = at.x - (box.left - map.left), up = at.y - (box.top - map.top);
     const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const world = p => m.project(p);
+    const highest = top + up - lift, lowest = Math.max(highest, bottom - (box.height - up));
     for (let i = 0; i < 4; i++) {
       const p = m.toScreen(ll);
-      const to = { x: within(p.x, EDGE + left, map.width - EDGE - (box.width - left)), y: within(p.y, top + up, bottom - (box.height - up)) };
+      const to = { x: within(p.x, EDGE + left, map.width - EDGE - (box.width - left)), y: within(p.y, highest, lowest) };
       // (a place behind the camera has a pixel too, but the ground there is another: the text is brought to the lower edge)
-      if (world(m.fromLevel(p, ll)).distanceTo(world(ll)) > map.width) { to.x = map.width / 2; to.y = bottom - (box.height - up); }
+      if (world(m.fromLevel(p, ll)).distanceTo(world(ll)) > map.width) { to.x = map.width / 2; to.y = lowest; }
       if (Math.abs(to.x - p.x) < 1 && Math.abs(to.y - p.y) < 1) return;
       const by = world(ll).subtract(world(m.fromLevel(to, ll)));
       m.setView(m.unproject(world(m.getCenter()).add(by)));
     }
   }
+  // Whether the line being written is on a map of that size. Asked while the resize is told, the box still stands
+  // where it was last seen: it is put on its new place with the next picture.
+  function inView(size) {
+    const ta = writing();
+    if (!ta) return false;
+    const box = ta.getBoundingClientRect(), map = MB.map.getContainer().getBoundingClientRect(), line = lineOf(ta, box);
+    const x = box.left - map.left + box.width / 2, y = box.top - map.top + (line.at - 0.5) * line.high;
+    return x >= 0 && y >= 0 && x <= size.x && y <= size.y;
+  }
+  // Only a map that got smaller is moved, and only for a text that was in view: one the user has moved the map away
+  // from stays where it is. A keyboard slides in over several sizes: what one of them has begun, the next puts off.
   function watchSize() {
     if (watched === MB.map || !MB.map || !MB.map.on) return;
     watched = MB.map;
-    watched.on('resize', () => { // two frames on, when the boxes have been put on their new places
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(keepInSight); });
+    let was = watched.getSize();
+    watched.on('resize', () => {
+      const old = was, now = was = watched.getSize();
+      if (!frame && !((now.x < old.x || now.y < old.y) && inView(old))) return;
+      cancelAnimationFrame(frame); // two frames on, when the boxes have been put on their new places
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { frame = 0; keepInSight(); }); });
     });
   }
 
