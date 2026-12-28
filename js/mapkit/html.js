@@ -225,6 +225,14 @@ window.MB = window.MB || {};
       obj._mbPlace(this._frame.project, this._htmlView());
     },
 
+    // Where on the screen a point object was last placed, if it is hidden for being outside the view (it is not placed
+    // while it is). Null: it stands where its place is.
+    hiddenAt(obj) {
+      if (!obj._mbOff) return null;
+      const p = obj._mbPos || { x: 0, y: 0 };
+      return point(p.x + this._htmlShift.x, p.y + this._htmlShift.y);
+    },
+
     /* ---------------------------------------------------------------- what was pressed */
 
     // Whether an object is being dragged: the click that ends a drag belongs to neither the object nor the map.

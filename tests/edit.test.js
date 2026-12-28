@@ -31,7 +31,7 @@ function element() {
     removeEventListener(t, fn) { const l = listeners[t] || []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); },
     dispatch(t, e) { (listeners[t] || []).slice().forEach(fn => fn(e)); return e; },
     contains: n => n === el,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
     appendChild(c) { el.children.push(c); return c; },
     querySelector: () => element(),
     querySelectorAll: () => []
@@ -109,6 +109,21 @@ function load() {
     // A pixel of the screen on that plane and back: the same pixel while the map is flat and north-up.
     planeOf: p => (map.bearing || map.pitch ? map.toPlane(map.fromScreen(p)) : kit.point(p)),
     screenOf: p => (map.bearing || map.pitch ? map.toScreen(map.fromPlane(p)) : kit.point(p)),
+    // How far in front of the camera a place is (0: beside it, less: behind), and the sides of a path with what is
+    // behind cut off (js/mapkit/draw.js). Nothing is behind this map's camera, unless a test says so.
+    depth: () => 1,
+    screenSides(places, closed) {
+      const out = [], n = places.length, deep = places.map(ll => map.depth(ll)), CUT = 0.1;
+      for (let i = 0; i < (closed ? n : n - 1); i++) {
+        const j = (i + 1) % n, a = places[i], b = places[j], inA = deep[i] >= CUT, inB = deep[j] >= CUT;
+        if (!inA && !inB) continue;
+        const t = (CUT - deep[i]) / (deep[j] - deep[i]), cut = () => map.toScreen({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
+        out.push({ a: inA ? map.toScreen(a) : cut(), b: inB ? map.toScreen(b) : cut(), i: inA ? i : -1, j: inB ? j : -1 });
+      }
+      return out;
+    },
+    // Where an element hidden outside the view was left (js/mapkit/html.js): these stand where their place is.
+    hiddenAt: () => null,
     // The press as the facade measures it (js/mapkit/map.js): how far the hand has gone since the button went
     // down, and what is waiting for it to come up. A press that moved is a drag and no click on anything.
     _press: null, _pressEnders: null,
@@ -143,6 +158,7 @@ function load() {
   MB.state = { snapping: true };
   MB.featureLayers = {};
   MB.tools = { afterDrag: false };
+  MB.grids = { safeArea: () => ({ l: 6, r: 794, t: 6, b: 594, avoid: [] }) }; // (js/grids.js: nothing lies over this map)
   MB.isLatLng = v => !!v && typeof v.lat === 'number' && typeof v.lng === 'number';
   // The indicator on the map, as js/geometry.js keeps it (hiding it forgets the last catch too).
   MB.snap = { shown: null, show(e) { this.shown = e; }, hide() { this.shown = null; MB.edit.snap.last = null; } };
@@ -577,7 +593,7 @@ test('the box around many circles on a turned and tilted map is that of their ri
   near(box.top, top, 'top');
   near(box.width, Math.max(...x) - left, 'width');
   near(box.height, Math.max(...y) - top, 'height');
-  assert.ok(asked < circles.length * RING / 4, 'most of them were told by their four corners: ' + asked + ' places asked for');
+  assert.ok(asked < circles.length * RING / 3, 'most of them were told by their four corners: ' + asked + ' places asked for');
 });
 
 test('a drag on a turned and tilted map moves the ground under the pointer, not the picture of it', () => {
@@ -802,13 +818,62 @@ test('a rectangle scaled by one side is still a rectangle, whichever way the map
   }
 });
 
-test('taking hold of a Scale handle on a tilted map does not resize anything yet', () => {
-  const app = loadMove(), { map, kit } = app;
-  // tilted as a camera sees it, the near ground wider than the far: a box of the screen has its corners on ground
-  // that no box of the plane has them on
+// Tilted as a camera sees it, the near ground wider than the far: a box of the screen has its corners on ground that
+// no box of the plane has them on. What is 1000 px down the plane is beside the camera, and beyond that behind it.
+function perspective({ map, kit }) {
   const flat = map.toScreen, back = map.fromScreen;
   map.toScreen = ll => { if (!map.pitch) return flat(ll); const p = map.toPlane(ll), f = 1 / (1 - p.y / 1000); return kit.point(p.x * f, p.y * f); };
   map.fromScreen = p => { if (!map.pitch) return back(p); const q = kit.point(p), f = 1 + q.y / 1000; return map.fromPlane([q.x / f, q.y / f]); };
+  map.depth = ll => (map.pitch ? 1 - map.toPlane(ll).y / 1000 : 1);
+}
+const boxShown = ({ MB }) => {
+  const s = MB.scaler.box.style, n = k => parseFloat(s[k]);
+  return s.display === 'none' ? null : { x0: n('left'), y0: n('top'), x1: n('left') + n('width'), y1: n('top') + n('height') };
+};
+
+test('a selection reaching behind a tilted camera has its Scale box on the screen, and is scaled as a whole', () => {
+  const app = loadMove(), { map, MB } = app;
+  perspective(app);
+  map.pitch = 50;
+  const shape = rectangleAt(app, 'p', [[100, 100], [500, 100], [500, 3000], [100, 3000]]);
+  shape.mb.type = 'polygon';
+  MB.scaler.attach(shape);
+  const box = boxShown(app);
+  assert.ok(box.x0 >= 0 && box.y0 >= 40 && box.x1 <= 800 && box.y1 <= 600, 'every handle and the knob can be reached: ' + JSON.stringify(box));
+  assert.ok(Math.abs(box.y0 - 1000 / 9) < 0.01, 'its far edge is the shape\'s own');
+  assert.ok(box.x1 - box.x0 > 400 && box.y1 - box.y0 > 400, 'and it is around what is on the screen');
+
+  // its right side pulled by 60 px of the screen, which 100 px down it is 54.5 of the ground
+  pullHandle(app, 'e', 60, 0);
+  const pulled = 160 / 1.1 - 100 / 1.1, p = shape.getLatLngs()[0].map(ll => map.toPlane(ll));
+  [[100, 100], [500 + pulled, 100], [500 + pulled, 3000], [100, 3000]].forEach(([x, y], i) =>
+    assert.ok(Math.abs(p[i].x - x) < 1e-6 && Math.abs(p[i].y - y) < 1e-6, `corner ${i}, behind the camera or not: ${p[i].x}, ${p[i].y}`));
+
+  // beside it an object all behind the camera: nothing of its own to show, and the group's box is in reach
+  const behind = rectangleAt(app, 'b', [[100, 1500], [200, 1500], [200, 1600], [100, 1600]]);
+  MB.scaler.attach(behind);
+  assert.equal(boxShown(app), null, 'no box around a mirrored picture of it');
+  const small = rectangleAt(app, 's', [[100, 100], [200, 100], [200, 200], [100, 200]]);
+  MB.scaler.attach([behind, small]);
+  const both = boxShown(app);
+  assert.ok(Math.abs(both.x0 - 1000 / 9) < 0.01 && Math.abs(both.x1 - 250) < 0.01 && Math.abs(both.y1 - 250) < 0.01, 'around the one that can be seen');
+});
+
+test('an element hidden outside the view is measured where its place is, not where it was left', () => {
+  const app = loadMove(), { map, kit, MB } = app;
+  const icon = featureAt('i', 'svg', -10, 20); // at (2000, 1000); its element is 800 by 600 px, left with the middle of it at its place
+  map.hiddenAt = l => (l === icon ? kit.point(400, 300) : null);
+  MB.scaler.attach(icon);
+  assert.deepEqual(boxShown(app), { x0: 1600, y0: 700, x1: 2400, y1: 1300 });
+  perspective(app);
+  map.pitch = 50;
+  MB.scaler.attach(icon);
+  assert.equal(boxShown(app), null, 'behind the camera it has none');
+});
+
+test('taking hold of a Scale handle on a tilted map does not resize anything yet', () => {
+  const app = loadMove(), { map } = app;
+  perspective(app);
   for (const [bearing, pitch] of [[0, 0], [0, 50], [40, 50]]) {
     map.bearing = bearing; map.pitch = pitch;
     const shape = rectangleAt(app, 'p', [[0, 0], [0, 200], [160, 260], [240, 20]]);

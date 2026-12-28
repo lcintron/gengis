@@ -79,59 +79,81 @@ window.MB = window.MB || {};
     return plane ? planeBox(box) : box;
   }
 
+  // Around no point at all yet, and around one more.
+  const nothing = () => ({ x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+  const widen = (u, q) => { u.x0 = Math.min(u.x0, q.x); u.y0 = Math.min(u.y0, q.y); u.x1 = Math.max(u.x1, q.x); u.y1 = Math.max(u.y1, q.y); };
   // The box around every point something is made of: the two corners of its bounds are the box it covers only while
   // the map is north-up - turned, a shape's own corners are nowhere near the corners of its north-up bounds.
   function boxAround(latlngs, to) {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    const walk = a => { if (Array.isArray(a)) a.forEach(walk); else { const q = to(a); x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); } };
+    const u = nothing();
+    const walk = a => { if (Array.isArray(a)) a.forEach(walk); else widen(u, to(a)); };
     walk(latlngs);
-    return x1 >= x0 ? { x0, y0, x1, y1 } : null;
+    return u.x1 >= u.x0 ? u : null;
+  }
+  // The same on the screen. What a tilted camera has behind it is cut off (js/mapkit/draw.js, screenSides), and the
+  // box says so: `cut` - around nothing where all of it is behind.
+  function screenBox(latlngs, closed) {
+    if (!MB.map.getPitch()) return boxAround(latlngs, screenCp);
+    const u = nothing();
+    const walk = a => {
+      if (Array.isArray(a[0])) { a.forEach(walk); return; }
+      if (!a.length) return;
+      const path = a.length > 1 ? a : [a[0], a[0]], sides = MB.map.screenSides(path, closed);
+      if (sides.length < path.length - (closed ? 0 : 1)) u.cut = true;
+      sides.forEach(s => { widen(u, s.a); widen(u, s.b); if (s.i < 0 || s.j < 0) u.cut = true; });
+    };
+    walk(latlngs);
+    return u.cut || u.x1 >= u.x0 ? u : null;
   }
 
   // An object's box: on the plane of the ground, which is what the drag works in, or in screen pixels where the
   // box itself is to be drawn (place). Its geometry's bounds, or what a point object shows.
   function rectOf(layer, plane) {
-    const to = plane ? cp : screenCp;
+    const to = plane ? cp : screenCp, around = (lls, closed) => (plane ? boxAround(lls, cp) : screenBox(lls, closed));
     if (layer instanceof L.Circle) {
       // Turned or tilted, the box around the ring the map draws it as (js/mapkit/draw.js): its east edge is not
       // the right-hand one there, nor is a tilted one as tall as it is wide.
-      if (turnedMap()) return boxAround(L.draw.circleRing(layer.getLatLng(), layer.getRadius()).map(([lng, lat]) => L.latLng(lat, lng)), to);
+      if (turnedMap()) return around(L.draw.circleRing(layer.getLatLng(), layer.getRadius()).map(([lng, lat]) => L.latLng(lat, lng)));
       // North-up and flat, its own half width and height about its center. (Worked out in the projection, so a
       // circle reaching past the 180° line is as wide as any other.)
       const c = to(layer.getLatLng()), s = L.circleShape(layer.getLatLng(), layer.getRadius()), k = Math.pow(2, MB.map.getZoom() - s.zoom);
       return { x0: c.x - s.rx * k, y0: c.y - s.ry * k, x1: c.x + s.rx * k, y1: c.y + s.ry * k };
     }
-    if (layer.getLatLngs) return boxAround(layer.getLatLngs(), to);
+    if (layer.getLatLngs) return around(layer.getLatLngs(), layer instanceof L.Polygon);
     if (layer.getBounds && !(layer instanceof L.Marker)) {
+      if (turnedMap()) return around(L.draw.groundCorners(layer) || [], true); // the corners the map draws it at
       // a turned ground image: its bounds are still upright, so what it covers is where the map draws its corners
       const turned = layer.mb.type === 'svg' && layer.setBounds && MB.normAngle(layer.mb.svg && layer.mb.svg.rotation);
       const px = turned && MB.map.hasLayer(layer) && layer.pxBounds && layer.pxBounds();
-      if (px && px.isValid()) return plane ? planeBox({ x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y }) : { x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y };
+      if (px && px.isValid()) return { x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y };
       const b = layer.getBounds();
       if (!b.isValid()) return null;
-      if (!plane || !turnedMap()) { const a = to(b.getNorthWest()), c = to(b.getSouthEast()); return { x0: a.x, y0: a.y, x1: c.x, y1: c.y }; }
-      const corners = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(cp);
-      return { x0: Math.min(...corners.map(q => q.x)), y0: Math.min(...corners.map(q => q.y)),
-        x1: Math.max(...corners.map(q => q.x)), y1: Math.max(...corners.map(q => q.y)) };
+      const a = to(b.getNorthWest()), c = to(b.getSouthEast());
+      return { x0: a.x, y0: a.y, x1: c.x, y1: c.y };
     }
     if (!MB.map.hasLayer(layer)) return null; // a point object hidden: nothing drawn to measure
     const el = layer.mb.type === 'text' ? layer.pm && layer.pm.textArea : layer.getElement && layer.getElement();
     const shown = el && (el.querySelector && el.querySelector('img, svg')) || el;
     if (!shown) return null;
-    return elRect(shown, plane);
+    // Outside the view an element is hidden where it last was (js/mapkit/html.js): its box is carried to its place.
+    const left = MB.map.hiddenAt(layer);
+    if (!left) return elRect(shown, plane);
+    const front = plane || screenBox([layer.getLatLng()]);
+    if (front.cut) return front;
+    const r = elRect(shown), d = to(layer.getLatLng()).subtract(left);
+    return { x0: r.x0 + d.x, y0: r.y0 + d.y, x1: r.x1 + d.x, y1: r.y1 + d.y };
   }
-  // Whether a circle on a turned or tilted map lies inside a box already, told by the four corners of the upright box
-  // around it: far quicker than its whole ring (rectOf), and among many circles nearly every one does. (A place
-  // behind the camera is drawn above the horizon, which is never on the screen: a corner above the screen tells
-  // nothing, and the ring is taken.)
+  // Whether a circle on a turned or tilted map adds nothing to a box, told by the four corners of the upright box
+  // around it: far quicker than its whole ring (rectOf), and among many circles nearly every one is inside already.
+  // One wholly behind the camera adds only that (`cut`).
   function circleInside(u, circle, plane) {
-    const b = circle.getBounds(), to = plane ? cp : screenCp, top = !plane && MB.map.getPitch() ? 0 : -Infinity;
-    return [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].every(c => {
-      const q = to(c);
-      return q.y >= top && q.x >= u.x0 && q.x <= u.x1 && q.y >= u.y0 && q.y <= u.y1;
-    });
+    const b = circle.getBounds(), corners = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()];
+    const q = plane ? boxAround(corners, cp) : screenBox(corners, true);
+    if (!q) return false;
+    if (q.cut) { if (q.x1 >= q.x0) return false; u.cut = true; return true; }
+    return q.x0 >= u.x0 && q.x1 <= u.x1 && q.y0 >= u.y0 && q.y1 <= u.y1;
   }
-  // The box around several (the shown ones).
+  // The box around several (the shown ones), `cut` where one of them reaches behind the camera (screenBox).
   function unionRect(layers, plane) {
     let u = null;
     const turned = turnedMap();
@@ -140,9 +162,25 @@ window.MB = window.MB || {};
       if (turned && u && l instanceof L.Circle && circleInside(u, l, plane)) return;
       const r = rectOf(l, plane);
       if (!r) return;
-      u = u ? { x0: Math.min(u.x0, r.x0), y0: Math.min(u.y0, r.y0), x1: Math.max(u.x1, r.x1), y1: Math.max(u.y1, r.y1) } : r;
+      u = u ? { x0: Math.min(u.x0, r.x0), y0: Math.min(u.y0, r.y0), x1: Math.max(u.x1, r.x1), y1: Math.max(u.y1, r.y1), cut: u.cut || r.cut } : r;
     });
-    return u;
+    return u && u.x1 >= u.x0 ? u : null;
+  }
+
+  // The part of a box that is on the screen, clear of what lies over the map there (js/grids.js) and with room for the
+  // knob above it. Null: none of it is.
+  const KNOB_ROOM = 48, EDGE = 12, LEAST = 40; // px
+  function inReach(r) {
+    const size = MB.map.getSize();
+    if (r.x1 < 0 || r.y1 < 0 || r.x0 > size.x || r.y0 > size.y) return null;
+    const within = (l, t, right, b) => {
+      const x = v => Math.max(l, Math.min(right, v)), y = v => Math.max(t, Math.min(b, v));
+      return { x0: x(r.x0), y0: y(r.y0), x1: x(r.x1), y1: y(r.y1) };
+    };
+    const a = MB.grids.safeArea(), hint = Math.max(0, ...a.avoid.map(h => h.y1)); // (the tool hint, at the top)
+    const clear = within(a.l + 6, hint + KNOB_ROOM, a.r - 6, a.b - 6);
+    if (clear.x1 - clear.x0 >= LEAST && clear.y1 - clear.y0 >= LEAST) return clear;
+    return within(EDGE, KNOB_ROOM, size.x - EDGE, size.y - EDGE); // it is under a panel: where it is, then
   }
 
   // What an object is now (on screen, and as it is on the map, for Esc to put back exactly).
@@ -287,7 +325,11 @@ window.MB = window.MB || {};
     place() {
       const box = this.box;
       if (!box) return;
-      const r = this.targets.length ? unionRect(this.targets) : null;
+      let r = this.targets.length ? unionRect(this.targets) : null;
+      // A selection that reaches behind a tilted camera has no box on the screen that is all of it: its edges are so
+      // far off that no handle could be reached. The box is around what is on the screen then, and a handle still
+      // pulls the side of the whole selection (start: what a drag measures is on the plane of the ground).
+      if (r && r.cut) r = inReach(r);
       if (!r) { box.style.display = 'none'; return; }
       box.classList.toggle('below', r.y0 < 48); // no room above (a coarse pointer's knob sits 36 px out): it hangs under the box instead
       Object.assign(box.style, { display: 'block', left: r.x0 + 'px', top: r.y0 + 'px', width: Math.max(0, r.x1 - r.x0) + 'px', height: Math.max(0, r.y1 - r.y0) + 'px' });

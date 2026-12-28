@@ -676,6 +676,58 @@ test('the Scale box of a circle is as big as the circle on a turned map, and pul
   expect((await scaleBox(page)).w, 'the box is the circle, not the whole world').toBeLessThan(400);
 });
 
+test('a selection reaching behind a tilted camera has every handle of its Scale box in reach, and scales as a whole', async ({ page }) => {
+  await start(page);
+  // a field from the middle of the screen to far below it, and by its near end a text, a range and a pin, as a group
+  await addFeature(page, { type: 'polygon', name: 'Field', points: [{ x: 460, y: 330 }, { x: 700, y: 330 }, { x: 700, y: 2600 }, { x: 460, y: 2600 }] });
+  await addFeature(page, { type: 'text', name: 'Note', text: 'Gate', at: { x: 580, y: 2500 } });
+  await addFeature(page, { type: 'circle', name: 'Range', radius: 900, at: { x: 580, y: 2300 } });
+  await addFeature(page, { type: 'marker', name: 'Pin', at: { x: 640, y: 380 } });
+  const box = () => page.evaluate(() => { const s = MB.scaler.box.style, n = k => parseFloat(s[k]); return { x: n('left'), y: n('top'), w: n('width'), h: n('height'), shown: s.display !== 'none' }; });
+  // which handles, and the knob, a press beside their middle would not take hold of (the knob's stem ends on the middle
+  // of the top one)
+  const outOfReach = () => page.evaluate(() => Array.from(document.querySelectorAll('.mb-scale-h, .mb-rot-h')).filter(h => {
+    const r = h.getBoundingClientRect();
+    return document.elementFromPoint(r.left + r.width / 2 + 2, r.top + r.height / 2) !== h;
+  }).map(h => h.dataset.h));
+  // every place of the project, and the size of the circle, in pixels of a flat map at one zoom (the ground)
+  const ground = () => page.evaluate(() => {
+    const out = [], add = ([lat, lng]) => out.push({ x: lng, y: Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) * 180 / Math.PI });
+    for (const f of MB.serializeProject().features) { if (f.latlng) add(f.latlng); else f.latlngs[0].forEach(add); }
+    return { places: out, radius: MB.serializeProject().features.find(f => f.type === 'circle').radius };
+  });
+
+  // flat, the group's box reaches the text below the screen, whose element is hidden there
+  await tool(page, 'scale');
+  await page.evaluate(() => MB.selectGroup(MB.activeLayer().id));
+  await still(page);
+  const flat = await box();
+  expect(Math.abs(flat.x - 460), 'flat, the box is around all of it').toBeLessThan(12);
+  expect(Math.abs(flat.y - 330)).toBeLessThan(12);
+  expect(Math.abs(flat.y + flat.h - 2600)).toBeLessThan(12);
+  expect(flat.w).toBeLessThan(265);
+
+  for (const [bearing, pitch] of [[0, 60], [20, 55]]) {
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    expect((await box()).shown, `bearing ${bearing} pitch ${pitch}: there is a box`).toBe(true);
+    expect(await outOfReach(), `bearing ${bearing} pitch ${pitch}: every handle can be taken hold of`).toEqual([]);
+  }
+
+  // pulled by a corner, all of it grows by one and the same factor, what is behind the camera with the rest
+  const was = await ground();
+  await dragScaleHandle(page, 'se', 60, 0);
+  const now = await ground(), apart = (g, i, j) => Math.hypot(g.places[i].x - g.places[j].x, g.places[i].y - g.places[j].y);
+  const by = apart(now, 0, 1) / apart(was, 0, 1);
+  expect(by, 'it grew').toBeGreaterThan(1.02);
+  // (The fifth place is the text's. Its size goes in whole pixels and its place is worked out from its box, so in a
+  // group it is some pixels off on any map: told against the far end of the field alone.)
+  for (let i = 0; i < was.places.length; i++) {
+    for (let j = 0; j < i; j++) if (j !== 4 && (i !== 4 || j === 0)) expect(Math.abs(apart(now, i, j) / apart(was, i, j) / by - 1), `places ${j} and ${i} are as much farther apart as the others`).toBeLessThan(i === 4 ? 0.03 : 0.002);
+  }
+  expect(Math.abs(now.radius / was.radius / by - 1), 'and so did the circle').toBeLessThan(0.002);
+});
+
 test('an ordinary rectangle widened on a turned map is still a rectangle', async ({ page }) => {
   await start(page);
   const id = await addFeature(page, { type: 'rectangle', name: 'Lot', points: [{ x: 400, y: 300 }, { x: 560, y: 300 }, { x: 560, y: 400 }, { x: 400, y: 400 }] });
