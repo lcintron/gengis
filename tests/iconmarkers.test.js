@@ -36,9 +36,11 @@ function loadScaler() {
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/scaletool.js']) vm.runInContext(read(f), ctx, { filename: f });
   const M = ctx.window.MB;
-  // container pixels in, container pixels out (js/mapkit/map.js: toScreen and fromScreen are what a scaling works
-  // in); nothing is drawn, so the box measures nothing
-  M.map = { toScreen: ll => ({ x: ll.lng, y: ll.lat }), fromScreen: p => ({ lat: p.y, lng: p.x }), hasLayer: () => false };
+  // Pixels in, pixels out (js/mapkit/map.js: a scaling works on the plane of the ground, which on a flat north-up
+  // map is the screen itself); nothing is drawn, so the box measures nothing
+  const flat = { toScreen: ll => ({ x: ll.lng, y: ll.lat }), fromScreen: p => ({ lat: p.y, lng: p.x }), hasLayer: () => false,
+    getBearing: () => 0, getPitch: () => 0 };
+  M.map = Object.assign(flat, { toPlane: flat.toScreen, fromPlane: flat.fromScreen, planeOf: p => p, screenOf: p => p });
   M.applyStyle = (layer, patch) => { Object.assign(layer.mb.style, patch); };
   M.updateTooltip = () => {};
   M.hasRotation = () => false;

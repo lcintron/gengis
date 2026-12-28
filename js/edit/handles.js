@@ -357,9 +357,18 @@ window.MB = window.MB || {};
 
   // Never the object's menu and never the map's: a vertex goes, and every other handle does nothing at all. (Nothing
   // here takes an object off the map, whatever is right-clicked - js/features.js has the object's own menu.)
+  /* A right-click on a vertex takes that vertex away - but a right-drag turns the map, wherever on the map it
+   * began, and one that began on a handle must leave the handle alone. So the press is heard out first and the
+   * point is taken away only if the press never became a drag (js/mapkit/map.js: whenPressEnds, pressDragged -
+   * the same rule as the menu a right-click opens anywhere else). The browser's own menu is kept away either way.
+   */
   function rightClick(h, e) {
     e.preventDefault();
     e.stopPropagation();
+    if (MB.map.whenPressEnds) MB.map.whenPressEnds(() => { if (!MB.map.pressDragged()) removeVertex(h); });
+    else removeVertex(h);
+  }
+  function removeVertex(h) {
     const layer = attached;
     if (!layer || h._mb.kind !== 'vertex' || MB.isFeatureLocked(layer)) return;
     if (layer.mb.type === 'rectangle') { MB.toast('A rectangle keeps its four corners'); return; }

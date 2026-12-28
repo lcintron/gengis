@@ -221,8 +221,8 @@ window.MB = window.MB || {};
       while (dots.length > pts.length) MB.map.removeLayer(dots.pop());
       pts.forEach((ll, i) => {
         if (dots[i]) { dots[i].setLatLng(ll); return; }
-        // a white disc with the object's own color round it, the size the vertex markers of the drawing plugin were
-        // (and the size of the reach a click on one is allowed, above)
+        // a white disc with the object's own color round it, the size these dots have always been (and the size of
+        // the reach a click on one is allowed, above)
         dots[i] = (m.rect && i === 0 ? startMarker(ll)
           : L.circleMarker(ll, preview({ radius: 6, color: o.pathOptions.color, weight: 2, opacity: 1, fill: true, fillColor: '#ffffff', fillOpacity: 1 }))).addTo(MB.map);
       });
@@ -248,7 +248,7 @@ window.MB = window.MB || {};
 
     // What the pointer is over: the catch there, or the place itself. The first point of a line or a shape with three
     // of them is a target of its own - the magnet that closes it - and it is searched whatever the setting says, as
-    // the drawing plugin's was. A text catches nothing: it is placed where the pointer is.
+    // it always was. A text catches nothing: it is placed where the pointer is.
     track(e) {
       const m = MODES[this.mode], oe = e.originalEvent;
       let r;

@@ -193,7 +193,7 @@ window.MB = window.MB || {};
       if (!this.down || e.pointerId !== this.down.id) return;
       const pts = this.outline(this.down.p, MB.map.mouseEventToContainerPoint(e), e.shiftKey);
       if (!pts) return;
-      const ls = Object.assign(MB.toLeafletStyle(MB.newShapeStyle()), { interactive: false, dashArray: '6,4', pmIgnore: true });
+      const ls = Object.assign(MB.toLeafletStyle(MB.newShapeStyle()), { interactive: false, dashArray: '6,4' });
       if (!this.preview) this.preview = L.polygon(pts, ls).addTo(MB.map);
       else this.preview.setLatLngs(pts);
     },
@@ -215,22 +215,30 @@ window.MB = window.MB || {};
       this.down = null;
     },
 
-    // The outline (lat/lngs) in the box from p0 to p1 (container px), the shape's own proportions with Shift; null
-    // for less than a drag. Without p1: centered on p0 at the default size.
+    /* The outline (lat/lngs) in the box from p0 to p1 (container px), the shape's own proportions with Shift; null
+     * for less than a drag. Without p1: centered on p0 at the default size.
+     *
+     * The box is worked out on the plane of the ground - the map as it would be drawn flat at the same bearing and
+     * center (js/mapkit/map.js) - and not in the pixels of the screen: a box dragged out on a tilted screen is a
+     * trapezoid of ground, and the shape inside it would come out skewed, its proportions wrong and "the shape's
+     * own proportions with Shift" meaning nothing. Flat and north-up a plane pixel is a screen pixel, the same
+     * number, so a flat map draws what it always drew.
+     */
     outline(p0, p1, keep) {
       const p = byId(this.current);
+      const a = MB.map.planeOf(p0), b = p1 ? MB.map.planeOf(p1) : null;
       let x0, y0, w, h;
-      if (!p1) { w = DEFAULT_PX; h = DEFAULT_PX / p.aspect; x0 = p0.x - w / 2; y0 = p0.y - h / 2; }
+      if (!b) { w = DEFAULT_PX; h = DEFAULT_PX / p.aspect; x0 = a.x - w / 2; y0 = a.y - h / 2; }
       else {
-        let dx = p1.x - p0.x, dy = p1.y - p0.y;
+        let dx = b.x - a.x, dy = b.y - a.y;
         if (Math.abs(dx) < MIN_DRAG && Math.abs(dy) < MIN_DRAG) return null;
         if (keep) { // as wide as the drag allows at the shape's proportions
           const s = Math.max(Math.abs(dx), Math.abs(dy) * p.aspect);
           dx = Math.sign(dx || 1) * s; dy = Math.sign(dy || 1) * s / p.aspect;
         }
-        x0 = Math.min(p0.x, p0.x + dx); y0 = Math.min(p0.y, p0.y + dy); w = Math.abs(dx); h = Math.abs(dy);
+        x0 = Math.min(a.x, a.x + dx); y0 = Math.min(a.y, a.y + dy); w = Math.abs(dx); h = Math.abs(dy);
       }
-      return p.unit.map(([u, v]) => MB.map.containerPointToLatLng([x0 + u * w, y0 + v * h]));
+      return p.unit.map(([u, v]) => MB.map.fromPlane([x0 + u * w, y0 + v * h]));
     },
 
     add(latlngs) {

@@ -26,6 +26,41 @@ window.MB = window.MB || {};
   const boxOf = marker => (marker && marker.pm && marker.pm.textArea) || null;
   const focused = ta => !!(ta && typeof document !== 'undefined' && document.activeElement === ta);
 
+  // Where in the words a point on the page is, as a place in the box's text: the browser's own answer, which inside
+  // a box is an offset in what it holds. Null when the browser will not say (then the caret goes where it was last).
+  function caretAt(ta, e) {
+    const doc = ta.ownerDocument || document;
+    let at = null;
+    try {
+      if (doc.caretPositionFromPoint) { const p = doc.caretPositionFromPoint(e.clientX, e.clientY); if (p) at = p.offset; }
+      else if (doc.caretRangeFromPoint) { const r = doc.caretRangeFromPoint(e.clientX, e.clientY); if (r) at = r.startOffset; }
+    } catch (err) { at = null; }
+    return typeof at === 'number' ? Math.max(0, Math.min(at, ta.value.length)) : null;
+  }
+
+  /* The caret into the box, at the place it was clicked.
+   *
+   * A press in a box that is only being read is the object's: the browser is not allowed to put the caret in from it
+   * (js/mapkit/html.js prevents it), because a press that turns into a pan or a turn of the map would drag a
+   * selection through the words. So the caret goes in at the release instead - by then the press is known to have
+   * been a plain click and not a drag - and it goes in where the words were clicked, which is where the browser
+   * would have put it. A click under Select picks the text on the press, which opens its box; opening it alone
+   * leaves the caret at the end of the words, so the place clicked is set here, and writing starts there in one go.
+   * A box the press found open is the browser's own: it put the caret in, and nothing here moves it. */
+  function caretFromClick(marker, e) {
+    const ta = boxOf(marker);
+    if (!ta) return;
+    // Only a plain, single click of the first button: another button, a key held to add the text to the selection or
+    // to turn the map, and the second click of a double-click (which picks a word) leave the caret alone. (The press
+    // rule of MB.edit.canStart cannot be asked here: a click is not a press, and the browser says as much - it comes
+    // with no pointer of its own.)
+    if (e.button || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.detail > 1) return;
+    if (MB.map && MB.map.dragging && MB.map.dragging.moved()) return; // the click a drag of the map leaves behind
+    const at = caretAt(ta, e);
+    ta.focus({ preventScroll: true });
+    if (at != null) { try { ta.setSelectionRange(at, at); } catch (err) { /* a box with nothing to place it in */ } }
+  }
+
   // Opened for writing: the caret may go in, the words may change, and the presses in it are the box's own.
   function enable(marker) {
     const ta = boxOf(marker);
@@ -82,13 +117,33 @@ window.MB = window.MB || {};
       marker.fire('pm:textchange', { text });
     });
     ta.addEventListener('focus', () => marker.fire('pm:textfocus'));
-    ta.addEventListener('blur', () => marker.fire('pm:textblur'));
+    ta.addEventListener('blur', () => {
+      marker.fire('pm:textblur');
+      // The keyboard has left a box nobody has picked: it is a plain box again. A text placed with the Text tool is
+      // written in without being selected (js/edit/draw.js asks its box for the keyboard as it places it), so
+      // without this nothing would ever close that one - and an open box takes every press that lands in it, so the
+      // next click on the same spot would go to it instead of placing the next text. A box whose text is the one
+      // picked stays open, so clicking back into it is writing in it again.
+      if (MB.selected !== marker) disable(marker);
+    });
 
     // While the box is open, the press in it belongs to the caret: it is kept from the engine (which pans from
     // mousedown and touchstart) and from the draw tools, but never prevented - preventing it is what would stop the
     // browser putting the caret where it was pressed. A double-click in it picks a word rather than zooming the map.
     const keep = e => { if (marker._mbTextOn) e.stopPropagation(); };
     for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick']) ta.addEventListener(type, keep);
+
+    // And while it is closed the press is the object's, so the box owes a caret: it is put in at the release, where
+    // the words were clicked (see caretFromClick). Whether it is owed is read at the press, because the press itself
+    // is what picks the text and opens its box.
+    const owe = () => { ta._mbCaretOwed = ta.readOnly; };
+    ta.addEventListener('mousedown', owe);
+    ta.addEventListener('touchstart', owe);
+    ta.addEventListener('click', e => {
+      const owed = ta._mbCaretOwed;
+      ta._mbCaretOwed = false;
+      if (owed) caretFromClick(marker, e);
+    });
   }
 
   edit.text = {

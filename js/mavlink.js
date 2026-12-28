@@ -638,7 +638,7 @@ window.MB = window.MB || {};
         v.marker = L.marker(ll, {
           pane: 'mb-uav', keyboard: false, bubblingMouseEvents: true,
           icon: L.divIcon({ className: 'mb-uav mb-uav-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-            html: `<div class="mb-uav-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-uav-label"></span>` })
+            html: `<div class="mb-uav-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-uav-label"></span>` })
         });
         v.marker.on('click', ev => {
           const t = MB.tools.current;

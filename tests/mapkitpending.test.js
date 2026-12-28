@@ -87,46 +87,25 @@ test('every temporary stand-in is written down, so none is forgotten when its ar
   for (const name of ['canvas', 'svg', 'TileLayer', 'tileLayer', 'CRS']) {
     assert.ok(win.L[name], 'L.' + name + ' stands in');
   }
-  assert.ok(named.includes('MB.map.pm'), 'the drawing plugin\'s stand-in is listed');
   assert.ok(named.includes('L.CRS.EPSG4326'), 'and the projection marker');
 });
 
-test('the drawing plugin\'s stand-in takes every call js/tools.js makes, and enables nothing', () => {
-  const win = loadKit();
-  const pm = win.MB.kit.pmStandIn();
-  // The calls js/tools.js makes on every tool change, the switch to Select at start-up among them.
-  pm.disableDraw();
-  pm.setGlobalOptions({ snappable: true, markerEditable: false });
-  pm.setPathOptions({ color: '#fff' });
-  pm.enableDraw('Polygon', {});
-  assert.deepEqual(JSON.parse(JSON.stringify(pm.getGlobalOptions())), { snappable: true, markerEditable: false },
-    'what it was told, kept');
-  for (const shape of ['Marker', 'Text', 'Line', 'Polygon', 'Rectangle', 'Circle']) {
-    assert.ok(pm.Draw[shape], 'a draw mode for ' + shape);
-    pm.Draw[shape].setOptions({ continueDrawing: true });
-    assert.equal(pm.Draw[shape].enabled(), false, shape + ' is never armed');
-  }
-  assert.equal(pm.globalDrawModeEnabled(), false);
-  assert.equal(pm.globalEditModeEnabled(), false, 'nothing is in edit mode, so no right-click can remove a marker');
-  assert.equal(pm.globalDragModeEnabled(), false);
-  assert.deepEqual(JSON.parse(JSON.stringify(pm.getGeomanLayers())), []);
-  // the map really has one (js/mapkit/pending.js hands it over at the end of every constructor)
-  assert.match(read('js/mapkit/pending.js'), /addInitHook\(function \(\) \{ this\.pm = kit\.pmStandIn\(\); \}\)/);
-});
+// (The map-level stand-in for the drawing plugin was taken out with this file's "draw" area: the drawing and
+// measuring tools are the app's own now, and nothing calls it. The per-layer `pm` a text is written in through is
+// still the text work's seam, and still stands in.)
 
 test('the tools and panels of an unported area are switched off, with the reason on each', () => {
   const ui = read('js/ui.js');
   const table = (ui.match(/const PENDING_UI = \[([\s\S]*?)\n  \];/) || [])[1];
-  assert.ok(table, 'js/ui.js says which control belongs to which area');
-  const areas = [...table.matchAll(/\['([a-z]+)',/g)].map(m => m[1]);
-  assert.ok(areas.length, 'the areas it switches off');
-  // every tool the toolbar has, bar the ones this build can do, is named by one of those areas
+  assert.notEqual(table, undefined, 'js/ui.js says which control belongs to which area');
+  // Every tool the toolbar has is offered: the areas the app still owes (js/mapkit/pending.js) have no control of
+  // their own left to switch off, so the table is empty - and whatever is in it is still one of those areas.
   const html = read('index.html');
   const tools = [...html.matchAll(/<button data-tool="([\w-]+)"/g)].map(m => m[1]);
   const off = new Set([...table.matchAll(/\[data-tool="([\w-]+)"\]/g)].map(m => m[1]));
-  const left = tools.filter(t => !off.has(t));
-  assert.deepEqual(left, ['select', 'move', 'scale', 'marker', 'line', 'polygon', 'rectangle', 'circle', 'svg', 'annotate', 'measure-distance', 'measure-area'],
-    'the tools this build offers, in the toolbar\'s own order: ' + left.join(', '));
+  assert.deepEqual(tools.filter(t => off.has(t)), [], 'the tools this build refuses: ' + [...off].join(', '));
+  assert.deepEqual(tools, ['select', 'move', 'scale', 'marker', 'text', 'line', 'polygon', 'rectangle', 'circle', 'svg', 'annotate', 'measure-distance', 'measure-area'],
+    'the toolbar, in its own order: ' + tools.join(', '));
   // and the switching-off really happens, after the menus and the panels are built
   assert.match(ui, /function applyPending\(\) \{[\s\S]*?el\.disabled = true;\s*\n\s*el\.title = why;/,
     'each control is disabled and says why');

@@ -10,8 +10,18 @@ window.MB = window.MB || {};
     d = d >= 10 ? 10 : d >= 5 ? 5 : d >= 3 ? 3 : d >= 2 ? 2 : 1;
     return pow10 * d;
   }
+  // The figures as the reader's own language writes them. Asking the browser to format a number is dear (a pan asks
+  // sixty times a second, for two figures, and the answer is nearly always the one it gave last time), so each answer
+  // is kept: the bar shows a handful of round numbers in a whole session.
+  const said = new Map();
   function fmt(n) {
-    return n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? 0 : 2 });
+    let out = said.get(n);
+    if (out === undefined) {
+      out = n.toLocaleString(undefined, { maximumFractionDigits: n >= 1 ? 0 : 2 });
+      if (said.size > 200) said.clear(); // (a session's worth of round numbers, and never a list that grows for ever)
+      said.set(n, out);
+    }
+    return out;
   }
 
   MB.TwoBlockScale = L.Control.extend({

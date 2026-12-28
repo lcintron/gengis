@@ -675,7 +675,9 @@ window.MB = window.MB || {};
   // across, turned by `angle` (only a normalized angle reaches the CSS). The same geometry as the picker's (icons.js).
   MB.iconMarkerSvg = function (inner, color, size, halo, angle) {
     const a = MB.normAngle(angle);
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 26 26" width="${size}" height="${size}" fill="none" stroke-linecap="round" stroke-linejoin="round"` +
+    // The drawing lies on the ground - its angle is against north - so it turns back as the map turns
+    // (.mb-ground-angle, css/app.css). The pin shape does not: a pin stands up on the map, whatever the bearing.
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="mb-ground-angle" viewBox="-1 -1 26 26" width="${size}" height="${size}" fill="none" stroke-linecap="round" stroke-linejoin="round"` +
       (a ? ` style="transform:rotate(${a}deg)"` : '') + '>' +
       (halo ? `<g stroke="${MB.haloColor(color)}" stroke-opacity=".6" stroke-width="4.5">${inner}</g>` : '') +
       `<g stroke="${color}" stroke-width="2">${inner}</g></svg>`;

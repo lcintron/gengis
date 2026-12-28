@@ -2,8 +2,8 @@
  * while it cannot.
  *
  * TEMPORARY, ALL OF IT. The map engine is being replaced (MapLibre GL JS); the map, the view, the base maps, the
- * project data and the lines, shapes, circles and ground pictures drawn on it are ported, and what is drawn as HTML
- * (pins, labels, popups), the editor and the rest are not. This file is the one place that says so:
+ * project data, what is drawn on the map and what is drawn as HTML over it, and the drawing and measuring tools are
+ * ported; reshaping what has been drawn, and writing in a text, are not. This file is the one place that says so:
  *   - MB.pending.areas: the parts of the app that are not ported, each with the sentence the interface shows on the
  *     control it has had to switch off. js/ui.js disables a tool or a panel by asking here, so a feature is never
  *     half-available: it is either there or visibly refused.
@@ -23,14 +23,11 @@ window.MB = window.MB || {};
   // suite's list uses (tests/e2e/pending.js), so the two lists can be read against each other.
   const AREAS = {
     edit: 'Moving and reshaping objects is not available in this build yet',
-    draw: 'Drawing and measuring are not available in this build yet',
-    text: 'Text boxes are not available in this build yet',
   };
 
   // Every temporary piece this build rests on, and what takes it away. Nothing here survives the port.
   const STAND_INS = [
     ['window.L = MB.kit', 'the app keeps calling the kit L until the one rename commit at the end of the port'],
-    ['MB.map.pm', 'an inert stand-in for the drawing plugin, so js/tools.js runs unchanged until js/edit/ lands (M5, M6)'],
     ['L.canvas, L.svg, L.TileLayer, L.tileLayer', 'inert stand-ins for the tile classes of the previous library, and for the renderer an object was made with - only its tolerance is still read, by the hit test (M2, M8)'],
     ['L.CRS.EPSG4326', 'a marker for the one projection a WMS base map may be addressed in; the real one comes with the WMS work (M2)'],
     ['MB.cloud switched off', 'cloud sync is off while anything is on this list: a build with gaps must never sync a project to an account released installs share'],
@@ -58,30 +55,6 @@ window.MB = window.MB || {};
   /* ---------------------------------------------------------------- the stand-ins */
 
   const noop = function () { return this; };
-
-  // The drawing plugin the editing work replaces (M5, M6). js/tools.js arms and disarms draw modes through this on
-  // every tool change, including the switch to Select at start-up; with the draw tools disabled (js/ui.js) nothing
-  // ever asks it to draw.
-  const drawModes = {};
-  for (const shape of ['Marker', 'Text', 'Line', 'Polygon', 'Rectangle', 'Circle', 'CircleMarker']) {
-    drawModes[shape] = { setOptions: noop, getOptions: () => ({}), enable: noop, disable: noop, enabled: () => false };
-  }
-  kit.Map.addInitHook(function () { this.pm = kit.pmStandIn(); });
-  kit.pmStandIn = () => ({
-    Draw: drawModes,
-    globalOptions: {},
-    setGlobalOptions(options) { Object.assign(this.globalOptions, options); return this; },
-    getGlobalOptions() { return this.globalOptions; },
-    setPathOptions: noop,
-    enableDraw: noop,
-    disableDraw: noop,
-    globalDrawModeEnabled: () => false,
-    globalEditModeEnabled: () => false,
-    globalDragModeEnabled: () => false,
-    getGeomanLayers: () => [],
-    addControls: noop,
-    removeControls: noop
-  });
 
   // The previous library's renderers and tile layers, as far as a path that is not ported can reach them. Each keeps
   // what it was given and does nothing with it; none of them is on any path this build runs, because every area that

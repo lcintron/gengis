@@ -571,7 +571,7 @@ window.MB = window.MB || {};
         e.marker = L.marker(ll, {
           pane: 'mb-adsb', keyboard: false, bubblingMouseEvents: true,
           icon: L.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-            html: `<div class="mb-ac-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
+            html: `<div class="mb-ac-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
         });
         e.marker.on('click', ev => {
           const t = MB.tools.current;

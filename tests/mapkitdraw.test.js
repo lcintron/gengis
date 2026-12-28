@@ -43,6 +43,7 @@ function fakeEngine(container, options) {
     getBearing: () => gl._bearing || 0,
     getPitch: () => gl._pitch || 0,
     project: ll => ({ x: 1000 + ll[0], y: 2000 - ll[1] }),   // only reached when the camera is turned or tilted
+    unproject: p => ({ lng: p[0] - 1000, lat: 2000 - p[1] }), // (the same, the other way round: the view's own box)
     isMoving: () => false, isZooming: () => false, isRotating: () => false, isStyleLoaded: () => true,
     getContainer: () => container,
     getCanvasContainer: () => gl._canvasContainer,
@@ -1328,4 +1329,38 @@ test('a stroke drawn beside its line has its corners cut, so an acute one cannot
   plainLine.map.drawNow();
   const normal = Object.values(plainLine.gl.layers).find(l => /-l\d+$/.test(l.id));
   assert.equal(normal.layout['line-miter-limit'], undefined, 'a line drawn on its own corner keeps the engine\'s own rule');
+});
+
+test('turned, an object at the antimeridian is hit in the copy of the world the view shows it in', () => {
+  const { kit, map, gl } = loadDraw();
+  // The view runs past the line: the ground just west of it is drawn east of it as well.
+  gl._bearing = 30;
+  const shifts = () => kit.draw.copyShifts(map);
+  gl.unproject = p => ({ lng: 100 + p[0] / 10, lat: 0 });        // a view from 100 to 230 degrees east
+  assert.deepEqual(Array.from(shifts()), [360], 'the copy to the east is worth asking about');
+  gl.unproject = p => ({ lng: -230 + p[0] / 10, lat: 0 });
+  assert.deepEqual(Array.from(shifts()), [-360], 'and at the other end, the one to the west');
+  gl.unproject = p => ({ lng: -10 + p[0] / 10, lat: 0 });        // nowhere near the line
+  assert.deepEqual(Array.from(shifts()), [], 'a view that does not reach the line asks about no copy at all');
+
+  // flat, nothing of this: the pointer is moved by whole worlds instead, which is exact
+  gl._bearing = 0;
+  assert.deepEqual(Array.from(kit.draw.copyShifts(map)), []);
+  assert.deepEqual(Array.from(kit.draw.lookAt(map).shifts), []);
+});
+
+test('an object is asked for in each copy the view shows, and found in the one it is drawn in', () => {
+  const { kit, map, gl } = loadDraw();
+  const shape = kit.polygon([[0, 179], [0, -179], [2, -179], [2, 179]], { fill: true }).addTo(map);
+  map.drawNow();
+  gl._bearing = 30;
+  gl.unproject = p => ({ lng: 100 + p[0] / 10, lat: 0 });   // the view runs past the line
+  // The engine draws the copy to the east at those longitudes plus a world; the fake projection says so too, so a
+  // pixel that lands on the drawing there is a pixel on the object.
+  const look = kit.draw.lookAt(map);
+  const far = kit.point(1000 + 179 + 360 + 1, 2000 - 1);    // inside the ring, a whole world east
+  assert.equal(kit.hitTest.at(shape, far, look), true, 'found where the view really draws it');
+  const near = kit.point(1000 + 179 + 1, 2000 - 1);
+  assert.equal(kit.hitTest.at(shape, near, look), true, 'and in its own copy as well');
+  assert.equal(kit.hitTest.at(shape, kit.point(1000 + 179 + 1, 2000 - 40), look), false, 'and nowhere else');
 });

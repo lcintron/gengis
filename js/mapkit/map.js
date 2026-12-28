@@ -97,13 +97,13 @@ window.MB = window.MB || {};
   // One name of the app's can stand for several of the engine's: dragging is pan and turn and tilt together, so
   // that everything which freezes dragging for the length of an edit (js/edit/, js/scaletool.js, js/ink.js,
   // js/tools.js) freezes the camera with it, and no freeze list had to learn two new names.
-  function handler(get, isMoving) {
+  function handler(get, isMoving, hasMoved) {
     const all = () => { const h = [].concat(get()); return h.filter(Boolean); };
     return {
       enable() { for (const h of all()) h.enable(); return this; },
       disable() { for (const h of all()) h.disable(); return this; },
       enabled() { return all().some(h => h.isEnabled()); },
-      moved: isMoving || (() => false),
+      moved: hasMoved || isMoving || (() => false),
       moving: isMoving || (() => false)
     };
   }
@@ -179,6 +179,18 @@ window.MB = window.MB || {};
       this._gl.on('rotatestart', () => { this._cameraDragged = true; });
       this._gl.on('pitchstart', () => { this._cameraDragged = true; });
 
+      // Whether the press that is ending has dragged the view. It is held for the whole press, from the drag that
+      // started until the next press, which is what the map library's own drag answered and what the click rule
+      // needs: a drag can be broken off in the middle of a press - a view change the app asks for (a zoom, a flight,
+      // the view an opened project jumps to) takes the camera over and ends the engine's drag there and then - and
+      // the click that press leaves behind is still the drag's. Read as `dragging.moved()` below, which is what says
+      // that the click ending a pan belongs neither to an object nor to the map (js/mapkit/html.js), so a pan broken
+      // off in the middle no longer drops the selection.
+      this._dragMoved = false;
+      this._gl.on('mousedown', () => { this._dragMoved = false; });
+      this._gl.on('touchstart', () => { this._dragMoved = false; });
+      this._gl.on('dragstart', () => { this._dragMoved = true; }); // the engine's own pan, past its click tolerance
+
       // An animation that has finished (or been taken over) is no longer going anywhere: the next + or - counts
       // from the map itself again.
       this._gl.on('zoomend', () => { this._zoomAim = null; });
@@ -218,11 +230,19 @@ window.MB = window.MB || {};
       this._corners = kit.makeCorners(container);
       this._relaySize();
       this._relayEvents();
+      // The click a drag of the map leaves behind is nobody's - not an object's and not the map's. The engine drops
+      // one itself after a pan of its own, but a pan broken off in the middle keeps it: a view change the app asks
+      // for (a zoom, a flight, the view an opened project jumps to) takes the camera over and ends the engine's drag
+      // there and then, and the mouse-up of that same press then arrives as a click on whatever is under it - which
+      // picked an object the user was only panning past, or dropped the selection they were holding. This hook is
+      // the first of them, so nothing below hears such a click either (see dragging.moved, below).
+      this.onPointer(type => type === 'click' && this.dragging.moved());
 
       // The handlers, by the names the app switches them by. Dragging is every way a press can move the camera -
       // pan, turn and tilt - so freezing it for the length of an edit really does hold the view still.
       this.dragging = handler(() => [this._gl.dragPan, this._gl.dragRotate, this._gl.touchPitch],
-        () => !!(this._gl.isMoving() && this._gl.dragPan && this._gl.dragPan.isActive && this._gl.dragPan.isActive()));
+        () => !!(this._gl.isMoving() && this._gl.dragPan && this._gl.dragPan.isActive && this._gl.dragPan.isActive()),
+        () => this._dragMoved || this.dragging.moving());
       this.doubleClickZoom = handler(() => this._gl.doubleClickZoom);
       this.boxZoom = handler(() => this._gl.boxZoom);
       this.scrollWheelZoom = handler(() => this._gl.scrollZoom);
@@ -548,13 +568,31 @@ window.MB = window.MB || {};
     // turning it, dragging a box corner - is done in these, because on a tilted screen the same edit in screen
     // pixels is not a similarity at all. Flat they are toScreen and fromScreen themselves, pixel for pixel.
     toPlane(ll) {
+      if (!this.getBearing()) return this._screen(latLng(ll)); // north-up: the plane is the screen, the same number
       const half = this.getSize().divideBy(2);
       return turn(this._screen(latLng(ll)).subtract(half), -this.getBearing()).add(half);
     },
     fromPlane(p) {
+      const q = point(p);
+      if (!this.getBearing()) return kit.unproject(q.add(this.getPixelOrigin()), this.getZoom());
       const half = this.getSize().divideBy(2);
-      const flat = turn(point(p).subtract(half), this.getBearing()).add(half);
+      const flat = turn(q.subtract(half), this.getBearing()).add(half);
       return kit.unproject(flat.add(this.getPixelOrigin()), this.getZoom());
+    },
+
+    // A pixel of the screen on that plane, and a pixel of the plane on the screen. Flat and north-up they are the
+    // same pixel and the same number - which is what lets everything that measures on the ground (js/scaletool.js,
+    // js/shapes.js, the circle's own label in js/tools.js) work in one place and still move a flat map by the very
+    // numbers it always did.
+    planeOf(p) {
+      const q = point(p);
+      if (!this.getBearing() && !this.getPitch()) return q;
+      return this.toPlane(this.fromScreen(q));
+    },
+    screenOf(p) {
+      const q = point(p);
+      if (!this.getBearing() && !this.getPitch()) return q;
+      return this.toScreen(this.fromPlane(q));
     },
 
     // The older pair, which round to whole pixels: a grid line, a label's box, the status line. Turned or tilted

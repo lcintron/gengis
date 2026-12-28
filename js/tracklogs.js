@@ -421,7 +421,7 @@ window.MB = window.MB || {};
         if (!v.craft) {
           v.craft = L.marker([at.lat, at.lon], { pane: 'mb-trk-craft', keyboard: false, bubblingMouseEvents: false,
             icon: L.divIcon({ className: 'trk-craft', iconSize: [22, 22], iconAnchor: [11, 11],
-              html: `<div class="trk-craft-rot" style="color:${v.color}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l7 17-7-4-7 4z"/></svg></div>` }) });
+              html: `<div class="trk-craft-rot mb-ground-angle" style="color:${v.color}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l7 17-7-4-7 4z"/></svg></div>` }) });
           v.craft.on('click', e => { L.DomEvent.stopPropagation(e); const p = this.positionAt(l.id, v.key, this.cur); this.openPoint(l, v, p ? L.latLng(p.lat, p.lon) : e.latlng, p && p.point); });
           v.craft.addTo(MB.map);
           v._dir = v._out = null;

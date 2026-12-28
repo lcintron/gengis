@@ -389,7 +389,10 @@ window.MB = window.MB || {};
    * One place to turn a place into a pixel on screen. Flat and north-up that is the kit's own projection, which is
    * the pixel the engine draws at and costs nothing per vertex; turned or tilted it is the engine's own. */
 
-  function screenOf(map, ll, look) {
+  // `shift` is a whole world of longitude: the same ground in the copy east or west of this one, which is how an
+  // object near the antimeridian is asked for where the view really draws it (see copyShifts).
+  function screenOf(map, ll, look, shift) {
+    if (shift) return screenOfLngLat(map, [ll.lng + shift, ll.lat], look);
     if (look && look.flat) return kit.project(ll, look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
       const p = map.engine().project([ll.lng, ll.lat]);
@@ -398,7 +401,8 @@ window.MB = window.MB || {};
     return map.latLngToContainerPoint(ll);
   }
   // The same, for a place written the way GeoJSON writes one.
-  function screenOfLngLat(map, c, look) {
+  function screenOfLngLat(map, c, look, shift) {
+    if (shift) c = [c[0] + shift, c[1]];
     if (look && look.flat) return kit.project([c[1], c[0]], look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
       const p = map.engine().project(c);
@@ -415,10 +419,31 @@ window.MB = window.MB || {};
    * nothing and every place goes through the engine, exactly as before. */
   function lookAt(map) {
     const touch = kit.Browser.touch ? TOUCH_PAD : 0;
-    if (map.getBearing() || map.getPitch()) return { flat: false, copies: ONE_COPY, touch };
-    return { flat: true, zoom: map.getZoom(), origin: map.getPixelOrigin(), copies: worldCopies(map), touch };
+    if (map.getBearing() || map.getPitch()) return { flat: false, copies: ONE_COPY, shifts: copyShifts(map), touch };
+    return { flat: true, zoom: map.getZoom(), origin: map.getPixelOrigin(), copies: worldCopies(map), shifts: NO_SHIFTS, touch };
   }
   const copiesOf = (map, look) => (look ? look.copies : worldCopies(map));
+
+  /* Which copies of the world an object has to be asked for again in, as whole worlds of longitude.
+   *
+   * None at all unless the camera has been turned or tilted and the view really runs past the antimeridian - the
+   * only time the same ground is on screen twice and a copy is not a sideways shift of the picture. A view that
+   * shows ground east of the line draws an object just west of it a whole world further east as well (+360), and
+   * the other way round at the other end. Worked out once for a press or a hover (lookAt), never per object.
+   */
+  const NO_SHIFTS = [];
+  function copyShifts(map) {
+    if (!(map.getBearing() || map.getPitch())) return NO_SHIFTS;
+    const b = map.getBounds();
+    if (!b || !b.isValid()) return NO_SHIFTS;
+    const out = [];
+    for (let k = 1; k <= 2; k++) {
+      if (b.getEast() > 180 * (2 * k - 1)) out.push(360 * k);
+      if (b.getWest() < -180 * (2 * k - 1)) out.push(-360 * k);
+    }
+    return out.length ? out : NO_SHIFTS;
+  }
+  const shiftsOf = (map, look) => (look ? (look.shifts || NO_SHIFTS) : copyShifts(map));
 
   /* The world repeats across the screen: the map draws a copy of it every so many pixels (renderWorldCopies), so a
    * line a little west of the antimeridian is also drawn a whole world to the east of where its longitude puts it,
@@ -456,11 +481,11 @@ window.MB = window.MB || {};
 
   // Every ring and every line of the object, in pixels on screen - from the very geometry the engine was given, so
   // that what a click is tested against and what is drawn can never be two different shapes.
-  function partsOf(layer, map, look) {
+  function partsOf(layer, map, look, shift) {
     const g = geometryFor(layer);
     const out = [];
     if (!g) return out;
-    const push = coords => { const part = []; for (const c of coords) part.push(screenOfLngLat(map, c, look)); if (part.length) out.push(part); };
+    const push = coords => { const part = []; for (const c of coords) part.push(screenOfLngLat(map, c, look, shift)); if (part.length) out.push(part); };
     if (g.type === 'Polygon') g.coordinates.forEach(push);
     else if (g.type === 'MultiPolygon') g.coordinates.forEach(rings => rings.forEach(push));
     else if (g.type === 'LineString') push(g.coordinates);
@@ -494,32 +519,32 @@ window.MB = window.MB || {};
   }
 
   // The four corners of a picture on the ground, in pixels: the box it covers, turned by whatever angle it holds.
-  function imageCorners(layer, map) {
+  function imageCorners(layer, map, shift) {
     const places = groundCorners(layer);
-    return places ? places.map(ll => screenOf(map, ll)) : null;
+    return places ? places.map(ll => screenOf(map, ll, null, shift)) : null;
   }
 
   const hitTest = {
     // The box the object covers on screen, as wide as the pointer's tolerance makes it. Null: nothing to hit.
     // All four corners of its box of ground go through the projection, not two: turn the camera and the box's
     // north-west corner is no longer the top left of anything.
-    box(layer, look) {
+    box(layer, look, shift) {
       const map = layer._map;
       if (!map) return null;
       // A marker the engine draws: the box the element would have had, around the place the marker is at.
       if (layer._sunk) {
         const b = layer._drawBox;
         if (!b) return null;
-        const p = screenOf(map, layer.getLatLng(), look);
+        const p = screenOf(map, layer.getLatLng(), look, shift);
         return new Bounds(point(p.x + b[0], p.y + b[1]), point(p.x + b[0] + b[2], p.y + b[1] + b[3]))
           .pad(look ? look.touch : (kit.Browser.touch ? TOUCH_PAD : 0));
       }
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
-        const p = screenOf(map, layer.getLatLng(), look);
+        const p = screenOf(map, layer.getLatLng(), look, shift);
         return new Bounds(p, p).pad(num(layer.options.radius, 10) + clickPad(layer, look));
       }
       if (layer instanceof ImageOverlay) {
-        const corners = imageCorners(layer, map);
+        const corners = imageCorners(layer, map, shift);
         if (!corners) return null;
         const b = new Bounds();
         for (const c of corners) b.extend(c);
@@ -528,22 +553,34 @@ window.MB = window.MB || {};
       const box = boxOf(layer);
       if (!box) return null;
       const b = new Bounds();
-      b.extend(screenOfLngLat(map, [box[0], box[3]], look));
-      b.extend(screenOfLngLat(map, [box[2], box[3]], look));
-      b.extend(screenOfLngLat(map, [box[2], box[1]], look));
-      b.extend(screenOfLngLat(map, [box[0], box[1]], look));
+      b.extend(screenOfLngLat(map, [box[0], box[3]], look, shift));
+      b.extend(screenOfLngLat(map, [box[2], box[3]], look, shift));
+      b.extend(screenOfLngLat(map, [box[2], box[1]], look, shift));
+      b.extend(screenOfLngLat(map, [box[0], box[1]], look, shift));
       return b.pad(clickPad(layer, look));
     },
 
-    // Whether the pixel lands on the object as it is drawn now - in any of the copies of the world the view shows.
+    /* Whether the pixel lands on the object as it is drawn now - in any of the copies of the world the view shows.
+     *
+     * Flat, a copy is a sideways shift of the whole picture, so the pointer is moved by whole worlds and the object
+     * is projected once (_hitAt). Turned or tilted it is no shift at all - a perspective takes two points a few
+     * pixels apart in one copy and puts them a screen apart in the next - so the object itself is asked for again,
+     * a whole world east or west, which is what the engine really draws there. That costs a projection per object,
+     * and is only done where the view runs past the antimeridian at all (look.shifts).
+     */
     at(layer, p, look) {
       const map = layer._map;
       if (!map) return false;
       const here = point(p);
+      if (this._hitAt(layer, map, here, look, 0)) return true;
+      for (const shift of shiftsOf(map, look)) if (this._hitAt(layer, map, here, look, shift)) return true;
+      return false;
+    },
+    _hitAt(layer, map, here, look, shift) {
       // A marker the engine draws is its own box: there is nothing finer to ask, as there was nothing finer than
       // an element.
       if (layer._sunk) {
-        const box = this.box(layer, look);
+        const box = this.box(layer, look, shift);
         if (!box) return false;
         for (const dx of copiesOf(map, look)) {
           const q = dx ? point(here.x - dx, here.y) : here;
@@ -554,7 +591,7 @@ window.MB = window.MB || {};
       // A dot is a circle on screen wherever the view is: one projection answers both its box and its ink, and the
       // box is two comparisons rather than an object. A pane of thousands of them is looked over this way.
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
-        const c = screenOf(map, layer.getLatLng(), look);
+        const c = screenOf(map, layer.getLatLng(), look, shift);
         const r = num(layer.options.radius, 10) + clickPad(layer, look);
         for (const dx of copiesOf(map, look)) {
           const ex = here.x - dx - c.x, ey = here.y - c.y;
@@ -563,11 +600,11 @@ window.MB = window.MB || {};
         }
         return false;
       }
-      const box = this.box(layer, look);
+      const box = this.box(layer, look, shift);
       if (!box) return false;
       for (const dx of copiesOf(map, look)) {
         const q = dx ? point(here.x - dx, here.y) : here;
-        if (box.contains(q) && this._on(layer, map, q, look)) return true;
+        if (box.contains(q) && this._on(layer, map, q, look, shift)) return true;
       }
       return false;
     },
@@ -577,24 +614,26 @@ window.MB = window.MB || {};
     inside(layer, p, look) {
       const map = layer._map;
       if (!map) return false;
-      const box = this.box(layer, look);
-      if (!box) return false;
       const here = point(p);
-      for (const dx of copiesOf(map, look)) {
-        const q = dx ? point(here.x - dx, here.y) : here;
-        if (box.contains(q) && insideParts(partsOf(layer, map, look), q)) return true;
+      for (const shift of [0].concat(shiftsOf(map, look))) {
+        const box = this.box(layer, look, shift);
+        if (!box) continue;
+        for (const dx of copiesOf(map, look)) {
+          const q = dx ? point(here.x - dx, here.y) : here;
+          if (box.contains(q) && insideParts(partsOf(layer, map, look, shift), q)) return true;
+        }
       }
       return false;
     },
 
     // The pixel against the object's own ink, with the copies of the world already taken out of the question.
-    _on(layer, map, p, look) {
-      if (layer._sunk) { const box = this.box(layer, look); return !!box && box.contains(p); }
+    _on(layer, map, p, look, shift) {
+      if (layer._sunk) { const box = this.box(layer, look, shift); return !!box && box.contains(p); }
       if (layer instanceof CircleMarker && !(layer instanceof Circle)) {
-        return screenOf(map, layer.getLatLng(), look).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
+        return screenOf(map, layer.getLatLng(), look, shift).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
       }
-      if (layer instanceof ImageOverlay) return insideParts([imageCorners(layer, map)], p);
-      const parts = partsOf(layer, map, look);
+      if (layer instanceof ImageOverlay) return insideParts([imageCorners(layer, map, shift)], p);
+      const parts = partsOf(layer, map, look, shift);
       if (!parts.length) return false;
       // A filled shape is hit anywhere inside it; an unfilled one, and a line, only near their own ink. (A ring
       // comes back closed, so walking its points walks its closing side too.)
@@ -1578,7 +1617,7 @@ window.MB = window.MB || {};
   kit.bounds = (a, b) => (a instanceof Bounds ? a : new Bounds(a, b));
   kit.hitTest = hitTest;
   // The pure parts, for the tests and for whoever reads them: object to GeoJSON, object to paint, and the cut.
-  kit.draw = { geometryOf, boxOf, propsOf, drawParts, slotsOf, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt,
+  kit.draw = { geometryOf, boxOf, propsOf, drawParts, slotsOf, planRuns, dashOf, circleRing, groundCorners, patternId, lookAt, copyShifts,
     imageAddress, pictureStep, worldCopies, RUN_MAX, RUNS_MAX,
     SLOT_FILL, SLOT_PATTERN, SLOT_LINE, SLOT_DOT };
 })(window.MB);

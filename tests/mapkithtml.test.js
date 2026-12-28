@@ -61,8 +61,19 @@ function fakeEngine(container, options) {
     getCanvas: () => container.ownerDocument.createElement('canvas'),
     resize() { gl.fire('resize'); },
     remove() {},
-    // The engine's own projection, asked for only when the camera is turned or tilted.
-    project(lngLat) { return { x: lngLat[0] * 10, y: lngLat[1] * 10 }; },
+    /* The engine's own projection, which is what the kit asks when the camera is not north-up. The engine draws
+     * the same slippy map: a place's Web Mercator pixel at this zoom, against the middle of the view, turned about
+     * the middle by the bearing (clockwise on the screen is a bearing to the east) and - tilted - squeezed towards
+     * the horizon, which is written here as a rough foreshortening so that a tilted camera is not a plane. */
+    project(lngLat) {
+      const z = gl._zoom + 1;
+      const dx = worldX(lngLat[0], z) - worldX(gl._center.lng, z);
+      const dy = worldY(lngLat[1], z) - worldY(gl._center.lat, z);
+      const a = -(gl._bearing || 0) * Math.PI / 180;
+      let x = dx * Math.cos(a) - dy * Math.sin(a), y = dx * Math.sin(a) + dy * Math.cos(a);
+      if (gl._pitch) { const k = Math.cos(gl._pitch * Math.PI / 180); y *= k; x *= 1 + (1 - k) * (y / SIZE.y) * 0.1; }
+      return { x: x + SIZE.x / 2, y: y + SIZE.y / 2 };
+    },
     jumpTo(to) { gl._apply(to); },
     easeTo(to) { gl._apply(to); },
     panBy(offset, opts) { gl.panned.push({ offset, opts }); },
@@ -211,12 +222,34 @@ test('a marker is put where the engine draws its place, and follows the view wit
   near(posOf(m.getElement()).y, zoomed.y, 1e-6, 'down, at a quarter level');
 });
 
-test('the camera turned, every position comes from the engine instead of the flat formula', () => {
+/* Turned, the ground is still a plane on the screen, so the kit works the whole pass out from three points of the
+ * engine's own instead of asking it for every element. What that has to give is the engine's own answer, to the
+ * pixel, for any place - which is what these two check, flat at a bearing and then tilted. */
+test('the camera turned, a place is drawn exactly where the engine puts it', () => {
   const { kit, map, gl } = load();
-  const m = kit.marker([3, 5], { icon: kit.divIcon({ iconSize: [10, 10] }) }).addTo(map);
+  const places = [[40.001, -100.002], [39.998, -99.996], [40.0015, -100.0035], [40, -100]];
+  const marks = places.map(ll => kit.marker(ll, { icon: kit.divIcon({ iconSize: [10, 10] }) }).addTo(map));
+  for (const bearing of [30, 90, 180, 300]) {
+    gl._bearing = bearing;
+    gl.fire('render');
+    marks.forEach((m, i) => {
+      const want = gl.project([places[i][1], places[i][0]]);
+      const got = posOf(m.getElement());
+      near(got.x, want.x, 1e-6, `across at bearing ${bearing}`);
+      near(got.y, want.y, 1e-6, `down at bearing ${bearing}`);
+    });
+  }
+});
+
+test('the camera tilted, every position comes from the engine itself: the ground is no longer a plane', () => {
+  const { kit, map, gl } = load();
+  const m = kit.marker([40.001, -100.002], { icon: kit.divIcon({ iconSize: [10, 10] }) }).addTo(map);
   gl._bearing = 30;
+  gl._pitch = 50;
   gl.fire('render');
-  assert.deepEqual(posOf(m.getElement()), { x: 50, y: 30 }, 'the engine\'s own projection of [lng, lat]');
+  const want = gl.project([-100.002, 40.001]);
+  near(posOf(m.getElement()).x, want.x, 1e-6, 'across');
+  near(posOf(m.getElement()).y, want.y, 1e-6, 'down');
 });
 
 test('markers cover one another from north to south, and zIndexOffset lifts one over the rest', () => {
@@ -408,6 +441,21 @@ test('Escape closes the open bubble while the keyboard is on the map, and nowher
   assert.equal(container.listeners('keydown').length, 0, 'and nothing is left listening');
 });
 
+test('a press anywhere inside the map leaves the keyboard on the map, whatever it landed on', () => {
+  const { map, gl, container } = load();
+  // The browser gives a press to the nearest element above it that can hold the keyboard. The engine's canvas can,
+  // so a press on the bare map leaves it there; a marker, a label, a text or a picture is an element of its own with
+  // nothing focusable above it, and such a press used to take the keyboard off the map altogether - Escape, which
+  // closes an open bubble, with it. The element the engine listens for keys on is what a press falls back to now.
+  const host = gl.getCanvasContainer();
+  assert.equal(host.tabIndex, -1, 'it can hold the keyboard');
+  assert.ok(host.tabIndex < 0, 'and is no second stop on the way round with Tab: the canvas is that one');
+  let n = host, inside = false;
+  while (n) { if (n === container) { inside = true; break; } n = n.parentNode; }
+  assert.ok(inside, 'and it is inside the map, which is where the bubble listens for Escape');
+  assert.equal(map.getContainer(), container);
+});
+
 /* ---------------------------------------------------------------- what a press finds */
 
 test('a press finds the nearest object above the map, and a marker keeps its click from the map', () => {
@@ -581,6 +629,13 @@ test('a text object is a box of its words, read-only until the editor lands', ()
   assert.equal(el.style.marginLeft, '-6px');
   assert.equal(el.style.marginTop, '-6px');
   assert.ok(ta.style.width, 'and the words\' own box is sized to the words it holds');
+  // A press in a box that can only be read is a press on the object: no caret goes in, so a drag started on a text
+  // pans the map and pulls no selection through the words. (The caret goes in at the release, from the click:
+  // js/edit/text.js.)
+  assert.equal(ta.dispatch('mousedown').defaultPrevented, true, 'a press in a read-only box is the object\'s');
+  ta.readOnly = false;
+  assert.equal(ta.dispatch('mousedown').defaultPrevented, false, 'and one in a box being written in is the caret\'s');
+  ta.readOnly = true;
 });
 
 test('a text hidden and shown again still says what it says, and still takes a new text', () => {

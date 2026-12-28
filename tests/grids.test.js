@@ -60,6 +60,15 @@ test('turned a quarter of the way round, the lines swap rails and keep their fig
   assert.deepEqual([p.cls, Math.round(p.p.x), Math.round(p.p.y)], ['v', 400, 790], 'and the parallel at the bottom');
 });
 
+test('each kind of line keeps to its own rail where it can, so the two never interleave', () => {
+  // half way round, both families reach both rails: a meridian still goes to the bottom and a parallel to the
+  // left, rather than the pair of them alternating along whichever rail they happen to meet first
+  const meridian = [{ x: 200, y: 0 }, { x: 700, y: 800 }];   // more down the screen than across it
+  const parallel = [{ x: 0, y: 600 }, { x: 1000, y: 100 }];  // more across it than down
+  assert.equal(grids.labelSpot(meridian, '74\u00b0W', SPOTS).cls, 'v', 'the meridian at the bottom');
+  assert.equal(grids.labelSpot(parallel, '40\u00b0N', SPOTS).cls, 'h', 'and the parallel up the left');
+});
+
 test('a line slanting across a turned map takes the first rail it reaches', () => {
   // from the top left to the bottom right: it reaches the bottom rail
   const slanted = [{ x: 0, y: 0 }, { x: 1000, y: 1000 }];

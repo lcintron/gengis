@@ -77,7 +77,7 @@ function loadTools() {
   vm.runInContext('tools = {' + bodies + '\n  };', ctx, { filename: 'js/tools.js (snapping)' });
   const tools = ctx.tools;
   tools.current = 'select';
-  tools.shapes = { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' };
+  tools.shapes = ['marker', 'text', 'line', 'polygon', 'rectangle', 'circle'];
   out.MB = MB; out.tools = tools; out.draw = draw;
   return out;
 }
@@ -197,7 +197,9 @@ test('the checkbox and the Move tool are wired to the setting', () => {
   // what drawing and editing a point snap at too. The setting is read as each search is made (js/edit/core.js), so
   // nothing has to be pushed at the object or the tool beforehand.
   const scale = read('js/scaletool.js');
-  assert.match(scale, /MB\.edit\.snap\.track\(magnet\.pos\.add\(d\), \{ exclude: \[magnet\.layer\], alt: !!\(ev && ev\.altKey\) \}\)/);
+  // (the drag works on the plane of the ground, so where the object now is is handed over as a screen pixel, which
+  // is where the catches are looked for and shown)
+  assert.match(scale, /MB\.edit\.snap\.track\(screenOf\(magnet\.pos\.add\(d\)\), \{ exclude: \[magnet\.layer\], alt: !!\(ev && ev\.altKey\) \}\)/);
   assert.match(scale, /const magnet = one && \(one\.layer\.mb\.type === 'marker' \|\| one\.layer\.mb\.type === 'text'\) \? one : null;/,
     'and a line, a shape or a circle never catches in a whole-object drag');
   assert.match(read('js/edit/core.js'), /const tol = opts\.tolerance == null \? MB\.SNAP_PX : opts\.tolerance;/);

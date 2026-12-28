@@ -257,7 +257,7 @@ const ALLOWED_SKIPS = [
   { file: 'tests/e2e/tiles.spec.js', why: 'GENGIS_UPDATE_FIXTURES writes the pinned tile addresses instead of checking them',
     line: /^test\.skip\(UPDATE, 'the addresses are being written, not checked'\);$/ },
   { file: 'tests/e2e/support/app.js', why: 'the pending hook itself: it skips a listed case, or audits it as one that must still fail',
-    line: /^(if \(AUDIT\) |else )test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
+    line: /^(if \(!AUDIT\) \{ )?test\.(fail|skip)\(true, `not ported yet: \$\{area\}/ }
 ];
 // skip, fixme, fail and only, on whatever they are written on. The receiver is not named, because every way of
 // reaching a run's own switches ends in one of these four calls: `test.skip(...)`, a chain in between

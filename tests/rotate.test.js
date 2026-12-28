@@ -87,8 +87,13 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
   assert.match(features, /if \(m\.rotation\) d\.rotation = m\.rotation;/, 'and written out again (an untouched text keeps its file as it was)');
   const tt = features.match(/MB\.textTransform = function[\s\S]*?\n  \};/)[0];
   assert.match(tt, /MB\.normAngle\(layer\.mb\.rotation\)/, 'only a normalised angle reaches the transform');
-  assert.match(tt, /translate\(\$\{hx\}, \$\{vy\}\)` \+ \(a \? ` rotate\(\$\{a\}deg\)` : ''\) \+ \(s !== 1 \? ` scale\(\$\{s\}\)`/,
-    'turned between the anchoring and the scaling, about its anchor (the transform origin)');
+  // The box is moved onto its anchor by the `translate` property and turned and scaled by the transform, so that
+  // the map's own turn (the `rotate` property, .mb-ground-angle) lands between the two: the anchoring offset is
+  // never turned, and both angles are about the anchor (which the transform origin is).
+  assert.match(tt, /ta\.style\.translate = hx \+ ' ' \+ vy;/, 'anchored by the translate property');
+  assert.match(tt, /ta\.style\.transform = \(a \? `rotate\(\$\{a\}deg\)` : ''\) \+ \(s !== 1 \? ` scale\(\$\{s\}\)` : ''\);/,
+    'turned by its own angle and scaled, about its anchor (the transform origin)');
+  assert.match(tt, /ta\.classList\.add\('mb-ground-angle'\);/, 'and it lies on the ground: it turns back as the map turns');
   // the angle an object has of its own, and what can be turned at all
   assert.match(features, /MB\.getRotation = function/);
   assert.match(features, /MB\.setRotation = function/);
@@ -96,6 +101,7 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
     'a circle is round already and a pin stands upright (an icon marker turns)');
   assert.match(features, /transform:rotate\(\$\{MB\.normAngle\(svg\.rotation\)\}deg\)/,
     'a pinned image: its angle through normAngle too (a crafted Infinity never reaches the CSS)');
+  assert.match(features, /html: `<img class="mb-ground-angle"/, 'and it lies on the ground, so it turns with the map');
 });
 
 test('a ground image can be turned: the angle is the object\'s, and the map lays it on turned corners', () => {

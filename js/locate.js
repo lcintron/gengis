@@ -223,7 +223,7 @@
       if (!this.beam || this.beam._key !== key) {
         if (this.beam) MB.map.removeLayer(this.beam);
         this.beam = L.marker(fix.latlng, { pane: 'mb-locate-beam', interactive: false, keyboard: false,
-          icon: L.divIcon({ className: 'mb-heading', iconSize: [96, 96], iconAnchor: [48, 48], html: `<div class="mb-heading-rot">${beamSvg(h.spread, course)}</div>` }) }).addTo(MB.map);
+          icon: L.divIcon({ className: 'mb-heading', iconSize: [96, 96], iconAnchor: [48, 48], html: `<div class="mb-heading-rot mb-ground-angle">${beamSvg(h.spread, course)}</div>` }) }).addTo(MB.map);
         this.beam._key = key;
       } else this.beam.setLatLng(fix.latlng);
       const el = this.beam.getElement();

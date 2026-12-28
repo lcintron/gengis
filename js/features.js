@@ -204,6 +204,10 @@ window.MB = window.MB || {};
     rebuilding++;
     try { return fn(); } finally { rebuilding--; }
   };
+  // The one object being taken away right now: its box is blurred as its element leaves the page, and that blur is
+  // the removal's doing and not the user leaving the box. (It happens while the object is still in the project, so
+  // the rules below would take the blur for the user's and save, or delete, a text that is already on its way out.)
+  let removing = null;
 
   /* ---------- add / remove ---------- */
 
@@ -223,8 +227,12 @@ window.MB = window.MB || {};
     if (layer.mb.type === 'text') {
       layer.mb.rotation = MB.normAngle(meta.rotation); // how far the text is turned (its box is rotated in CSS)
       layer.mb.text = typeof meta.text === 'string' ? meta.text : '';
-      fillTextArea(layer); // what Geoman fills its box with when it reaches the map
-      layer.on('add', () => fillTextArea(layer)); // and its box says what it holds whenever it gets there
+      fillTextArea(layer); // what its box is filled with when it reaches the map
+      // Whenever it gets there its box says what it holds and looks as the project says. A text that was hidden when
+      // the project was opened has no box at all until its layer is shown (the box is the element's, and there is no
+      // element until the map draws one), so the styling it was given then reached nothing: without this it comes
+      // back in the app's default face, and without the mark that says which text's box it is.
+      layer.on('add', () => { fillTextArea(layer); MB.applyTextStyle(layer); });
     }
     if (meta.attrs && typeof meta.attrs === 'object' && Object.keys(meta.attrs).length) layer.mb.attrs = MB.deepClone(meta.attrs); // its fields' values (attrtable.js)
     // measurements ticked to show on the map (only those the type has: a converted object may have carried others)
@@ -379,8 +387,12 @@ window.MB = window.MB || {};
     if (MB.multi && MB.multi.has(l)) MB.multi.delete(l);
     removeSegLabels(l);
     const g = MB.groups[l.mb.layerId];
-    if (g) g.removeLayer(l);
-    if (MB.map.hasLayer(l)) MB.map.removeLayer(l);
+    const was = removing;
+    removing = l; // (what its box says as it goes is nobody's doing: see `removing` above)
+    try {
+      if (g) g.removeLayer(l);
+      if (MB.map.hasLayer(l)) MB.map.removeLayer(l);
+    } finally { removing = was; }
     delete MB.featureLayers[id];
     if (!opts || !opts.silent) { MB.emit('features'); MB.commit('delete'); }
   };
@@ -555,11 +567,18 @@ window.MB = window.MB || {};
 
   // Nothing is decided for a text that is no longer in the project, or while the project is being rebuilt: taking a
   // box off the map blurs it, and a blur from that is the rebuild's doing, not the user's.
-  const decides = layer => !!layer.mb && MB.featureLayers[layer.mb.id] === layer && !rebuilding;
+  const decides = layer => !!layer.mb && MB.featureLayers[layer.mb.id] === layer && !rebuilding && removing !== layer;
 
   function textWentIn(layer) {
     if (!decides(layer)) return;
-    layer._mbTextHad = MB.features.textOf(layer); // what it said when the user went into it
+    const had = MB.features.textOf(layer); // what it said when the user went into it
+    // A box just placed holds nothing and remembers nothing: the first character typed is then what it held when the
+    // user went into it (see pm:textchange above), which is what lets blur tell a text the user emptied from one
+    // that was empty all along. A text placed with the Text tool is focused the moment its box is there, so that
+    // focus is this one; the drawing plugin focused its box before it said the text existed, so the app never saw
+    // that first focus at all, and what is decided from here on has not changed. An empty text that is no draft -
+    // one a project holds - remembers its empty words, and is left alone when it is left.
+    layer._mbTextHad = MB.features.isDraft(layer) && !had.trim() ? null : had;
   }
 
   // What the box says is what the text says from now on. Nothing in it: a text just placed and never written in goes
@@ -647,8 +666,16 @@ window.MB = window.MB || {};
     const [hx, ox] = ANCHOR_X[st.textHAnchor || 'center'], [vy, oy] = ANCHOR_Y[st.textVAnchor || 'middle'];
     const px = shown(st), s = px / (+st.textSize || 14), a = MB.normAngle(layer.mb.rotation);
     ta.style.transformOrigin = ox + ' ' + oy;
-    // turned about its anchor (the transform origin already is it), between the anchoring and the scaling
-    ta.style.transform = `translate(${hx}, ${vy})` + (a ? ` rotate(${a}deg)` : '') + (s !== 1 ? ` scale(${s})` : '');
+    /* The box is anchored, turned and scaled about its anchor, and a text lies on the ground: it turns back as the
+     * map turns (.mb-ground-angle, css/app.css).
+     *
+     * The anchoring is the `translate` property rather than part of the transform, because the browser applies
+     * translate, then rotate, then transform: the box is moved onto its anchor first, the map's turn and the
+     * text's own angle follow about that anchor, and the offset itself is never turned. North-up the box is drawn
+     * exactly where it always was. */
+    ta.classList.add('mb-ground-angle');
+    ta.style.translate = hx + ' ' + vy;
+    ta.style.transform = (a ? `rotate(${a}deg)` : '') + (s !== 1 ? ` scale(${s})` : '');
     ta.style.visibility = px < 3 ? 'hidden' : '';
   };
   let zoomHooked = false;
@@ -741,7 +768,9 @@ window.MB = window.MB || {};
     const w = Math.max(4, +svg.width || 48), h = w / (lib.aspect || 1);
     return L.divIcon({
       className: 'mb-svg-pin',
-      html: `<img src="${lib.dataUrl}" draggable="false" style="width:${w}px;height:${h}px;transform:rotate(${MB.normAngle(svg.rotation)}deg);opacity:${svg.opacity == null ? 1 : svg.opacity}">`,
+      // The drawing lies on the ground: its own angle is against north, so it turns back as the map turns
+      // (.mb-ground-angle, css/app.css). Its box is centered on the point, so both turns are about that point.
+      html: `<img class="mb-ground-angle" src="${lib.dataUrl}" draggable="false" style="width:${w}px;height:${h}px;transform:rotate(${MB.normAngle(svg.rotation)}deg);opacity:${svg.opacity == null ? 1 : svg.opacity}">`,
       iconSize: [w, h], iconAnchor: [w / 2, h / 2]
     });
   };

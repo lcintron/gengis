@@ -55,18 +55,40 @@ window.MB = window.MB || {};
    * The map keeps one list of what it draws as HTML. Each of them answers _mbPlace(project, size), with the frame's
    * own projection, and is free to do nothing if it has no element yet. */
 
-  // The frame's projection: a place to a pixel of the map's element. Flat and north-up (which is where the camera is
-  // locked until the rotation work) this is the engine's own linear transform, worked out once for the whole pass -
-  // the middle of the view is the middle of the element, and a place is its Web Mercator pixel at this zoom. Turned
-  // or tilted, the ground is no longer a plane on screen and only the engine can answer, so it is asked per element.
-  function projector(map) {
+  /* The frame's projection: a place to a pixel of the map's element.
+   *
+   * Flat, the ground is a plane on the screen however the map is turned, so the whole pass is arithmetic over the
+   * Web Mercator pixel of each place:
+   *   - north up, the plane is the map's own: the middle of the view is the middle of the element.
+   *   - turned, it is that plane turned about the middle. The turn is read off the engine itself - the center and
+   *     two points a tile apart from it, three projections for the whole pass - rather than built from the bearing
+   *     here, so whatever the engine does with the camera is what the elements follow.
+   * Tilted, the ground is no longer a plane on screen and only the engine can answer, so it is asked per element.
+   *
+   * `one` says this is for a single element (a marker that has just moved): setting a turn up costs more than
+   * projecting one point, so that case asks the engine straight away. */
+  const TILE = 256;
+  function projector(map, one) {
     const gl = map.engine();
-    if (gl.getBearing() !== 0 || gl.getPitch() !== 0) {
-      return ll => { const p = latLng(ll), s = gl.project([p.lng, p.lat]); return point(s.x, s.y); };
+    const direct = ll => { const p = latLng(ll), s = gl.project([p.lng, p.lat]); return point(s.x, s.y); };
+    if (gl.getPitch() !== 0 || (one && gl.getBearing() !== 0)) return direct;
+    const zoom = map.getZoom();
+    if (gl.getBearing() === 0) {
+      const origin = kit.project(map._rawCenter(), zoom)._subtract(map.getSize().divideBy(2));
+      return ll => kit.project(ll, zoom)._subtract(origin);
     }
-    const zoom = map.getZoom(), size = map.getSize();
-    const origin = kit.project(map._rawCenter(), zoom)._subtract(size.divideBy(2));
-    return ll => kit.project(ll, zoom)._subtract(origin);
+    const center = map._rawCenter();
+    const origin = kit.project(center, zoom);
+    const mid = direct(center);
+    // One tile east and one tile south of the middle, in the map's own plane: where those land says how the plane
+    // lies on the screen.
+    const east = kit.unproject(origin.add(point(TILE, 0)), zoom), south = kit.unproject(origin.add(point(0, TILE)), zoom);
+    const ex = direct(east)._subtract(mid), sy = direct(south)._subtract(mid);
+    const ax = ex.x / TILE, ay = ex.y / TILE, bx = sy.x / TILE, by = sy.y / TILE;
+    return ll => {
+      const p = kit.project(ll, zoom)._subtract(origin);
+      return point(mid.x + p.x * ax + p.y * bx, mid.y + p.x * ay + p.y * by);
+    };
   }
 
   kit.Map.include({
@@ -101,7 +123,7 @@ window.MB = window.MB || {};
     // One object placed again now, outside the frame's pass (it was just moved, or its icon was replaced).
     _placeOne(obj) {
       if (!this._htmlOn) return;
-      obj._mbPlace(projector(this), this.getSize());
+      obj._mbPlace(projector(this, true), this.getSize());
     },
 
     /* Something is sliding (a live icon on its way to where its next report is due). The engine draws no frame while
@@ -209,6 +231,15 @@ window.MB = window.MB || {};
 
     _htmlEvents() {
       const host = this._htmlHost = this.engine().getCanvasContainer();
+      /* A press inside the map leaves the keyboard on the map, as it did before. The browser gives a press the
+       * nearest element above it that can hold the keyboard: the engine's canvas can, so a press on the bare map
+       * leaves it there, but a marker, a label, a text or a picture is an element of its own with nothing focusable
+       * above it, and such a press used to take the keyboard off the map altogether - with it, Escape (which closes
+       * an open bubble, below) and the engine's own arrow keys. This element can hold it now: not a stop on the way
+       * round with Tab (the canvas is that), but the one the browser falls back to, and the one the engine listens
+       * for keys on. A press on something that takes the keyboard itself - a box in a bubble, a text being written
+       * in - still gives it to that, because the browser gives it to the nearest one. */
+      host.tabIndex = -1;
       // Before the engine's own handlers, which sit on this same element: whatever an object takes is marked as
       // taken (js/mapkit/map.js drops a marked event instead of firing it on the map), and everything else is left
       // to the engine, so a press on a marker still pans the map as it always did.
@@ -692,8 +723,9 @@ window.MB = window.MB || {};
       ta.style.userSelect = 'none';
       ta.setAttribute('aria-label', 'Text');
       // A press on a box that cannot be written in is a press on the object, and nothing else: without this the
-      // browser puts the caret in it and a pan started on a text drags a selection through its words instead.
-      // (The press still reaches the map, so the object is picked and the map still pans.)
+      // browser puts the caret in it and a drag started on a text pulls a selection through its words. (The press
+      // still reaches the map, so the object is picked and the map still pans; the caret goes in at the release
+      // instead, from the click, which is js/edit/text.js's.)
       DomEvent.on(ta, 'mousedown', e => { if (ta.readOnly) DomEvent.preventDefault(e); });
       el.appendChild(ta);
     }

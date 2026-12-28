@@ -1327,14 +1327,18 @@ test('a finger drags out a rectangle with the setting off, and its corner lands 
   const corners = await vertices(page, made.id);
   expect(corners.some(c => near(c, { x: corner.x - 4, y: corner.y - 4 }, 3)), 'a corner is where the finger was lifted').toBe(true);
 
-  // and with the setting on, the same gesture does catch the line end (the gesture's own lift swallows the clicks
-  // right after it: the next one waits for that to be over)
+  // And with the setting on, the same gesture does catch a line end - the one at the other end of the line, because
+  // the rectangle just drawn has a corner exactly where that finger was lifted: a catch there cannot be told from no
+  // catch at all. (The gesture's own lift swallows the clicks right after it: the next one waits for that to be
+  // over.)
   await page.waitForFunction(() => Date.now() > MB.drawDrag.swallow);
   await setSnapping(page, true);
-  await touchDrag(page, { x: 300, y: 250 }, { x: corner.x - 4, y: corner.y - 4 });
+  const far = (await vertices(page, line))[1];
+  const farEnd = (await ring(page, line))[1];
+  await touchDrag(page, { x: 300, y: 250 }, { x: far.x - 4, y: far.y - 4 });
   await count(page, 3);
   const caught = (await features(page)).filter(f => f.type === 'rectangle')[1];
-  expect(await ring(page, caught.id), 'a corner is the line end it caught').toContainEqual(end);
+  expect(await ring(page, caught.id), 'a corner is the line end it caught').toContainEqual(farEnd);
 });
 
 test('every tool has its key, and the same key again puts the tool away', async ({ page }) => {

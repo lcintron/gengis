@@ -337,7 +337,7 @@ window.MB = window.MB || {};
       const radius = kind === 'endpoint' || kind === 'close' ? 11 : 8;
       const text = { edge: 'on edge', vertex: 'vertex', endpoint: 'line end', point: 'point', close: 'close' }[kind];
       if (!this.marker) {
-        this.marker = L.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pmIgnore: true, pane: 'mb-snap' });
+        this.marker = L.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pane: 'mb-snap' });
         this.marker.bindTooltip(text, { permanent: true, direction: 'right', offset: [12, 0], className: 'mb-snap-tip', pane: 'mb-snap' });
       }
       this.marker.setLatLng(ll); this.marker.setStyle({ color }); this.marker.setRadius(radius);

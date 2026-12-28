@@ -315,11 +315,16 @@ window.MB = window.MB || {};
       if (!el || !el.isConnected || !el.getClientRects().length) return null;
       const m = l.mb;
       if (m.type === 'marker' && MB.markerShape(m.style) === 'icon' && !MB.iconInner(m.style.markerIcon)) return null;
-      const t = getComputedStyle(el).transform;
+      const style = getComputedStyle(el), t = style.transform;
       if (!t) return null; // (an element outside the page answers nothing at all)
-      if (t === 'none') return 0;
+      // What is drawn, which is the object's own angle and the map's turn together: something that lies on the
+      // ground is turned back by the stylesheet as the map turns (.mb-ground-angle), and that turn is a `rotate`
+      // property of its own, which no computed transform holds. It is read from the element rather than from the
+      // map, because a box being written in holds still while it has the keyboard.
+      const ground = style.rotate && style.rotate !== 'none' ? parseFloat(style.rotate) || 0 : 0;
+      if (t === 'none') return MB.normAngle(ground);
       const mx = new DOMMatrixReadOnly(t);
-      return MB.normAngle(Math.atan2(mx.b, mx.a) * 180 / Math.PI);
+      return MB.normAngle(Math.atan2(mx.b, mx.a) * 180 / Math.PI + ground);
     },
 
     // A point where a click picks the object: on its ink, or inside it where it is filled.
@@ -362,19 +367,27 @@ window.MB = window.MB || {};
       const g = MB.grids && MB.grids.group;
       return g && MB.map.hasLayer(g) ? g.getLayers().length : 0;
     },
-    // The figures the grid has placed: the text of each and which rail placed it ('v': above a point on the bottom
-    // rail, 'h': beside one on the left). A turned map puts a meridian on the left rail and a parallel on the
-    // bottom one, so this says the grid is still labeled whatever the bearing.
-    // Read from what the grid put on the map rather than from the page, because a label of the grid's is a marker
-    // with no size of its own and this build does not draw those yet (js/mapkit/html.js).
+    // The four corners a picture on the ground covers, as places: what the map really lays it on.
+    groundCorners(id) {
+      const l = at(id), c = l && L.draw.groundCorners(l);
+      return c ? c.map(p => [p.lat === undefined ? p[0] : p.lat, p.lng === undefined ? p[1] : p.lng]) : null;
+    },
+    // How far apart two places are on the ground, in meters: what says whether an edit was a similarity of the
+    // ground (every point moved the same distance, every side as long as it was) rather than of the picture.
+    apart(a, b) { return MB.map.distance(a, b); },
+    // The sides of a ring, in meters, in its own order.
+    sides(ring) { return ring.map((p, i) => MB.map.distance(p, ring[(i + 1) % ring.length])); },
+    // How far each place of one list is from the place of the same number in another.
+    moves(was, now) { return was.map((p, i) => MB.map.distance(p, now[i])); },
+
+    // The figures the grid has placed: what each reads and which rail placed it ('v': above a point on the
+    // bottom rail, 'h': beside one on the left). A turned map puts a meridian on the left rail and a parallel on
+    // the bottom one, so this says the grid is still labeled whatever the bearing. Only the figures that are
+    // really on screen are counted.
     gridLabels() {
-      const g = MB.grids && MB.grids.group;
-      if (!g || !MB.map.hasLayer(g)) return [];
-      return g.getLayers().filter(l => typeof l.getIcon === 'function').map(l => {
-        const o = (l.getIcon() || {}).options || {};
-        const cn = String(o.className || ''), text = String(o.html || '').replace(/<[^>]*>/g, '').trim();
-        return { text, cls: /mb-grid-v\b/.test(cn) ? 'v' : /mb-grid-h\b/.test(cn) ? 'h' : 'other' };
-      });
+      return MB.test.overlayLabels('grid')
+        .filter(l => l.shown)
+        .map(l => ({ text: l.text, cls: /mb-grid-v\b/.test(l.classes) ? 'v' : /mb-grid-h\b/.test(l.classes) ? 'h' : 'other', at: l.at, box: l.box }));
     },
     // Whether the base map is really underneath everything the map draws. Only the map can answer it: what is drawn
     // is not elements of the page that a test could read the order of.
@@ -405,8 +418,11 @@ window.MB = window.MB || {};
       return true;
     },
 
-    // How many draw-tool cursor markers follow the pointer (one while a tool is armed, none otherwise).
-    drawCursors() { return notPorted('draw'); },
+    // How many draw-tool cursor markers follow the pointer (one while a tool is armed and the pointer has crossed
+    // the map, none otherwise). The first point of a rectangle is drawn with the same class and is not one of them.
+    drawCursors() {
+      return MB.map.getContainer().querySelectorAll('.mb-draw-cursor:not(.rect-start-marker)').length;
+    },
 
     // What "my location" has drawn: where the position is, the dot, the ring of its accuracy and how wide that ring
     // is on the ground, in meters.

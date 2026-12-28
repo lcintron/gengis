@@ -441,6 +441,10 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
    is the separate `rotate` property, not a transform, so the inline transform each of those modules writes is left
    exactly as it is: north-up the element is identical to what it has always been. */
 .mb-ground-angle { rotate: calc(var(--mb-bearing, 0deg) * -1); }
+/* ...except a text box while it is being written in: it holds still under the keyboard, however the map is turned
+   while the words are going in, and lies back down on the ground the moment it is left (js/edit/text.js focuses
+   it; nothing else about it changes). */
+.pm-textarea.mb-ground-angle:focus { rotate: none; }
 
 /* ---------- what the map shows as HTML (js/mapkit/html.js) ----------
    A pane is a box of no size at the map's top-left corner, and everything in it is placed from there by a transform

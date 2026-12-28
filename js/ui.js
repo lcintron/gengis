@@ -2346,7 +2346,6 @@ window.MB = window.MB || {};
    * control looks available and then does nothing: a build with gaps refuses out loud. Deleted with the lists. */
 
   const PENDING_UI = [
-    ['text', ['#toolbar [data-tool="text"]']]
   ];
 
   function applyPending() {

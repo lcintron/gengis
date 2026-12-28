@@ -20,10 +20,33 @@ window.MB = window.MB || {};
   // is scaled, as its size in px (markerSize).
   MB.canScale = layer => !!layer && !!layer.mb && (layer.mb.type !== 'marker' || iconMarker(layer));
 
-  // Screen pixels, unrounded, and back again (js/mapkit/map.js): the rounded answers put every vertex on the pixel
-  // grid, which when zoomed out is half a pixel's worth of ground per scaling.
-  const cp = ll => MB.map.toScreen(ll);
-  const ll = p => MB.map.fromScreen(p);
+  /* Pixels of the plane of the ground, unrounded, and back again (js/mapkit/map.js, toPlane/fromPlane): the map as
+   * it would be drawn flat at the same bearing and center. Moving, scaling and turning a selection are similarities
+   * of the ground, and the same arithmetic in screen pixels is one only while the map is flat - tilted, an object
+   * dragged across the screen came up short of the pointer by the foreshortening, and a box pulled by a handle grew
+   * by different amounts at its near and its far edge.
+   * North-up and flat a pixel of the plane is a pixel of the screen, the same number, so nothing about a flat map
+   * changes. The exceptions are the box and its handles, which are elements of the page: they are placed and
+   * grabbed in screen pixels (place, and the grab in start).
+   * (The rounded answers are not used: they put every vertex on the pixel grid, which when zoomed out is half a
+   * pixel's worth of ground per scaling.)
+   */
+  const cp = ll => MB.map.toPlane(ll);
+  const ll = p => MB.map.fromPlane(p);
+  const screenCp = ll => MB.map.toScreen(ll);
+  // A pixel of the screen on the plane, and the other way round (js/mapkit/map.js: the same pixel while flat).
+  const planeOf = p => MB.map.planeOf(p);
+  const screenOf = p => MB.map.screenOf(p);
+  // Whether the two are the same pixel at all: flat and north-up they are, and every conversion below is left out.
+  const turnedMap = () => !!(MB.map.getBearing() || MB.map.getPitch());
+  // A box of screen pixels as a box of the plane: its four corners, and the box around them (a turned box).
+  function planeBox(b) {
+    if (!b || !turnedMap()) return b;
+    if (!Number.isFinite(b.x0) || !Number.isFinite(b.y0) || !Number.isFinite(b.x1) || !Number.isFinite(b.y1)) return b; // a box of nothing
+    const pts = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => planeOf(L.point(x, y)));
+    return { x0: Math.min(...pts.map(q => q.x)), y0: Math.min(...pts.map(q => q.y)),
+      x1: Math.max(...pts.map(q => q.x)), y1: Math.max(...pts.map(q => q.y)) };
+  }
   const mapNested = (a, fn) => Array.isArray(a) ? a.map(x => mapNested(x, fn)) : fn(a);
   // The map's own pointer and keyboard handlers, off while a selection is dragged (a drag works in screen pixels at
   // the zoom it started at).
@@ -38,41 +61,55 @@ window.MB = window.MB || {};
   }
 
   // What an element covers on screen, in container pixels (a turned one's box is bigger than the element itself).
-  function elRect(el) {
+  // A page element is placed on screen whatever the map does, so its box is read there and carried over.
+  function elRect(el, plane) {
     const r = el.getBoundingClientRect(), m = MB.map.getContainer().getBoundingClientRect();
-    return { x0: r.left - m.left, y0: r.top - m.top, x1: r.right - m.left, y1: r.bottom - m.top };
+    const box = { x0: r.left - m.left, y0: r.top - m.top, x1: r.right - m.left, y1: r.bottom - m.top };
+    return plane ? planeBox(box) : box;
   }
 
-  // An object's box on screen (container pixels): its geometry's bounds, or what a point object shows.
-  function rectOf(layer) {
+  // An object's box: on the plane of the ground, which is what the drag works in, or in screen pixels where the
+  // box itself is to be drawn (place). Its geometry's bounds, or what a point object shows.
+  function rectOf(layer, plane) {
+    const to = plane ? cp : screenCp;
     if (layer instanceof L.Circle) {
-      // A circle is drawn round on screen, about its center, as wide as its east edge is far (js/mapkit/draw.js):
-      // the box around it is that radius each way.
-      const c = cp(layer.getLatLng()), r = Math.abs(cp(MB.destination(layer.getLatLng(), 90, layer.getRadius())).x - c.x);
+      // A circle is drawn round on the plane, about its center, as wide as its east edge is far
+      // (js/mapkit/draw.js): the box around it is that radius each way.
+      const c = to(layer.getLatLng()), r = Math.abs(to(MB.destination(layer.getLatLng(), 90, layer.getRadius())).x - c.x);
       return { x0: c.x - r, y0: c.y - r, x1: c.x + r, y1: c.y + r };
+    }
+    if (layer.getLatLngs && !(layer instanceof L.Circle)) {
+      // Every point it is made of: the bounds' two corners are the box the object covers only while the map is
+      // north-up - turned, a shape's own corners are nowhere near the corners of its north-up bounds.
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const walk = a => { if (Array.isArray(a)) a.forEach(walk); else { const q = to(a); x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); } };
+      walk(layer.getLatLngs());
+      return x1 >= x0 ? { x0, y0, x1, y1 } : null;
     }
     if (layer.getBounds && !(layer instanceof L.Marker)) {
       // a turned ground image: its bounds are still upright, so what it covers is where the map draws its corners
       const turned = layer.mb.type === 'svg' && layer.setBounds && MB.normAngle(layer.mb.svg && layer.mb.svg.rotation);
       const px = turned && MB.map.hasLayer(layer) && layer.pxBounds && layer.pxBounds();
-      if (px && px.isValid()) return { x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y };
+      if (px && px.isValid()) return plane ? planeBox({ x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y }) : { x0: px.min.x, y0: px.min.y, x1: px.max.x, y1: px.max.y };
       const b = layer.getBounds();
       if (!b.isValid()) return null;
-      const a = cp(b.getNorthWest()), c = cp(b.getSouthEast());
-      return { x0: a.x, y0: a.y, x1: c.x, y1: c.y };
+      if (!plane || !turnedMap()) { const a = to(b.getNorthWest()), c = to(b.getSouthEast()); return { x0: a.x, y0: a.y, x1: c.x, y1: c.y }; }
+      const corners = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(cp);
+      return { x0: Math.min(...corners.map(q => q.x)), y0: Math.min(...corners.map(q => q.y)),
+        x1: Math.max(...corners.map(q => q.x)), y1: Math.max(...corners.map(q => q.y)) };
     }
     if (!MB.map.hasLayer(layer)) return null; // a point object hidden: nothing drawn to measure
     const el = layer.mb.type === 'text' ? layer.pm && layer.pm.textArea : layer.getElement && layer.getElement();
     const shown = el && (el.querySelector && el.querySelector('img, svg')) || el;
     if (!shown) return null;
-    return elRect(shown);
+    return elRect(shown, plane);
   }
   // The box around several (the shown ones).
-  function unionRect(layers) {
+  function unionRect(layers, plane) {
     let u = null;
     layers.forEach(l => {
       if (!MB.map.hasLayer(l)) return;
-      const r = rectOf(l);
+      const r = rectOf(l, plane);
       if (!r) return;
       u = u ? { x0: Math.min(u.x0, r.x0), y0: Math.min(u.y0, r.y0), x1: Math.max(u.x1, r.x1), y1: Math.max(u.y1, r.y1) } : r;
     });
@@ -81,7 +118,7 @@ window.MB = window.MB || {};
 
   // What an object is now (on screen, and as it is on the map, for Esc to put back exactly).
   function snapshot(layer) {
-    const t = layer.mb.type, sn = { layer, r: rectOf(layer) };
+    const t = layer.mb.type, sn = { layer, r: rectOf(layer, true) };
     if (t === 'circle') { sn.center = cp(layer.getLatLng()); sn.radius = layer.getRadius(); }
     else if (t === 'text') { sn.pos = cp(layer.getLatLng()); sn.size = MB.textShownSize(layer.mb.style); }
     else if (t === 'svg') { sn.pos = cp(MB.svgCenter(layer)); sn.width = +layer.mb.svg.width; }
@@ -116,7 +153,7 @@ window.MB = window.MB || {};
       else {
         MB.applyStyle(layer, { textSize: Math.max(4, Math.min(400, Math.round(sn.size * s))) }, { noCommit: true });
         layer.setLatLng(ll(to(sn.pos)));
-        const r0 = sn.r, r1 = r0 && rectOf(layer);
+        const r0 = sn.r, r1 = r0 && rectOf(layer, true);
         if (r1) {
           const fx = (ax - r0.x0) / ((r0.x1 - r0.x0) || 1), fy = (ay - r0.y0) / ((r0.y1 - r0.y0) || 1);
           const want = to(L.point(r0.x0 + fx * (r0.x1 - r0.x0), r0.y0 + fy * (r0.y1 - r0.y0))); // where that point of the box goes
@@ -165,11 +202,12 @@ window.MB = window.MB || {};
   // (A rectangle whose corners were just turned keeps no angle of its own: the one its corner handle is dragged by
   // is read off the corners at the grab, MB.ringAngle - js/edit/handles.js.)
 
-  // Where the pointer is, in container pixels.
+  // Where the pointer is, in container pixels, and where that is on the plane of the ground.
   function pointerPx(e) {
     const m = MB.map.getContainer().getBoundingClientRect();
     return L.point(e.clientX - m.left, e.clientY - m.top);
   }
+  const pointerPlane = e => planeOf(pointerPx(e));
 
   MB.scaler = {
     targets: [], box: null, drag: null,
@@ -233,12 +271,13 @@ window.MB = window.MB || {};
       if (!targets.length || !MB.edit.canStart(e) || this.frame) return; // (Ctrl or the right button is the camera's)
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
-      const r = unionRect(targets);
-      if (!r) return;
-      // where on the handle it was grabbed, from the box's side or corner it moves: a grab is not yet a resize
+      const r = unionRect(targets), pr = unionRect(targets, true);
+      if (!r || !pr) return;
+      // where on the handle it was grabbed, from the box's side or corner it moves: a grab is not yet a resize.
+      // The handle is an element of the page, so this one offset is in screen pixels.
       const m = MB.map.getContainer().getBoundingClientRect(), [dx, dy] = HANDLES[h];
       const grab = { x: dx ? e.clientX - m.left - (dx > 0 ? r.x1 : r.x0) : 0, y: dy ? e.clientY - m.top - (dy > 0 ? r.y1 : r.y0) : 0 };
-      this.drag = { h, r, grab, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
+      this.drag = { h, r, pr, grab, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
       this.listen(e);
     },
 
@@ -249,9 +288,9 @@ window.MB = window.MB || {};
       if (!targets.length || !MB.edit.canStart(e) || this.frame) return;
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
-      const r = unionRect(targets);
+      const r = unionRect(targets, true);
       if (!r) return;
-      const pivot = L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), p = pointerPx(e);
+      const pivot = L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), p = pointerPlane(e);
       this.drag = {
         rot: true, r, pivot, grab: p, a0: Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI,
         base: targets.length === 1 ? startAngle(targets[0]) : null, // the angle it is at, for Shift to snap the turn to whole steps
@@ -292,8 +331,11 @@ window.MB = window.MB || {};
     // Scale for the pointer at e: the handle pulls its sides, the opposite ones stay (Alt: the center stays); Shift,
     // or a selection with an object that keeps its shape, scales both ways alike.
     apply(e) {
-      const d = this.drag, r = d.r, [dx, dy] = HANDLES[d.h];
-      const m = MB.map.getContainer().getBoundingClientRect(), px = e.clientX - m.left - d.grab.x, py = e.clientY - m.top - d.grab.y;
+      const d = this.drag, r = d.pr, [dx, dy] = HANDLES[d.h];
+      // The pointer, less where on the handle it was grabbed, on the plane of the ground.
+      const m = MB.map.getContainer().getBoundingClientRect();
+      const pp = planeOf(L.point(e.clientX - m.left - d.grab.x, e.clientY - m.top - d.grab.y));
+      const px = pp.x, py = pp.y;
       const alt = !!e.altKey, w0 = r.x1 - r.x0, h0 = r.y1 - r.y0, cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
       const ax = alt || !dx ? cx : dx > 0 ? r.x0 : r.x1, ay = alt || !dy ? cy : dy > 0 ? r.y0 : r.y1;
       // the new size across each pulled side, over the old (null: this handle does not pull that way, or the selection has no size that way)
@@ -306,7 +348,7 @@ window.MB = window.MB || {};
       this.scale(sx, sy, ax, ay);
     },
 
-    // The selection as it was when the handle was grabbed, scaled by sx, sy about the point (ax, ay) on screen.
+    // The selection as it was when the handle was grabbed, scaled by sx, sy about the point (ax, ay) on the plane.
     scale(sx, sy, ax, ay) {
       const to = p => L.point(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy);
       const lone = this.drag.snaps.length === 1; // one object: the box is its own, so a size that stops stops its place too
@@ -318,16 +360,17 @@ window.MB = window.MB || {};
     // Shift turns in 15° steps — of the angle the object ends up at, for one object that has an angle of its own
     // (so it lands on 0°, 15°, 30°…), of the turn itself for a line, a shape or a group.
     applyRotate(e) {
-      const d = this.drag, pivot = d.pivot, p = pointerPx(e);
+      const d = this.drag, pivot = d.pivot, p = pointerPlane(e);
       if (!d.moved && Math.abs(p.x - d.grab.x) + Math.abs(p.y - d.grab.y) < 3) return; // a press on the knob, not a turn
       d.moved = true;
       let delta = MB.normAngle(Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI - d.a0);
       if (e.shiftKey) delta = d.base == null ? MB.snapAngle(delta, SNAP_DEG) : MB.normAngle(MB.snapAngle(d.base + delta, SNAP_DEG) - d.base);
       this.rotate(delta);
-      this.showAngle(p, delta, d.base);
+      this.showAngle(pointerPx(e), delta, d.base); // the readout is beside the pointer, which is on the screen
     },
 
-    // The selection as it was when the knob was grabbed, turned by deg about the pivot on screen.
+    // The selection as it was when the knob was grabbed, turned by deg about the pivot - on the plane of the
+    // ground, so what turns is the ground and not the picture of it.
     rotate(deg) {
       const d = this.drag, pivot = d.pivot;
       d.angle = deg; // how far it ended up turned (nothing to save if that is nothing)
@@ -356,7 +399,7 @@ window.MB = window.MB || {};
     rotateBy(layer, deg) {
       const a = MB.normAngle(deg);
       if (!a || !layer || !MB.canRotate(layer) || this.drag) return;
-      const r = rectOf(layer);
+      const r = rectOf(layer, true);
       if (!r) return;
       const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
       const sn = snapshot(layer);
@@ -449,10 +492,11 @@ window.MB = window.MB || {};
       const targets = this.targets();
       if (!targets.length) return;
       const p = pointerPx(e);
-      if (!targets.some(l => this.on(l, e, p))) return; // not on it: the map pans
+      if (!targets.some(l => this.on(l, e, p))) return; // not on it: the map pans (the hit test is on screen, where the press is)
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast('The layer is locked'); return; }
 
-      const dr = { start: p, snaps: targets.map(snapshot) };
+      // The drag itself is ground, not screen: how far the pointer has moved is measured on the plane.
+      const dr = { start: planeOf(p), snaps: targets.map(snapshot) };
       const one = dr.snaps.length === 1 ? dr.snaps[0] : null;
       // a marker or a text is one point, so it is what the drag can drop onto a catch
       const magnet = one && (one.layer.mb.type === 'marker' || one.layer.mb.type === 'text') ? one : null;
@@ -460,10 +504,11 @@ window.MB = window.MB || {};
         holds: () => dr.snaps.map(sn => sn.layer), // what an undo or a delete under the drag would take away
         start: () => { this.drag = dr; },
         move: (q, ev) => {
-          const d = q.subtract(dr.start);
+          const d = planeOf(q).subtract(dr.start); // q is where the pointer is on screen; the move is of the ground
           dr.snaps.forEach(sn => transform(sn, pt => pt.add(d), 1));
           if (magnet) {
-            const r = MB.edit.snap.track(magnet.pos.add(d), { exclude: [magnet.layer], alt: !!(ev && ev.altKey) });
+            // the catches are looked for where the object now is on screen, which is where the user sees them
+            const r = MB.edit.snap.track(screenOf(magnet.pos.add(d)), { exclude: [magnet.layer], alt: !!(ev && ev.altKey) });
             magnet.layer.setLatLng(r.latlng);
             MB.updateTooltip(magnet.layer);
           }

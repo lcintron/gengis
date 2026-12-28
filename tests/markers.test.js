@@ -78,22 +78,12 @@ test('a right-click on a marker never takes it off the map: no edit mode in a dr
   // which is the text's own and is asked for nothing but the keyboard (js/edit/text.js)
   assert.equal(draw.split('\n').filter(l => /\.pm\b/.test(l)).length, 2, 'on two lines, and nowhere else');
   assert.match(draw, /if \(layer\.pm && layer\.pm\.enable\) layer\.pm\.enable\(\);\s*\n\s*if \(layer\.pm && layer\.pm\.focus\) layer\.pm\.focus\(\);/);
-  // js/app.js pushed markerEditable: false at the plugin globally as well, so that the draw classes could never get
-  // it back. The plugin does not run in this build at all: js/mapkit/pending.js hands the map an inert stand-in for
-  // it which enables no edit mode on anything, and the draw tools are switched off (js/ui.js). The two assertions
-  // below are what is left of the guarantee until js/edit/ replaces the plugin, and they say what the options are
-  // the replacement has to keep.
-  assert.match(tools, /L\.PM\.Edit\[cls\] && L\.PM\.Edit\[cls\]\.prototype/);
-  assert.match(tools, /if \(proto && proto\._removeMarker\) proto\._removeMarker = function \(\) \{\};/,
-    'the handler replaced on the prototype, so Geoman\'s own off(\'contextmenu\', this._removeMarker) still matches it');
-  assert.match(tools, /for \(const cls of \['Marker', 'CircleMarker'\]\)/);
-
-  // Geoman is vendored: a version that renames either of these needs the fix above looked at again.
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('markerEditable:!0'), 'Geoman still defaults markerEditable to true');
-  assert.ok(geoman.includes('_removeMarker(e){'), 'Geoman still removes the layer in _removeMarker');
-  assert.match(geoman.slice(geoman.indexOf('_removeMarker(e){')), /^_removeMarker\(e\)\{let t=e\.target;t\.remove\(\)/,
-    'and still takes it off the map there');
+  // The plugin whose edit mode removed a marker on a right-click is not in this build at all: nothing loads it, and
+  // js/tools.js holds no patch of its prototypes any more. What keeps the guarantee is the two things above - no
+  // edit mode in any drawing mode, and nothing in the object's own menu that removes it.
+  assert.doesNotMatch(tools, /L\.PM/, 'js/tools.js reaches for no plugin');
+  const scripts = (read('index.html').match(/<script[^>]*>/gi) || []).join(' ');
+  assert.doesNotMatch(scripts, /geoman|leaflet/i, 'and the page loads none');
 });
 
 test('a click on an object with attributes shows them, with no data under it too', () => {

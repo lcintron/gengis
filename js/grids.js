@@ -152,7 +152,14 @@ window.MB = window.MB || {};
      * (With the labels on the center lines, the two rails are those lines instead; spots() answers both.)
      */
     labelSpot(pts, text, s) {
-      for (const [axis, value, cls] of [['y', s.y, 'v'], ['x', s.x, 'h']]) {
+      // Its own rail first: the one a line of this direction would be labeled on if it were the only kind on the
+      // map - the bottom for a line that runs down the screen, the left for one that runs across it. Turned half
+      // way between, both families reach both rails, and without this they interleave along one of them, eastings
+      // and northings alternating in a row.
+      const a = pts[0], b = pts[pts.length - 1];
+      const down = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x);
+      const rails = down ? [['y', s.y, 'v'], ['x', s.x, 'h']] : [['x', s.x, 'h'], ['y', s.y, 'v']];
+      for (const [axis, value, cls] of rails) {
         const p = this.crossing(pts, axis, value);
         if (p && this.fits(p, text, cls, s)) return { p, cls };
       }

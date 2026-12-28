@@ -1311,17 +1311,25 @@ window.MB = window.MB || {};
     const map = MB.map;
     const lp = map.latLngToLayerPoint(latlng);
     const cp = containerPoint || map.latLngToContainerPoint(latlng);
-    // Does an element, as drawn, cover the point? The point is turned back by the element's rotation (about its
-    // center, which the rotation keeps in place) and tested against the element's own, unrotated size.
+    /* Does an element, as drawn, cover the point? The point is turned back by the element's rotation (about its
+     * center, which the rotation keeps in place) and tested against the element's own, unrotated size.
+     *
+     * Something that lies on the ground - a text, a pinned image, an icon marker - is turned twice: by its own
+     * angle, which is in its transform, and by the map's own turn, which is the `rotate` property the stylesheet
+     * gives it (.mb-ground-angle) and which no computed transform holds. So the map's angle is put back here. */
     const box = map.getContainer().getBoundingClientRect(), px = box.left + cp.x, py = box.top + cp.y;
     const covers = el => {
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) return false;
       let dx = px - (r.left + r.width / 2), dy = py - (r.top + r.height / 2);
-      const t = getComputedStyle(el).transform;
-      if (t && t !== 'none') {
-        const m = new DOMMatrix(t);
+      const style = getComputedStyle(el);
+      const t = style.transform;
+      // The map's own turn, as the stylesheet really gave it to this element (a box being written in holds still).
+      const ground = style.rotate && style.rotate !== 'none' ? parseFloat(style.rotate) || 0 : 0;
+      if ((t && t !== 'none') || ground) {
+        let m = t && t !== 'none' ? new DOMMatrix(t) : new DOMMatrix();
         m.e = 0; m.f = 0; // a translation (text anchoring) is already in the rectangle's position
+        if (ground) m = new DOMMatrix().rotate(ground).multiply(m); // the map's turn is laid on first
         const q = m.inverse().transformPoint(new DOMPoint(dx, dy));
         dx = q.x; dy = q.y;
       }

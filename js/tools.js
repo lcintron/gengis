@@ -12,7 +12,8 @@ window.MB = window.MB || {};
 
   MB.tools = {
     current: 'select',
-    shapes: { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' },
+    // The tools that draw an object of their own: each is armed as the mode of that name (js/edit/draw.js).
+    shapes: ['marker', 'text', 'line', 'polygon', 'rectangle', 'circle'],
 
     // The tools that pick objects on the map (rather than add them): Select edits, Move drags, Scale resizes.
     picks(name) { return name === 'select' || name === 'move' || name === 'scale'; },
@@ -50,7 +51,7 @@ window.MB = window.MB || {};
       MB.map.getContainer().classList.toggle('mb-scale-tool', name === 'scale');
       if (keep) MB.selectFeature(keep); // re-select so edit vs. drag-only mode matches the tool
       if (keepGroup) MB.selectGroup(keepGroup); // and a group's box under the Scale tool
-      if (this.shapes[name]) { MB.deselect(); this.startDraw(name); }
+      if (this.shapes.indexOf(name) !== -1) { MB.deselect(); this.startDraw(name); }
       else if (name === 'measure-distance') { MB.deselect(); MB.measure.start('distance'); }
       else if (name === 'measure-area') { MB.deselect(); MB.measure.start('area'); }
       else if (name === 'svg') { MB.deselect(); MB.svgPlace.start(); }
@@ -215,36 +216,6 @@ window.MB = window.MB || {};
       });
       MB.map.on('dblclick zoomstart popupopen', () => clearTimeout(this._pointTimer)); // also when an object's or a vessel's popup opens first
       MB.on('layers', () => this.refreshDraw()); // the active layer, or whether it is shown, changed
-      // Geoman's text tool re-arms itself when a text box loses focus while drawing continues: not while it waits
-      // for a hidden layer (and, armed anyway, it makes nothing: its text box would never reach the map)
-      const TextDraw = L.PM && L.PM.Draw && L.PM.Draw.Text && L.PM.Draw.Text.prototype;
-      if (TextDraw && TextDraw.enable && TextDraw._createMarker) {
-        const enable = TextDraw.enable, create = TextDraw._createMarker;
-        TextDraw.enable = function (...a) { if (MB.tools.textWaits) return; return enable.apply(this, a); };
-        TextDraw._createMarker = function (e) { if (MB.tools.textWaits) return; return create.call(this, e); };
-        // Re-arming waits for the next mouse move, which can come long after the user has moved on: Geoman's own
-        // disable() does not take that listener off (the tool is already disabled by then), so the text tool would
-        // come back under another tool and put an empty box on the map at the next click. Only while Text is the
-        // tool, and never when it is armed already (Text chosen again before the pointer crossed the map: enabling
-        // it twice leaves its cursor marker on the map for good).
-        if (TextDraw._showHintMarkerAfterMoving) {
-          const rearm = TextDraw._showHintMarkerAfterMoving;
-          TextDraw._showHintMarkerAfterMoving = function (e) {
-            if (MB.tools.current !== 'text' || MB.tools.textWaits || this._enabled) return;
-            return rearm.call(this, e);
-          };
-        }
-      }
-      // A right-click on a marker is the object's own menu: Geoman never takes it off the map (behind the project's
-      // back). Marker edit mode listens for contextmenu and removes the layer, and it can re-register that listener
-      // on a layer it has just disabled, where no pm.disable() takes it off again. The handler is replaced on the
-      // prototype, so Geoman's own off('contextmenu', this._removeMarker, this) still matches it. CircleMarker is
-      // the other class with a live removal handler in this Geoman version (nothing in GenGIS draws one, so it is
-      // only guarded here); circles and texts are held on the map by preventMarkerRemoval (js/features.js).
-      for (const cls of ['Marker', 'CircleMarker']) {
-        const proto = L.PM && L.PM.Edit && L.PM.Edit[cls] && L.PM.Edit[cls].prototype;
-        if (proto && proto._removeMarker) proto._removeMarker = function () {};
-      }
       this.initCircleTip();
     },
 
@@ -495,11 +466,14 @@ window.MB = window.MB || {};
       return { x: Math.round(x), y: Math.round(y), lineLen, dock: false };
     },
 
-    // The radius in container pixels: the circle's east edge, worked out as Leaflet draws one.
+    // The radius in pixels: the circle's east edge, worked out as the map draws one. On the plane of the ground
+    // (js/mapkit/map.js), because that is where a circle is a circle - on a turned screen its east edge is no
+    // longer east of its center, and the line would have shrunk to nothing at a quarter turn. Flat and north-up
+    // the plane is the screen and this is the number it always was.
     radiusPx(anchor, meters) {
       const dLng = Math.min(179, (meters / 40075017) * 360 / Math.max(0.01, Math.cos(anchor.lat * Math.PI / 180))); // (a radius of thousands of km does not wrap the world)
-      const a = MB.map.latLngToContainerPoint(anchor), b = MB.map.latLngToContainerPoint(L.latLng(anchor.lat, anchor.lng + dLng));
-      return Math.abs(b.x - a.x);
+      const a = MB.map.toPlane(anchor)._round(), b = MB.map.toPlane(L.latLng(anchor.lat, anchor.lng + dLng))._round();
+      return a.distanceTo(b);
     },
 
     // While a circle is dragged out, the label reads the radius out: plain digits in the unit beside it, so the
@@ -524,7 +498,7 @@ window.MB = window.MB || {};
       }
       const color = this.color || (this.color = MB.newShapeStyle().color);
       if (!this.ghost) {
-        this.ghost = L.circle(latlng, { radius: this.locked, color, weight: 1.5, dashArray: '5,5', fill: false, interactive: false, pmIgnore: true }).addTo(MB.map);
+        this.ghost = L.circle(latlng, { radius: this.locked, color, weight: 1.5, dashArray: '5,5', fill: false, interactive: false }).addTo(MB.map);
       } else {
         if (this.ghost.options.color !== color) this.ghost.setStyle({ color });
         this.ghost.setLatLng(latlng);
@@ -535,7 +509,7 @@ window.MB = window.MB || {};
 
   /* ---------- drag to draw (a finger or a stylus) ---------- */
   // The rectangle and circle tools take two clicks, which is awkward with a finger: press where the shape starts,
-  // drag, lift where it ends. Geoman draws it as ever - the gesture gives it the click and the moves it would have
+  // drag, lift where it ends. The mode draws it as ever - the gesture gives it the click and the moves it would have
   // had from a mouse. A tap is left alone, so tap-then-tap still works, and the mouse is unchanged (its drag pans).
 
   MB.drawDrag = {
@@ -594,7 +568,7 @@ window.MB = window.MB || {};
       const r = MB.map.getContainer().getBoundingClientRect();
       return L.point(e.clientX - r.left, e.clientY - r.top);
     },
-    // The click or move Geoman would have had from a mouse (it does the snapping, the preview and the readout).
+    // The click or move the mode would have had from a mouse (it does the catching, the preview and the readout).
     fire(type, p, e) {
       MB.map.fire(type, { latlng: MB.map.containerPointToLatLng(p), layerPoint: MB.map.containerPointToLayerPoint(p), containerPoint: p, originalEvent: e });
     },
@@ -625,7 +599,7 @@ window.MB = window.MB || {};
         g.placed = true;
         this.swallow = Date.now() + 400; // (set before the click: the gesture may make the shape there and then)
         if (!g.second) { // the first point, where the finger went down (with one already down, the lift sets the next)
-          this.fire('mousemove', g.p0, e); // first the move: Geoman's hint marker, and its snapping, belong there
+          this.fire('mousemove', g.p0, e); // first the move: where the mode looks for a catch, and its preview
           this.fire('click', g.p0, e);
           if (!this.g || g.created) return; // the shape is already made (a typed radius) or the tool is gone
         }
@@ -646,8 +620,8 @@ window.MB = window.MB || {};
       this.g = null;
       this.hold(false);
       const p = this.point(e);
-      // A tap: Leaflet gets its own click (tap, then tap, draws as it always did). The move first, so Geoman's hint
-      // marker is where the finger is and its snapping decided before the click reads it.
+      // A tap: the map gets its own click (tap, then tap, draws as it always did). The move first, so the mode is
+      // looking where the finger is, and what it caught is decided before the click reads it.
       if (!g.placed) { this.fire('mousemove', p, e); return; }
       this.swallow = Date.now() + 400;
       if (g.created) return;
@@ -666,7 +640,7 @@ window.MB = window.MB || {};
     inDouble: false, // whether the double-click that finishes a measurement is still being dealt with
 
     init() {
-      this.tempGroup = L.featureGroup([], { pmIgnore: true }).addTo(MB.map);
+      this.tempGroup = L.featureGroup([]).addTo(MB.map);
       this.tip = document.createElement('div');
       this.tip.className = 'mb-measure-tip';
       MB.map.getContainer().appendChild(this.tip);
@@ -705,7 +679,7 @@ window.MB = window.MB || {};
     _tempStyle() {
       this.style = MB.newMeasureStyle(); // the color this measurement will get
       const ms = MB.toLeafletStyle(this.style);
-      return Object.assign(ms, { dashArray: ms.dashArray || '6,4', pmIgnore: true, interactive: false });
+      return Object.assign(ms, { dashArray: ms.dashArray || '6,4', interactive: false });
     },
     _buildTemp() {
       const st = this._tempStyle();
@@ -727,7 +701,7 @@ window.MB = window.MB || {};
       const last = this.pts[this.pts.length - 1];
       if (last && last.equals(e.latlng)) return;
       this.pts.push(e.latlng);
-      L.circleMarker(e.latlng, { radius: 4, color: (this.style || MB.measureStyle).color, fillColor: '#1b1f27', fillOpacity: 1, weight: 2, pmIgnore: true, interactive: false }).addTo(this.tempGroup);
+      L.circleMarker(e.latlng, { radius: 4, color: (this.style || MB.measureStyle).color, fillColor: '#1b1f27', fillOpacity: 1, weight: 2, interactive: false }).addTo(this.tempGroup);
       this._redraw(e.latlng, e.containerPoint);
     },
 

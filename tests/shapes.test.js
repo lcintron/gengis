@@ -58,7 +58,7 @@ function loadShapes() {
   M.tools = { current: 'select', set(n) { this.current = n; out.tools.push(n); }, startDraw() {} };
   M.emit = (...a) => out.events.push(a);
   M.on = () => {};
-  M.map = { getContainer: () => els.mapwrap, on() {}, pm: { disableDraw() {} } };
+  M.map = { getContainer: () => els.mapwrap, on() {} };
   M.shapes.init();
   return out;
 }
@@ -127,9 +127,15 @@ function circleBox(opts) {
   M.newShapeStyle = () => ({ color: '#1db3a9' });
   const out = { MB: M, label, line, box, sel, clear, draw, doc, ll, hints: 0 };
   M.ui = { renderToolHint() { out.hints++; M.circleRadius.redock(); } }; // as js/ui.js does
+  // A flat north-up map: a pixel of the plane of the ground is a pixel of the screen, the same number
+  // (js/mapkit/map.js), which is what the circle's own line is measured in.
+  const toPx = p => Object.assign({ x: o.cx + p.lng * DEG_PX, y: o.cy - p.lat * DEG_PX },
+    { _round() { this.x = Math.round(this.x); this.y = Math.round(this.y); return this; },
+      distanceTo(q) { return Math.sqrt((q.x - this.x) ** 2 + (q.y - this.y) ** 2); } });
   M.map = {
     getContainer: () => wrap, getSize: () => ({ x: o.mapW, y: o.mapH }),
-    latLngToContainerPoint: p => ({ x: o.cx + p.lng * DEG_PX, y: o.cy - p.lat * DEG_PX }),
+    latLngToContainerPoint: toPx, toPlane: toPx,
+    getBearing: () => 0, getPitch: () => 0,
     on() {}, hasLayer: () => true, removeLayer() {}
   };
   vm.runInContext('var MB = window.MB;' + /\n  MB\.circleRadius = \{[\s\S]*?\n  \};/.exec(read('js/tools.js'))[0], ctx, { filename: 'js/tools.js (MB.circleRadius)' });

@@ -7,7 +7,7 @@
 // map library.
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, at, click, rightClick, drag, addFeature, steps, still, view } = require('./support/app');
+const { guard, start, at, click, dblclick, rightClick, drag, touchDrag, tool, addFeature, features, steps, still, view } = require('./support/app');
 
 guard(test);
 
@@ -310,4 +310,288 @@ test('a turned view is saved with the project and comes back with it; a flat one
   await page.evaluate(p => MB.loadProject(p), flat);
   await still(page);
   expect(await camera(page), 'a project with no camera in it is a flat north-up one').toEqual({ bearing: 0, pitch: 0 });
+});
+
+/* ---------- editing on a map that is turned and tilted ---------- */
+
+// Moving, scaling and turning are all the same question: they are similarities of the ground, and in screen pixels
+// they are one only while the map is flat. Tilted, a shape dragged across the screen used to have its far corners
+// travel further over the ground than its near ones - it landed off the pointer and came out a different shape.
+const ringOf = (page, id) => page.evaluate(i => MB.test.ring(i), id);
+const sidesOf = (page, ring) => page.evaluate(r => MB.test.sides(r), ring);
+const groundMoves = (page, was, now) => page.evaluate(([a, b]) => MB.test.moves(a, b), [was, now]);
+
+async function aBoxOnTheGround(page) {
+  const id = await addFeature(page, { type: 'polygon', name: 'Field', points: [{ x: 330, y: 230 }, { x: 520, y: 230 }, { x: 520, y: 380 }, { x: 330, y: 380 }] });
+  await still(page);
+  return id;
+}
+
+test('a shape dragged on a turned and tilted map lands under the pointer, and is the same shape', async ({ page }) => {
+  await start(page);
+  const poly = await aBoxOnTheGround(page);
+  await setCamera(page, 73, 40);
+  await still(page);
+  await tool(page, 'select');
+  await click(page, await hitPoint(page, poly));
+  await tool(page, 'move');
+  await still(page);
+
+  const was = await ringOf(page, poly);
+  const wasSides = await sidesOf(page, was);
+  const from = await page.evaluate(i => MB.test.center(i), poly);
+  const pointerGround = await page.evaluate(f => MB.test.apart(MB.test.toLatLng(f.x, f.y), MB.test.toLatLng(f.x + 108, f.y)), from);
+  await drag(page, from, { x: from.x + 108, y: from.y });
+  await still(page);
+
+  const now = await ringOf(page, poly);
+  const moves = await groundMoves(page, was, now);
+  for (const m of moves) expect(Math.abs(m - pointerGround), `every corner moved the ground the pointer moved (${Math.round(m)} against ${Math.round(pointerGround)})`).toBeLessThan(2);
+  const sides = await sidesOf(page, now);
+  sides.forEach((s, i) => expect(Math.abs(s - wasSides[i]), 'and the shape is the shape it was').toBeLessThan(2));
+});
+
+test('a shape scaled and turned on a tilted map keeps its proportions and its size on the ground', async ({ page }) => {
+  await start(page);
+  const poly = await aBoxOnTheGround(page);
+  await setCamera(page, 73, 40);
+  await still(page);
+  await tool(page, 'select');
+  await click(page, await hitPoint(page, poly));
+  await tool(page, 'scale');
+  await expect(page.locator('.mb-scale-box')).toBeVisible();
+
+  // Shift: both ways by the same factor, so the ratio of two sides on the ground cannot change
+  const was = await sidesOf(page, await ringOf(page, poly));
+  const b = await page.locator('.mb-scale-h[data-h="se"]').boundingBox();
+  await page.keyboard.down('Shift');
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2 + 70, b.y + b.height / 2 + 70, { steps: 10 });
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await still(page);
+  const grown = await sidesOf(page, await ringOf(page, poly));
+  expect(grown[0], 'it grew').toBeGreaterThan(was[0] + 20);
+  expect(Math.abs(grown[0] / grown[1] - was[0] / was[1]), 'and kept its proportions on the ground').toBeLessThan(0.02);
+
+  // and a turn by the knob is a turn of the ground: every side as long as it was
+  const before = await sidesOf(page, await ringOf(page, poly));
+  const knob = await page.locator('.mb-rot-h').boundingBox();
+  if (knob) {
+    await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(knob.x + knob.width / 2 + 90, knob.y + knob.height / 2 + 60, { steps: 10 });
+    await page.mouse.up();
+    await still(page);
+    const after = await sidesOf(page, await ringOf(page, poly));
+    after.forEach((s, i) => expect(Math.abs(s - before[i]), 'a turn changes no length on the ground').toBeLessThan(3));
+  }
+});
+
+// The world repeats across the screen, and a copy of it is a sideways shift of the picture only while the map is
+// flat: turned, the hit test has to ask the engine where it really draws the object in the copy the view shows.
+test('an object across the antimeridian is clicked where a turned map draws it', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => MB.test.setView(0, 179.99, 14));
+  await still(page);
+  const id = await page.evaluate(() => {
+    const f = MB.restoreFeature({ type: 'polygon', name: 'Across', style: MB.deepClone(MB.currentStyle),
+      latlngs: [[[0.004, -179.988], [0.004, -179.972], [-0.004, -179.972], [-0.004, -179.988]]] });
+    MB.commit('add shape');
+    return f.mb.id;
+  });
+  await still(page);
+
+  for (const [bearing, pitch] of [[0, 0], [40, 0], [73, 40]]) {
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    // Where the map really draws it: its own middle, asked for in each copy of the world, and the one that lands
+    // on screen. (A copy is a whole world of longitude; on a turned screen it is nothing as simple as a shift.)
+    const seen = await page.evaluate(i => {
+      const r = MB.test.ring(i), size = MB.test.size();
+      const mid = { lat: r.reduce((n, p) => n + p.lat, 0) / r.length, lng: r.reduce((n, p) => n + p.lng, 0) / r.length };
+      for (const copy of [0, 360, -360]) {
+        const p = MB.test.toPoint(mid.lat, mid.lng + copy);
+        if (p.x > 0 && p.x < size.x && p.y > 0 && p.y < size.y) return { x: p.x, y: p.y };
+      }
+      return null;
+    }, id);
+    expect(seen, `the shape is on screen at bearing ${bearing} pitch ${pitch}`).not.toBeNull();
+    expect(await pickAt(page, seen), `a click there picks it at bearing ${bearing} pitch ${pitch}`).toBe(id);
+  }
+});
+
+/* ---------- drawing on a map that is turned and tilted ---------- */
+
+// Every tool draws on the ground: what the preview shows while a shape is being made and what the project is left
+// holding are the same places, at any camera.
+test('every drawing tool puts the object where its preview was, on a turned and tilted map', async ({ page }) => {
+  await start(page);
+  await setCamera(page, 73, 40);
+  await still(page);
+
+  // a line and a shape, point by point: each click's own place is what the object keeps (the last point is the
+  // double-click that finishes it, which is the point it lands on too)
+  for (const [name, points, type] of [
+    ['line', [{ x: 330, y: 250 }, { x: 470, y: 230 }, { x: 540, y: 330 }], 'line'],
+    ['polygon', [{ x: 360, y: 380 }, { x: 520, y: 360 }, { x: 500, y: 450 }], 'polygon']
+  ]) {
+    await tool(page, name);
+    const want = [];
+    for (const p of points) want.push(await page.evaluate(q => MB.test.toLatLng(q.x, q.y), p));
+    for (const p of points.slice(0, -1)) await click(page, p);
+    await dblclick(page, points[points.length - 1]);
+    await still(page);
+    const made = (await features(page)).filter(f => f.type === type).pop();
+    expect(made, name + ' was made').toBeTruthy();
+    const got = Array.isArray(made.latlngs[0][0]) ? made.latlngs[0] : made.latlngs;
+    want.forEach((w, i) => {
+      expect(Math.abs(got[i][0] - w.lat), `${name} point ${i} is the ground that was clicked`).toBeLessThan(1e-6);
+      expect(Math.abs(got[i][1] - w.lng)).toBeLessThan(1e-6);
+    });
+  }
+});
+
+// A preset shape is a shape on the ground: a box dragged out on a tilted screen would otherwise skew it, and
+// "the shape's own proportions with Shift" would mean nothing.
+test('a preset shape dragged out on a tilted map keeps its proportions on the ground', async ({ page }) => {
+  await start(page);
+  // the preset is chosen once, from the palette beside the toolbar
+  await page.locator('#shapeBtn').click();
+  await page.locator('#shapePalette [data-shape="star"]').click();
+  await page.waitForFunction(() => MB.tools.current === 'shape');
+
+  const madeAt = async (bearing, pitch) => {
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    await tool(page, 'shape');
+    await drag(page, { x: 360, y: 260 }, { x: 540, y: 400 }, { modifiers: ['Shift'] });
+    await still(page);
+    const f = (await features(page)).pop();
+    const ring = f.latlngs[0].map(p => ({ lat: p[0], lng: p[1] }));
+    const sides = await page.evaluate(r => MB.test.sides(r), ring);
+    const box = await page.evaluate(r => {
+      const lat = r.map(p => p.lat), lng = r.map(p => p.lng);
+      const nw = { lat: Math.max(...lat), lng: Math.min(...lng) }, ne = { lat: Math.max(...lat), lng: Math.max(...lng) };
+      const sw = { lat: Math.min(...lat), lng: Math.min(...lng) };
+      return { w: MB.test.apart(nw, ne), h: MB.test.apart(nw, sw) };
+    }, ring);
+    return { sides, box };
+  };
+  const flat = await madeAt(0, 0);
+  const tilted = await madeAt(73, 40);
+  // the shape itself: the same star, side for side, whatever the camera was when it was drawn
+  const ratio = s => s.map(v => v / s[0]);
+  ratio(tilted.sides).forEach((v, i) => expect(Math.abs(v - ratio(flat.sides)[i]), 'side ' + i).toBeLessThan(0.05));
+  expect(Math.abs(tilted.box.w / tilted.box.h - flat.box.w / flat.box.h), 'and the box it fills is the same shape').toBeLessThan(0.05);
+});
+
+// The circle's own line and label, measuring, ink, and a picture put on the ground: each of them a different way
+// of reading the ground, and none of them may read the screen instead.
+test('a circle, a measurement and a stroke of ink are the ground they were drawn on', async ({ page }) => {
+  await start(page);
+  await setCamera(page, 73, 40);
+  await still(page);
+
+  // a circle: the radius it is saved with is the ground from the center to where the drag ended
+  await tool(page, 'circle');
+  const center = { x: 420, y: 330 }, edge = { x: 540, y: 330 };
+  const want = await page.evaluate(([a, b]) => MB.test.apart(MB.test.toLatLng(a.x, a.y), MB.test.toLatLng(b.x, b.y)), [center, edge]);
+  await click(page, center);
+  await click(page, edge);
+  await still(page);
+  const circle = (await features(page)).filter(f => f.type === 'circle').pop();
+  expect(circle, 'the circle was made').toBeTruthy();
+  expect(Math.abs(circle.radius - want) / want, 'and its radius is the ground that was dragged out').toBeLessThan(0.02);
+
+  // measuring: the length it reads out is the ground between the points
+  await tool(page, 'measure-distance');
+  const a = { x: 330, y: 420 }, b = { x: 560, y: 300 };
+  const span = await page.evaluate(([p, q]) => MB.test.apart(MB.test.toLatLng(p.x, p.y), MB.test.toLatLng(q.x, q.y)), [a, b]);
+  await click(page, a);
+  await dblclick(page, b);
+  await still(page);
+  const line = (await features(page)).filter(f => /^measure/.test(f.type)).pop();
+  expect(line, 'the measurement was made').toBeTruthy();
+  const got = await page.evaluate(r => MB.test.apart({ lat: r[0][0], lng: r[0][1] }, { lat: r[1][0], lng: r[1][1] }), line.latlngs);
+  expect(Math.abs(got - span) / span, 'the ground between the two clicks').toBeLessThan(0.02);
+});
+
+// A stroke of ink follows the pen across the screen, and a picture is laid on the ground at its own size: two
+// different readings of the same map, and neither may be read off a flat screen that is not there.
+test('ink follows the pen and a picture lands on the ground, on a turned and tilted map', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#44aaff"/></svg>';
+    MB.state.svgLibrary = { e2e: { id: 'e2e', name: 'Box.svg', kind: 'vector', aspect: 1, dataUrl: MB.svgDataUrl(svg) } };
+    if (MB.ui && MB.ui.renderSvgPanel) MB.ui.renderSvgPanel();
+  });
+  await setCamera(page, 73, 40);
+  await still(page);
+
+  // ink: every point of the stroke is the ground the pen was over
+  await tool(page, 'annotate');
+  const from = { x: 340, y: 300 }, to = { x: 520, y: 380 };
+  const ends = await page.evaluate(([a, b]) => [MB.test.toLatLng(a.x, a.y), MB.test.toLatLng(b.x, b.y)], [from, to]);
+  await touchDrag(page, from, to, 'pen');
+  await still(page);
+  const ink = (await features(page)).filter(f => f.type === 'ink').pop();
+  expect(ink, 'the stroke was made').toBeTruthy();
+  const first = ink.latlngs[0], last = ink.latlngs[ink.latlngs.length - 1];
+  expect(Math.abs(first[0] - ends[0].lat), 'it starts under the pen').toBeLessThan(1e-4);
+  expect(Math.abs(last[0] - ends[1].lat), 'and ends under it').toBeLessThan(1e-4);
+  expect(Math.abs(last[1] - ends[1].lng)).toBeLessThan(1e-4);
+
+  // a picture laid on the ground, as the Images panel's placement default says
+  await page.locator('.tabs button[data-tab="svg"]').click();
+  await page.locator('#tab-svg [data-mode="ground"]').click();
+  await page.locator('#svgDefWidth').fill('500');
+  await page.locator('#svgDefWidth').blur();
+  await page.locator('#tab-svg .svg-card[data-id="e2e"]').click();
+  await page.waitForFunction(() => MB.tools.current === 'svg');
+  const at = { x: 430, y: 330 };
+  const under = await page.evaluate(p => MB.test.toLatLng(p.x, p.y), at);
+  await click(page, at);
+  await still(page);
+  const pic = (await features(page)).filter(f => f.type === 'svg').pop();
+  expect(pic, 'the picture was placed').toBeTruthy();
+  expect(pic.svg.mode, 'on the ground, in meters').toBe('ground');
+  expect(Math.abs(pic.latlng[0] - under.lat), 'on the ground that was clicked').toBeLessThan(1e-4);
+  expect(Math.abs(pic.latlng[1] - under.lng)).toBeLessThan(1e-4);
+  // and the box it covers is its own width of ground, however the camera is standing
+  const corners = await page.evaluate(i => { const c = MB.test.groundCorners(i); return c; }, pic.id);
+  const wide = await page.evaluate(c => MB.test.apart({ lat: c[0][0], lng: c[0][1] }, { lat: c[1][0], lng: c[1][1] }), corners);
+  expect(Math.abs(wide - pic.svg.width) / pic.svg.width, 'as wide on the ground as it says it is').toBeLessThan(0.02);
+});
+
+// A right-click on a vertex takes it away; a right-drag turns the map, wherever it began. One must not be read as
+// the other just because the hand started on a handle.
+test('a right-drag that began on a vertex handle turns the map and takes no point away', async ({ page }) => {
+  await start(page);
+  const line = await addFeature(page, { type: 'line', name: 'Route', points: [{ x: 330, y: 260 }, { x: 450, y: 300 }, { x: 540, y: 380 }] });
+  await tool(page, 'select');
+  await click(page, await hitPoint(page, line));
+  await still(page);
+  const handle = page.locator('.mb-vertex, .mb-handle, [data-mb-handle]').first();
+  const box = await handle.boundingBox();
+  expect(box, 'the selected line has handles on its points').toBeTruthy();
+
+  const was = (await ringOf(page, line)).length;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 30, { steps: 10 });
+  await page.mouse.up({ button: 'right' });
+  await still(page);
+  expect((await ringOf(page, line)).length, 'the point is still there').toBe(was);
+  expect((await camera(page)).bearing, 'and the map turned, as a right-drag does anywhere').not.toBe(0);
+
+  // while a right-click that stayed still takes the point away, as it always did
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const now = await handle.boundingBox();
+  if (now) {
+    await page.mouse.click(now.x + now.width / 2, now.y + now.height / 2, { button: 'right' });
+    await still(page);
+    expect((await ringOf(page, line)).length, 'a right-click on a handle is still a right-click').toBe(was - 1);
+  }
 });

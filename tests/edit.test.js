@@ -94,6 +94,29 @@ function load() {
       const a = -map.bearing * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
       return kit.latLng(map.center.lat - (x0 * sn + y0 * c) / 100, map.center.lng + (x0 * c - y0 * sn) / 100);
     },
+    // The plane of the ground: the same picture with the tilt taken out, turned as the map is turned. Flat it is
+    // the screen itself, number for number (js/mapkit/map.js).
+    toPlane: ll => {
+      const dx = (ll.lng - map.center.lng) * 100, dy = -(ll.lat - map.center.lat) * 100;
+      const a = map.bearing * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+      return kit.point(dx * c - dy * sn, dx * sn + dy * c);
+    },
+    fromPlane: p => {
+      const q = kit.point(p);
+      const a = -map.bearing * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+      return kit.latLng(map.center.lat - (q.x * sn + q.y * c) / 100, map.center.lng + (q.x * c - q.y * sn) / 100);
+    },
+    // A pixel of the screen on that plane and back: the same pixel while the map is flat and north-up.
+    planeOf: p => (map.bearing || map.pitch ? map.toPlane(map.fromScreen(p)) : kit.point(p)),
+    screenOf: p => (map.bearing || map.pitch ? map.toScreen(map.fromPlane(p)) : kit.point(p)),
+    // The press as the facade measures it (js/mapkit/map.js): how far the hand has gone since the button went
+    // down, and what is waiting for it to come up. A press that moved is a drag and no click on anything.
+    _press: null, _pressEnders: null,
+    pressDragged: () => !!(map._press && map._press.far > 5),
+    whenPressEnds(fn) {
+      if (map._press && map._press.down) (map._pressEnders = map._pressEnders || []).push(fn);
+      else fn();
+    },
     mouseEventToContainerPoint: e => kit.point(e.clientX, e.clientY),
     // The boxes the map draws in, and the one the handles are moved as one in while the map is panned.
     createPane(name) { return (panes[name] = panes[name] || element()); },
@@ -500,6 +523,37 @@ test('a marker dragged with the Move tool catches what it is let go near; a line
   assert.deepEqual([line.getLatLngs()[0].lat, line.getLatLngs()[0].lng], [-0.6, 1.4], 'where the pointer put it, catch or no catch');
   assert.equal(MB.snap.shown, null, 'nothing was caught at all');
   win.fire('pointerup', up(140, 60));
+});
+
+test('a drag on a turned and tilted map moves the ground under the pointer, not the picture of it', () => {
+  const { MB, win, container, map, kit } = loadMove();
+  const marker = featureAt('m', 'marker', 0, 1);
+  MB.featureLayers.m = marker;
+  MB.selected = marker;
+  MB.state.snapping = false;
+
+  // The same drag, flat: a hundred pixels east and sixty down is a degree east and 0.6 of one south.
+  container.dispatch('pointerdown', press({ clientX: 100, clientY: 0, target: marker.el }));
+  win.fire('pointermove', move(200, 60));
+  win.fire('pointerup', up(200, 60));
+  assert.deepEqual([marker.getLatLng().lat, marker.getLatLng().lng], [-0.6, 2], 'flat, the pointer and the ground agree');
+
+  // Turned 40 degrees and tilted: the same two points of the screen are a different piece of ground, and the
+  // object has to end up under the pointer there too - which it does only if the drag is worked out on the
+  // ground's own plane. On the screen's pixels it came up short by the foreshortening (the tilt) and went off at
+  // an angle (the turn).
+  map.bearing = 40;
+  map.pitch = 40;
+  const at = p => map.fromScreen(kit.point(p.x, p.y));
+  const start = at({ x: 100, y: 0 }), end = at({ x: 200, y: 60 });
+  const want = { lat: marker.getLatLng().lat + (end.lat - start.lat), lng: marker.getLatLng().lng + (end.lng - start.lng) };
+
+  container.dispatch('pointerdown', press({ clientX: 100, clientY: 0, target: marker.el }));
+  win.fire('pointermove', move(200, 60));
+  win.fire('pointerup', up(200, 60));
+  const got = marker.getLatLng();
+  assert.ok(Math.abs(got.lat - want.lat) < 1e-9 && Math.abs(got.lng - want.lng) < 1e-9,
+    `the ground under the pointer: ${JSON.stringify(got)} against ${JSON.stringify(want)}`);
 });
 
 test('a group moves as one, and Escape mid-drag puts every object of it back', () => {
@@ -1039,6 +1093,29 @@ test('while the map is panned the handles are moved as one, and placed again whe
   assert.equal(pane.style.transform, '', 'the box is square again');
   assert.equal(placed(), Array.from(MB.edit.handles.marks).length, 'and every handle is placed where its point is');
   assert.deepEqual(where(), [-50, 50, 50, 0, 50], 'which is where the map now draws those points');
+});
+
+test('a right-drag that began on a handle turns the map and takes no point away', () => {
+  const app = loadHandles();
+  const { MB, win, map } = app;
+  const line = shape('l', 'line', lls([[0, 0], [0, 1], [-1, 1]]));
+  MB.featureLayers.l = line;
+  MB.edit.handles.attach(line);
+  const menu = () => ({ preventDefault() {}, stopPropagation() {} });
+
+  // the right button goes down on the handle, the hand travels, and the page raises its menu at the end of it
+  map._press = { x: 100, y: 100, far: 40, down: true };      // as js/mapkit/map.js measures the press
+  markOf(MB, 'vertex', 1).el.dispatch('contextmenu', menu());
+  assert.equal(line.getLatLngs().length, 3, 'nothing is taken away while the button is still down');
+  map._press.down = false;
+  map._pressEnders.forEach(fn => fn());                      // the button comes up (the facade calls these)
+  assert.equal(line.getLatLngs().length, 3, 'and the press that turned the map takes nothing away at all');
+  assert.ok(win);
+
+  // a right-click that stayed still still takes the point away
+  map._press = { x: 100, y: 100, far: 1, down: false, ended: Date.now() };
+  markOf(MB, 'vertex', 1).el.dispatch('contextmenu', menu());
+  assert.equal(line.getLatLngs().length, 2, 'the point is gone');
 });
 
 test('a right-click takes a point away, and never leaves a line under two points or a shape under three', () => {

@@ -611,6 +611,73 @@ test('each of the map\'s handlers can be switched off and on by the name the app
   }
 });
 
+test('a press that dragged the view says so until the next press, however the drag ended', () => {
+  const { map, gl } = loadMap(VIEW);
+  const press = () => gl.fire('mousedown', { point: { x: 10, y: 10 }, originalEvent: {} });
+  const touch = () => gl.fire('touchstart', { point: { x: 10, y: 10 }, originalEvent: { touches: [{}] } });
+  assert.equal(map.dragging.moved(), false, 'nothing has been dragged yet');
+
+  // a press that goes nowhere: the click it ends with is a click on what was under it
+  press();
+  assert.equal(map.dragging.moved(), false);
+
+  // a press that pans the map: the click it ends with is the drag's, and so is the one after the drag has stopped
+  press();
+  gl.fire('dragstart');
+  gl._moving = true;
+  assert.equal(map.dragging.moved(), true, 'while it is being dragged');
+  // The view is taken over in the middle of the press - a zoom, a flight, the view an opened project jumps to - so
+  // the engine's own drag ends there and then. The press is still the same press, and its click is still the
+  // drag's: this is the pan that used to drop the selection when it was broken off.
+  gl._moving = false;
+  gl.fire('dragend');
+  gl.fire('moveend');
+  assert.equal(map.dragging.moved(), true, 'and after the drag was broken off in the middle of the press');
+
+  // the next press starts afresh
+  press();
+  assert.equal(map.dragging.moved(), false);
+  touch();
+  gl.fire('dragstart');
+  assert.equal(map.dragging.moved(), true, 'a finger drags the map the same way');
+  touch();
+  assert.equal(map.dragging.moved(), false, 'and the next finger starts afresh too');
+});
+
+test('the click a pan leaves behind reaches nobody, not even when the pan was broken off', () => {
+  const { map, gl } = loadMap(VIEW);
+  const seen = [], asked = [];
+  map.on('click', () => seen.push('map'));
+  map.onPointer(type => { if (type === 'click') asked.push('object'); }); // what is drawn on the map (html.js, draw.js)
+  const click = () => gl.fire('click', { point: { x: 500, y: 350 }, lngLat: { lng: 0, lat: 0 }, originalEvent: { clientX: 1, clientY: 2 } });
+
+  gl.fire('mousedown', { point: { x: 500, y: 350 }, originalEvent: {} });
+  click();
+  assert.deepEqual([seen.length, asked.length], [1, 1], 'a press that went nowhere clicks what was under it');
+
+  // the press panned the map, and a view change the app asked for ended the engine's drag in the middle of it
+  gl.fire('mousedown', { point: { x: 500, y: 350 }, originalEvent: {} });
+  gl.fire('dragstart');
+  gl.fire('dragend');
+  click();
+  assert.deepEqual([seen.length, asked.length], [1, 1], 'the click it leaves behind is neither the map\'s nor an object\'s');
+
+  gl.fire('mousedown', { point: { x: 500, y: 350 }, originalEvent: {} });
+  click();
+  assert.deepEqual([seen.length, asked.length], [2, 2], 'and the next press clicks again');
+});
+
+test('a view change nobody pressed for is no drag', () => {
+  const { map, gl } = loadMap(VIEW);
+  gl._moving = true;
+  gl.fire('movestart');
+  gl.fire('move');
+  assert.equal(map.dragging.moved(), false, 'the map is moving, but no press is moving it');
+  gl._moving = false;
+  gl.fire('moveend');
+  assert.equal(map.dragging.moved(), false);
+});
+
 test('a handler the map was made without starts off', () => {
   const { map } = loadMap(Object.assign({}, VIEW, { doubleClickZoom: false, dragging: false }));
   assert.equal(map.doubleClickZoom.enabled(), false);
@@ -818,6 +885,18 @@ test('turned, every pixel answer is the engine\'s own, and flat every one of the
 test('the plane of the ground is the screen with the tilt taken out, and a place survives the round trip', () => {
   const { map } = loadMap(VIEW);
   const place = [40.72, -74.0];
+
+  // Flat and north-up the two are the same answer, digit for digit, however far from the middle of the screen the
+  // place is: everything that edits on the plane (js/scaletool.js) must move a flat map by the very numbers it
+  // always did.
+  for (const ll of [place, [40.9, -74.4], [40.5, -73.5], [41.2, -75.1]]) {
+    const plane = map.toPlane(ll), screen = map.toScreen(ll);
+    assert.equal(plane.x, screen.x, 'x of ' + ll);
+    assert.equal(plane.y, screen.y, 'y of ' + ll);
+    const back = map.fromPlane(plane), there = map.fromScreen(screen);
+    assert.equal(back.lat, there.lat);
+    assert.equal(back.lng, there.lng);
+  }
 
   map.setCamera({ bearing: 73 });
   const p = map.toPlane(place);
