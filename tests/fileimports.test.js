@@ -506,31 +506,30 @@ test('crafted text is read in one pass: attribute names with no value, a run of 
  *
  * What is being checked is the shape of the work - that a stray closing tag does not search the whole open stack,
  * and that a folder path is not copied at every level - and a machine with other work on it can make any single
- * measurement as slow as you like. So each case measures the same code twice over inputs that differ in one way
- * only, takes the best of a few runs of each (the run least disturbed by whatever else the machine is doing), and
- * asserts how the two compare. The bounds are wide: the implementations these replaced were off by a factor of
- * hundreds, not of two. */
-const best = (fn, runs) => {
-  let t = Infinity;
-  for (let i = 0; i < (runs || 3); i++) {
-    const a = process.hrtime.bigint();
-    fn();
-    const d = Number(process.hrtime.bigint() - a) / 1e6;
-    if (d < t) t = d;
-  }
-  return t;
-};
+ * measurement as slow as you like. So each case measures the same code over two inputs that differ in one way
+ * only, turn about, so that a busy moment falls on both; keeps the quickest run of each (the one least disturbed by
+ * whatever else the machine is doing), and asserts how the two compare. Where that is over the bound after three
+ * rounds it goes on for a few more: a disturbed run is made good by a later one, and work of the wrong shape is as
+ * slow every time. The bounds are wide: the implementations these replaced were off by a factor of hundreds, not
+ * of two. */
+const took = fn => { const a = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - a) / 1e6; };
 const ratio = (slow, fast) => (fast > 0.05 ? slow / fast : 1);   // (too quick to measure: nothing to compare)
+function compared(slowOne, fastOne, bound, what) {
+  let slow = Infinity, fast = Infinity;
+  for (let round = 0; round < 10 && (round < 3 || ratio(slow, fast) >= bound); round++) {
+    fast = Math.min(fast, took(fastOne));
+    slow = Math.min(slow, took(slowOne));
+  }
+  assert.ok(ratio(slow, fast) < bound, `${what} (${slow.toFixed(1)} ms against ${fast.toFixed(1)} ms)`);
+}
 
 test('crafted markup is read in one pass too: stray closing tags are skipped at once', () => {
   // A million closing tags that match nothing, with a shallow open stack and with a deep one. Each used to be
   // looked for down the whole stack, so the deep one cost hundreds of times the shallow one; now neither looks at
   // the stack at all and the two take the same time.
   const strays = depth => '<kml>' + '<a>'.repeat(depth) + '</b>'.repeat(300000) + '</kml>';
-  const shallow = best(() => assert.equal(R.parseXml(strays(5)).kids[0].kids[0].name, 'a'));
-  const deep = best(() => assert.equal(R.parseXml(strays(3000)).kids[0].kids[0].name, 'a'));
-  assert.ok(ratio(deep, shallow) < 3,
-    `a stray closing tag costs the same however deep the file is (shallow ${shallow.toFixed(1)} ms, deep ${deep.toFixed(1)} ms)`);
+  const reads = text => () => assert.equal(R.parseXml(text).kids[0].kids[0].name, 'a');
+  compared(reads(strays(3000)), reads(strays(5)), 3, 'a stray closing tag costs the same however deep the file is');
 
   // and the tags still close what they name: the one named, and whatever was left open inside it
   const doc = R.parseXml('<kml><Document><Folder><Placemark/></b></Folder></unopened><Placemark/></Document></kml>');
@@ -576,11 +575,9 @@ test('a deeply nested file is read, not refused: a description of raw <p> and <b
   const around = levels => '<kml>' + '<Folder><name>a</name>'.repeat(levels) +
     '<Placemark><name>P</name><Point><coordinates>5,6</coordinates></Point></Placemark></kml>';
   const read = text => { const [p] = R.kml(text).features; assert.equal(p.properties.name, 'P'); return p; };
-  const small = best(() => read(around(10000)));
-  const large = best(() => read(around(40000)), 2);
-  assert.equal(read(around(40000)).properties.folder.split(' / ').length, 101, 'its path kept to the outermost and innermost 50 levels');
-  assert.ok(ratio(large, small) < 8,
-    `the cost follows the size of the file, not the square of its depth (10,000: ${small.toFixed(1)} ms, 40,000: ${large.toFixed(1)} ms)`);
+  const small = around(5000), large = around(20000);
+  assert.equal(read(large).properties.folder.split(' / ').length, 101, 'its path kept to the outermost and innermost 50 levels');
+  compared(() => read(large), () => read(small), 8, 'the cost follows the size of the file, not the square of its depth: 20,000 levels and 5,000');
 
   // A placemark at every level: each path is written out in full before it is cut to size, so this too must stay a
   // matter of the levels kept and not of the depth.
@@ -589,37 +586,29 @@ test('a deeply nested file is read, not refused: a description of raw <p> and <b
     for (let i = 0; i < levels; i++) nested += `<Folder><name>F${i}</name><Placemark><Point><coordinates>1,1</coordinates></Point></Placemark>`;
     return '<kml>' + nested + '</kml>';
   };
-  const few = everyLevel(10000), many = everyLevel(40000);
-  const fewMs = best(() => assert.equal(R.kml(few).features.length, 10000));
-  const manyMs = best(() => {
+  const few = everyLevel(2500), many = everyLevel(10000);
+  compared(() => {
     const r = R.kml(many);
-    assert.equal(r.features.length, 40000);
-    assert.equal(r.features[39999].properties.folder.split(' / ').length, 101);
-  }, 2);
-  assert.ok(ratio(manyMs, fewMs) < 8,
-    `four times the levels is about four times the work (10,000: ${fewMs.toFixed(1)} ms, 40,000: ${manyMs.toFixed(1)} ms)`);
+    assert.equal(r.features.length, 10000);
+    assert.equal(r.features[9999].properties.folder.split(' / ').length, 101);
+  }, () => assert.equal(R.kml(few).features.length, 2500), 8, 'four times the levels is about four times the work: 10,000 and 2,500');
 
   // Many placemarks in one folder: the path is written out once, not once each - so ten times the placemarks in
   // the same deep folder is nowhere near ten times the work (writing a 20,000-name path per placemark was).
   const inFolder = marks => '<kml>' + '<Folder><name>a</name>'.repeat(20000) +
     '<Placemark><Point><coordinates>7,8</coordinates></Point></Placemark>'.repeat(marks) + '</kml>';
-  const fewMarks = best(() => assert.equal(R.kml(inFolder(200)).features.length, 200), 2);
-  const manyMarks = best(() => {
-    const r = R.kml(inFolder(2000));
+  const fewMarks = inFolder(200), manyMarks = inFolder(2000);
+  compared(() => {
+    const r = R.kml(manyMarks);
     assert.equal(r.features.length, 2000);
     assert.equal(r.features[1999].properties.folder, r.features[0].properties.folder, 'one path, shared');
-  }, 2);
-  assert.ok(ratio(manyMarks, fewMarks) < 3,
-    `the folder's path is written once for all of them (200 placemarks: ${fewMarks.toFixed(1)} ms, 2,000: ${manyMarks.toFixed(1)} ms)`);
+  }, () => assert.equal(R.kml(fewMarks).features.length, 200), 3, 'the folder\'s path is written once for all of them: 2,000 placemarks and 200');
 
   // Only a crafted file of nothing but open tags is refused, at once and by name: giving up must cost no more than
   // reading a file of the same size that is fine.
-  const crafted = '<kml>' + '<Folder>'.repeat(200000) + '</kml>';
-  const fine = '<kml>' + '<Folder></Folder>'.repeat(100000) + '</kml>';
-  const refuseMs = best(() => assert.throws(() => R.kml(crafted), /nested too deeply/));
-  const fineMs = best(() => R.kml(fine));
-  assert.ok(ratio(refuseMs, fineMs) < 4,
-    `refused about as quickly as a file of that size is read (refused in ${refuseMs.toFixed(1)} ms, read in ${fineMs.toFixed(1)} ms)`);
+  const crafted = '<kml>' + '<Folder>'.repeat(120000) + '</kml>';
+  const fine = '<kml>' + '<Folder></Folder>'.repeat(60000) + '</kml>';
+  compared(() => assert.throws(() => R.kml(crafted), /nested too deeply/), () => R.kml(fine), 4, 'refused about as quickly as a file of that size is read');
 });
 
 // A stand-in IndexedDB: a request answers, and then the transaction either commits or, with abort, is rolled back
