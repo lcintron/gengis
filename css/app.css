@@ -1378,10 +1378,6 @@ body.presenting .mb-ident-own .btn-row { display: none; }
   font-size: 10.5px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;
 }
 .mb-adsb-pane.labels .mb-ac-label, .mb-ac.sel .mb-ac-label { display: block; }
-/* Glide on from each position report along the track (dead reckoning), switched off while the map zooms: the icon's
-   "glide" class and its --glide (the time until its next report is due) over the pane's "smooth". The slide itself is
-   the kit's (js/mapkit/html.js) and no longer a transition here: every icon's position is written afresh on each
-   frame of the map, and a transition would be restarted by every one of them. */
 .mb-alt-legend {
   width: 250px; max-width: 100%; margin: 0 12px 8px 0 !important; pointer-events: none; /* (its column's width, not the window's) */
   background: rgba(27,31,39,.85); border: 1px solid var(--border); border-radius: 6px; padding: 5px 14px 4px; font-size: 10px; color: var(--text);

@@ -1,7 +1,8 @@
 // Live and imported data in a real browser: aircraft from a receiver (drawn by type, turned by track, colored by
-// altitude, labeled from zoom 8, carried on between reports, opening their details, and filtered), vessels from an
-// AIS receiver, a feature service loaded for the view and listed where it was clicked, an imported GeoJSON file, and
-// the credits naming the sources that are on. Every feed here is served from the app's own origin. (Run with: npm run e2e)
+// altitude, labeled from zoom 8, standing where they were last reported, opening their details, and filtered),
+// vessels from an AIS receiver, a feature service loaded for the view and listed where it was clicked, an imported
+// GeoJSON file, and the credits naming the sources that are on. Every feed here is served from the app's own origin.
+// (Run with: npm run e2e)
 //
 // What a feed draws is found by the app's own classes on the elements the map positions (.mb-ac, .mb-ac-rot,
 // .mb-ac-label, .mb-vs, .mb-vs-rot, .mb-vs-label) and by where those elements are on screen. That holds only while
@@ -32,16 +33,16 @@ const SHIPS = [
 ];
 
 // A feed is answered afresh every time, so its snapshot is always current and the aircraft never go stale. Every
-// snapshot reports the same positions, so nothing but the app's own dead reckoning can move an icon; opts.flying
+// snapshot reports the same positions, so an icon that moves was moved by the app and not by a report; opts.flying
 // reports the airliner where 450 kt due east has taken it since the first snapshot (0.0027 degrees of longitude a
-// second at this latitude), as a receiver would.
+// second at this latitude), as a receiver would, and opts.east that many degrees further east (read at every answer).
 const EAST_PER_SECOND = 0.0027;
 async function routeFeeds(page, opts) {
   let first = 0;
   await page.route(feed(page, RECEIVER), route => {
     const now = Date.now();
     if (!first) first = now;
-    const flown = (opts && opts.flying) ? (now - first) / 1000 * EAST_PER_SECOND : 0;
+    const flown = (opts && opts.flying) ? (now - first) / 1000 * EAST_PER_SECOND : ((opts && opts.east) || 0);
     const list = AIRCRAFT.map(a => (a.hex === 'a1b2c3' ? Object.assign({}, a, { lon: a.lon + flown }) : a));
     return route.fulfill({
       status: 200, contentType: 'application/json',
@@ -141,29 +142,51 @@ test('aircraft from a receiver are drawn by type, turned by track, colored by al
   await expect(plane.locator('.mb-ac-label')).toBeVisible();
 });
 
-test('an aircraft icon is carried on along its track between reports', async ({ page }) => {
+// Where the middle of the airliner's icon is on the map, frame by frame for `ms`: each place it was seen at, in order,
+// a place once for as long as it stayed there.
+const placesOf = (page, ms) => one(page, 'TEST123').evaluate((el, ms) => new Promise(done => {
+  const map = document.getElementById('map').getBoundingClientRect(), seen = [], end = performance.now() + ms;
+  const look = () => {
+    const b = el.getBoundingClientRect(), x = b.x + b.width / 2 - map.x, y = b.y + b.height / 2 - map.y, last = seen[seen.length - 1];
+    if (!last || Math.hypot(last.x - x, last.y - y) > 0.01) seen.push({ x, y });
+    if (performance.now() < end) requestAnimationFrame(look); else done(seen);
+  };
+  look();
+}), ms);
+// (compared to within 1.5 px: the map gives a point in whole pixels)
+const apart = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+test('an aircraft icon stands where it was reported for as long as the reports say the same', async ({ page }) => {
   await start(page);
   await routeFeeds(page);
   await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
+  await expect(one(page, 'TEST123')).toHaveCount(1);
+
+  // 450 kt due east is about 30 px a second at this zoom, and the receiver is asked every second: two and a half
+  // seconds are several reports, and time enough for any movement of the app's own to show
+  const seen = await placesOf(page, 2500);
+  expect(seen.length, 'the icon never moved: ' + JSON.stringify(seen.slice(0, 5))).toBe(1);
+  const reported = await page.evaluate(() => MB.test.toPoint(40.005, -100.02));
+  expect(apart(seen[0], reported), 'and it stands at the reported position').toBeLessThan(1.5);
+});
+
+test('a new report puts the aircraft icon at the new position in one step', async ({ page }) => {
+  await start(page);
+  const opts = { east: 0 };
+  await routeFeeds(page, opts);
+  await connect(page, 'adsb', 'dump1090', feed(page, RECEIVER));
   const plane = one(page, 'TEST123');
   await expect(plane).toHaveCount(1);
+  expect(await plane.evaluate(el => getComputedStyle(el).transitionDuration), 'no transition on the icon').toBe('0s');
 
-  // Every snapshot reports the same place, so the icon is only ever where the app has carried it on to: how far
-  // ahead of the reported position it is drawn is the whole question. It is measured against that position and not
-  // against a first reading of the icon, which would be taken at whatever point of the second the test arrived at
-  // (the icon runs ahead for a second and starts again from the report, so a reading taken late is a reading of a
-  // moving icon that is about to be behind the one before it).
-  const reported = await page.evaluate(() => MB.test.toPoint(40.005, -100.02));
-  const map = await page.locator('#map').boundingBox();
-  const icon = async () => { const b = await plane.boundingBox(); return { x: b.x + b.width / 2 - map.x, y: b.y + b.height / 2 - map.y }; };
-  const view = await page.evaluate(() => MB.test.view());
-
-  // 450 kt due east is about 30 px a second at this zoom: within a second of any moment the icon is well east of
-  // the place it was last reported at
-  await expect.poll(async () => (await icon()).x - reported.x,
-    { message: 'the icon is carried on east of the position it was reported at', timeout: 8000 }).toBeGreaterThan(8);
-  expect(Math.abs((await icon()).y - reported.y), 'and not north or south: its track is due east').toBeLessThan(3);
-  expect(await page.evaluate(() => MB.test.view()), 'the map itself stayed where it was').toEqual(view);
+  const watching = placesOf(page, 3000);
+  opts.east = 0.01; // every report from here on
+  const seen = await watching;
+  expect(seen.length, 'the old place and the new one, nothing in between: ' + JSON.stringify(seen.slice(0, 5))).toBe(2);
+  const [before, after] = await page.evaluate(() => [MB.test.toPoint(40.005, -100.02), MB.test.toPoint(40.005, -100.01)]);
+  expect(apart(before, after), 'the two are well apart on the screen').toBeGreaterThan(20);
+  expect(apart(seen[0], before), 'first where it was reported').toBeLessThan(1.5);
+  expect(apart(seen[1], after), 'then where the new report puts it').toBeLessThan(1.5);
 });
 
 test('a click on an aircraft opens details that follow it, and a drawing tool keeps the click', async ({ page }) => {
@@ -181,11 +204,9 @@ test('a click on an aircraft opens details that follow it, and a drawing tool ke
   await page.keyboard.press('Escape');
   await expect(popup, 'dismissed, and off the page before the next one opens').toHaveCount(0);
 
-  // the airliner is moving, so its details travel with it (clicked through the mouse: an element on its way
-  // somewhere is one Playwright will not click of its own accord)
+  // the airliner is reported further east every second, and its details go with it
   const plane = one(page, 'TEST123');
-  const where = await plane.boundingBox();
-  await page.mouse.click(where.x + where.width / 2, where.y + where.height / 2);
+  await plane.click();
   const shown = page.locator('.mb-data-popup');
   await expect(popup.locator('.mb-popup-title')).toContainText('TEST123');
   // (where it is centered, not its left edge: the box itself grows and shrinks as the details are written again)

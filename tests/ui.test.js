@@ -66,30 +66,13 @@ test('only what the map draws to be clicked is in the pointer\'s way', () => {
   assert.match(css, /\.mb-marker-icon\.mb-interactive \{ pointer-events: auto; \}/, 'only an object that is meant to be clicked does');
 });
 
-test('aircraft icons glide only between position reports, never through a zoom', () => {
-  // an icon's own transition-duration (transition-property defaults to all) would glide every move, a zoom included
-  assert.doesNotMatch(js['adsb.js'], /style\.transition(Duration)?\s*=/, 'js/adsb.js sets no transition on an icon itself');
-  // The slide itself is the kit's and no longer a transition in the stylesheet: the map places every icon afresh on
-  // each of its frames, and a transition would be restarted by every one of them. What js/adsb.js says is unchanged
-  // - the icon's "glide" class and its --glide, over the pane's "smooth" - and the kit reads exactly those three.
-  assert.doesNotMatch(css, /transition: transform var\(--glide/, 'css/app.css no longer slides an icon with a transition');
-  const kit = js['mapkit/html.js'];
-  assert.match(kit, /classList\.contains\('glide'\)/, 'the kit slides an icon marked "glide"');
-  assert.match(kit, /getPropertyValue\('--glide'\)/, 'for as long as that icon\'s --glide says');
-  assert.match(kit, /classList\.contains\('smooth'\)/, 'and only while its pane is "smooth"');
-  assert.match(js['adsb.js'], /'zoomstart', \(\) => \{[^}]*classList\.remove\('smooth'\)/, 'a zoom switches the glide off');
-});
-
-test('aircraft icons show where the aircraft is now: carried on from each report, not gliding up to it', () => {
-  const place = /place\(now, all\) \{([\s\S]*?)\n    \},/.exec(js['adsb.js']);
-  assert.ok(place, 'js/adsb.js has place(now, all)');
-  const body = place[1];
-  // first where it is now with the glide off, the style applied, then the glide on to where its next report is due
-  assert.ok(body.indexOf("remove('glide')") < body.indexOf('this.at(e, now)'), 'placed at now with its glide off');
-  assert.ok(body.indexOf('this.at(e, now)') < body.indexOf('offsetWidth') && body.indexOf('offsetWidth') < body.indexOf("add('smooth')"), 'applied before the glide is switched on');
-  assert.ok(body.indexOf("add('glide')") < body.indexOf('this.at(e, e.until)'), 'then glides on to its next report');
-  assert.match(body, /all \|\| e\.placed !== e\.until/, 'only icons with a new report (all after a zoom): the rest glide on');
-  assert.match(js['adsb.js'], /'zoomend', \(\) => \{[^}]*this\.place\(/, 'the glide picks up again after a zoom');
+test('aircraft icons stand where the aircraft was last reported: nothing slides them or works out where they might be', () => {
+  // (that they do stand there is tested in tests/adsb.test.js and, in the browser, in tests/e2e/live.spec.js)
+  assert.doesNotMatch(js['adsb.js'], /glide'|'smooth'|transition/, 'js/adsb.js asks for no slide and sets no transition');
+  assert.doesNotMatch(js['adsb.js'], /'zoomstart'/, 'and has nothing to stop when the map zooms');
+  const rules = css.match(/[^{}]*\.(?:mb-ac|mb-adsb-pane|mb-marker-icon)\b[^{}]*\{[^}]*\}/g);
+  assert.ok(rules && rules.length > 5, 'the rules for the icons are found');
+  rules.forEach(r => assert.doesNotMatch(r, /transition/, 'no transition on an aircraft icon: ' + r.trim()));
 });
 
 test('the community networks and aisstream.io wait for zoom 8; your own receivers show at any zoom', () => {

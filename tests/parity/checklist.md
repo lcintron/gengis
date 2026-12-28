@@ -201,7 +201,7 @@ over.
 | DT-05 | Files dropped on the map | manual:W,B | | |
 | DT-06 | GeoJSON export and import as objects | manual:W,B | | |
 | LV-01 | Aircraft icons by type, turned by track, colored by altitude, labeled from zoom 8 | e2e:live.spec.js + unit:adsb.test.js | | |
-| LV-02 | Icons glide between reports and do not jump on zoom | e2e:live.spec.js (the glide) + manual:W,A (no jump on a zoom) | | |
+| LV-02 | An aircraft is drawn where it was last reported, at once, and does not jump on zoom | e2e:live.spec.js (the position) + manual:W,A (no jump on a zoom) | | |
 | LV-03 | Click opens a popup that follows; drawing tools click through | e2e:live.spec.js | | |
 | LV-04 | Legend, type filters, ground toggle | e2e:live.spec.js | | |
 | LV-05 | Community networks in the native apps | manual:W,A | | |

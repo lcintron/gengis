@@ -29,7 +29,7 @@ function makeAdsb() {
     getCenter: () => ({ wrap: () => ({ lat: 40.64, lng: -73.78, distanceTo: () => 30000 }) }),
     getBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }),
     viewBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }), // flat, the view itself
-    removeLayer: m => { layers.delete(m); }, closePopup() {},
+    removeLayer: m => { layers.delete(m); }, closePopup() {}, setView(ll, zoom) { map.view = [ll[0], ll[1], zoom]; },
     attributionControl: { addAttribution() {}, removeAttribution() {} }
   };
   const L = {
@@ -40,6 +40,10 @@ function makeAdsb() {
       return m;
     },
     divIcon: o => o,
+    popup() {
+      const p = { options: {}, setLatLng(x) { p.ll = x; return p; }, setContent(n) { p.node = n; return p; }, getContent: () => p.node, on() { return p; }, openOn() { return p; } };
+      return p;
+    },
     // a map control: it keeps the element its onAdd returns, and setPosition re-adds that same element in the other
     // corner, as Leaflet's does (`adds`: how many times it was added, so a needless move shows)
     Control: {
@@ -160,10 +164,41 @@ test('ADS-B: the position shown is the freshest by the data\'s own age, not the 
   app.rx([ac('a00001', 40.2, -73, { seen_pos: 6, seen: 0.2 })]); // the receiver last heard a position 6 s ago
   await app.poll('adsbfi'); await app.poll('adsblol'); await app.poll('dump1090');
   assert.equal(app.one('a00001').info.lat, 40.3);
-  const [[lat, lon], ...more] = app.markersAt();
-  assert.equal(more.length, 0);
-  assert.equal(lat, 40.3, 'at the freshest report (heading east: carried on along its track, js/adsb.js place)');
-  assert.ok(Math.abs(lon + 73) < 0.01);
+  assert.deepEqual(app.markersAt(), [[40.3, -73]], 'one icon, at the freshest report exactly');
+});
+
+test('ADS-B: a fast aircraft stands where it was reported until a newer report, then is there at once, its details too', async () => {
+  const app = makeAdsb();
+  app.on('dump1090');
+  const report = lon => app.rx([ac('a00009', 40.3, lon, { gs: 450, flight: 'FAST1   ' })]);
+  report(-73);
+  await app.poll('dump1090');
+  const e = app.one('a00009');
+  app.A.renderLookup = () => {}; // (the look-up box is filled in the page only)
+  app.A.select(e.id);
+  const at = (lon, when) => {
+    assert.deepEqual(app.markersAt(), [[40.3, lon]], 'the icon ' + when);
+    assert.deepEqual([...app.A.popup.ll], [40.3, lon], 'the details ' + when);
+  };
+  at(-73, 'as first reported');
+  // the same position again and again, and the map drawn in between (a pan does that)
+  for (let ms = 250; ms <= 2500; ms += 250) {
+    app.advance(250);
+    if (ms % 1000 === 0) { report(-73); await app.poll('dump1090'); } else app.A.render();
+    at(-73, ms + ' ms on');
+  }
+  const icon = e.marker, put = [];
+  const setLatLng = icon.setLatLng;
+  icon.setLatLng = ll => { put.push([ll[0], ll[1]]); return setLatLng(ll); };
+  report(-72.99);
+  await app.poll('dump1090');
+  at(-72.99, 'on the new report');
+  assert.equal(e.marker, icon, 'the same icon');
+  assert.deepEqual(put, [[40.3, -72.99]], 'put there in one step');
+  app.advance(700);
+  await app.A.find('FAST1');
+  assert.deepEqual(app.MB.map.view, [40.3, -72.99, 9], '"Find aircraft" goes to the reported position');
+  at(-72.99, 'once found');
 });
 
 test('ADS-B: a receiver that gives no position age (the original dump1090) does not pass an old position off as new', async () => {
