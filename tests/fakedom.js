@@ -14,7 +14,7 @@ function makeElement(tag, doc) {
     ownerDocument: doc,
     parentNode: null,
     children: [],
-    // Plain properties, plus the two ways a custom property is read and written (--glide, on a live icon).
+    // Plain properties, plus the two ways a custom property is read and written (--mb-bearing, on the map).
     style: {
       setProperty(k, v) { this[k] = String(v); },
       getPropertyValue(k) { return this[k] === undefined ? '' : this[k]; },

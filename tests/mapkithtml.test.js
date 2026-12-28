@@ -7,7 +7,7 @@
 // and how far the map is moved to bring it into view, and the wait before a hover tip opens. None of that needs a
 // browser: the engine is the same fake as tests/mapkitmap.test.js uses, and the page is tests/fakedom.js. What does
 // need a real browser - that nothing drifts against the base map while the view moves, that a click on a marker is
-// not also a click on the map, dragging, the slide between position reports - is in tests/e2e/markers.spec.js.
+// not also a click on the map, dragging - is in tests/e2e/markers.spec.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -96,15 +96,7 @@ function fakeEngine(container, options) {
   return gl;
 }
 
-// The clock the kit reads for the slide between position reports, and the frames it asks the page for: a test moves
-// both by hand.
-let clock = 0;
-let frames = [];
-const nextFrame = () => { const due = frames; frames = []; due.forEach(fn => fn()); };
-
 function load(options) {
-  clock = 0;
-  frames = [];
   const doc = makeDocument(['map']);
   const container = doc.getElementById('map');
   container.clientWidth = SIZE.x;
@@ -117,8 +109,7 @@ function load(options) {
   };
   const win = makeWindow(doc, {
     maplibregl,
-    performance: { now: () => clock },
-    requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
+    requestAnimationFrame: () => 0,
     cancelAnimationFrame() {}
   });
   const ctx = Object.assign({
@@ -563,72 +554,6 @@ test('a press with Ctrl or the right button never starts a drag', () => {
 
 /* ---------------------------------------------------------------- live icons */
 
-test('a live icon slides to where it will be, and the slide ends the moment its pane stops being smooth', () => {
-  const { kit, map, gl } = load();
-  const pane = map.createPane('mb-adsb');
-  const m = kit.marker([40, -100], { pane: 'mb-adsb', icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
-  const el = m.getElement();
-  const from = posOf(el);
-
-  pane.classList.add('smooth');
-  el.classList.add('glide');
-  el.style.setProperty('--glide', '10.00s');
-  m.setLatLng([40, -99.9]);
-  assert.deepEqual(m.getLatLng().lng, -99.9, 'its own place is already the far end of the slide');
-  const atStart = posOf(el);
-  near(atStart.x, from.x, 1.5, 'but the drawing has barely left where it was');
-
-  clock = 4000; // four seconds of a ten second slide
-  gl.fire('render');
-  const partway = posOf(el);
-  const whole = expected([40, -99.9]);
-  assert.ok(partway.x > from.x && partway.x < whole.x, 'and it is on its way, not there yet');
-
-  // the map zooms: the live feeds take "smooth" off the pane, which ends the slide where it was going
-  pane.classList.remove('smooth');
-  gl.fire('render');
-  near(posOf(el).x, whole.x, 1e-6, 'the icon is at its place at once');
-});
-
-test('a slide runs on frames of the kit\'s own, because the engine draws none while the view is still', () => {
-  const { kit, map, gl } = load();
-  const pane = map.createPane('mb-adsb');
-  pane.classList.add('smooth');
-  const m = kit.marker([40, -100], { pane: 'mb-adsb', icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
-  const el = m.getElement();
-  el.classList.add('glide');
-  el.style.setProperty('--glide', '4.00s');
-  const from = posOf(el).x;
-  m.setLatLng([40, -99.9]);
-
-  // nothing of the engine's happens: the view is where it was, and it draws no frame
-  clock = 2000;
-  nextFrame();
-  const half = posOf(el).x;
-  const whole = expected([40, -99.9]).x;
-  assert.ok(half > from && half < whole, 'halfway through, the icon is halfway there');
-
-  clock = 4100;
-  nextFrame();
-  near(posOf(el).x, whole, 1e-6, 'and at the end of the time it is where it was told to go');
-  nextFrame();
-  assert.equal(map._sliding.size, 0, 'nothing is left being slid, so the frames stop');
-  gl.fire('render'); // (and an ordinary frame of the engine's still places it where it is)
-  near(posOf(el).x, whole, 1e-6);
-});
-
-test('an icon told to move with no slide on it simply moves', () => {
-  const { kit, map } = load();
-  const pane = map.createPane('mb-adsb');
-  pane.classList.add('smooth');
-  const m = kit.marker([40, -100], { pane: 'mb-adsb', icon: kit.divIcon({ iconSize: [20, 20] }) }).addTo(map);
-  m.getElement().classList.remove('glide');
-  m.setLatLng([40, -99.9]);
-  near(posOf(m.getElement()).x, expected([40, -99.9]).x, 1e-6);
-});
-
-/* ---------------------------------------------------------------- a text, shown */
-
 test('a text object is a box of its words, read-only until the editor lands', () => {
   const { kit, map } = load();
   const t = kit.marker([40, -100], { textMarker: true, text: 'Two\nlines' }).addTo(map);
@@ -718,21 +643,6 @@ test('an object taken off the map and put back outside the view is drawn again w
   assert.equal(m.getElement().style.visibility, '', 'it is shown again');
   const want = expected([40, -140], [40, -140]);
   near(posOf(m.getElement()).x, want.x, 1e-6, 'and placed, not left at the map\'s corner');
-});
-
-test('a sliding icon taken off the map ends its slide, so the frame loop stops', () => {
-  const { kit, map } = load();
-  const pane = map.createPane('mb-adsb');
-  pane.classList.add('smooth');
-  const m = kit.marker([40, -100], { pane: 'mb-adsb', icon: kit.divIcon({ iconSize: [10, 10] }) }).addTo(map);
-  m.getElement().classList.add('glide');
-  m.getElement().style.setProperty('--glide', '5.00s');
-  m.setLatLng([40, -99.99]);
-  assert.equal(map._sliding.size, 1, 'it is being slid');
-  map.removeLayer(m);
-  assert.equal(map._sliding.size, 0, 'and nothing is left being slid when it goes');
-  nextFrame();
-  assert.equal(frames.length, 0, 'so no further frame is asked for');
 });
 
 test('a tip waiting for the pointer to rest survives the pointer crossing the drawing it is over', () => {

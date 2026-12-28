@@ -5,7 +5,7 @@
 //
 // These are the parts only a real engine can answer for - above all that nothing drifts against the base map, which
 // is the first thing an eye notices. Everything that is arithmetic alone (an icon's box and anchor, which side a tip
-// goes on, how far a bubble moves the map, the wait before a hover tip, the slide between position reports) is in
+// goes on, how far a bubble moves the map, the wait before a hover tip) is in
 // tests/mapkithtml.test.js, with no browser.
 //
 // What is drawn is found by the app's own classes (.mb-pin, .mb-popup-box) and by MB.test; no spec names the map

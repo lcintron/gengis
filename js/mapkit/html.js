@@ -24,14 +24,6 @@
  * page, because what is drawn in it still has to be measurable - a text's box is sized from the words in it, and a
  * project load styles every text it holds, wherever the view happens to be.
  *
- * A live icon that is told to carry on to where it will be (js/adsb.js, js/ais.js: the "glide" class and a --glide
- * length) slides there over that time. The slide is the kit's own, not the element's CSS transition, because the
- * transform is written afresh on every frame and a transition would be restarted by each of them. It is linear and
- * in the projection, which is what the transition was; the object's own place stays the one it was told to glide to,
- * and taking "smooth" off the pane (which a zoom does) ends the slide at once, as removing the rule did. The engine
- * draws no frame while the view is still, so a slide runs on frames of the kit's own, and only the icons sliding are
- * placed on them: the map itself is not redrawn for an aircraft moving a few pixels.
- *
  * ---------------------------------------------------------------- pointers and the keyboard
  * One dispatcher, on the engine's canvas container, finds what was pressed by walking up from the element the event
  * reached - exactly as the previous library did, and with the same rules: a click on an object is the object's and
@@ -46,7 +38,6 @@ window.MB = window.MB || {};
 
   const kit = MB.kit;
   const { DomUtil, DomEvent, point, latLng, stamp, extend } = kit;
-  const now = () => (window.performance && window.performance.now ? window.performance.now() : Date.now());
 
   // How far outside the view an element is still placed, in px. Beyond it nothing is drawn and nothing is measured.
   const OFF_SCREEN_PAD = 256;
@@ -124,26 +115,6 @@ window.MB = window.MB || {};
     _placeOne(obj) {
       if (!this._htmlOn) return;
       obj._mbPlace(projector(this, true), this.getSize());
-    },
-
-    /* Something is sliding (a live icon on its way to where its next report is due). The engine draws no frame while
-     * the view is still, so these are placed from a frame of the kit's own until the last slide is over - which
-     * costs one transform per sliding icon and leaves the map itself untouched. */
-    _slide(obj) {
-      this._sliding = this._sliding || new Set();
-      this._sliding.add(obj);
-      if (this._slideFrame || !window.requestAnimationFrame) return;
-      const step = () => {
-        this._slideFrame = 0;
-        if (!this._sliding.size) return;
-        const project = projector(this), size = this.getSize();
-        for (const o of Array.from(this._sliding)) {
-          o._mbPlace(project, size);
-          if (!o._glide) this._sliding.delete(o);
-        }
-        if (this._sliding.size) this._slideFrame = window.requestAnimationFrame(step);
-      };
-      this._slideFrame = window.requestAnimationFrame(step);
     },
 
     /* ---------------------------------------------------------------- what was pressed */
@@ -409,10 +380,6 @@ window.MB = window.MB || {};
       if (this._sunk) { map.drawing().drop(this); this._sunk = false; this._drawBox = null; return; }
       if (this.dragging && this.dragging.enabled()) { this.options.draggable = true; this.dragging.removeHooks(); }
       delete this.dragging;
-      // A slide it was in the middle of ends with it: otherwise every aircraft that goes stays in the map's set of
-      // sliding objects, and the frame loop that carries them runs for the rest of the session.
-      this._glide = null;
-      if (map._sliding) map._sliding.delete(this);
       map._htmlRemove(this);
       this._removeIcon();
       this._removeShadow();
@@ -523,39 +490,16 @@ window.MB = window.MB || {};
 
     setLatLng(latlng) {
       const oldLatLng = this._latlng;
-      const to = latLng(latlng);
-      this._startGlide(oldLatLng, to);
-      this._latlng = to;
+      this._latlng = latLng(latlng);
       if (this._sunk) this._touchDrawing();
       else if (this._map) this._map._placeOne(this);
       return this.fire('move', { oldLatLng, latlng: this._latlng });
     },
 
-    /* The slide a live icon was told to make (see the head of this file). Its own place is already the far end of it;
-     * only the drawing is behind, and only until the time the icon named has run out. */
-    _startGlide(from, to) {
-      this._glide = null;
-      const el = this._icon;
-      if (!el || !from || !el.classList.contains('glide') || !gliding(el)) return;
-      const secs = parseFloat(el.style.getPropertyValue('--glide'));
-      if (!(secs > 0)) return;
-      this._glide = { from: kit.mercator(from), to: kit.mercator(to), start: now(), ms: secs * 1000 };
-      if (this._map) this._map._slide(this);
-    },
-    // Where it is drawn now: its place, or how far along the slide it has come.
-    _drawnLatLng() {
-      const g = this._glide;
-      if (!g) return this._latlng;
-      if (!gliding(this._icon)) { this._glide = null; return this._latlng; } // the pane's slide was switched off
-      const t = (now() - g.start) / g.ms;
-      if (t >= 1) { this._glide = null; return this._latlng; }
-      return kit.unmercator(point(g.from.x + (g.to.x - g.from.x) * t, g.from.y + (g.to.y - g.from.y) * t));
-    },
-
     _mbPlace(project, size) {
       const el = this._icon;
       if (!el) return;
-      const p = project(this._drawnLatLng());
+      const p = project(this._latlng);
       const off = p.x < -OFF_SCREEN_PAD || p.y < -OFF_SCREEN_PAD || p.x > size.x + OFF_SCREEN_PAD || p.y > size.y + OFF_SCREEN_PAD;
       // Hidden, not taken out of the page: an element with display:none has no size, and a text's box is sized from
       // the words in it the moment it is styled - which happens on every project load, for every object outside the
@@ -585,10 +529,6 @@ window.MB = window.MB || {};
       panInside(map, this._latlng, anchor, size.subtract(anchor));
     }
   });
-
-  // Whether the pane this element is in is sliding at all: the live feeds switch the slide off for a zoom by taking
-  // "smooth" off the pane, and that ends a slide already under way (css/app.css used to do the same).
-  function gliding(el) { const pane = el && el.parentNode; return !!(pane && pane.classList && pane.classList.contains('smooth')); }
 
   // One element at one pixel of the map. Written only when it has really moved, so an idle frame costs nothing.
   function setPos(el, p, owner) {
@@ -678,7 +618,6 @@ window.MB = window.MB || {};
       }
       const latlng = map.containerPointToLatLng(map.mouseEventToContainerPoint(at).subtract(this._grab));
       marker._latlng = latlng;
-      marker._glide = null;
       map._placeOne(marker);
       marker.fire('move', { latlng, oldLatLng: this._oldLatLng, originalEvent: e })
         .fire('drag', { latlng, oldLatLng: this._oldLatLng, originalEvent: e });
