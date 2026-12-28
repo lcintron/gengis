@@ -24,13 +24,17 @@ window.MB = window.MB || {};
     return out;
   }
 
+  // Whether the middle figure and the end one both fit under the bar, told without measuring them: the width of a
+  // character, and the room between the two that keeps "300" beside "about 600 m" from reading as one line.
+  const CHAR_PX = 6, GAP_PX = 16;
+
   MB.TwoBlockScale = L.Control.extend({
     options: { position: 'bottomright', maxWidth: 200 },
 
     onAdd(map) {
       this._map = map;
       this._el = L.DomUtil.create('div', 'mb-scale');
-      this._labels = null; this._w = this._mid = this._end = null; // (built, and written, afresh)
+      this._labels = null; this._w = this._mid = this._end = this._showMid = null; // (built, and written, afresh)
       L.DomEvent.disableClickPropagation(this._el);
       map.on('move zoom zoomend moveend resize', this.update, this);
       this.update();
@@ -51,9 +55,11 @@ window.MB = window.MB || {};
       const total = block * 2;
       const width = Math.round(this.options.maxWidth * total / (maxMeters * perMeter));
       // Tilted, the bar is true for the row of ground across the middle of the screen and nothing else: the
-      // nearer ground is drawn larger and the farther smaller, so the distance is said to be about that.
-      const about = map.getPitch && map.getPitch() ? '\u2248\u2009' : '';
-      const mid = about + fmt(block), end = about + fmt(total) + ' ' + unit;
+      // nearer ground is drawn larger and the farther smaller, so the distance is said to be about that - once, at
+      // the end, and on a bar too short for that and the middle figure the middle one is left out.
+      const tilted = !!(map.getPitch && map.getPitch());
+      const mid = fmt(block), end = (tilted ? '\u2248\u2009' : '') + fmt(total) + ' ' + unit;
+      const showMid = !tilted || width / 2 >= (mid.length / 2 + end.length) * CHAR_PX + GAP_PX;
       if (!this._labels) {
         this._el.innerHTML = '<div class="mb-scale-bar"><span></span><span></span></div><div class="mb-scale-labels"><span>0</span><span></span><span></span></div>';
         this._labels = this._el.querySelectorAll('.mb-scale-labels span');
@@ -61,6 +67,7 @@ window.MB = window.MB || {};
       if (width !== this._w) { this._el.style.width = width + 'px'; this._w = width; }
       if (mid !== this._mid) { this._labels[1].textContent = mid; this._mid = mid; }
       if (end !== this._end) { this._labels[2].textContent = end; this._end = end; }
+      if (showMid !== this._showMid) { this._labels[1].style.display = showMid ? '' : 'none'; this._showMid = showMid; }
     }
   });
 })(window.MB);

@@ -4,7 +4,7 @@
 // finger and by tapping; and the toolbar moved to the other side. (Run with: npm run e2e)
 'use strict';
 const { test, expect } = require('@playwright/test');
-const { guard, start, touchDrag, tool, features } = require('./support/app');
+const { guard, start, touchDrag, tool, features, still } = require('./support/app');
 
 guard(test);
 
@@ -106,6 +106,20 @@ test('turned sideways the map is fitted to its new size, and a panel beside it t
   await page.keyboard.press('ArrowLeft');
   await expect.poll(async () => (await fitted(page)).element.x, { message: 'the keys move it too' }).toBeLessThan(narrowed - 20);
   await expect.poll(() => fits(page), { message: 'and the map fits that as well' }).toBe(true);
+});
+
+test('the scale bar\'s figures do not run into each other on a tilted map', async ({ page }) => {
+  await start(page);
+  for (const pitch of [20, 60]) {
+    for (const zoom of [6, 13.25, 14, 14.5, 15]) {
+      await page.evaluate(([z, p]) => { MB.test.setView(40, -100, z); MB.test.setCamera(0, p); }, [zoom, pitch]);
+      await still(page);
+      const boxes = await page.locator('.mb-scale-labels span').evaluateAll(els => els.filter(e => e.offsetWidth)
+        .map(e => { const r = e.getBoundingClientRect(); return { text: e.textContent, x0: r.left, x1: r.right }; }));
+      expect(boxes[boxes.length - 1].text, 'the end figure says the distance is about that').toMatch(/^\u2248/);
+      boxes.slice(1).forEach((b, i) => expect(b.x0, `zoom ${zoom} pitch ${pitch}: "${boxes[i].text}" ends before "${b.text}" begins`).toBeGreaterThanOrEqual(boxes[i].x1));
+    }
+  }
 });
 
 test('the zoom buttons are out of the way on a phone, and the map\'s own buttons take a finger', async ({ page }) => {

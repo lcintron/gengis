@@ -15,17 +15,17 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 // A span of the labels row, and the element the bar lives in: only what js/scale.js really touches.
 function fakeEl() {
-  const spans = [{ textContent: '0' }, { textContent: '' }, { textContent: '' }];
+  const spans = ['0', '', ''].map(textContent => ({ textContent, style: {} }));
   return { className: '', style: {}, set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; },
     querySelectorAll: () => spans, spans };
 }
 
 // The map as the bar asks it: the view's size, two places across the middle of the screen, and the meters between
 // them - so many meters a pixel, exactly, because what is being tested is the bar and not a projection's rounding.
-function fakeMap(metersPerPixel) {
+function fakeMap(metersPerPixel, pitch) {
   return {
     getSize: () => ({ x: 1000, y: 600 }),
-    getPitch: () => 0,
+    getPitch: () => pitch || 0,
     containerPointToLatLng: p => ({ lat: 40, lng: -100 + p[0] * metersPerPixel / 85000, px: p[0] }),
     distance: (a, b) => Math.abs(b.px - a.px) * metersPerPixel,
     on() {}, off() {}
@@ -62,6 +62,18 @@ test('the bar says the two distances across its own width, in the units of the s
     assert.equal(g.el.spans[2].textContent, '400 m');
     assert.equal(g.el.style.width, '200px', 'and the bar is as wide as the distance it names');
   } finally { g.done(); }
+});
+
+test('tilted, the end figure alone says the distance is about that, and the middle one goes where both do not fit', () => {
+  const g = load(2);
+  const at = (metersPerPixel, pitch) => {
+    g.bar._map = fakeMap(metersPerPixel, pitch);
+    g.bar.update();
+    return { mid: g.el.spans[1].textContent, midShown: g.el.spans[1].style.display !== 'none', end: g.el.spans[2].textContent, px: parseFloat(g.el.style.width) };
+  };
+  assert.deepEqual(at(2, 40), { mid: '200', midShown: true, end: '\u2248\u2009400 m', px: 200 }, 'room for both');
+  assert.deepEqual(at(4.9, 40), { mid: '300', midShown: false, end: '\u2248\u2009600 m', px: 122 }, 'a short bar: the end figure alone');
+  assert.deepEqual(at(4.9, 0), { mid: '300', midShown: true, end: '600 m', px: 122 }, 'flat, it is the bar it always was');
 });
 
 test('a figure the bar has written before is not written out again: a pan asks sixty times a second', () => {
