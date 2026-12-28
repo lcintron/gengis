@@ -882,7 +882,9 @@ window.MB = window.MB || {};
       window.addEventListener('mousemove', measure, true);
       const released = e => {
         const p = this._press;
-        if (!p || !p.down || e.button !== p.button) return;
+        // The button that went down, or no button left down at all: Firefox on a Mac calls Ctrl and a press the right
+        // button, and its release the left one where Ctrl was let go of first.
+        if (!p || !p.down || (e.button !== p.button && e.buttons !== 0)) return;
         measure(e);
         this._pressEnds();
       };

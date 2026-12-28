@@ -917,8 +917,9 @@ test('a right-press let go of outside the map is over, and leaves nothing for th
   // another button coming up is not this one, and a press the page was never told the end of does not outlive the next
   down(300, 2);
   held();
-  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0 });
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0, buttons: 2 });
   assert.deepEqual([menus, done], [0, 0]);
+  assert.equal(map._press.down, true, 'the right button is still down');
   down(300, 0);
   win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0 });
   assert.deepEqual([menus, done], [0, 0], 'dropped when the next press begins');
@@ -938,6 +939,13 @@ test('a right-press let go of outside the map is over, and leaves nothing for th
   win.dispatch('pointerup', { clientX: 300, clientY: 200, button: 2 });
   win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 2 });
   assert.deepEqual([menus, done], [1, 1]);
+
+  // Ctrl and a press on a Mac, with Ctrl let go of first: down as the right button and up as the left, none left down
+  down(300, 2);
+  held();
+  win.dispatch('mouseup', { clientX: 300, clientY: 200, button: 0, buttons: 0 });
+  assert.equal(map._press.down, false, 'the press is over');
+  assert.deepEqual([menus, done], [2, 2]);
 });
 
 test('the menu is the app\'s own, and the browser\'s never appears over the map', () => {
