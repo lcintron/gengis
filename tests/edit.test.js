@@ -112,7 +112,7 @@ function load() {
     // The press as the facade measures it (js/mapkit/map.js): how far the hand has gone since the button went
     // down, and what is waiting for it to come up. A press that moved is a drag and no click on anything.
     _press: null, _pressEnders: null,
-    pressDragged: () => !!(map._press && map._press.far > 5),
+    pressDragged: () => !!(map._press && map._press.far >= 5),
     whenPressEnds(fn) {
       if (map._press && map._press.down) (map._pressEnders = map._pressEnders || []).push(fn);
       else fn();

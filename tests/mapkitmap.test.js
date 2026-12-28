@@ -807,6 +807,14 @@ test('a right-press that stayed still opens the menu, and one that turned the ma
   press({ x: 300, y: 200 }, { x: 360, y: 200 });
   assert.equal(seen.length, 1, 'a right-drag turned the map and opens no menu');
 
+  // the engine turns the map once the pointer is 5 px away in a straight line, so that is where the menu stops
+  for (const [x, y, opens] of [[4, 0, 1], [3, 3, 1], [5, 0, 0], [0, -5, 0], [4, 4, 0], [-3, 4, 0]]) {
+    const before = seen.length;
+    press({ x: 300, y: 200 }, { x: 300 + x, y: 200 + y });
+    assert.equal(seen.length - before, opens, `${x}, ${y}: ${opens ? 'a click' : 'a drag'}`);
+  }
+  seen.length = 1;
+
   // and the menu after it is a menu again: the drag is not held against the next press
   press({ x: 300, y: 200 }, { x: 300, y: 200 });
   assert.equal(seen.length, 2);

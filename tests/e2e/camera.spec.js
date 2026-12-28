@@ -696,3 +696,23 @@ test('a right-drag from bare map that ends over an object opens no menu of its',
     await page.evaluate(i => MB.removeFeature(i, { silent: true }), id);
   }
 });
+
+// One press does one thing: it turns the map, or it opens the menu. The two are decided in different places (the
+// engine and the app), so a hand that moves about as far as the line between them must not get both, or neither.
+test('a right-press turns the map or opens the menu, and never both', async ({ page }) => {
+  await start(page);
+  const a = await at(page, { x: 480, y: 360 });
+  for (const [x, y] of [[3, 3], [4, 0], [5, 0], [4, 4], [5, 5], [6, 0]]) {
+    // (turned to begin with: within 7 degrees of north the engine puts a turned map back to north)
+    await setCamera(page, 40, 20);
+    await still(page);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(a.x + x, a.y + y);
+    await page.mouse.up({ button: 'right' });
+    await still(page);
+    const c = await camera(page), moved = c.bearing !== 40 || c.pitch !== 20;
+    expect(await page.evaluate(() => MB.contextMenu.isOpen()), `${x}, ${y}: ${moved ? 'the map moved' : 'the map stood still'}`).toBe(!moved);
+    await page.evaluate(() => MB.contextMenu.hide());
+  }
+});

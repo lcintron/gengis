@@ -43,12 +43,13 @@ window.MB = window.MB || {};
   /* How far the pointer may move during a press and still have been a click, in pixels.
    *
    * One number for everything that has to tell a click from a drag: the engine is given it (its clickTolerance,
-   * which holds the pan, the turn and the tilt still until the pointer has moved that far), and the right-click
-   * menu below is opened by the same rule. The two have to agree - a hand that shifts three pixels while
+   * which holds the pan, the turn and the tilt still until the pointer is that far away, in a straight line), and
+   * the right-click menu below is opened by the same rule. The two have to agree - a hand that shifts three pixels while
    * right-clicking must either turn the map or open the menu, and never neither, which is what the engine's own
    * three pixels against a menu the engine drops the moment any handler has run gave: a twitch and no menu.
    */
   const CLICK_PX = 5;
+  const wasDrag = press => press.far >= CLICK_PX;
   // How far a drag sideways turns the map, in degrees for every pixel: a quarter turn in 300 px.
   const TURN_PER_PX = 0.3;
   const DEG = Math.PI / 180;
@@ -517,7 +518,7 @@ window.MB = window.MB || {};
     // Whether that press moved further than a click: what tells a drag from a click, for everything that has to
     // decide at the end of a press (the map's menu below, and the one something drawn on the page over the map
     // opens, js/mapkit/html.js). True of a drag that turned the map and of one that did not.
-    pressDragged() { const p = this.pressNow(); return !!(p && p.far > CLICK_PX); },
+    pressDragged() { const p = this.pressNow(); return !!(p && wasDrag(p)); },
     // What the pointer was over when the button went down: the element the menu belongs to.
     pressTarget() { const p = this.pressNow(); return p ? p.target : null; },
     // Once the button that is down comes up - at once if none is. What holds a menu until the end of a press that
@@ -864,7 +865,7 @@ window.MB = window.MB || {};
       }, true);
       const measure = e => {
         const p = this._press;
-        if (p && p.down) p.far = Math.max(p.far, Math.abs(e.clientX - p.x), Math.abs(e.clientY - p.y));
+        if (p && p.down) p.far = Math.max(p.far, Math.hypot(e.clientX - p.x, e.clientY - p.y));
       };
       window.addEventListener('mousemove', measure, true);
       const released = e => {
@@ -882,7 +883,7 @@ window.MB = window.MB || {};
       window.addEventListener('blur', broken); // (the window's own: a box in the page losing the keyboard does not bubble)
       const open = e => {
         const press = this.pressNow();
-        if (press && press.far > CLICK_PX) return; // a right-drag: it turned the map, and it opens nothing
+        if (press && wasDrag(press)) return; // a right-drag: it turned the map, and it opens nothing
         const ev = this._pointerEvent({ originalEvent: e });
         // What was under the pointer when the button went down, not where the hand ended up: the menu belongs to
         // what was pressed. (The event itself is handed on as it is, so the menu opens where the pointer is.)
