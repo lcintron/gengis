@@ -196,6 +196,8 @@ over.
 | ELEV-11 | Relief is credited while on, on the map and in an exported picture | e2e:terrain.spec.js + unit:terrain.test.js | | |
 | ELEV-12 | Relief is saved with the project, only when on; undo leaves it alone | unit:terrain.test.js + e2e:terrain.spec.js | | |
 | ELEV-13 | Ground seen before is shaded with no connection; ground never seen is simply not shaded, and is once the connection is back | e2e:terrain.spec.js + unit:terrain.test.js | | |
+| ELEV-14 | A Mapterhorn that is slow or gone holds up neither the base map nor anything else; tiles it did not give are asked for again by themselves, less and less often, and not while the page is hidden | e2e:terrain.spec.js + unit:terrain.test.js | | |
+| ELEV-15 | Relief switched while the graphics context is lost is as wanted once the map is back; an export that lacks some of it says so | e2e:terrain.spec.js + unit:terrain.test.js | | |
 
 ## Data and live
 

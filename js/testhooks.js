@@ -331,6 +331,19 @@ window.MB = window.MB || {};
         onBase: i > 0 && stack.slice(0, i).every(id => id.indexOf('mb-basemap') === 0) && !stack.slice(i + 1).some(id => id.indexOf('mb-basemap') === 0) };
     },
 
+    // The waits before relief tiles that did not come are asked for again, shortened (js/mapkit/terrain.js).
+    reliefAgain(ms) { MB.kit.terrain.againMs.splice(0, Infinity, ms); },
+    // The graphics context taken away as a driver does it, `during` run without one, and the context given back.
+    // Resolves once the map is drawn again.
+    withoutGraphics(during) {
+      const gl = MB.map.engine(), canvas = gl.getCanvas(), ext = canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+      return new Promise(resolve => {
+        gl.once('webglcontextlost', () => { during(); setTimeout(() => ext.restoreContext(), 100); });
+        gl.once('style.load', () => gl.once('idle', resolve));
+        ext.loseContext();
+      });
+    },
+
     // How many of a pane's labels the engine is really drawing at this moment (it answers for what is on screen).
     symbolsRendered(pane) {
       const gl = MB.map.engine();

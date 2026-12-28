@@ -16,11 +16,14 @@ const credits = page => page.locator('[data-mb="credits"]');
 const relief = page => page.evaluate(() => MB.test.relief());
 const OFF = { layers: 0, sources: 0, onBase: false }, ON = { layers: 1, sources: 1, onBase: true };
 
-// Answers with the list of what was asked for. net.down: no connection.
+// Answers with the list of what was asked for. net: { down } no connection, { error } a server in trouble, { hang } no
+// answer at all.
 async function service(page, net) {
   const asked = [];
   await page.route(HOST, route => {
     asked.push(route.request().url());
+    if (net && net.hang) return undefined;
+    if (net && net.error) return route.fulfill({ status: 503, headers: CORS, body: 'busy' });
     return net && net.down ? route.abort('failed') : route.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: rampPng(512) });
   });
   return asked;
@@ -29,11 +32,20 @@ async function tick(page, on) {
   await page.locator('.tabs button[data-tab="settings"]').click();
   await page.locator('#setRelief').setChecked(on);
 }
-// A piece of the map with nothing but the map in it, as the screen shows it.
+// A piece of the map with nothing but the map in it, as the screen shows it once nothing on it changes any more (the
+// app's opening picture fades over it for a moment).
 async function ground(page) {
   await still(page);
+  await page.waitForFunction(() => MB.test.baseMapIn());
   const b = await page.locator('#map').boundingBox();
-  return (await page.screenshot({ clip: { x: Math.round(b.x + b.width / 2) - 60, y: Math.round(b.y + b.height / 2) - 60, width: 120, height: 120 } })).toString('base64');
+  const clip = { x: Math.round(b.x + b.width / 2) - 60, y: Math.round(b.y + b.height / 2) - 60, width: 120, height: 120 };
+  for (let last = '', same = 0; ;) {
+    const now = (await page.screenshot({ clip })).toString('base64');
+    same = now === last ? same + 1 : 0;
+    if (same === 2) return now;
+    last = now;
+    await page.waitForTimeout(100);
+  }
 }
 const shows = (page, was, what) => expect.poll(() => ground(page), { message: what, timeout: 15000 }).toBe(was);
 const changes = (page, was, what) => expect.poll(() => ground(page), { message: what, timeout: 15000 }).not.toBe(was);
@@ -109,15 +121,57 @@ test('a second visit with no connection is shaded from this device; new ground i
   await changes(page, bare, 'the new ground is shaded');
 });
 
-test('an exported picture is credited for the relief in it', async ({ page }) => {
+test('a service that does not answer holds up no base map', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1300 });
+  await start(page, { tiles: true });
+  const asked = await service(page, { hang: true });
+  await tick(page, true);
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  const took = await page.evaluate(async () => {
+    const t = performance.now(), wait = ms => new Promise(r => setTimeout(r, ms));
+    MB.setBasemap('osm');
+    MB.test.setView(20, 20, 12);
+    await wait(100);
+    for (let n = null; n === null || n.asked < 20 || n.got < n.asked - n.canceled; await wait(50)) { n = MB.test.baseMapTally(); if (performance.now() - t > 25000) break; }
+    return performance.now() - t;
+  });
+  expect(took, 'a stalled tile is given up after 15 s').toBeLessThan(8000);
+  expect(asked.length, 'and the service is not flooded meanwhile').toBeLessThanOrEqual(14);
+});
+
+test('tiles a server in trouble did not give are asked for again by themselves', async ({ page }) => {
+  await start(page, { tiles: true });
+  await page.evaluate(() => MB.test.reliefAgain(700));
+  const net = { error: true }, asked = await service(page, net), plain = await ground(page);
+  await tick(page, true);
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  expect(await ground(page)).toBe(plain);
+  net.error = false;
+  await changes(page, plain, 'shaded, with nothing touched');
+  await still(page);
+  await page.waitForTimeout(300);
+  const n = asked.length;
+  await page.waitForTimeout(1800);
+  expect(asked.length, 'all there: nothing more is asked for').toBe(n);
+});
+
+test('switched while the graphics context is lost, relief is as wanted when it is back', async ({ page }) => {
   await start(page, { tiles: true });
   await service(page);
   await tick(page, true);
+  await page.evaluate(() => MB.test.withoutGraphics(() => MB.terrain.setRelief(false)));
+  expect(await relief(page)).toEqual(OFF);
+  await page.evaluate(() => MB.test.withoutGraphics(() => MB.terrain.setRelief(true)));
+  await expect.poll(() => relief(page)).toEqual(ON);
+});
+
+// The picture as the Export dialog makes it; the saving of the file is stopped at its last click, because a test leaves
+// nothing in anybody's Downloads folder. Answers with the words drawn on it and the line the dialog ends with.
+async function exported(page) {
   await page.evaluate(() => {
     window.drawnText = [];
     const proto = CanvasRenderingContext2D.prototype, was = proto.fillText;
     proto.fillText = function (text) { window.drawnText.push(String(text)); return was.apply(this, arguments); };
-    // the saving of the file is stopped at its last click: a test leaves nothing in anybody's Downloads folder
     window.savedFiles = [];
     const anchor = HTMLAnchorElement.prototype, click = anchor.click;
     anchor.click = function () {
@@ -129,9 +183,26 @@ test('an exported picture is credited for the relief in it', async ({ page }) =>
   await page.locator('#moreMenu [data-act="export"]').click();
   await page.locator('#exportDialog [data-k="scale"][data-v="1"]').click();
   await page.locator('#exportDialog [data-act="export"]').click();
-  await expect(page.locator('#mb-toast.show')).toContainText('Exported ');
+  await expect(page.locator('#mb-toast.show')).toContainText('Exported ', { timeout: 20000 });
   expect(await page.evaluate(() => window.savedFiles)).toHaveLength(1);
-  expect((await page.evaluate(() => window.drawnText)).join(' | ')).toContain('Mapterhorn, Copernicus GLO-30');
+  return { words: (await page.evaluate(() => window.drawnText)).join(' | '), line: await page.locator('.export-status').textContent() };
+}
+
+test('an exported picture waits for the relief and is credited for it', async ({ page }) => {
+  await start(page, { tiles: true });
+  await service(page);
+  await tick(page, true);
+  const got = await exported(page);
+  expect(got.words).toContain('Mapterhorn, Copernicus GLO-30');
+  expect(got.line).toMatch(/^Saved: /);
+  expect(got.line).not.toContain('relief');
+});
+
+test('an exported picture that lacks some of the relief says so', async ({ page }) => {
+  await start(page, { tiles: true });
+  await service(page, { error: true });
+  await tick(page, true);
+  expect((await exported(page)).line).toContain('some of the relief shading did not load');
 });
 
 test.describe('on a phone', () => {

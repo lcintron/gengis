@@ -54,7 +54,7 @@ function win(w, opts) {
   };
   const document = { visibilityState: 'visible', addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); } };
   const sandbox = {
-    window: { MB, indexedDB: w.idb, matchMedia: q => ({ matches: q === '(pointer: coarse)' && !!o.coarse }) },
+    window: { MB, indexedDB: w.idb, matchMedia: q => ({ matches: q === '(pointer: coarse)' && !!o.coarse }), innerWidth: (o.size || [])[0], innerHeight: (o.size || [])[1] },
     navigator: { deviceMemory: o.deviceMemory || 8 }, document, AbortController,
     localStorage: o.noStorage ? undefined : { getItem: k => (w.saved.has(k) ? w.saved.get(k) : null), setItem: (k, v) => w.saved.set(k, v) },
     fetch: () => { throw new Error('the module must not reach the network'); },
@@ -215,6 +215,38 @@ test('the budget is asked once for each download, never for a tile that is here'
   assert.equal((await T(c, 1500)).reason, 'limit');
   await c.w.tick(10 * MIN + 1);
   assert.equal((await T(c, 1500)).from, 'network');
+});
+
+test('a download that was called off counts for nothing, and a large window has more of them', async () => {
+  const a = win(world(null));
+  for (let i = 0; i < 1499; i++) await T(a, i);
+  for (let i = 0; i < 5; i++) {
+    a.net.holds.set(url(5000 + i), new Promise(() => {}));
+    const off = new AbortController(), p = T(a, 5000 + i, { signal: off.signal });
+    await settle();
+    off.abort();
+    await assert.rejects(p);
+  }
+  assert.equal(a.net.aborted.length, 5);
+  assert.equal((await T(a, 6000)).from, 'network', 'the last one there is');
+  assert.equal((await T(a, 6001)).reason, 'limit');
+
+  // forty screens of tiles, and never more than 4,000 of a free service
+  const most = async (w, h) => { const b = win(world(null), { size: [w, h] }); let n = 0; while (n < 5000 && (await T(b, n)).from === 'network') n++; return n; };
+  assert.equal(await most(1280, 800), 1500);
+  assert.equal(await most(5120, 1440), 3200);
+  assert.equal(await most(7680, 4320), 4000);
+});
+
+test('a kept tile that is due to be fetched again says so to a caller that only wants what is here', async () => {
+  const w = world();
+  const a = win(w);
+  await T(a, 1);
+  assert.equal('old' in (await T(a, 1, { local: true })), false);
+  const b = await nextVisit(a);
+  await w.tick(91 * 24 * 60 * MIN);
+  assert.equal((await T(b, 1, { local: true })).old, true);
+  assert.deepEqual(b.net.requests, []);
 });
 
 /* ---------------------------------------------------------------- what is remembered, and for how long */

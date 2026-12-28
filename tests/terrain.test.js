@@ -9,27 +9,60 @@ const { loadDraw, read } = require('./drawkit');
 
 const plain = v => JSON.parse(JSON.stringify(v));
 
-// A map with the relief's file on it. store: what MB.elevStore.get answers.
-function ready(store) {
-  const asked = [], dropped = [], protocols = {}, made = [];
+// A map with the relief's file on it, at the app's zoom 12: tiles of level 11. The device has the tiles in `stored`
+// ('z/x/y' -> what the store answers); the service answers with what `net` gives for one, or holds it back.
+function ready(net) {
+  const a = { local: [], asked: [], called: [], dropped: [], refreshed: [], made: [], stored: new Map(), timers: [], now: 0, protocols: {}, net: net || (() => TILE) };
   let context = null;
-  const a = loadDraw({ zoom: 12 }, ctx => {
+  Object.assign(a, loadDraw({ zoom: 12 }, ctx => {
     context = ctx;
     Object.assign(ctx, {
-      Blob: function (parts) { this.bytes = parts[0]; }, Uint8ClampedArray,
+      Blob: function (parts) { this.bytes = parts[0]; }, Uint8ClampedArray, AbortController,
       ImageData: function (w, h) { this.width = w; this.height = h; this.data = new Uint8ClampedArray(w * h * 4); },
-      createImageBitmap: async (what, opts) => { made.push({ what, opts }); if (what.bytes === 'junk') throw new Error('not a picture'); return { width: what.size || what.width || 512, height: what.height || 512, of: what }; }
+      createImageBitmap: async (what, opts) => { a.made.push({ what, opts }); if (what.bytes === 'junk') throw new Error('not a picture'); return { width: what.width || 512, height: what.height || 512, of: what }; }
     });
-    ctx.window.maplibregl.addProtocol = (scheme, fn) => { protocols[scheme] = fn; };
-  });
+    ctx.window.maplibregl.addProtocol = (scheme, fn) => { a.protocols[scheme] = fn; };
+  }));
+  a.listeners = {};
+  context.document.addEventListener = (t, fn) => { a.listeners[t] = fn; };
+  // a clock of its own: the waits before a tile is asked for again are what is looked at
+  context.setTimeout = (fn, ms) => { a.timers.push({ fn, at: a.now + (ms || 0) }); return a.timers.length; };
+  context.clearTimeout = n => { if (n) a.timers[n - 1].fn = null; };
+  a.tick = async ms => {
+    for (const end = a.now + (ms || 0); ;) {
+      await settle();
+      const next = a.timers.filter(t => t.fn && t.at <= end).sort((x, y) => x.at - y.at)[0];
+      if (!next) { a.now = end; return; }
+      a.now = next.at; const fn = next.fn; next.fn = null; fn();
+    }
+  };
+  a.hide = hidden => { context.document.hidden = hidden; a.listeners.visibilitychange(); };
+  a.gl.refreshTiles = (id, tiles) => { assert.equal(id, a.map._relief); tiles.forEach(t => a.refreshed.push(t.z + '/' + t.x + '/' + t.y)); };
+  a.base = true;
+  a.map.baseMapLoaded = () => a.base;
   a.MB.elevStore = {
-    get: async (src, z, x, y, o) => { asked.push({ src, z, x, y, signal: o.signal, budget: o.budget }); return store ? store(z, x, y) : { bytes: 'tile', status: 200, reason: null, from: 'network' }; },
-    drop: (...at) => dropped.push(at.join('/'))
+    async get(src, z, x, y, o) {
+      const key = z + '/' + x + '/' + y;
+      assert.equal(src, 'mapterhorn');
+      if (o && o.local) { a.local.push(key); if (o.signal) a.signal = o.signal; return a.stored.get(key) || { bytes: null, status: 0, reason: 'unstored', from: null }; }
+      a.asked.push(key);
+      if (!o) return a.stored.get(key);
+      const r = await Promise.race([a.net(key), new Promise((res, rej) => o.signal.addEventListener('abort', () => { a.called.push(key); rej(new Error('called off')); }))]);
+      if (r.bytes || r.reason === 'absent') a.stored.set(key, r);
+      return r;
+    },
+    drop: (src, z, x, y) => { a.dropped.push(z + '/' + x + '/' + y); a.stored.delete(z + '/' + x + '/' + y); }
   };
   vm.runInContext(read('js/mapkit/terrain.js'), context, { filename: 'terrain.js' });
-  const relief = () => a.gl.order.filter(id => id.startsWith('mb-relief'));
-  return Object.assign(a, { asked, dropped, protocols, made, relief, tile: (z, x, y, abort) => protocols['gengis-dem']({ url: 'gengis-dem://t/' + z + '/' + x + '/' + y }, abort) });
+  a.relief = () => a.gl.order.filter(id => id.startsWith('mb-relief'));
+  a.tile = (z, x, y, abort) => a.protocols['gengis-dem']({ url: 'gengis-dem://t/' + z + '/' + x + '/' + y }, abort);
+  a.refuse = async (z, x, y) => assert.rejects(a.tile(z, x, y), e => e.status === 404 && !/https?:|mapterhorn|\d/.test(e.message));
+  a.letGo = (z, x, y) => a.gl.fire('dataabort', { sourceId: a.map._relief, coord: { canonical: { z, x, y } } });
+  return a;
 }
+const settle = async () => { for (let i = 0; i < 12; i++) await null; };
+const TILE = { bytes: 'tile', status: 200, reason: null }, FAILED = { bytes: null, status: 500, reason: 'failed' }, SEA = { bytes: null, status: 404, reason: 'absent' };
+const never = () => new Promise(() => {});
 
 const baseMap = { kind: 'xyz', url: 'https://tiles.test/{z}/{x}/{y}.png', options: { maxZoom: 19 } };
 
@@ -81,47 +114,201 @@ test('what the engine is told: our own address, the depth of the data, and a sha
 
 /* ---------------------------------------------------------------- the tiles */
 
-test('a tile comes from the store and is handed on untouched, with the engine\'s own signal to call it off', async () => {
+test('a tile this device has is handed on untouched, with nothing asked for', async () => {
   const a = ready();
   a.map.setRelief(true);
+  a.stored.set('11/1068/722', TILE);
   const abort = new AbortController();
   const r = await a.tile(11, 1068, 722, abort);
   assert.equal(r.data.of.bytes, 'tile');
-  assert.deepEqual(a.asked.map(q => [q.src, q.z, q.x, q.y, q.signal === abort.signal]), [['mapterhorn', 11, 1068, 722, true]]);
+  assert.equal(a.signal, abort.signal);
   assert.deepEqual(plain(a.made[0].opts), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, 'the pixels are heights: nothing may touch them');
+  await a.tick();
+  assert.deepEqual(a.asked, []);
+  // one that is due to be fetched again is shown all the same
+  a.stored.set('11/1/1', Object.assign({ old: true }, TILE));
+  await a.tile(11, 1, 1);
+  assert.deepEqual(a.asked, ['11/1/1']);
 });
 
 test('where the service has nothing the ground is level at 0 m, a picture of its own for every tile', async () => {
-  const a = ready(() => ({ bytes: null, status: 404, reason: 'absent' }));
+  const a = ready();
   a.map.setRelief(true);
-  const one = (await a.tile(12, 1, 1)).data, two = (await a.tile(12, 1, 2)).data;
+  a.stored.set('11/1/1', SEA); a.stored.set('11/1/2', SEA);
+  const one = (await a.tile(11, 1, 1)).data, two = (await a.tile(11, 1, 2)).data;
   assert.notEqual(one, two, 'the engine gives each away');
   assert.deepEqual([one.width, Array.from(one.of.data.slice(0, 4)), Array.from(one.of.data.slice(-4))], [512, [128, 0, 0, 255], [128, 0, 0, 255]]);
 });
 
-test('a tile that does not come is refused without a word of where it was asked for, and asked for again once back online', async () => {
-  let down = true;
-  const a = ready(() => (down ? { bytes: null, status: 0, reason: 'failed' } : { bytes: 'tile', status: 200, reason: null }));
+test('no tile holds a place of the engine\'s while the service is waited for: it is refused at once, and given when it is there', async () => {
+  let answer;
+  const a = ready(() => new Promise(r => { answer = r; }));
   a.map.setRelief(true);
-  const was = a.relief()[0];
-  a.map.refreshRelief();
-  assert.equal(a.relief()[0], was, 'nothing failed: nothing is done');
-  await assert.rejects(a.tile(12, 5, 6), e => !/https?:|mapterhorn|12|5|6/.test(e.message));
-  down = false;
-  a.map.refreshRelief();
-  assert.equal(a.relief().length, 1);
-  assert.notEqual(a.relief()[0], was);
-  a.map.setRelief(false);
-  a.map.refreshRelief();
-  assert.deepEqual(a.relief(), [], 'and never while it is off');
+  await a.refuse(11, 5, 6); // (this would not come back at all if it waited)
+  await a.tick();
+  assert.deepEqual([a.asked, a.refreshed, a.map.reliefMissing(), a.map.reliefLoading()], [['11/5/6'], [], 1, 1]);
+  answer(TILE);
+  await a.tick();
+  assert.deepEqual([a.refreshed, a.map.reliefMissing()], [['11/5/6'], 0]);
+  assert.equal((await a.tile(11, 5, 6)).data.of.bytes, 'tile');
   await assert.rejects(a.protocols['gengis-dem']({ url: 'gengis-dem://t/x' }));
 });
 
-test('bytes that are no tile are refused, and the store is rid of them', async () => {
-  const a = ready((z) => ({ bytes: z === 12 ? 'junk' : 'tile', status: 200, reason: null }));
+test('six downloads at a time, and two while the base map is still loading', async () => {
+  const a = ready(never);
   a.map.setRelief(true);
-  await assert.rejects(a.tile(12, 7, 8));
-  assert.deepEqual(a.dropped, ['mapterhorn/12/7/8']);
+  a.base = false;
+  for (let x = 0; x < 20; x++) await a.refuse(11, x, 0);
+  await a.tick();
+  assert.equal(a.asked.length, 2);
+  a.base = true;
+  a.gl.fire('moveend');
+  await a.tick();
+  assert.equal(a.asked.length, 6);
+  // what has left the view is called off or never asked for, and makes room
+  for (let x = 0; x < 10; x++) a.letGo(11, x, 0);
+  await a.tick();
+  assert.deepEqual([a.called.length, a.asked.slice(6)], [6, ['11/10/0', '11/11/0', '11/12/0', '11/13/0', '11/14/0', '11/15/0']]);
+  // a world drawn twice has a tile twice: it is wanted until both are gone
+  await a.refuse(11, 19, 0);
+  a.letGo(11, 19, 0);
+  assert.equal(a.map.reliefMissing(), 10);
+  a.map.setRelief(false);
+  await a.tick();
+  assert.deepEqual([a.called.length, a.map.reliefMissing()], [12, 0], 'switched off, all is called off');
+});
+
+test('the coarser tiles the engine asks for meanwhile come from this device or not at all, until the view needs them', async () => {
+  const a = ready(never);
+  a.map.setRelief(true);
+  await a.refuse(11, 8, 8);
+  await a.refuse(10, 4, 4);
+  a.stored.set('9/2/2', TILE);
+  await a.tile(9, 2, 2);
+  await a.tick();
+  assert.deepEqual([a.asked, a.map.reliefMissing()], [['11/8/8'], 1]);
+  // zoomed out onto it: the engine has it already, and does not ask a second time
+  a.gl._zoom = 10;
+  a.letGo(11, 8, 8);
+  a.gl.fire('moveend');
+  await a.tick();
+  assert.deepEqual(a.asked, ['11/8/8', '10/4/4']);
+  // a tilted view is drawn from several levels
+  const b = ready(never);
+  b.map.setRelief(true);
+  b.gl._pitch = 60;
+  await b.refuse(11, 8, 8); await b.refuse(10, 4, 4); await b.refuse(9, 30, 30);
+  await b.tick();
+  assert.deepEqual(b.asked, ['11/8/8', '9/30/30']);
+});
+
+test('tiles that did not come are asked for again, less and less often, until all are there', async () => {
+  const a = ready(() => FAILED);
+  a.map.setRelief(true);
+  const when = [];
+  a.net = () => { when.push(a.now / 1000); return FAILED; };
+  await a.refuse(11, 5, 6);
+  await a.tick(600000);
+  assert.deepEqual(when, [0, 5, 20, 65, 185, 305, 425, 545], 'two minutes apart in the end');
+  a.net = () => TILE;
+  await a.tick(120000);
+  assert.deepEqual(a.refreshed, ['11/5/6']);
+  await a.tile(11, 5, 6);
+  const n = a.asked.length;
+  await a.tick(3600000);
+  assert.equal(a.asked.length, n, 'nothing is missing: nothing is asked for');
+  // trouble later on is new trouble
+  when.length = 0;
+  const from = a.now / 1000;
+  a.net = () => { when.push(a.now / 1000 - from); return { bytes: null, status: 0, reason: 'limit' }; };
+  await a.refuse(11, 7, 7);
+  await a.tick(6000);
+  assert.deepEqual(when, [0, 5]);
+});
+
+test('nobody is asked again while the page is hidden, relief is off, or the tile is out of the view', async () => {
+  const a = ready(() => FAILED);
+  a.map.setRelief(true);
+  await a.refuse(11, 5, 6);
+  await a.tick();
+  a.hide(true);
+  await a.tick(3600000);
+  assert.equal(a.asked.length, 1);
+  a.hide(false);
+  await a.tick(20000);
+  assert.equal(a.asked.length, 2, 'shown again');
+  a.letGo(11, 5, 6);
+  await a.tick(3600000);
+  assert.equal(a.asked.length, 2);
+  await a.refuse(11, 5, 7);
+  await a.tick();
+  a.map.setRelief(false);
+  await a.tick(3600000);
+  assert.equal(a.asked.length, 3);
+});
+
+test('a tile that failed while the view was not drawn from it is asked for again once it is', async () => {
+  let answer;
+  const a = ready(() => new Promise(r => { answer = r; }));
+  a.map.setRelief(true);
+  await a.refuse(11, 5, 6);
+  await a.tick();
+  a.gl._zoom = 12; // zoomed in: the engine keeps it, to show meanwhile
+  a.gl.fire('moveend');
+  answer(FAILED);
+  await a.tick(3600000);
+  assert.equal(a.asked.length, 1);
+  a.gl._zoom = 11;
+  a.gl.fire('moveend');
+  await a.tick(5000);
+  assert.equal(a.asked.length, 2);
+});
+
+test('back online they are asked for at once', async () => {
+  const a = ready(() => FAILED);
+  a.map.setRelief(true);
+  await a.refuse(11, 5, 6);
+  await a.tick(70000);
+  const n = a.asked.length;
+  a.map.refreshRelief();
+  await a.tick();
+  assert.equal(a.asked.length, n + 1);
+  await a.tick(5000);
+  assert.equal(a.asked.length, n + 2, 'and the waits begin anew');
+});
+
+test('bytes that are no tile are refused, the store is rid of them, and they are not fetched again in a hurry', async () => {
+  const a = ready(() => ({ bytes: 'junk', status: 200, reason: null }));
+  a.map.setRelief(true);
+  a.stored.set('11/7/8', { bytes: 'junk', status: 200, reason: null });
+  await a.refuse(11, 7, 8);
+  assert.deepEqual(a.dropped, ['11/7/8']);
+  await a.tick(4000);
+  assert.deepEqual(a.asked, []);
+  await a.tick(1000);
+  assert.deepEqual(a.asked, ['11/7/8']);
+});
+
+test('switched while the graphics context is lost, relief is as wanted once the engine is back', () => {
+  const a = ready();
+  const lose = () => a.gl.fire('webglcontextlost');
+  const back = () => { a.gl.fire('webglcontextrestored'); a.gl.fire('style.load'); };
+  a.map.setRelief(true);
+  lose();
+  const was = a.gl.getLayer;
+  a.gl.getLayer = () => { throw new Error('there is no style'); }; // (as the engine has it)
+  a.map.setRelief(false);
+  a.gl.getLayer = was;
+  back();
+  assert.deepEqual([a.relief(), Object.keys(a.gl.sources).filter(k => /relief/.test(k))], [[], []]);
+  lose();
+  a.map.setRelief(true);
+  assert.deepEqual(a.relief(), []);
+  back();
+  assert.equal(a.relief().length, 1);
+  const id = a.relief()[0];
+  lose(); a.map.setRelief(false); a.map.setRelief(true); back();
+  assert.deepEqual(a.relief(), [id], 'and nothing is done where nothing changed');
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */

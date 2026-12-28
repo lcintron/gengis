@@ -24,7 +24,11 @@ window.MB = window.MB || {};
   const GATHER = 400;             // ms tiles are gathered before they are written, then in an idle moment
   const BATCH = MEG;              // bytes written at a time: copying them out is work the map would wait for
   const QUEUE_MAX = 200;          // tiles waiting to be written; past that the oldest are not kept
-  const ASKS = 1500, ASKS_WINDOW = 600000; // downloads in ten minutes for a caller with no budget of its own
+  // Downloads in ten minutes for a caller with no budget of its own: forty new screens' worth, a screen being the tiles
+  // relief takes to cover the window at the zoom where they are smallest. The service is free: never beyond ASKS_MOST.
+  const ASKS = 1500, ASKS_MOST = 4000, ASKS_WINDOW = 600000;
+  const across = px => Math.ceil((px || 0) / 362) + 1;
+  const asksNow = () => Math.min(ASKS_MOST, Math.max(ASKS, 40 * across(window.innerWidth) * across(window.innerHeight)));
 
   const mem = new Map();        // key -> record, in use order (the first is the least recently used)
   const queue = new Map();      // key -> record waiting to be written
@@ -243,8 +247,10 @@ window.MB = window.MB || {};
     take() {
       const now = S._now();
       while (asked.length && Math.abs(now - asked[0]) > ASKS_WINDOW) asked.shift();
-      return asked.length < ASKS && !!asked.push(now);
-    }
+      return asked.length < asksNow() && !!asked.push(now);
+    },
+    // one that was called off was no download
+    giveBack() { asked.pop(); }
   };
 
   // The download of one tile, joined if it is already running; null when the budget has none left. keep: it goes on
@@ -252,8 +258,10 @@ window.MB = window.MB || {};
   function download(at, budget, keep) {
     const had = downloads.get(at.key);
     if (had && !had.ctrl.signal.aborted) { had.keep = had.keep || !!keep; return had; }
-    if (!(budget || ownBudget).take()) return null;
-    const ctrl = new AbortController(), entry = { ctrl, users: 0, keep: !!keep };
+    const from = budget || ownBudget;
+    if (!from.take()) return null;
+    const ctrl = new AbortController(), entry = { ctrl, users: 0, keep: !!keep, done: false };
+    entry.callOff = () => { if (entry.done) return; ctrl.abort(); if (from.giveBack) from.giveBack(); };
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
     entry.promise = (async () => {
       let status = 0;
@@ -279,6 +287,7 @@ window.MB = window.MB || {};
         return { failed: true, status }; // no connection, stalled, or called off
       } finally {
         clearTimeout(timer);
+        entry.done = true;
         if (downloads.get(at.key) === entry) downloads.delete(at.key);
       }
     })();
@@ -310,7 +319,7 @@ window.MB = window.MB || {};
 
   const S = MB.elevStore = {
     // One tile's bytes. src is a source record of MB.elevation or its id. A promise of
-    //   { bytes, status, reason, from }
+    //   { bytes, status, reason, from } and, where the kept tile is due to be fetched again, old: true
     // bytes: the caller's own copy of the encoded tile (an ArrayBuffer, free to transfer), or null, and then reason:
     //   'absent'   the service has no such tile (404)
     //   'failed'   no connection, a server error or a stalled request; not remembered, so asking again asks again
@@ -319,7 +328,8 @@ window.MB = window.MB || {};
     // from: 'memory', 'database' or 'network'. It rejects only with an AbortError, when opts.signal says so; a
     // download is called off once everybody waiting for it has.
     // opts.local: only what the device has, never a request. opts.budget: { take() }, asked once for each download and
-    // answering whether it may go out; without one the store's own, 1,500 in ten minutes.
+    // answering whether it may go out, and giveBack(), told of one that was called off; without one the store's own,
+    // 1,500 in ten minutes and more for a large window.
     async get(src, z, x, y, opts) {
       const o = opts || {}, signal = o.signal;
       const at = { src: typeof src === 'string' ? MB.elevation.source(src) : src, z, x, y };
@@ -345,11 +355,13 @@ window.MB = window.MB || {};
         const job = download(at, o.budget);
         if (!job) return none('limit');
         job.users++;
-        rec = await unless(signal, job.promise, () => { if (--job.users === 0 && !job.keep) job.ctrl.abort(); });
+        rec = await unless(signal, job.promise, () => { if (--job.users === 0 && !job.keep) job.callOff(); });
         if (rec.failed) return none('failed', rec.status);
         from = 'network';
       }
-      return { bytes: rec.bytes && rec.bytes.slice(0), status: rec.status, reason: rec.bytes ? null : 'absent', from };
+      const out = { bytes: rec.bytes && rec.bytes.slice(0), status: rec.status, reason: rec.bytes ? null : 'absent', from };
+      if (o.local && rec.bytes && older(rec, KEEP) && !tried.has(at.key)) out.old = true;
+      return out;
     },
 
     // Forget a tile whose bytes turned out not to be a picture: the next asking downloads it again.

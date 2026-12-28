@@ -78,6 +78,12 @@ window.MB = window.MB || {};
     }
     return MB.map.baseMapLoaded();
   }
+  // And with its relief shading, where that is on. Tiles that are known not to come are not waited for.
+  async function whenReliefIn(ms) {
+    const until = Date.now() + ms;
+    await MB.map.whenDrawn(1000); // (what the view needs has been asked for by then)
+    while (MB.map.reliefLoading() && Date.now() < until) await sleep(80);
+  }
   /* Whether the deeper base map lacks an overlay somewhere the one on screen has it.
    *
    * Compared place by place, a place being a tile of the screen's and the ones k levels deeper that lie on it. One
@@ -242,6 +248,7 @@ window.MB = window.MB || {};
       } else {
         await whenTilesIn(5000); // the map as it is, with its tiles in it
       }
+      if (MB.terrain && MB.terrain.relief) { status('Loading the relief shading…'); await whenReliefIn(5000); }
       if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
       /* One size for the whole picture.
        *
@@ -253,9 +260,10 @@ window.MB = window.MB || {};
       for (let tries = 0; tries < 2; tries++) {
         const size = map.getSize();
         const made = await capture(c, size, status);
+        const bare = map.reliefMissing ? map.reliefMissing() : 0;
         const now = map.getSize();
         if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
-        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp });
+        if (now.x === size.x && now.y === size.y) return Object.assign(made, { size, blurry: !!deeper && !sharp, bare: bare > 0 });
         status('The window changed size: drawing the map again…');
       }
       throw new Error('The window kept changing size while the picture was being made. Try again.');
@@ -379,7 +387,7 @@ window.MB = window.MB || {};
       this.busy = true;
       this.dlg.querySelectorAll('button, input, select').forEach(x => { x.dataset.wasDisabled = x.disabled ? '1' : ''; x.disabled = true; });
       try {
-        const { canvas, blurry, scale, size } = await render(c, t => this.status(t));
+        const { canvas, blurry, bare, scale, size } = await render(c, t => this.status(t));
         this.status(c.format === 'pdf' ? 'Writing the PDF…' : 'Writing the image…');
         let blob;
         if (c.format === 'png') blob = await toBlob(canvas, 'image/png');
@@ -395,6 +403,7 @@ window.MB = window.MB || {};
         if (!(await MB.download(out, blob))) { this.status(''); return; } // the app's share sheet: cancelled, or it failed (said there)
         this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` +
           (blurry ? ' · the sharper map tiles did not load: the map is at screen detail' : '') +
+          (bare ? ' · some of the relief shading did not load' : '') +
           (scale < c.scale - 0.01 ? ` · this device drew it at ${Math.round(scale * 10) / 10}×` : ''));
         MB.toast('Exported ' + out);
       } catch (e) {
