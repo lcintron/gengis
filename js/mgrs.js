@@ -135,7 +135,7 @@ window.MB = window.MB || {};
       pane.style.pointerEvents = 'none';
       this.renderer = L.canvas({ pane: 'mb-mgrs', padding: 0.1 });
       this.group = L.layerGroup();
-      MB.map.on('moveend resize', () => { if (this.on) this.render(); }); // resize: the side panel or the window (the labels' clear area)
+      MB.map.on('moveend resize groundrest', () => { if (this.on) this.render(); }); // resize: the side panel or the window (the labels' clear area)
       this.apply();
     },
 
@@ -230,8 +230,8 @@ window.MB = window.MB || {};
       const spots = MB.grids.spots();
       const label = (runs, text, own) => {
         for (const r of runs) {
-          const spot = MB.grids.labelSpot(r.map(ll => map.latLngToContainerPoint(ll)), text, spots, own);
-          if (spot) { labels.push({ at: map.containerPointToLatLng(spot.p), text, cls: spot.cls }); return; }
+          const spot = MB.grids.labelSpot(MB.grids.onScreen(r), text, spots, own);
+          if (spot) { labels.push({ at: MB.grids.placeOf(spot), text, cls: spot.cls }); return; }
         }
       };
       // Each run is drawn in the one copy of the world it belongs to and only once (see the loop over copies in

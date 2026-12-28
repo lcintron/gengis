@@ -200,9 +200,10 @@ window.MB = window.MB || {};
     return !!(gl && gl.isContextLost && gl.isContextLost());
   }
 
-  // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the base map, the relief
+  // The slots a layer of the engine's own can be in, bottom to top (addEngineLayer): the floor of standing ground
+  // (js/mapkit/terrain.js), the base map, the relief
   // shading on it, what the app draws over both, and the selection glow over all of it.
-  const SLOTS = ['base', 'relief', 'draw', 'top'];
+  const SLOTS = ['floor', 'base', 'relief', 'draw', 'top'];
 
   const KitMap = Evented.extend({
     options: {
@@ -504,7 +505,7 @@ window.MB = window.MB || {};
     baseMapUnderneath() {
       let seen = false;
       for (const id of this._layerStack) {
-        if (this._layerSlot[id] === 0) { if (seen) return false; }
+        if (this._layerSlot[id] <= SLOTS.indexOf('base')) { if (seen) return false; }
         else seen = true;
       }
       return true;

@@ -528,6 +528,41 @@ test('the zoom a drag over hills leaves is the ground\'s, and goes with it; a zo
   assert.equal(a.map.getZoom(), 10, 'zoomed meanwhile: that counts');
 });
 
+test('what is laid out on the ground is told when it rests, and the floor under it lies only while it stands', async () => {
+  const a = standing(() => 0, 1), told = [], floor = () => a.map.engineLayers().indexOf('mb-ground-floor');
+  a.map.on('groundrest', () => told.push(1));
+  a.map.setGround(true);
+  a.tilt(40);
+  assert.equal(floor(), 0, 'under everything');
+  a.map.setGround(false);
+  a.map.setGround(true);
+  assert.equal(told.length, 0);
+  a.sink();
+  for (let i = 0; i < 20; i++) { a.now += 40; a.frame(); }
+  await a.tick(200);
+  assert.equal(told.length, 1);
+  const { tile, come, run } = late(a);
+  come(tile(11)); come(tile(11));
+  await a.tick(150);
+  assert.equal(told.length, 1, 'not while it rises');
+  run(400);
+  await a.tick(150);
+  assert.equal(told.length, 2);
+  a.over = tile(10);
+  come(tile(11));
+  await a.tick(150);
+  assert.equal(told.length, 3, 'a finer tile in place of a coarse one');
+  a.tilt(0);
+  assert.equal(floor(), -1);
+  // switched off while the graphics context is lost
+  a.tilt(40);
+  assert.equal(floor(), 0);
+  a.gl.fire('webglcontextlost');
+  a.map.setGround(false);
+  a.gl.fire('style.load');
+  assert.deepEqual([a.map.hasTerrain(), floor()], [false, -1]);
+});
+
 test('the graphics context lost under what is held: the new ground does not wait for it to be let go', async () => {
   const a = standing(() => 0, 1);
   a.map.setGround(true);

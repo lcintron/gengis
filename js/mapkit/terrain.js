@@ -243,8 +243,17 @@ window.MB = window.MB || {};
     gl.setTerrain({ source: map._groundSource, exaggeration: share(map) });
     gl.terrain.mbDrift = (from, to) => drifted(map, from, to);
     ownTiles(map);
+    layFloor(map);
     map._groundTold = map._groundTold || { zoom: gl.getZoom() };
     map._ground = new Ground(map);
+  }
+  /* Where no base map is drawn - its tiles are still coming, or this device has none of them - standing ground would be
+   * glass: what lies behind a hill is seen through it, and so are the engine's walls down from the edge of each tile, as
+   * streaks. So under everything it is painted in the color the page has behind the map. */
+  const FLOOR = 'mb-ground-floor';
+  function layFloor(map) {
+    if (map.engine().getLayer(FLOOR)) return;
+    map.addEngineLayer({ id: FLOOR, type: 'background', paint: { 'background-color': getComputedStyle(map.getContainer()).backgroundColor } }, 'floor');
   }
   /* The engine gives an elevation tile a new texture whenever a tile beside it arrives, and forgets the one it had: a
    * megabyte each time, a hundred in a minute of moving about. So the one it had is handed back first, and is then the
@@ -271,6 +280,7 @@ window.MB = window.MB || {};
     map._ground = map._groundDrift = map._groundTurn = null;
     map._groundRise = 1; // (made flat on its way up or down: the next time it comes with the tilt)
     map.engine().setTerrain(null);
+    map.removeEngineLayer(FLOOR);
     showAll(map);
     wantAnew(map);
   }
@@ -301,9 +311,16 @@ window.MB = window.MB || {};
       map._groundRise = t < 1 ? from + (to - from) * smooth(t) : to;
       follow(map);
       map.engine().triggerRepaint();
-      if (t < 1) requestAnimationFrame(step); else { map._groundTurn = null; tellZoom(map); }
+      if (t < 1) requestAnimationFrame(step); else { map._groundTurn = null; tellZoom(map); restSoon(map); }
     };
     step();
+  }
+  // The ground is another one than it was, and rests: what is laid out on the screen by where it lies is laid out anew
+  // (js/grids.js). Told once for all the tiles that come together.
+  const REST_MS = 100;
+  function restSoon(map) {
+    clearTimeout(map._restTimer);
+    map._restTimer = setTimeout(() => { if (!map._groundTurn && !(map._ground && map._ground.rising())) map.fire('groundrest'); }, REST_MS);
   }
   /* A drag over hills ends with the camera where it is and the middle at another height, so the engine gives the map
    * another zoom: 13 becomes 12.87. That is true of the ground there, and wrong for the flat map, whose zoom nobody
@@ -453,7 +470,7 @@ window.MB = window.MB || {};
       this.redrawn();
       carryMiddle(this._map);
       this._map.engine().triggerRepaint();
-      if (this._rising.size) requestAnimationFrame(() => this.rise());
+      if (this._rising.size) requestAnimationFrame(() => this.rise()); else restSoon(this._map);
     },
     // The tiles the ground is drawn in now, by level, deepest first, and the heights they lie between.
     _look() {
@@ -585,6 +602,7 @@ window.MB = window.MB || {};
       if (shaded === map) forgetAll();
       map.whenStyleReady(() => {
         if (gl.getTerrain && gl.getTerrain()) gl.setTerrain(null); // (as it stood then: put up again below, as it is to stand now)
+        map.removeEngineLayer(FLOOR);
         map._groundRise = 1;
         follow(map);
         apply(map);
@@ -600,7 +618,7 @@ window.MB = window.MB || {};
     });
     gl.on('render', () => { if (map._ground) { map._ground.changed(); lookBehind(map); } });
     gl.on('zoomend', () => { if (map._groundTold) map._groundTold.zoom = gl.getZoom(); });
-    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); } });
+    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); restSoon(map); } });
     // (zoomed out, a coarser tile may be needed that was only asked for meanwhile, or that failed while it was not)
     gl.on('moveend', () => {
       if (map._groundLift && map._ground) drifted(map, map._groundLift.from, map._groundLift.to);

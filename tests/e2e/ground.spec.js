@@ -258,7 +258,7 @@ test('heights that come late raise the ground little by little, and the middle o
   await still(page);
   const seen = page.evaluate(() => new Promise(done => {
     const list = [], end = performance.now() + 8000;
-    const look = () => { const g = MB.test.ground(); list.push(g.middle); if (g.middle > 1499 || performance.now() > end) done(list); else requestAnimationFrame(look); };
+    const look = () => { const g = MB.test.ground(); list.push(g.middle); if (g.middle > 1499.5 || performance.now() > end) done(list); else requestAnimationFrame(look); };
     look();
   }));
   give();
@@ -322,6 +322,39 @@ test('the zoom read out is the one that was chosen, and + goes on from it, whate
   await page.locator('.mb-zoomctl a').first().click();
   await still(page);
   expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(13, 5);
+});
+
+test('a grid\'s figures stand on their lines, over hill and valley, and move to the rails when the hills come up', async ({ page }) => {
+  await hills(page, z => hillPng(512, 2500, z));
+  for (const labels of ['edges', 'center']) {
+    await page.evaluate(l => { MB.grids.setSystem('latlon'); MB.grids.setLabels(l); }, labels);
+    for (const bearing of [0, 40]) {
+      await up(page, bearing, 55);
+      await page.waitForTimeout(250); // (told once the ground rests)
+      const seen = await page.evaluate(() => { const s = MB.grids.spots(); return MB.test.gridLabels().map(l => Object.assign({ x: l.at.x - s.x, y: l.at.y - s.y }, l)); });
+      expect(seen.length, labels + ' at ' + bearing).toBeGreaterThan(3);
+      for (const l of seen) {
+        const v = parseFloat(l.text) * (/[SW]/.test(l.text) ? -1 : 1);
+        expect(Math.abs((/[NS]/.test(l.text) ? l.ll.lat : l.ll.lng) - v), l.text + ' is on its line').toBeLessThan(1e-4);
+        expect(Math.abs(l.cls === 'v' ? l.y : l.x), l.text + ' is at its rail').toBeLessThan(3);
+        expect(await page.evaluate(p => MB.test.inSight(p.lat, p.lng), l.ll), l.text + ' is on a slope that is seen').toBe(true);
+      }
+    }
+    await page.evaluate(() => { MB.terrain.setThreeD(false); });
+    await gone(page);
+    await page.evaluate(() => MB.test.setCamera(0, 0));
+  }
+  // the MGRS grid goes the same way
+  await page.evaluate(() => MB.grids.setSystem('mgrs'));
+  await up(page, 20, 55);
+  await page.waitForTimeout(250);
+  const mgrs = await page.evaluate(() => { const s = MB.grids.spots(); return MB.test.gridLabels().filter(l => l.cls === 'v' || l.cls === 'h').map(l => [l.text, l.cls === 'v' ? l.at.y - s.y : l.at.x - s.x, MB.mgrs.toUtm(l.ll.lat, l.ll.lng, 14)]); });
+  expect(mgrs.length).toBeGreaterThan(3);
+  for (const [text, away, u] of mgrs) {
+    expect(Math.abs(away), text).toBeLessThan(3);
+    const near = v => Math.abs(((v / 1000) % 100 + 100 - Number(text)) % 100), on = v => Math.min(near(v), 100 - near(v));
+    expect(Math.min(on(u.e), on(u.n)), text + ' km is on its line').toBeLessThan(0.02);
+  }
 });
 
 for (const zoom of [12, 15]) {
@@ -510,6 +543,39 @@ test('what lies behind a hill is not caught through it', async ({ page }) => {
   await expect.poll(faint).toEqual([0.25, 0.25, 1]);
   await page.evaluate(() => MB.terrain.setThreeD(false));
   await expect.poll(faint, 'on flat ground').toEqual([1, 1, 1]);
+});
+
+test('with no base map to draw the hills are no glass: a line behind one is not seen through it', async ({ page }) => {
+  await hills(page, z => hillPng(512, 3000, z));
+  await page.route(/openstreetmap|arcgisonline|carto|tiles\.test/, r => r.abort());
+  await page.evaluate(() => MB.setBasemap('osm'));
+  await up(page, 0, 60);
+  const n = 4096, x = Math.floor(80 / 360 * n), y = Math.floor((1 - Math.log(Math.tan(Math.PI / 4 + 40 * Math.PI / 360)) / Math.PI) / 2 * n);
+  const lat = v => 360 / Math.PI * Math.atan(Math.exp((1 - 2 * v / n) * Math.PI)) - 90, lng = (x + 0.5) / n * 360 - 180;
+  await page.evaluate(([la, ln]) => MB.test.setView(la, ln, 13), [lat(y - 0.12), lng]);
+  await settled(page);
+  // (in the valley right behind the hill, which is drawn after it)
+  const behind = await page.evaluate(([list, ln]) => list.filter(la => !MB.test.inSight(la, ln)), [[0.01, 0.03, 0.05].map(k => lat(y + k)), lng]);
+  expect(behind.length).toBeGreaterThan(0);
+  const line = (id, la) => ({ id, type: 'line', latlngs: [[la, lng - 0.008], [la, lng + 0.008]] });
+  await page.evaluate(([list]) => list.forEach(f => MB.restoreFeature(Object.assign({ layerId: MB.activeLayer().id, style: Object.assign({}, MB.currentStyle, { color: '#ff0000', weight: 6, opacity: 1 }) }, f))), [[line('near', lat(y + 0.7)), ...behind.map((la, i) => line('far' + i, la))]]);
+  await still(page);
+  await page.waitForTimeout(300);
+  const red = async la => {
+    const p = await point(page, { lat: la, lng }), a = await at(page, p);
+    const shot = (await page.screenshot({ clip: { x: a.x - 20, y: a.y - 20, width: 40, height: 40 } })).toString('base64');
+    return page.evaluate(async b64 => {
+      const b = await createImageBitmap(await (await fetch('data:image/png;base64,' + b64)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d');
+      c.drawImage(b, 0, 0);
+      const d = c.getImageData(0, 0, b.width, b.height).data;
+      let k = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > d[i + 1] + 60) k++;
+      return k;
+    }, shot);
+  };
+  expect(await red(lat(y + 0.7)), 'the one in front of it').toBeGreaterThan(50);
+  for (const la of behind) expect(await red(la), 'one behind it').toBe(0);
+  expect(await page.evaluate(() => MB.test.baseMapUnderneath())).toBe(true);
 });
 
 test('a pin put behind a hill of a map that stands still is faint, and whole while it is selected', async ({ page }) => {

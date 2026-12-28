@@ -16,7 +16,7 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 // js/grids.js, with only what its module body touches.
-function loadGrids() {
+function loadGrids(map) {
   const ctx = {
     window: { MB: {} }, Math, Date, JSON, Number, String, Array, Object, isNaN,
     L: { point: (x, y) => ({ x, y }) },
@@ -27,6 +27,7 @@ function loadGrids() {
   vm.runInContext(read('js/grids.js'), ctx, { filename: 'js/grids.js' });
   const MB = ctx.window.MB;
   MB.escapeHtml = s => String(s);
+  MB.map = map;
   return MB.grids;
 }
 
@@ -112,4 +113,20 @@ test('with the figures on the center lines, those are the two rails', () => {
   const parallel = [{ x: 0, y: 300 }, { x: 1000, y: 300 }];
   const h = grids.labelSpot(parallel, '40\u00b0N', MIDDLE);
   assert.deepEqual([h.cls, Math.round(h.p.x), Math.round(h.p.y)], ['h', 500, 300], 'and on the vertical one');
+});
+
+test('over hills a line is followed as it lies, and labeled where it is seen', () => {
+  // a parallel going up and down across the screen, with one stretch behind a hill: 100 px to a degree, a wave of 60 px
+  const map = { hasTerrain: () => true, inSight: ll => ll[1] < 2 || ll[1] > 3, toScreen: ll => ({ x: ll[1] * 100, y: 400 + 60 * Math.sin(ll[1] * 3) }) };
+  const on = loadGrids(map), line = on.onScreen([[40, 0], [40, 9]]);
+  assert.ok(line.length > 100);
+  const h = on.labelSpot(line, '40\u00b0N', { a: SPOTS.a, center: true, x: 500, y: 440 });
+  assert.equal(h.cls, 'h');
+  assert.ok(Math.abs(h.p.x - 500) < 0.1);
+  assert.ok(Math.abs(h.p.y - (400 + 60 * Math.sin(15))) < 0.1, 'at the height the line has there');
+  assert.deepEqual([on.placeOf(h)[0], Math.round(on.placeOf(h)[1] * 100) / 100], [40, 5]);
+  // the bottom rail is crossed more than once: not where a hill is in front
+  const all = on.crossing(line, 'y', 440, () => true), clear = on.crossing(line, 'y', 440, p => p.x > 180);
+  assert.ok(Math.abs(all.y - 440) < 0.5 && all.x < 100);
+  assert.ok(Math.abs(clear.y - 440) < 0.5 && clear.x > 300, 'the first that is in sight and clear: ' + clear.x);
 });

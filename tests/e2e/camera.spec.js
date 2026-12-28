@@ -207,6 +207,27 @@ test('the grid keeps its figures at every bearing', async ({ page }) => {
   await page.evaluate(() => MB.grids.setSystem('none'));
 });
 
+test('the figures along the bottom go up and down with what stands in the bottom corners', async ({ page }) => {
+  await start(page);
+  for (const system of ['latlon', 'mgrs']) {
+    await page.evaluate(s => MB.grids.setSystem(s), system);
+    const off = () => page.evaluate(() => { const y = MB.grids.spots().y, l = MB.test.gridLabels().filter(g => g.cls === 'v'); return l.length ? Math.round(Math.max(...l.map(g => Math.abs(g.at.y - y)))) : 'none'; });
+    await expect.poll(off, 'as it starts').toBe(0);
+    const was = await page.evaluate(() => MB.grids.spots().y);
+    for (const px of ['60px', '']) { // (a readout or a credit that takes more lines, and fewer again)
+      await page.evaluate(h => { document.querySelector('.mb-status').style.paddingBottom = h; }, px);
+      expect(await page.evaluate(() => MB.grids.spots().y))[px ? 'toBeLessThan' : 'toBe'](px ? was - 20 : was);
+      await expect.poll(off, system + ' ' + px).toBe(0);
+    }
+  }
+  // what is loading comes and goes with every move: the figures neither hop with it nor stand under it
+  const rail = busy => page.evaluate(b => { const el = document.querySelector('.mb-status .mb-busy'); el.classList.toggle('hidden', !b); const y = MB.grids.spots().y; return [y, document.querySelector('.mb-status').getBoundingClientRect().top - document.getElementById('map').getBoundingClientRect().top - y > 0]; }, busy);
+  const quiet = await rail(false), loading = await rail(true);
+  expect(Math.abs(quiet[0] - loading[0])).toBeLessThan(1.5);
+  expect([quiet[1], loading[1]]).toEqual([true, true]);
+  await page.evaluate(() => MB.grids.setSystem('none'));
+});
+
 test('north-up, the MGRS figures up the left are northings and nothing else', async ({ page }) => {
   await start(page);
   await page.evaluate(() => MB.grids.setSystem('mgrs'));

@@ -215,6 +215,9 @@ over.
 | ELEV-30 | A pin put behind a hill of a still map is faint at once; selected from the list it is whole | e2e:ground.spec.js | | |
 | ELEV-31 | A preset shape, ink and a shape drawn by finger are not bent by heights that arrive meanwhile; a context lost under a drag has its ground back before the release | e2e:ground.spec.js | | |
 | ELEV-32 | Data layers, traffic, names and labels go by the zoom that is shown | unit:datalayers.test.js + unit:adsb.test.js | | |
+| ELEV-33 | Grid and MGRS figures stand on their lines over hills, at the rails, and only where the slope is seen | e2e:ground.spec.js + unit:grids.test.js | | |
+| ELEV-34 | Where no base map is drawn the hills still hide what is behind them, without streaks at tile borders | e2e:ground.spec.js | | |
+| ELEV-35 | The grid's bottom figures follow what stands in the bottom corners, flat or not | e2e:camera.spec.js | | |
 
 ## Data and live
 

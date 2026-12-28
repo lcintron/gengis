@@ -1444,3 +1444,13 @@ test('the largest picture the device will draw is what the graphics driver says'
   gl._canvas.getContext = () => null;         // a device that will not say: the smallest every device has
   assert.equal(map.maxFramePixels(), 4096);
 });
+
+/* The engine asks for a picture tile in two steps: it makes the handle to cancel it by, waits for the address, and only
+ * then queues it with that handle. A tile added and dropped within one task has lost the handle in between, and the queue
+ * stops at it ("Cannot read properties of undefined (reading 'signal')"), leaving others loading for good. It takes the
+ * tiles to be worked out twice in one task, which is what a redraw at once does and a frame asked for does not. */
+test('nothing of ours has the engine draw at once: a frame is asked for', () => {
+  const kit = fs.readdirSync(path.join(ROOT, 'js/mapkit')).filter(f => f.endsWith('.js'));
+  assert.ok(kit.length > 5);
+  for (const f of kit) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'js/mapkit', f), 'utf8'), /(?:engine\(\)|\bgl|_gl)\.(?:redraw|_render)\(/, f);
+});

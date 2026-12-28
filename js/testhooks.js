@@ -48,7 +48,7 @@ window.MB = window.MB || {};
     const ll = marker.getLatLng();
     return {
       text, classes: (io.className || '') + (marker._extraClass ? ' ' + marker._extraClass : ''),
-      at: cp(ll), box: drawn.box, shown: drawn.shown, by: drawn.by
+      at: cp(ll), ll: { lat: ll.lat, lng: ll.lng }, box: drawn.box, shown: drawn.shown, by: drawn.by
     };
   }
 
@@ -535,7 +535,7 @@ window.MB = window.MB || {};
     gridLabels() {
       return MB.test.overlayLabels('grid')
         .filter(l => l.shown)
-        .map(l => ({ text: l.text, cls: /mb-grid-v\b/.test(l.classes) ? 'v' : /mb-grid-h\b/.test(l.classes) ? 'h' : 'other', at: l.at, box: l.box }));
+        .map(l => ({ text: l.text, cls: /mb-grid-v\b/.test(l.classes) ? 'v' : /mb-grid-h\b/.test(l.classes) ? 'h' : 'other', at: l.at, ll: l.ll, box: l.box }));
     },
     // Whether the base map is really underneath everything the map draws. Only the map can answer it: what is drawn
     // is not elements of the page that a test could read the order of.
