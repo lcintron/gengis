@@ -141,7 +141,7 @@ GenGIS is **free for noncommercial use** under the [PolyForm Strict License 1.0.
 
 **Commercial use, changes and redistribution need a commercial license.** Get in touch through [github.com/lcintron](https://github.com/lcintron).
 
-Versions up to and including 0.16.2 were released under the MIT License and stay available under it. Bundled MapLibre GL JS (BSD 3-Clause), polygon-clipping (MIT), html-to-image (MIT) and the Lucide icons (ISC) keep their own licenses. Live data services have their own terms of use, which apply to whoever uses them.
+Versions up to and including 0.16.2 were released under the MIT License and stay available under it. Bundled MapLibre GL JS (BSD 3-Clause), polygon-clipping (MIT), html-to-image (MIT) and the Lucide icons (ISC) keep their own licenses, and so do the parts of the map code adapted from [Leaflet](js/mapkit/LICENSE-leaflet) (BSD 2-Clause) and [Leaflet-Geoman](js/mapkit/LICENSE-geoman) (MIT). Live data services have their own terms of use, which apply to whoever uses them.
 
 ## For developers
 

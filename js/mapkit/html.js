@@ -49,6 +49,9 @@
  * be panned from a marker), a right-click's own menu is suppressed, and an object that is being dragged does not
  * also report the click that ends the drag. A marker's drag starts on the marker itself and keeps the press from the
  * engine, so dragging a marker never pans the map.
+ *
+ * Icons, markers, tips, bubbles and how an event finds its object are adapted from Leaflet 1.9.4 (BSD 2-Clause:
+ * js/mapkit/LICENSE-leaflet); a text's box and its size from Leaflet-Geoman 2.20.2 (MIT: js/mapkit/LICENSE-geoman).
  */
 window.MB = window.MB || {};
 (function (MB) {

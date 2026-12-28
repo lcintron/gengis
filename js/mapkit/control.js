@@ -17,6 +17,8 @@
  * goes - the end-to-end specs and js/datalayers.js both rest on exactly that.
  *
  * Nothing here knows MapLibre, and nothing here draws on the map.
+ *
+ * The helpers, the control and the credits are adapted from Leaflet 1.9.4 (BSD 2-Clause: js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

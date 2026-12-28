@@ -17,6 +17,8 @@
  * The box is sized to its words on every keystroke, and the words sit around the text's own point whatever that
  * size is (js/features.js anchors it), so the text stays on its place while it is written in - on a map that is
  * turned or tilted as well, where the place is asked of the engine and the box itself stays upright.
+ *
+ * How a box is opened, closed and given the keyboard is after Leaflet-Geoman 2.20.2 (MIT: js/mapkit/LICENSE-geoman).
  */
 window.MB = window.MB || {};
 (function (MB) {

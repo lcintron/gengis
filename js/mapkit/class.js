@@ -13,6 +13,8 @@
  *     again), and the way an event reaches what the object belongs to (a group hears what is inside it).
  * and the few plain helpers the app asks for by the library's own name: extend, stamp, setOptions and the address
  * template (MB.kit.Util).
+ *
+ * All of it is adapted from Leaflet 1.9.4 (BSD 2-Clause: js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

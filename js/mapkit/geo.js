@@ -11,6 +11,8 @@
  *   - a distance over the ground is the great circle on a sphere of radius 6371000 m (the haversine), which is what
  *     every measurement the app shows is made of.
  * Nothing here draws and nothing here knows a map. Nothing in the app uses it yet.
+ *
+ * Largely adapted from Leaflet 1.9.4 (BSD 2-Clause: js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

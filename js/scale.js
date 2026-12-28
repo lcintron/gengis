@@ -3,6 +3,7 @@ window.MB = window.MB || {};
 (function (MB) {
   'use strict';
 
+  // (adapted from Leaflet 1.9.4, BSD 2-Clause: js/mapkit/LICENSE-leaflet)
   function roundNum(num) {
     if (!(num > 0)) return 0;
     const pow10 = Math.pow(10, Math.floor(Math.log10(num)));

@@ -51,6 +51,9 @@
  * Nothing here assumes a flat map: a place becomes a pixel through the engine's own projection the moment the camera
  * is turned or tilted, and through the kit's own Web Mercator arithmetic while it is not (which is the same pixel,
  * without a call into the engine per vertex).
+ *
+ * The box, the distance to a segment and the hit test of a shape are adapted from Leaflet 1.9.4 (BSD 2-Clause:
+ * js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

@@ -50,6 +50,8 @@
  *   - the middle of a shape: the centroid of its outer ring, in the same meters;
  *   - both of those taken near [0, 0] first when the object is smaller than about 1700 m square, which is where the
  *     library moves it to keep the arithmetic away from float rounding.
+ *
+ * Largely adapted from Leaflet 1.9.4 (BSD 2-Clause: js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

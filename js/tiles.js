@@ -10,6 +10,9 @@
  * has been still for a while, stops as soon as it moves again, takes the center of the view one level in, and a few
  * at a time. Never on volunteer-run servers (OpenStreetMap and friends), whose usage policies ask for no bulk loading.
  * MB.keepFirstTiles, last here: the tiles of the very first visit, handed to the service worker to keep.
+ *
+ * How an address is filled in and a WMS tile's box worked out is adapted from Leaflet 1.9.4 (BSD 2-Clause:
+ * js/mapkit/LICENSE-leaflet).
  */
 window.MB = window.MB || {};
 (function (MB) {

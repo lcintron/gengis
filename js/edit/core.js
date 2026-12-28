@@ -15,6 +15,9 @@
  *     searches, so a setting changed, an undo, or an object taken away can never leave a stale catch behind).
  *
  * Everything here works in container pixels, unrounded, through MB.map.toScreen / fromScreen and nothing else.
+ *
+ * The nearest point of a segment is adapted from Leaflet 1.9.4 (BSD 2-Clause: js/mapkit/LICENSE-leaflet), and
+ * the rule that an end wins over the edge from Leaflet-Geoman 2.20.2 (MIT: js/mapkit/LICENSE-geoman).
  */
 window.MB = window.MB || {};
 (function (MB) {
