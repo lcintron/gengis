@@ -20,19 +20,19 @@ function fakeEl() {
     querySelectorAll: () => spans, spans };
 }
 
-// The map as the bar asks it: the view's size, two places across the middle of the screen, and the metres between
-// them - so many metres a pixel, exactly, because what is being tested is the bar and not a projection's rounding.
-function fakeMap(metresPerPixel) {
+// The map as the bar asks it: the view's size, two places across the middle of the screen, and the meters between
+// them - so many meters a pixel, exactly, because what is being tested is the bar and not a projection's rounding.
+function fakeMap(metersPerPixel) {
   return {
     getSize: () => ({ x: 1000, y: 600 }),
     getPitch: () => 0,
-    containerPointToLatLng: p => ({ lat: 40, lng: -100 + p[0] * metresPerPixel / 85000, px: p[0] }),
-    distance: (a, b) => Math.abs(b.px - a.px) * metresPerPixel,
+    containerPointToLatLng: p => ({ lat: 40, lng: -100 + p[0] * metersPerPixel / 85000, px: p[0] }),
+    distance: (a, b) => Math.abs(b.px - a.px) * metersPerPixel,
     on() {}, off() {}
   };
 }
 
-function load(metresPerPixel) {
+function load(metersPerPixel) {
   const ctx = { window: { MB: { state: { units: 'metric' } } }, console };
   const el = fakeEl();
   ctx.document = { createElement: () => el };
@@ -50,7 +50,7 @@ function load(metresPerPixel) {
   vm.runInContext(read('js/util.js'), ctx, { filename: 'js/util.js' });
   vm.runInContext(read('js/scale.js'), ctx, { filename: 'js/scale.js' });
   const bar = new ctx.window.MB.TwoBlockScale({ maxWidth: 200 });
-  bar.onAdd(fakeMap(metresPerPixel));
+  bar.onAdd(fakeMap(metersPerPixel));
   return { bar, el, MB: ctx.window.MB, formats: () => ctx.formats, done: () => {} };
 }
 
