@@ -204,12 +204,23 @@ window.MB = window.MB || {};
   // ellipse that far out (it is drawn as one, which is what high latitudes make of a circle on the ground), so
   // anything nearer the center than its shorter radius, or further out than its longer one, is out of reach of
   // every point of it. Without this, a move over a project of thousands of circles builds a ring of 128 points for
-  // each of them, which is the whole cost of the search.
-  function edgeInReach(center, mRadius, p, tol) {
+  // each of them, which is the whole cost of the search. It is measured on the ground (groundReach below): the
+  // radii are the ground's own pixels, and on a tilted map a circle is drawn nowhere near that wide.
+  function edgeInReach(center, mRadius, on) {
     const s = L.circleShape(center, mRadius);
     const k = L.scale(MB.map.getZoom()) / L.scale(s.zoom); // its pixels at that zoom, in the pixels of this one
-    const d = MB.map.toScreen(center).distanceTo(p);
-    return d >= Math.min(s.rx, s.ry) * k - tol && d <= Math.max(s.rx, s.ry) * k + tol;
+    const d = (on.tilted ? MB.map.toPlane(center) : MB.map.toScreen(center)).distanceTo(on.p);
+    return d >= Math.min(s.rx, s.ry) * k - on.tol && d <= Math.max(s.rx, s.ry) * k + on.tol;
+  }
+  // The pointer and its reach on the plane of the ground (js/mapkit/map.js, planeOf), once per search. Flat, that is
+  // the screen itself. Tilted, a pixel far up the screen is more ground than one near the bottom, so the reach is
+  // that of the farthest corner of the square around the pointer: never less than what the screen allows.
+  function groundReach(p, tol) {
+    if (!MB.map.getPitch()) return { p, tol, tilted: false };
+    const q = MB.map.planeOf(p);
+    const corners = [[-tol, -tol], [tol, -tol], [tol, tol], [-tol, tol]];
+    const far = Math.max(...corners.map(([x, y]) => MB.map.planeOf(p.add(L.point(x, y))).distanceTo(q)));
+    return { p: q, tol: far, tilted: true };
   }
   // The point of the segment a-b nearest p, and how far that is.
   function footOn(p, a, b) {
@@ -225,8 +236,9 @@ window.MB = window.MB || {};
 
   // The nearest catch this one object offers, or null. dist is how far the pointer is from the object's own line,
   // which is what decides between two objects; the place that comes back can be a vertex a little further off (the
-  // priority rule above), and it is then the object's own numbers, with no projection round trip.
-  function catchOn(layer, p, tol) {
+  // priority rule above), and it is then the object's own numbers, with no projection round trip. on: the pointer
+  // and its reach on the ground (groundReach above).
+  function catchOn(layer, p, tol, on) {
     const t = layer.mb && layer.mb.type;
     const atPoint = ll => ({ latlng: copyLL(ll), layer, kind: KIND_POINT, dist: MB.map.toScreen(ll).distanceTo(p) });
     if (POINTS.indexOf(t) !== -1 && layer.getLatLng) return atPoint(layer.getLatLng());
@@ -237,7 +249,7 @@ window.MB = window.MB || {};
       // is searched as a ring at all (edgeInReach above)
       if (!layer.getLatLng || !layer.getRadius) return null;
       best = atPoint(layer.getLatLng());
-      if (!edgeInReach(layer.getLatLng(), layer.getRadius(), p, tol)) return best;
+      if (!edgeInReach(layer.getLatLng(), layer.getRadius(), on)) return best;
     }
     for (const part of partsOf(layer)) {
       const px = part.map(ll => MB.map.toScreen(ll));
@@ -283,12 +295,12 @@ window.MB = window.MB || {};
           dist: MB.map.toScreen(x.latlng).distanceTo(p) });
       }
       if (!MB.state.snapping || opts.alt) return best;
-      const exclude = opts.exclude || [];
+      const exclude = opts.exclude || [], on = groundReach(p, tol);
       for (const id of Object.keys(MB.featureLayers)) {
         const l = MB.featureLayers[id];
         if (!l || !l.mb || l.mb.type === 'svg') continue; // a picture was never a target
         if (exclude.indexOf(l) !== -1 || !MB.map.hasLayer(l)) continue;
-        take(catchOn(l, p, tol));
+        take(catchOn(l, p, tol, on));
       }
       return best;
     },

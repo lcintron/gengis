@@ -393,6 +393,27 @@ test('a marker and a text are one point each; a circle is caught by its center a
   assert.equal(MB.edit.snap.find([420, 0]), null, 'and nothing at all is caught out past the edge');
 });
 
+test('a circle\'s whole edge catches on a tilted map, and one out of reach is still not searched', () => {
+  const { MB, map } = withFeatures([point('c', 'circle', 0, 3, { getRadius: () => 200000 })]); // (1.797 degrees out)
+  for (const [bearing, pitch] of [[0, 0], [0, 55], [40, 55]]) {
+    map.bearing = bearing; map.pitch = pitch;
+    for (let a = 0; a < 360; a += 45) {
+      const r = a * Math.PI / 180, on = map.toScreen({ lat: 1.7966 * Math.sin(r), lng: 3 + 1.7966 * Math.cos(r) });
+      const hit = MB.edit.snap.find(on);
+      assert.ok(hit && hit.dist < 2, `bearing ${bearing}, tilt ${pitch}: the edge at ${a} degrees`);
+    }
+    // far inside it and far outside, no ring of 128 points is asked where it is
+    const real = map.toScreen;
+    let asked = 0;
+    map.toScreen = ll => { asked++; return real(ll); };
+    const mid = real({ lat: 0, lng: 3 });
+    assert.equal(MB.edit.snap.find([mid.x + 40, mid.y]), null);
+    assert.equal(MB.edit.snap.find([mid.x + 900, mid.y]), null);
+    map.toScreen = real;
+    assert.ok(asked < 10, `bearing ${bearing}, tilt ${pitch}: ${asked} places asked`);
+  }
+});
+
 test('a picture is never a target, nor is one that is off the map, nor one the caller is holding', () => {
   const { MB } = withFeatures([
     Object.assign(line('img', [[0, 0], [0, 1]]), { mb: { id: 'img', type: 'svg' } }),

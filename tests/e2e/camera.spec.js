@@ -247,6 +247,24 @@ test('the plane of the ground is the screen itself while the map is flat, at any
   expect(Math.abs(tilted.plane.x - flat.plane.x), 'the plane is the same ground as before the tilt').toBeLessThan(2);
 });
 
+test('the whole edge of a circle catches on a tilted map', async ({ page }) => {
+  await start(page);
+  const id = await addFeature(page, { type: 'circle', at: { x: 480, y: 340 }, radius: 800 });
+  for (const [bearing, pitch] of [[0, 30], [0, 55], [40, 55]]) {
+    await setCamera(page, bearing, pitch);
+    await still(page);
+    const kinds = await page.evaluate(i => {
+      const c = MB.serializeProject().features.find(f => f.id === i);
+      return [0, 45, 90, 135, 180, 225, 270, 315].map(b => {
+        const e = MB.destination({ lat: c.latlng[0], lng: c.latlng[1] }, b, 800), p = MB.test.enginePoint(e.lat, e.lng);
+        const hit = MB.edit.snap.find([p.x, p.y]);
+        return !!hit && hit.dist < 2;
+      });
+    }, id);
+    expect(kinds, `bearing ${bearing}, tilt ${pitch}: all the way around`).toEqual(Array(8).fill(true));
+  }
+});
+
 test('Ctrl and drag on an object turns the map and leaves the object where it is', async ({ page }) => {
   await start(page);
   const area = await addFeature(page, { type: 'polygon', name: 'Field', points: [{ x: 420, y: 300 }, { x: 560, y: 300 }, { x: 560, y: 400 }, { x: 420, y: 400 }] });
