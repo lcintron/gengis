@@ -51,7 +51,7 @@ window.MB = window.MB || {};
       const map = this._map;
       if (!map || !this._el) return;
       const y = map.getSize().y / 2;
-      const maxMeters = map.distance(map.containerPointToLatLng([0, y]), map.containerPointToLatLng([this.options.maxWidth, y]));
+      const maxMeters = map.distance(map.fromLevel([0, y]), map.fromLevel([this.options.maxWidth, y])); // (hills left out: the map's scale, not the slope there)
       if (!(maxMeters > 0)) return;
       const half = maxMeters / 2;
       const { perMeter, unit } = MB.scaleUnit(half);

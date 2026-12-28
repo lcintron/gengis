@@ -207,6 +207,10 @@ over.
 | ELEV-22 | 3D terrain switched off or on while the map is tilted: the ground sinks or comes up, and the camera with it | e2e:ground.spec.js + unit:terrain.test.js | | |
 | ELEV-23 | The zoom after tilting, untilting and switching 3D off is the zoom before, from 13 to 19, on level ground at any height and below the sea | e2e:ground.spec.js | | |
 | ELEV-24 | A pin or text on a crest dragged by its head goes as far as the pointer; heights that arrive during a drag wait until it is let go | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-25 | Heights that come late raise the ground little by little, and the middle of the map with it | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-26 | On hills the scale bar says the map's scale, and a corner pulled a few pixels scales a shape a little | e2e:ground.spec.js | | |
+| ELEV-27 | The zoom read out and saved is the one that was chosen; + and - go on from it | e2e:ground.spec.js | | |
+| ELEV-28 | Relief and 3D are switched from a button on the map and its menu, by mouse, finger and keyboard | e2e:terrain.spec.js | | |
 
 ## Data and live
 

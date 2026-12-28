@@ -83,6 +83,44 @@ test('off until it is switched on; on, the ground is shaded and credited; off ag
   await expect(credits(page)).not.toContainText('Mapterhorn');
 });
 
+for (const [where, size] of [['on a desktop', { width: 1280, height: 800 }], ['on a phone', { width: 360, height: 640 }], ['on a phone held sideways', { width: 640, height: 360 }]]) {
+  test('relief and 3D are switched from the map itself, ' + where, async ({ page }) => {
+    await page.setViewportSize(size);
+    await start(page, { tiles: true });
+    await service(page);
+    const btn = page.locator('#terrainBtn'), menu = page.getByRole('menu', { name: 'Terrain' });
+    const item = name => menu.getByRole('menuitemcheckbox', { name });
+    await expect(btn).toHaveAttribute('title', 'Terrain: off');
+    await expect(menu).toBeHidden();
+    await btn.click();
+    await expect(btn).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu, 'who is contacted is said before anything is').toContainText('tiles.mapterhorn.com');
+    const m = await menu.boundingBox(), b = await btn.boundingBox(), map = await page.locator('#map').boundingBox();
+    expect(m.x >= map.x && m.y >= map.y && m.x + m.width <= b.x && m.y + m.height <= map.y + map.height, 'whole, beside the button').toBe(true);
+    if (size.width <= 640) expect(Math.min(b.width, b.height, (await item('3D terrain').boundingBox()).height)).toBeGreaterThanOrEqual(40);
+
+    await item('Relief shading').click();
+    await expect(item('Relief shading')).toHaveAttribute('aria-checked', 'true');
+    await expect(item('3D terrain')).toHaveAttribute('aria-checked', 'false');
+    await item('3D terrain').click();
+    await expect(btn).toHaveAttribute('title', 'Terrain: Relief shading, 3D terrain');
+    await page.waitForFunction(() => MB.test.camera().pitch === 50);
+    expect(await page.evaluate(() => MB.serializeProject().terrain)).toEqual({ relief: true, threeD: true });
+
+    // by the keyboard, and Escape gives the button back
+    await expect(item('3D terrain')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    await expect(item('Relief shading')).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(btn).toBeFocused();
+    await btn.click();
+    await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);
+    await expect(menu, 'and a press beside it closes it').toBeHidden();
+  });
+}
+
 test('it is saved with the project: another project is without it, and opening this one brings it back', async ({ page }) => {
   await start(page, { tiles: true });
   await service(page);

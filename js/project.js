@@ -243,7 +243,7 @@ window.MB = window.MB || {};
     if (!opts.noView && MB.map) {
       const c = MB.map.getCenter();
       p.savedAt = new Date().toISOString();
-      p.view = { lat: c.lat, lng: c.lng, zoom: MB.map.getZoom() };
+      p.view = { lat: c.lat, lng: c.lng, zoom: MB.chosenZoom() };
       // Turned or tilted, the camera comes with the view - and only then, so a project of a flat north-up map is
       // written exactly as it always was, to the byte.
       const cam = MB.map.camera ? MB.map.camera() : { bearing: 0, pitch: 0 };

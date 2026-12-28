@@ -365,6 +365,8 @@ function standing(heights, z) {
       getElevation: (id, x, y, extent) => heights((id.canonical.x + x / extent) / (1 << z), (id.canonical.y + y / extent) / (1 << z)) * gl.terrain.exaggeration,
       getElevationForLngLatZoom: () => 100 * gl.terrain.exaggeration
     };
+    if (o) gl.terrain.tileManager.getSourceTile = () => null;
+    if (o) Object.assign(gl.terrain, a.engineTerrain);
   };
   a.lo = 0; a.hi = 1000;
   a.tilt = pitch => { gl._pitch = pitch; gl.fire('move'); if (!a.moving) gl.fire('moveend'); };
@@ -529,10 +531,10 @@ test('the zoom a drag over hills leaves is the ground\'s, and goes with it; a zo
 test('a tile the engine is about to give a new texture hands back the one it has', () => {
   const a = standing(() => 0, 1), handed = [], tile = { demTexture: 'old', needsTerrainPrepare: true, clearTextures(p) { handed.push([this.demTexture, p]); this.demTexture = null; } };
   const real = a.gl.setTerrain;
-  a.gl.setTerrain = o => { real(o); if (o) Object.assign(a.gl.terrain, { painter: 'painter', getTerrainData(id) { if (!tile.demTexture || tile.needsTerrainPrepare) tile.demTexture = 'new'; tile.needsTerrainPrepare = false; return id; } }); if (o) a.gl.terrain.tileManager.getSourceTile = () => tile; };
+  a.gl.setTerrain = o => { real(o); if (o) Object.assign(a.gl.terrain, { painter: 'painter', getTerrainData(id) { if (!tile.demTexture || tile.needsTerrainPrepare) tile.demTexture = 'new'; tile.needsTerrainPrepare = false; return { id }; } }); if (o) a.gl.terrain.tileManager.getSourceTile = () => tile; };
   a.map.setGround(true);
   a.tilt(40);
-  assert.equal(a.gl.terrain.getTerrainData('id'), 'id');
+  assert.equal(a.gl.terrain.getTerrainData('id').id, 'id');
   assert.deepEqual([handed, tile.demTexture], [[['old', 'painter']], 'new']);
   a.gl.terrain.getTerrainData('id');
   assert.equal(handed.length, 1, 'and only then');
@@ -560,11 +562,74 @@ test('heights that arrive while something is held on the ground are let in when 
   a.map.holdGround(false);
 });
 
+// A tile of the engine's own, and what it is given when its heights are here. `over`: the coarser one it has meanwhile.
+function late(a) {
+  a.gl.terrain.tileManager.findTileInCaches = key => a.over && a.over.tileID.key === key ? a.over : undefined;
+  const tile = z => ({ dem: {}, tileID: { overscaledZ: z, key: 'k' + z, scaledTo: to => ({ key: 'k' + to }) } });
+  const come = t => a.gl.fire('data', { sourceId: a.map._groundSource, tile: t });
+  const share = t => a.map._ground.risen(t);
+  const run = ms => { for (const end = a.now + ms; a.now < end;) { a.now += 20; a.frame(); } };
+  return { tile, come, share, run };
+}
+
+test('heights that come late rise from the level ground there was, and only once', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  const { tile, come, share, run } = late(a), one = tile(11);
+  come(one);
+  assert.equal(share(one), 0);
+  assert.equal(a.map.reliefLoading(), 1, 'a picture waits for it');
+  let last = 0;
+  while (a.map._ground.rising()) { run(20); assert.ok(share(one) >= last && share(one) - last < 0.2); last = share(one); }
+  assert.deepEqual([last, a.map.reliefLoading()], [1, 0]);
+  come(one);
+  assert.equal(share(one), 1, 'told of again it stays');
+  // where a coarser one stood in for it, it takes over at once; while that one rises, at the height it has got to
+  a.over = one;
+  const finer = tile(12);
+  come(finer);
+  assert.equal(share(finer), 1);
+  a.over = null;
+  const coarse = tile(10);
+  come(coarse);
+  run(140);
+  a.over = coarse;
+  const fine = tile(11);
+  come(fine);
+  assert.ok(share(coarse) > 0.2 && share(fine) === share(coarse));
+  // something is taken hold of: the ground is where it will be, before the pointer is read
+  a.map.holdGround(true);
+  assert.deepEqual([share(coarse), share(fine)], [1, 1]);
+  a.map.holdGround(false);
+  a.over = null;
+  a.context.document.hidden = true;
+  const unseen = tile(11);
+  come(unseen);
+  assert.equal(share(unseen), 1, 'nobody is looking');
+});
+
+test('what a tile has risen to is what is drawn and what is read', () => {
+  const a = standing(() => 0, 1), t = { u_terrain_exaggeration: 1 };
+  a.engineTerrain = { getTerrainData: () => Object.assign({}, t), getElevation(id) { this.getTerrainData(id); return 800; } }; // (the engine's asks for the tile's data on its way, too)
+  a.map.setGround(true);
+  a.tilt(40);
+  const { tile, share, run } = late(a);
+  t.tile = tile(11);
+  assert.equal(a.gl.terrain.getElevation('id', 0, 0, 1), 0, 'also before the engine says that it is here');
+  run(140);
+  const s = share(t.tile), terrain = a.gl.terrain;
+  assert.ok(s > 0.2 && s < 0.8);
+  assert.deepEqual([terrain.getTerrainData('id').u_terrain_exaggeration, terrain.getElevation('id', 0, 0, 1)], [s, 800 * s]);
+  run(400);
+  assert.deepEqual([terrain.getTerrainData('id').u_terrain_exaggeration, terrain.getElevation('id', 0, 0, 1)], [1, 800]);
+});
+
 // The engine's insides the ground is read from: another version of it that names one of them otherwise is found here.
 test('every inside of the engine that is used is in the vendored engine', () => {
   const engine = read('vendor/maplibre/maplibre-gl-csp.js');
   for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
-    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=', 'recalculateZoomAndCenter(this.terrain)', 'getTerrainData(e){', 'getSourceTile(e,!0)', 'clearTextures(e){', 'needsTerrainPrepare', 'findTileInCaches(e){', 'u_terrain_exaggeration:this.exaggeration', 'tile:r}}', '_updateElevation(e){', '_elevateCameraIfInsideTerrain(e){', 'this._easeFrameId', 'recalculateZoomAndCenter(this._map.terrain)']) assert.ok(engine.includes(has), has);
 });
 
 /* ---------------------------------------------------------------- the switch, the credit, the project */

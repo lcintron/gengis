@@ -285,7 +285,7 @@ window.MB = window.MB || {};
   MB.zoomAllows = function (layer, zoom) {
     const z = layer.mb && layer.mb.zoom;
     if (!z || !z.on || z.level == null || !isFinite(+z.level) || !MB.map) return true;
-    const at = zoom == null ? MB.map.getZoom() : zoom;
+    const at = zoom == null ? MB.chosenZoom() : zoom;
     return z.op === '<' ? at < +z.level : at > +z.level;
   };
   // On the map: its own eye on and the zoom allowing it (the layer's eye is its group's business). The selected

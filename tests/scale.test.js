@@ -30,7 +30,7 @@ function fakeMap(metersPerPixel, pitch) {
   return {
     getSize: () => ({ x: 1000, y: 600 }),
     getPitch: () => pitch || 0,
-    containerPointToLatLng: p => ({ lat: 40, lng: -100 + p[0] * metersPerPixel / 85000, px: p[0] }),
+    fromLevel: p => ({ lat: 40, lng: -100 + p[0] * metersPerPixel / 85000, px: p[0] }),
     distance: (a, b) => Math.abs(b.px - a.px) * metersPerPixel,
     on() {}, off() {}
   };

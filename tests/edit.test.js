@@ -731,6 +731,8 @@ test('a scale handle whose pointer is lost, or a window that loses the keyboard,
   MB.selected = shape;
   MB.scaler.attach(shape);
 
+  const held = [];
+  MB.map.holdGround = on => held.push(on);
   for (const [what, lost] of [['the pointer is lost', () => win.fire('pointercancel', { pointerId: 1 })],
     ['the window loses the keyboard', () => win.fire('blur', {})]]) {
     const was = shape.getLatLngs().map(p => p.lng);
@@ -741,6 +743,7 @@ test('a scale handle whose pointer is lost, or a window that loses the keyboard,
     assert.deepEqual(shape.getLatLngs().map(p => p.lng), was, what + ': and it is back as it was');
     assert.deepEqual(MB.commits, [], what + ': with nothing saved');
     assert.equal(MB.scaler.drag, null, what + ': and the drag is over');
+    assert.deepEqual(held.splice(0), [true, false], what + ': the ground stood still for as long');
   }
 });
 

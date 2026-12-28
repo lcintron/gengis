@@ -166,6 +166,7 @@
     MB.mavlink.init();
     MB.places.init();
     MB.locate.init();
+    MB.terrain.initButton(); // relief and 3D within reach (above the compass, which comes and goes)
     MB.compass.init(); // which way the map is facing, and the way back to north (shown only while it is turned)
     MB.grids.init();
     MB.mgrs.init();

@@ -140,6 +140,7 @@ window.MB = window.MB || {};
   function hold(map) {
     if (held || !map._ground) return;
     if (map._groundRise > 0 && map._groundRise < 1) glide(map, map._groundWanted ? 1 : 0, true);
+    map._ground.rise(true);
     held = { tiles: [] };
     held.over = new Promise(done => { held.done = done; });
   }
@@ -222,42 +223,46 @@ window.MB = window.MB || {};
    * the ground grows out of it with the tilt, whole at FULL_AT degrees, so that nothing jumps on the way up or down.
    *
    * The engine draws a tile of standing ground into a texture of 2 x 2 pixels to each pixel of the tile, and keeps
-   * thirty of them: 240 MB at 256 px, 960 MB at 512. So it is 256, but for a window that needs more than thirty tiles
-   * of that size: there all of them would be drawn again in every frame.
+   * thirty of them: 240 MB at 256 px, 960 MB at 512, which looks no better. (A 4K window at the greatest tilt needs more
+   * than thirty, and draws them again in every frame: 24 ms where 512 took 16.)
    */
   const FULL_AT = 20;
-  const WIDE = 5e6;       // pixels of the page: about thirty tiles of 256 at the greatest tilt
-  const growth = pitch => { const t = Math.min(1, Math.max(0, pitch / FULL_AT)); return t * t * (3 - 2 * t); };
+  const GROUND_PX = 256;
+  const growth = pitch => smooth(Math.min(1, Math.max(0, pitch / FULL_AT)));
 
   function raise(map) {
-    const gl = map.engine(), size = map.getSize(), px = size.x * size.y > WIDE && !kit.Browser.touch ? SIZE : SIZE / 2;
-    if (!map._groundSource || map._groundPx !== px) {
-      const was = map._groundSource;
+    const gl = map.engine();
+    if (!map._groundSource) {
       map._groundSource = 'mb-ground-' + (++generation);
-      map._groundPx = px;
       register();
-      gl.addSource(map._groundSource, source(px));
-      if (was && gl.getSource(was)) gl.removeSource(was);
+      gl.addSource(map._groundSource, source(GROUND_PX));
     }
     shaded = map;
     noteDrift(gl.transform);
     ownCamera(map);
     gl.setTerrain({ source: map._groundSource, exaggeration: share(map) });
     gl.terrain.mbDrift = (from, to) => drifted(map, from, to);
-    keepTextures(gl);
+    ownTiles(map);
     map._groundTold = map._groundTold || { zoom: gl.getZoom() };
     map._ground = new Ground(map);
   }
   /* The engine gives an elevation tile a new texture whenever a tile beside it arrives, and forgets the one it had: a
    * megabyte each time, a hundred in a minute of moving about. So the one it had is handed back first, and is then the
-   * very one it is given. */
-  function keepTextures(gl) {
-    const t = gl.terrain, was = t.getTerrainData;
+   * very one it is given.
+   * And each tile stands at the share of its height it has risen to (Ground.arrived), drawn as well as read. */
+  function ownTiles(map) {
+    const t = map.engine().terrain, was = t.getTerrainData, height = t.getElevation;
     if (!was) return;
     t.getTerrainData = function (id) {
       const tile = this.tileManager.getSourceTile(id, true);
       if (tile && tile.demTexture && tile.needsTerrainPrepare) tile.clearTextures(this.painter);
-      return was.call(this, id);
+      const out = was.call(this, id);
+      if (map._ground) out.u_terrain_exaggeration *= map._ground.risen(out.tile);
+      return out;
+    };
+    t.getElevation = function (id, x, y, extent) {
+      const h = height.call(this, id, x, y, extent);
+      return map._ground && map._ground.rising() ? h * map._ground.risen(this.getTerrainData(id).tile) : h;
     };
   }
   function lower(map) {
@@ -285,13 +290,15 @@ window.MB = window.MB || {};
   /* Switched off while it stands, the ground sinks as it does when the map is tilted back, and it comes up the same way.
    * Nothing moves the camera meanwhile, so the frames are asked for here. */
   const GLIDE_MS = 400;
+  const smooth = t => t * t * (3 - 2 * t);
+  const atRest = () => document.hidden || !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); // (nobody looks, or nobody wants things to move)
   function glide(map, to, atOnce) {
     const from = map._groundRise === undefined ? 1 : map._groundRise, start = Date.now(), turn = map._groundTurn = { to };
-    const still = atOnce || document.hidden || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const still = atOnce || atRest();
     const step = () => {
       if (map._groundTurn !== turn || !map._ground) return; // (switched again, or the ground has gone meanwhile)
       const t = still ? 1 : Math.min(1, (Date.now() - start) / kit.terrain.glideMs);
-      map._groundRise = t < 1 ? from + (to - from) * t * t * (3 - 2 * t) : to;
+      map._groundRise = t < 1 ? from + (to - from) * smooth(t) : to;
       follow(map);
       map.engine().triggerRepaint();
       if (t < 1) requestAnimationFrame(step); else { map._groundTurn = null; tellZoom(map); }
@@ -387,9 +394,12 @@ window.MB = window.MB || {};
    */
   const EXTENT = 8192;
   const BISECT = 24;
+  const RISE_MS = 300;
+  const known = new WeakSet(); // the engine's tiles that have had their heights
   function Ground(map) {
     this._map = map;
     this._stale = true;
+    this._rising = new Map(); // tile -> { from: when it began, share }
     const self = this;
     this._heights = { getElevationForLngLat: ll => self.height((ll.lng + 180) / 360, mercatorY(ll.lat)) };
   }
@@ -411,6 +421,39 @@ window.MB = window.MB || {};
       this._stale = true;
       const p = this._map.engine().painter;
       if (p && p.terrainFacilitator) p.terrainFacilitator.depthDirty = true;
+    },
+    /* The heights of a tile are here, and until now there was level ground in its place: it rises to them, a moment long,
+     * and the middle of the map goes with it. Where a coarser tile stood in for it, it takes that one's place, at the
+     * height that one has risen to: the two are nearly the same. */
+    arrived(tile) {
+      if (!tile.dem || known.has(tile)) return;
+      known.add(tile);
+      if (atRest()) return;
+      const tiles = this._map.engine().terrain.tileManager;
+      let over = null;
+      for (let z = tile.tileID.overscaledZ - 1; z >= 0 && !(over && over.dem); z--) over = tiles.findTileInCaches(tile.tileID.scaledTo(z).key);
+      if (over && over.dem && !this._rising.has(over)) return;
+      const first = !this._rising.size;
+      this._rising.set(tile, over && over.dem ? Object.assign({}, this._rising.get(over)) : { from: Date.now(), share: 0 });
+      if (first) requestAnimationFrame(() => this.rise());
+    },
+    rising() { return this._rising.size; },
+    risen(tile) {
+      if (tile) this.arrived(tile); // (the engine draws it a frame before it says that it is here)
+      const r = this._rising.size ? this._rising.get(tile) : null;
+      return r ? r.share : 1;
+    },
+    rise(atOnce) {
+      if (!this._rising.size || this._map._ground !== this) return;
+      const now = Date.now();
+      for (const [tile, r] of this._rising) {
+        const t = atOnce ? 1 : (now - r.from) / kit.terrain.riseMs;
+        if (t < 1) r.share = smooth(Math.max(0, t)); else this._rising.delete(tile);
+      }
+      this.redrawn();
+      carryMiddle(this._map);
+      this._map.engine().triggerRepaint();
+      if (this._rising.size) requestAnimationFrame(() => this.rise());
     },
     // The tiles the ground is drawn in now, by level, deepest first, and the heights they lie between.
     _look() {
@@ -472,6 +515,14 @@ window.MB = window.MB || {};
     },
     // The same on a plain at the lowest height: no ridge hides anything of that, so it is what the view reaches to.
     low(p) { this._look(); const q = this._at(p, this._lo); return this._place(q.x, q.y); },
+    // The place under a pixel were the ground level, at the height it has at `at` or at the middle of the map: with the
+    // hills in front and behind left out. (A summit may be higher than the eye, and has no such plain below it.)
+    level(p, at) {
+      this._look();
+      const tr = this._map.engine().transform, high = at ? this.height((at.lng + 180) / 360, mercatorY(at.lat)) : tr.elevation;
+      const q = this._at(p, Math.min(high, (tr.elevation + tr.getCameraAltitude()) / 2));
+      return this._place(q.x, q.y);
+    },
     // Whether the eye has a place in sight, or ground in front of it. `near`: how far off, in pixels of the map, the
     // ground met may lie and still be the same.
     sees(ll, near) {
@@ -548,7 +599,7 @@ window.MB = window.MB || {};
     });
     gl.on('render', () => { if (map._ground) { map._ground.changed(); lookBehind(map); } });
     gl.on('zoomend', () => { if (map._groundTold) map._groundTold.zoom = gl.getZoom(); });
-    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) map._ground.redrawn(); });
+    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) { map._ground.arrived(e.tile); map._ground.redrawn(); } });
     // (zoomed out, a coarser tile may be needed that was only asked for meanwhile, or that failed while it was not)
     gl.on('moveend', () => {
       if (map._groundLift && map._ground) drifted(map, map._groundLift.from, map._groundLift.to);
@@ -590,13 +641,13 @@ window.MB = window.MB || {};
       if (sources(this).length) { round = 0; askAgain(); }
       return this;
     },
-    // How many tiles of the view are not shaded, and how many of those are still on their way (js/export.js).
+    // How many tiles of the view are not shaded, and how many are still on their way or rising (js/export.js).
     reliefMissing() { return sources(this).length ? kit.terrain.missing() : 0; },
-    reliefLoading() { return sources(this).length ? [...wanted.values()].filter(t => !t.failed && needed(t)).length : 0; }
+    reliefLoading() { return sources(this).length ? [...wanted.values()].filter(t => !t.failed && needed(t)).length + (this._ground ? this._ground.rising() : 0) : 0; }
   });
 
   kit.terrain = {
-    scheme: SCHEME, handler, STRENGTH, againMs: AGAIN_MS, glideMs: GLIDE_MS,
+    scheme: SCHEME, handler, STRENGTH, againMs: AGAIN_MS, glideMs: GLIDE_MS, riseMs: RISE_MS,
     missing: () => (shaded ? [...wanted.values()].filter(needed).length : 0)
   };
 })(window.MB);

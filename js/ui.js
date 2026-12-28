@@ -1680,7 +1680,7 @@ window.MB = window.MB || {};
     const m = f.mb, z = m.zoom || {};
     const wrap = document.createElement('div');
     wrap.className = 'section zoom-display';
-    const zoomNow = () => MB.snapZoom(MB.map.getZoom()); // the map settles on quarter levels
+    const zoomNow = () => MB.snapZoom(MB.chosenZoom()); // the map settles on quarter levels
     const level = z.level != null ? z.level : zoomNow();
     wrap.innerHTML = `<label class="check" title="Show this object only above or below a zoom level"><input type="checkbox" id="propZoomOn"${z.on ? ' checked' : ''}> <b>Zoom display</b></label>
       <div class="row"><label>Show when ${MB.zoomIcon} is</label><select id="propZoomOp"${z.on ? '' : ' disabled'}><option value=">"${z.op !== '<' ? ' selected' : ''}>Greater than</option><option value="<"${z.op === '<' ? ' selected' : ''}>Less than</option></select></div>
@@ -1709,7 +1709,7 @@ window.MB = window.MB || {};
   MB.ui.renderZoomNote = function () {
     const note = $('#propZoomNote'), f = MB.selected;
     if (!note || !f) return;
-    const z = f.mb.zoom, now = MB.formatZoom(MB.map.getZoom());
+    const z = f.mb.zoom, now = MB.formatZoom(MB.chosenZoom());
     if (!z || !z.on) { note.innerHTML = `Always shown (now ${MB.zoomIcon}${now}).`; return; }
     note.innerHTML = MB.zoomAllows(f)
       ? `Shown now (${MB.zoomIcon}${now}).`
@@ -2270,7 +2270,7 @@ window.MB = window.MB || {};
       elev.title = title;
     };
     const upd = ll => {
-      const z = MB.formatZoom(MB.map.getZoom());
+      const z = MB.formatZoom(MB.chosenZoom());
       const p = ll || MB.map.getCenter(), g = MB.mgrs && MB.mgrs.on ? MB.mgrs.forward(p.lat, p.lng, 5) : null; // with the MGRS grid shown
       coords.textContent = MB.formatLatLng(p) + (g ? '  ·  ' + g.text : '');
       if (zoomText.textContent !== z) { zoomText.textContent = z; zoom.title = 'Zoom ' + z; } // (screen readers: the hidden "Zoom ")

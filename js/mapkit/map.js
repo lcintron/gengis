@@ -702,11 +702,16 @@ window.MB = window.MB || {};
     // same pixel and the same number - which is what lets everything that measures on the ground (js/scaletool.js,
     // js/shapes.js, the circle's own label in js/tools.js) work in one place and still move a flat map by the very
     // numbers it always did.
-    planeOf(p) {
+    // `level`: a place whose height the pixel is read at, whatever hill it shows (fromLevel).
+    planeOf(p, level) {
       const q = point(p);
       if (!this.getBearing() && !this.getPitch()) return q;
-      return this.toPlane(this.fromScreen(q));
+      return this.toPlane(level ? this.fromLevel(q, level) : this.fromScreen(q));
     },
+    // The place under a pixel were the ground level, at the height it has at `at` or at the middle of the map. On standing
+    // ground two pixels beside each other may be a kilometer apart, across a crest: what is measured by the pixel -
+    // the scale bar, a pull at a handle - is measured on this.
+    fromLevel(p, at) { return this._ground ? this._ground.level(point(p), at && latLng(at)) : this.fromScreen(p); },
     screenOf(p) {
       const q = point(p);
       if (!this.getBearing() && !this.getPitch()) return q;

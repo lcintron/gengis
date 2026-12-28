@@ -50,10 +50,10 @@ window.MB = window.MB || {};
   }
 
   /* ----- a toolbar button's flyout menu ----- */
-  // The shapes palette and the rectangle's modes share this: the panel opens beside the toolbar on the side with
+  // The shapes palette, the rectangle's modes and the terrain menu (js/terrainui.js) share this: the panel opens beside the toolbar on the side with
   // room (it can be on either side, and docked), the arrow keys walk its items, and it closes on Escape, a click
   // outside, the window resizing or any change of tool. opts: { item: the items' selector, cols: the grid's width,
-  // mark: ticks the item in use }.
+  // mark: ticks the item in use, beside: what it opens beside instead of the toolbar }.
   function flyout(btn, pal, opts) {
     document.getElementById('mapwrap').appendChild(pal);
     const api = {
@@ -62,7 +62,7 @@ window.MB = window.MB || {};
         opts.mark();
         pal.classList.remove('hidden');
         const b = btn.getBoundingClientRect(), wrap = document.getElementById('mapwrap').getBoundingClientRect();
-        const tb = document.getElementById('toolbar').getBoundingClientRect(), right = tb.left + tb.width / 2 < wrap.left + wrap.width / 2;
+        const tb = (opts.beside || document.getElementById('toolbar')).getBoundingClientRect(), right = tb.left + tb.width / 2 < wrap.left + wrap.width / 2;
         const left = right ? tb.right + 8 : tb.left - 8 - pal.offsetWidth;
         const top = Math.max(wrap.top + 8, Math.min(b.top, wrap.bottom - pal.offsetHeight - 8));
         pal.style.left = (left - wrap.left) + 'px';
@@ -92,6 +92,7 @@ window.MB = window.MB || {};
     MB.on('tool', () => api.close());
     return api;
   }
+  MB.flyout = flyout;
 
   MB.shapes = {
     presets: PRESETS,

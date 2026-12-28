@@ -522,6 +522,8 @@ window.MB = window.MB || {};
 
   // A zoom level as shown: 6, 6.25, 6.5 (two decimals at most, no trailing zeros).
   MB.formatZoom = z => String(+(+z).toFixed(2));
+  // The zoom as somebody chose it: a drag over hills changes the map's own a little, which nobody did (js/mapkit/terrain.js).
+  MB.chosenZoom = () => (MB.map.flatZoom ? MB.map.flatZoom() : MB.map.getZoom());
 
   // Coordinates in the project's format (Settings → Units → Coordinates): decimal degrees ("32.08000, -81.09000"),
   // degrees and decimal minutes ("32°04.800′N 81°05.400′W") or degrees, minutes and seconds ("32°04′48.0″N 81°05′24.0″W").
@@ -800,7 +802,9 @@ window.MB = window.MB || {};
     external: ic('<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>'), // opens a web page
     unlink: ic('<path d="M9 15l-2 2a3 3 0 0 1-4-4l3-3a3 3 0 0 1 4 0M15 9l2-2a3 3 0 0 1 4 4l-3 3a3 3 0 0 1-4 0M4 4l16 16"/>'), // stop saving to the file
     clock: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'), // the time on the map (clock.js)
-    mountain: ic('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>'), // height of the ground at a point (elevation.js)
+    mountain: ic('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>'), // height of the ground at a point (elevation.js), the terrain menu (terrainui.js)
+    relief: ic('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M8 3l4 8-1 10H7.5z" fill="currentColor" stroke="none" opacity=".55"/>'), // the same with a side in the shade
+    cube: ic('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'), // standing up: 3D terrain
     table: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>'), // an attribute table
     sliders: ic('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'), // a layer's settings
     more: ic('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),

@@ -1,5 +1,5 @@
 /* GenGIS - terrain: relief shading and 3D ground on the map (js/mapkit/terrain.js draws them), their switches in
- * Settings > Terrain, and the credit. Off unless switched on or saved on with the project that is opened. While one of
+ * Settings > Terrain and on the map, and the credit. Off unless switched on or saved on with the project that is opened. While one of
  * them is on, elevation tiles of the ground in view are asked for, so the section says who from.
  */
 window.MB = window.MB || {};
@@ -11,6 +11,10 @@ window.MB = window.MB || {};
   const CREDIT = 'Terrain: &copy; <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>, Copernicus GLO-30';
   let credited = false;
   const TILT = 50; // degrees
+  const SWITCHES = [
+    { key: 'relief', name: 'Relief shading', icon: 'relief', title: 'Hills and valleys shaded on the map' },
+    { key: 'threeD', name: '3D terrain', icon: 'cube', title: 'The ground stands up while the map is tilted' }
+  ];
 
   MB.terrain = {
     get relief() { return !!(MB.state.terrain && MB.state.terrain.relief); },
@@ -20,6 +24,52 @@ window.MB = window.MB || {};
       MB.on('project', () => { this.apply(); this.renderSection(); });
       window.addEventListener('online', () => MB.map.refreshRelief());
       this.apply();
+    },
+
+    // The button in the map's top right corner, and its menu: the two switches of Settings > Terrain within reach. The
+    // menu stays open while they are switched, so that both can be.
+    initButton() {
+      const self = this;
+      const Ctl = L.Control.extend({
+        options: { position: 'topright' },
+        onAdd() {
+          const bar = L.DomUtil.create('div', 'mb-bar mb-terrain');
+          L.DomEvent.disableClickPropagation(bar);
+          const a = self.btn = L.DomUtil.create('a', '', bar);
+          a.href = '#'; a.id = 'terrainBtn';
+          a.setAttribute('role', 'button');
+          a.setAttribute('aria-haspopup', 'menu');
+          a.setAttribute('aria-expanded', 'false');
+          a.setAttribute('aria-controls', 'terrainMenu');
+          a.innerHTML = MB.ICON.mountain;
+          L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); self.menu.toggle(); });
+          a.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); self.menu.open(); } });
+          return bar;
+        }
+      });
+      new Ctl().addTo(MB.map);
+      const pal = this.pal = document.createElement('div');
+      pal.id = 'terrainMenu';
+      pal.className = 'tool-flyout mode-flyout terrain-menu hidden';
+      pal.setAttribute('role', 'menu');
+      pal.setAttribute('aria-label', 'Terrain');
+      pal.innerHTML = SWITCHES.map(s => `<button type="button" role="menuitemcheckbox" data-terrain="${s.key}" title="${s.title}">${MB.ICON[s.icon]}<span>${s.name}</span>${MB.ICON.check}</button>`).join('')
+        + '<p role="presentation">Elevation from tiles.mapterhorn.com</p>';
+      this.menu = MB.flyout(this.btn, pal, { item: '[data-terrain]', mark: () => this.renderButton(), beside: this.btn });
+      pal.addEventListener('click', e => {
+        const b = e.target.closest('[data-terrain]');
+        if (!b) return;
+        if (b.dataset.terrain === 'relief') this.setRelief(!this.relief); else this.setThreeD(!this.threeD);
+      });
+    },
+    // What is on: a tick in the menu, and the button lit.
+    renderButton() {
+      if (!this.btn) return;
+      const on = SWITCHES.filter(s => this[s.key]);
+      this.btn.classList.toggle('active', on.length > 0);
+      this.btn.title = 'Terrain: ' + (on.length ? on.map(s => s.name).join(', ') : 'off');
+      this.btn.setAttribute('aria-label', this.btn.title);
+      this.pal.querySelectorAll('[data-terrain]').forEach(b => { const is = this[b.dataset.terrain]; b.classList.toggle('active', is); b.setAttribute('aria-checked', String(is)); });
     },
 
     setRelief(on) { this._set({ relief: !!on }); },
@@ -39,6 +89,7 @@ window.MB = window.MB || {};
       const on = this.relief || this.threeD, ctl = MB.map.attributionControl;
       MB.map.setRelief(this.relief);
       MB.map.setGround(this.threeD);
+      this.renderButton();
       if (!ctl || on === credited) return;
       if (on) ctl.addAttribution(CREDIT); else ctl.removeAttribution(CREDIT);
       credited = on;

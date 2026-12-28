@@ -20,7 +20,7 @@ function page(providers, desktop) {
     deepClone: v => JSON.parse(JSON.stringify(v)), uid: () => 'u' + (++ids), unitSystems: { metric: {} },
     basemaps: { osm: { name: 'OSM', url: 'https://tile.example.org/{z}/{x}/{y}.png' } }, builtinKeyGroups: {}, dataCatalog: [],
     defaultStyle: {}, defaultMeasureStyle: {}, currentStyle: {}, measureStyle: {},
-    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {} },
+    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {} }, chosenZoom: () => 5,
     features: { draft: () => null, rebuild: fn => fn() }, batch: fn => fn(), clearAll: () => { MB.state.layers = []; },
     createLayer: (name, o) => { MB.state.layers.push({ id: o && o.id, name }); }, getLayer: id => MB.state.layers.find(l => l.id === id),
     applyZOrder() {}, resetHistory() {}, on() {}, flushEdits() {}, toast: m => MB.toasts.push(m), toasts: [], storedItem: () => null, warned: [],

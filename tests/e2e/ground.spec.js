@@ -196,6 +196,82 @@ test('heights that arrive during a drag do not move what is held; they are there
   await expect.poll(async () => Math.round((await ground(page)).high)).toBe(1500);
 });
 
+test('heights that come late raise the ground little by little, and the middle of the map with it', async ({ page }) => {
+  await start(page, { tiles: true });
+  let give = null; const waits = new Promise(r => { give = r; });
+  await page.route(HOST, async r => { await waits; return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }); });
+  await page.evaluate(() => MB.test.setView(40, -100, 12));
+  await page.evaluate(() => MB.terrain.setThreeD(true));
+  await page.waitForFunction(() => MB.test.camera().pitch === 50);
+  await still(page);
+  const seen = page.evaluate(() => new Promise(done => {
+    const list = [], end = performance.now() + 8000;
+    const look = () => { const g = MB.test.ground(); list.push(g.middle); if (g.middle > 1499 || performance.now() > end) done(list); else requestAnimationFrame(look); };
+    look();
+  }));
+  give();
+  const list = await seen;
+  expect(Math.round(list[list.length - 1])).toBe(1500);
+  expect(list.filter(h => h > 1 && h < 1499).length, 'on the way it is seen in between').toBeGreaterThan(3);
+  list.forEach((h, i) => { if (i) expect(h, 'and never sinks').toBeGreaterThanOrEqual(list[i - 1] - 0.01); });
+  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(12, 5);
+});
+
+test('the scale bar says the scale of the map, not of the slope across the middle of it', async ({ page }) => {
+  await hills(page, z => hillPng(512, 3000, z));
+  await up(page, 30, 60);
+  for (const [lat, lng] of [[40, -100], [40.02, -100.03], [40.05, -100.08], [40.09, -99.95]]) {
+    await page.evaluate(p => MB.test.setView(p[0], p[1], 13), [lat, lng]);
+    await settled(page);
+    const said = await page.evaluate(() => {
+      const el = document.querySelector('.mb-scale'), text = el.querySelector('.mb-scale-labels').lastChild.textContent;
+      const v = parseFloat(text.replace(/[^\d.]/g, '')) * (/km/.test(text) ? 1000 : 1);
+      return v / parseFloat(el.style.width);
+    });
+    const real = 156543.034 * Math.cos(lat * Math.PI / 180) / Math.pow(2, 13);
+    expect(Math.abs(said / real - 1), said + ' and ' + real + ' m a pixel').toBeLessThan(0.02);
+  }
+});
+
+test('a corner pulled a few pixels makes a shape a little larger, on a crest too', async ({ page }) => {
+  await hills(page, z => hillPng(512, 1600, z));
+  await up(page, 0, 60);
+  await page.evaluate(() => { MB.test.setView(40, -100, 13); MB.state.snapping = false; });
+  await settled(page);
+  const size = () => page.evaluate(() => { const r = MB.test.ring('a'), of = k => { const v = r.map(p => p[k]); return Math.max(...v) - Math.min(...v); }; return [of('lat'), of('lng')]; });
+  for (let k = 0; k < 14; k++) {
+    const c = { x: 330 + k * 28, y: 300 + (k % 4) * 45 };
+    const ring = await Promise.all([[-50, -30], [50, -30], [50, 30], [-50, 30]].map(([x, y]) => place(page, { x: c.x + x, y: c.y + y })));
+    await add(page, [{ id: 'a', type: 'polygon', latlngs: [ring.map(p => [p.lat, p.lng])] }]);
+    await click(page, c);
+    await page.evaluate(() => MB.tools.set('scale'));
+    const h = await page.locator('.mb-scale-h[data-h="ne"]').boundingBox();
+    const was = await size();
+    await page.mouse.move(h.x + 4, h.y + 4);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) {
+      await page.mouse.move(h.x + 4 + i, h.y + 4 - i);
+      (await size()).forEach((v, j) => expect(v / was[j], 'shape ' + k + ', ' + i + ' pixels').toBeLessThan(1.35));
+    }
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.evaluate(() => { MB.tools.set('select'); MB.removeFeature('a'); });
+  }
+});
+
+test('the zoom read out is the one that was chosen, and + goes on from it, whatever the hills did', async ({ page }) => {
+  await hills(page);
+  await page.evaluate(() => MB.test.setView(40.03, -100.05, 12));
+  await up(page, 0, 50);
+  for (const to of [{ x: 520, y: 460 }, { x: 330, y: 400 }]) { await drag(page, { x: 420, y: 330 }, to); await settled(page); }
+  expect(await page.evaluate(() => MB.test.view().zoom)).not.toBe(12);
+  await expect(page.locator('.mb-status .zoom')).toHaveAttribute('title', 'Zoom 12');
+  expect(await page.evaluate(() => MB.serializeProject().view.zoom), 'and saved').toBe(12);
+  await page.locator('.mb-zoomctl a').first().click();
+  await still(page);
+  expect(await page.evaluate(() => MB.test.view().zoom)).toBeCloseTo(13, 5);
+});
+
 test('switched off while tilted, the ground sinks and the camera goes down with it evenly', async ({ page }) => {
   await hills(page);
   await up(page, 0, 50);

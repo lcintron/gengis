@@ -926,10 +926,13 @@ test('ink follows the pen and a picture lands on the ground, on a turned and til
   await page.waitForFunction(() => MB.tools.current === 'svg');
   const at = { x: 430, y: 330 };
   const under = await page.evaluate(p => MB.test.toLatLng(p.x, p.y), at);
+  // (The pen's lift swallows the click it leaves behind, and this pen, being only events, leaves none: a click of ours
+  // within that moment would be taken for it.)
+  await page.waitForFunction(() => !(MB.ink.swallow > Date.now()));
   await click(page, at);
-  await still(page);
-  const pic = (await features(page)).filter(f => f.type === 'svg').pop();
-  expect(pic, 'the picture was placed').toBeTruthy();
+  const pics = async () => (await features(page)).filter(f => f.type === 'svg');
+  await expect.poll(async () => (await pics()).length, 'the picture was placed').toBe(1);
+  const pic = (await pics())[0];
   expect(pic.svg.mode, 'on the ground, in meters').toBe('ground');
   expect(Math.abs(pic.latlng[0] - under.lat), 'on the ground that was clicked').toBeLessThan(1e-4);
   expect(Math.abs(pic.latlng[1] - under.lng)).toBeLessThan(1e-4);

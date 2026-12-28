@@ -46,7 +46,7 @@ window.MB = window.MB || {};
   const ll = p => MB.map.fromPlane(p);
   const screenCp = ll => MB.map.toScreen(ll);
   // A pixel of the screen on the plane, and the other way round (js/mapkit/map.js: the same pixel while flat).
-  const planeOf = p => MB.map.planeOf(p);
+  const planeOf = (p, level) => MB.map.planeOf(p, level);
   const screenOf = p => MB.map.screenOf(p);
   // Whether the two are the same pixel at all: flat and north-up they are, and every conversion below is left out.
   const turnedMap = () => !!(MB.map.getBearing() || MB.map.getPitch());
@@ -275,7 +275,10 @@ window.MB = window.MB || {};
     const m = MB.map.getContainer().getBoundingClientRect();
     return L.point(e.clientX - m.left, e.clientY - m.top);
   }
-  const pointerPlane = e => planeOf(pointerPx(e));
+  // `level`: read at the height of what is held, as all of one pull at a handle is (levelOf).
+  const pointerPlane = (e, level) => planeOf(pointerPx(e), level);
+  const levelOf = r => (MB.map.hasTerrain && MB.map.hasTerrain() ? ll(L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) : null);
+  const holdGround = on => { if (MB.map.holdGround) MB.map.holdGround(on); }; // (no heights arrive under what is being changed)
 
   MB.scaler = {
     targets: [], box: null, drag: null,
@@ -343,13 +346,14 @@ window.MB = window.MB || {};
       if (!targets.length || !MB.edit.canStart(e) || this.frame) return; // (Ctrl or the right button is the camera's)
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
+      holdGround(true);
       const pr = unionRect(targets, true);
-      if (!pr) return;
+      if (!pr) { holdGround(false); return; }
       // Where it was grabbed, from the box's side or corner it moves: a grab is not yet a resize. On the plane, as
       // everything a drag measures - tilted, the box on screen has its corners on other ground than this one.
-      const p = pointerPlane(e), [dx, dy] = HANDLES[h];
+      const level = levelOf(pr), p = pointerPlane(e, level), [dx, dy] = HANDLES[h];
       const grab = { x: dx ? p.x - (dx > 0 ? pr.x1 : pr.x0) : 0, y: dy ? p.y - (dy > 0 ? pr.y1 : pr.y0) : 0 };
-      this.drag = { h, pr, grab, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
+      this.drag = { h, pr, grab, level, snaps: targets.map(snapshot), uniform: targets.some(uniform), pointer: e.pointerId, last: e };
       this.listen(e);
     },
 
@@ -360,11 +364,12 @@ window.MB = window.MB || {};
       if (!targets.length || !MB.edit.canStart(e) || this.frame) return;
       if (targets.some(l => MB.isFeatureLocked(l))) { MB.toast(targets.length > 1 ? 'The layer is locked' : 'Object is locked'); return; }
       e.preventDefault(); e.stopPropagation();
+      holdGround(true);
       const r = unionRect(targets, true);
-      if (!r) return;
-      const pivot = L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), p = pointerPlane(e);
+      if (!r) { holdGround(false); return; }
+      const pivot = L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), level = levelOf(r), p = pointerPlane(e, level);
       this.drag = {
-        rot: true, r, pivot, grab: p, a0: Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI,
+        rot: true, r, pivot, level, grab: p, a0: Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI,
         base: targets.length === 1 ? startAngle(targets[0]) : null, // the angle it is at, for Shift to snap the turn to whole steps
         snaps: targets.map(snapshot), pointer: e.pointerId, last: e
       };
@@ -405,7 +410,7 @@ window.MB = window.MB || {};
     apply(e) {
       const d = this.drag, r = d.pr, [dx, dy] = HANDLES[d.h];
       // The pointer, less where on the handle it was grabbed, on the plane of the ground.
-      const pp = pointerPlane(e), px = pp.x - d.grab.x, py = pp.y - d.grab.y;
+      const pp = pointerPlane(e, d.level), px = pp.x - d.grab.x, py = pp.y - d.grab.y;
       const alt = !!e.altKey, w0 = r.x1 - r.x0, h0 = r.y1 - r.y0, cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
       const ax = alt || !dx ? cx : dx > 0 ? r.x0 : r.x1, ay = alt || !dy ? cy : dy > 0 ? r.y0 : r.y1;
       // the new size across each pulled side, over the old (null: this handle does not pull that way, or the selection has no size that way)
@@ -430,7 +435,7 @@ window.MB = window.MB || {};
     // Shift turns in 15° steps — of the angle the object ends up at, for one object that has an angle of its own
     // (so it lands on 0°, 15°, 30°…), of the turn itself for a line, a shape or a group.
     applyRotate(e) {
-      const d = this.drag, pivot = d.pivot, p = pointerPlane(e);
+      const d = this.drag, pivot = d.pivot, p = pointerPlane(e, d.level);
       if (!d.moved && Math.abs(p.x - d.grab.x) + Math.abs(p.y - d.grab.y) < 3) return; // a press on the knob, not a turn
       d.moved = true;
       let delta = MB.normAngle(Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI - d.a0);
@@ -507,6 +512,7 @@ window.MB = window.MB || {};
       window.removeEventListener('keyup', this._key, true);
       handlersOn(this.handlersOff);
       this.handlersOff = null;
+      holdGround(false);
       this.box.classList.remove('dragging');
       if (this.tip) this.tip.style.display = 'none';
       this.drag = null;

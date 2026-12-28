@@ -521,6 +521,15 @@ body.presenting .mb-dim, body.presenting .mb-dim-line { display: none !important
 .mb-locate.following a, .mb-locate.following a:hover { background: var(--accent); color: #06201e; }
 .mb-locate a.mb-locate-back { color: var(--accent); } /* under the location button while the map is off the position */
 .mb-locate-pinbar { margin-top: 10px; } /* drop a pin at the position: a button of its own, below the location's */
+/* the terrain button, lit while something of it is on, and its menu with a tick at what is (js/terrainui.js) */
+.mb-terrain a { display: flex; align-items: center; justify-content: center; }
+.mb-terrain a svg { width: 18px; height: 18px; }
+.mb-terrain a.active { color: var(--accent); }
+.terrain-menu { min-width: 190px; }
+.terrain-menu button span { flex: 1 1 auto; }
+.terrain-menu button svg:last-child { width: 16px; height: 16px; color: var(--accent); visibility: hidden; }
+.terrain-menu button.active svg:last-child { visibility: visible; }
+.terrain-menu p { margin: 4px 6px 2px; font-size: 11px; color: var(--text-dim); }
 /* the compass (js/compass.js): under the locate bar, and only there while the map is turned or tilted. The needle
    turns back by the map's own bearing - the one variable the kit writes while the map turns - so it follows the
    turn without a line of script per frame. */
@@ -885,8 +894,8 @@ body.panel-resizing #mapwrap { pointer-events: none; } /* the map does not take 
   .ink-note { font-size: 10px; }
   .ink-mouse { display: none; } /* one line: a phone has no mouse */
   .mb-zoomctl { display: none; }
-  .mb-locate a, .mb-present-ctl a, .mb-compass a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
-  .mb-locate a svg, .mb-present-ctl a svg, .mb-compass a svg { width: 22px; height: 22px; }
+  .mb-locate a, .mb-present-ctl a, .mb-compass a, .mb-terrain a { width: 40px; height: 40px; line-height: 40px; } /* a finger-sized target: the zoom buttons are hidden here */
+  .mb-locate a svg, .mb-present-ctl a svg, .mb-compass a svg, .mb-terrain a svg { width: 22px; height: 22px; }
   .mb-status { font-size: 10px; margin: 0 0 8px 8px !important; }
   .mb-clock { font-size: 10px; margin: 0 0 4px 8px !important; }
   .mb-scale { margin: 0 8px 8px 0 !important; }
