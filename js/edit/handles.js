@@ -39,7 +39,10 @@ window.MB = window.MB || {};
   const samePath = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
   // Halfway between two points on screen, which is the same place at every zoom: the map draws a flat, north-up
   // Mercator, where the middle of two pixels is the middle of the two places.
-  const mid = (a, b) => MB.map.fromScreen(MB.map.toScreen(a).add(MB.map.toScreen(b)).divideBy(2));
+  // Where the ground stands up (js/mapkit/terrain.js) that is so on the plane of the map only: a side goes over the hill.
+  const pixels = () => (MB.map.hasTerrain && MB.map.hasTerrain() ? { of: ll => MB.map.toPlane(ll), at: p => MB.map.fromPlane(p) }
+    : { of: ll => MB.map.toScreen(ll), at: p => MB.map.fromScreen(p) });
+  const mid = (a, b) => { const px = pixels(); return px.at(px.of(a).add(px.of(b)).divideBy(2)); };
   const len = p => Math.sqrt(p.x * p.x + p.y * p.y);
   const unit = p => { const n = len(p); return n > 1e-9 ? L.point(p.x / n, p.y / n) : null; };
   const along = (p, u, d) => p.add(L.point(u.x * d, u.y * d));
@@ -199,9 +202,9 @@ window.MB = window.MB || {};
   // drifts. The corner across from it stays put; the two beside it move along the rectangle's own edge directions,
   // which is what keeps a turned rectangle turned (and square: the corner itself lands on the two together, not on
   // the pointer, so a rectangle that was a hair skewed comes back a true one).
-  function cornerRing(ring, k, p) {
+  function cornerRing(ring, k, to) {
     if (!ring || ring.length !== 4) return null;
-    const px = ring.map(ll => MB.map.toScreen(ll));
+    const on = pixels(), p = on.of(to), px = ring.map(on.of);
     const a = px[(k + 2) % 4];
     const u = unit(px[(k + 3) % 4].subtract(a)), v = unit(px[(k + 1) % 4].subtract(a));
     if (!u || !v) return null;
@@ -211,7 +214,7 @@ window.MB = window.MB || {};
     out[(k + 3) % 4] = along(a, u, w);
     out[(k + 1) % 4] = along(a, v, h);
     out[k] = along(along(a, u, w), v, h);
-    return out.map(q => MB.map.fromScreen(q));
+    return out.map(on.at);
   }
 
   function grabCorner(layer, h, e) {
@@ -223,7 +226,7 @@ window.MB = window.MB || {};
       holds: () => [layer],
       move(p, ev) {
         const r = MB.edit.snap.track(p, { exclude: [layer], alt: !!(ev && ev.altKey) });
-        const next = cornerRing(at(before, path), k, MB.map.toScreen(r.latlng));
+        const next = cornerRing(at(before, path), k, r.latlng);
         if (!next) return;
         const ring = at(work, path);
         next.forEach((ll, idx) => { ring[idx] = ll; });

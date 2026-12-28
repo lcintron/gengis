@@ -1,10 +1,11 @@
-/* GenGIS map kit - the shape of the ground: relief shading, a hillshade over the base map and under the drawing.
+/* GenGIS map kit - the shape of the ground: relief shading, a hillshade over the base map and under the drawing, and
+ * the ground itself standing up while the map is tilted.
  *
  * The engine is given gengis-dem://t/{z}/{x}/{y} and asks this file for every elevation tile; this file asks the
  * store (js/elevstore.js), which answers from memory, from this device or from the service. So a tile is downloaded
  * once whoever wants it, a place seen before is shaded with no connection, and no address reaches the engine.
  *
- * Nothing here runs until relief is first switched on: no protocol, no source, no request.
+ * Nothing here runs until one of the two is first switched on: no protocol, no source, no request.
  */
 window.MB = window.MB || {};
 (function (MB) {
@@ -53,7 +54,11 @@ window.MB = window.MB || {};
   // How long until tiles that did not come are asked for again, longer each time. (the tests shorten these)
   const AGAIN_MS = [5000, 15000, 45000, 120000];
 
-  let shaded = null;          // the map relief is on
+  let shaded = null;          // the map relief or 3D ground is on
+  const sources = map => [map._relief, map._ground && map._groundSource].filter(Boolean);
+  const refresh = tiles => sources(shaded).forEach(id => {
+    try { shaded.engine().refreshTiles(id, tiles.map(t => ({ z: t.z, x: t.x, y: t.y }))); } catch (e) { /* the source has gone */ }
+  });
   const wanted = new Map();   // 'z/x/y' -> { z, x, y, copies, failed, ctrl }: asked for by the engine and not here
   let running = 0, round = 0, timer = null;
 
@@ -98,7 +103,7 @@ window.MB = window.MB || {};
           t.ctrl = null;
           if (came) {
             wanted.delete(key);
-            try { shaded.engine().refreshTiles(shaded._relief, [{ z: t.z, x: t.x, y: t.y }]); } catch (e) { /* the source has gone */ }
+            refresh([t]);
           } else { t.failed = true; askAgainLater(); }
         }
         download();
@@ -150,19 +155,26 @@ window.MB = window.MB || {};
 
   // A name of its own each time, as for the base map: under the same name the engine keeps the tiles it had.
   let generation = 0;
+  const source = tileSize => ({ type: 'raster-dem', tiles: [SCHEME + '://t/{z}/{x}/{y}'], tileSize, encoding: 'terrarium', maxzoom: DEEPEST });
+  // One of the two has gone: what is still wanted is wanted by the other, which asks for it again. Or by nobody.
+  function wantAnew(map) {
+    const left = [...wanted.values()];
+    forgetAll();
+    if (!sources(map).length) shaded = null; else if (shaded === map) refresh(left);
+  }
   function takeOff(map) {
     const id = map._relief, gl = map.engine();
     if (!id) return;
-    map._relief = shaded = null;
-    forgetAll();
+    map._relief = null;
     map.removeEngineLayer(id);
     if (gl.getSource(id)) gl.removeSource(id);
+    wantAnew(map);
   }
   function putOn(map) {
     const id = map._relief = 'mb-relief-' + (++generation);
     shaded = map;
     register();
-    map.engine().addSource(id, { type: 'raster-dem', tiles: [SCHEME + '://t/{z}/{x}/{y}'], tileSize: SIZE, encoding: 'terrarium', maxzoom: DEEPEST });
+    map.engine().addSource(id, source(SIZE));
     map.addEngineLayer({
       id, type: 'hillshade', source: id, minzoom: FIRST_ZOOM,
       paint: {
@@ -175,9 +187,179 @@ window.MB = window.MB || {};
     }, 'relief');
   }
 
+  /* ---------------------------------------------------------------- the ground standing up
+   * Only while the map is tilted. From straight above the map is exactly the flat one it is without any of this, and
+   * the ground grows out of it with the tilt, whole at FULL_AT degrees, so that nothing jumps on the way up or down.
+   *
+   * The engine draws a tile of standing ground into a texture of 2 x 2 pixels to each pixel of the tile, and keeps
+   * thirty of them: 240 MB at 256 px, 960 MB at 512. So it is 256, but for a window that needs more than thirty tiles
+   * of that size: there all of them would be drawn again in every frame.
+   */
+  const FULL_AT = 20;
+  const WIDE = 5e6;       // pixels of the page: about thirty tiles of 256 at the greatest tilt
+  const growth = pitch => { const t = Math.min(1, Math.max(0, pitch / FULL_AT)); return t * t * (3 - 2 * t); };
+
+  function raise(map) {
+    const gl = map.engine(), size = map.getSize(), px = size.x * size.y > WIDE && !kit.Browser.touch ? SIZE : SIZE / 2;
+    if (!map._groundSource || map._groundPx !== px) {
+      const was = map._groundSource;
+      map._groundSource = 'mb-ground-' + (++generation);
+      map._groundPx = px;
+      register();
+      gl.addSource(map._groundSource, source(px));
+      if (was && gl.getSource(was)) gl.removeSource(was);
+    }
+    shaded = map;
+    gl.setTerrain({ source: map._groundSource, exaggeration: growth(gl.getPitch()) });
+    map._ground = new Ground(map);
+  }
+  function lower(map) {
+    if (!map._ground) return;
+    map._ground = null;
+    map.engine().setTerrain(null);
+    wantAnew(map);
+  }
+  // The ground as the tilt wants it. It comes off at the end of a movement only: the engine finishes an animation or a
+  // drag with the ground it began it with.
+  function follow(map) {
+    if (map._reliefAway) return;
+    const gl = map.engine(), pitch = gl.getPitch();
+    if (!map._groundWanted || !pitch) {
+      if (map._ground && (!pitch || !map._groundWanted) && !gl.isMoving()) lower(map);
+      else if (map._ground) map._ground.grow(growth(pitch));
+      return;
+    }
+    if (!map._ground) raise(map); else map._ground.grow(growth(pitch));
+  }
+  // The middle of the map lies on the ground, and in an animation of the app's it goes over hill and valley as it passes
+  // them. The engine would hold it at the height it had at the start and let it drop at the end: a jump after a
+  // flight, and one as the map comes flat. (A drag it holds as well, and rightly: there it ends without one, and so
+  // does the glide after it.)
+  function carryMiddle(gl) {
+    if (!gl._elevationFreeze || (gl.handlers && gl.handlers._terrainMovement) || (gl._easeOptions && gl._easeOptions.freezeElevation)) return;
+    gl._elevationFreeze = false;
+    const tr = gl.transform, height = gl.terrain.getElevationForLngLatZoom(tr.center, tr.tileZoom);
+    tr.setElevation(height);
+    if (gl._requestedCameraState) gl._requestedCameraState.setElevation(height); // (the animation's own, which it goes on from)
+  }
+  function setGroundOn(map) {
+    if (map._reliefAway) return;
+    if (map._groundWanted) { follow(map); return; }
+    if (map._ground && map.engine().isMoving()) map.engine().stop();
+    lower(map);
+    const id = map._groundSource, gl = map.engine();
+    if (!id) return;
+    map._groundSource = null;
+    if (gl.getSource(id)) gl.removeSource(id);
+  }
+
+  /* Where things are on the screen while the ground stands: what js/mapkit/map.js asks (toScreen, fromScreen). The
+   * engine has an answer for both, but one is a hundred times too slow for a map of objects and the other reads a
+   * picture of the ground back from the graphics card, coarse and sometimes old. So a place is given the height it is
+   * drawn at, read from the very tiles the engine draws, and a pixel is followed down until it meets that ground.
+   *
+   * Everything of the engine's own insides that the app uses for this is here (tests/terrain.test.js looks each of
+   * them up in the vendored engine).
+   */
+  const EXTENT = 8192;
+  const BISECT = 24;
+  function Ground(map) {
+    this._map = map;
+    this._stale = true;
+    const self = this;
+    this._heights = { getElevationForLngLat: ll => self.height((ll.lng + 180) / 360, mercatorY(ll.lat)) };
+  }
+  const mercatorY = lat => (1 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / Math.PI) / 2;
+  Ground.prototype = {
+    changed() { this._stale = true; },
+    // The height it stands at, as a share of the real one. The engine would build everything anew if it were told in
+    // its own way, which is no matter for a frame.
+    grow(share) {
+      const gl = this._map.engine(), t = gl.terrain;
+      if (!t || t.exaggeration === share) return;
+      t.exaggeration = share;
+      if (t.options) t.options.exaggeration = share;
+      this.redrawn();
+    },
+    // The engine's own picture of the ground (its zoom about the pointer goes by it) is out of date: tiles that come
+    // while the camera is still are not noticed by it.
+    redrawn() {
+      this._stale = true;
+      const p = this._map.engine().painter;
+      if (p && p.terrainFacilitator) p.terrainFacilitator.depthDirty = true;
+    },
+    // The tiles the ground is drawn in now, by level, deepest first, and the heights they lie between.
+    _look() {
+      if (!this._stale) return;
+      this._stale = false;
+      const t = this._terrain = this._map.engine().terrain, levels = new Map();
+      let lo = Infinity, hi = -Infinity;
+      for (const tile of t.tileManager.getRenderableTiles()) {
+        const c = tile.tileID.canonical;
+        if (!levels.has(c.z)) levels.set(c.z, new Map());
+        levels.get(c.z).set(c.x * Math.pow(2, c.z) + c.y, tile.tileID);
+        const m = t.getMinMaxElevation(tile.tileID);
+        if (m.minElevation !== null) { lo = Math.min(lo, m.minElevation); hi = Math.max(hi, m.maxElevation); }
+      }
+      this._levels = [...levels].sort((a, b) => b[0] - a[0]);
+      this._lo = lo > hi ? 0 : Math.min(lo, 0);
+      this._hi = lo > hi ? 0 : Math.max(hi, 0);
+    },
+    // The height the ground is drawn at, in meters, at a place in shares of the world.
+    height(x, y) {
+      this._look();
+      x -= Math.floor(x);
+      for (const [z, tiles] of this._levels) {
+        const n = Math.pow(2, z), tx = Math.floor(x * n), ty = Math.floor(y * n), id = tiles.get(tx * n + ty);
+        if (id) return this._terrain.getElevation(id, (x * n - tx) * EXTENT, (y * n - ty) * EXTENT, EXTENT);
+      }
+      return 0; // (off the screen)
+    },
+    project(ll) {
+      const p = this._map.engine().transform.locationToScreenPoint({ lng: ll.lng, lat: Math.max(-85.0511, Math.min(85.0511, ll.lat)) }, this._heights);
+      return kit.point(p.x, p.y);
+    },
+    // Where a place would be on the screen at the lowest height there is in the view, and at the highest.
+    reach(ll) {
+      this._look();
+      const tr = this._map.engine().transform;
+      return [this._lo, this._hi].map(h => { const p = tr.locationToScreenPoint(ll, { getElevationForLngLat: () => h }); return kit.point(p.x, p.y); });
+    },
+    // The place on the plane at that height the pixel looks at, in shares of the world.
+    _at(p, height) {
+      const tr = this._map.engine().transform;
+      return tr.screenPointToMercatorCoordinateAtZ(p, height - tr.elevation || 1e-9);
+    },
+    _place(x, y) { return kit.latLng(360 / Math.PI * Math.atan(Math.exp((1 - 2 * y) * Math.PI)) - 90, x * 360 - 180); },
+    // The place under a pixel: down the line of sight, from above the highest ground to below the lowest, in steps of
+    // four pixels at the most, and between the last two halved until it is exact. Past the edge of the ground, the
+    // place it would be on a plain at the lowest height.
+    unproject(p) {
+      this._look();
+      const top = this._hi + 1, low = this._lo - 1, a = this._at(p, top), b = this._at(p, low);
+      const dx = b.x - a.x, dy = b.y - a.y, world = kit.scale(this._map.getZoom());
+      const under = t => this.height(a.x + dx * t, a.y + dy * t) - (top + (low - top) * t) >= 0;
+      const n = Math.max(BISECT, Math.min(400, Math.ceil(Math.hypot(dx, dy) * world / 4)));
+      let t0 = 0, t1 = 0;
+      for (let i = 1; i <= n && !t1; i++) { if (under(i / n)) t1 = i / n; else t0 = i / n; }
+      if (!t1) return this.low(p);
+      for (let i = 0; i < BISECT; i++) { const m = (t0 + t1) / 2; if (under(m)) t1 = m; else t0 = m; }
+      return this._place(a.x + dx * t1, a.y + dy * t1);
+    },
+    // The same on a plain at the lowest height: no ridge hides anything of that, so it is what the view reaches to.
+    low(p) { this._look(); const q = this._at(p, this._lo); return this._place(q.x, q.y); },
+    // Whether the eye has a place in sight, or ground in front of it. `near`: how far off, in pixels of the map, the
+    // ground met may lie and still be the same.
+    sees(ll, near) {
+      const map = this._map, met = this.unproject(this.project(ll)), z = map.getZoom();
+      return kit.project(met, z).distanceTo(kit.project(ll, z)) <= (near || 24);
+    }
+  };
+
   function apply(map) {
-    if (map._reliefAway || map._reliefWanted === !!map._relief) return;
-    if (map._reliefWanted) putOn(map); else takeOff(map);
+    if (map._reliefAway) return;
+    if (!!map._reliefWanted !== !!map._relief) { if (map._reliefWanted) putOn(map); else takeOff(map); }
+    setGroundOn(map);
   }
   // A lost graphics context takes the engine's style with it, and what comes back is the style of that moment. So
   // nothing is changed meanwhile, and what is wanted by then is applied once the style is up again.
@@ -185,11 +367,35 @@ window.MB = window.MB || {};
     if (map._reliefWatched) return;
     map._reliefWatched = true;
     const gl = map.engine();
-    gl.on('webglcontextlost', () => { map._reliefAway = true; if (shaded === map) forgetAll(); });
-    gl.on('style.load', () => { if (map._reliefAway) { map._reliefAway = false; apply(map); } });
-    gl.on('dataabort', e => { const c = e.sourceId === map._relief && e.coord && e.coord.canonical; if (c) unwant(c.z + '/' + c.x + '/' + c.y); });
+    // The standing ground went with the context, but the engine goes on holding it: the frames it draws before the style
+    // is back up would throw for it.
+    gl.on('webglcontextlost', () => {
+      map._reliefAway = true;
+      if (map._ground) { map._ground = null; gl.terrain = null; gl._elevationFreeze = false; }
+      if (shaded === map) forgetAll();
+    });
+    gl.on('style.load', () => {
+      if (!map._reliefAway) return;
+      map._reliefAway = false;
+      if (gl.getTerrain && gl.getTerrain()) gl.setTerrain(null); // (as it stood then: put up again below, as it is to stand now)
+      apply(map);
+    });
+    const ours = e => !!e.sourceId && (e.sourceId === map._relief || e.sourceId === map._groundSource);
+    gl.on('dataabort', e => { const c = ours(e) && e.coord && e.coord.canonical; if (c) unwant(c.z + '/' + c.x + '/' + c.y); });
+    // (while the map is tilted the ground follows the camera, and what is asked of it is asked of this very frame)
+    gl.on('move', () => {
+      if (!map._ground && !(map._groundWanted && gl.getPitch())) return;
+      follow(map);
+      if (map._ground) { carryMiddle(gl); map._ground.changed(); }
+    });
+    gl.on('render', () => { if (map._ground) map._ground.changed(); });
+    gl.on('data', e => { if (map._ground && e.sourceId === map._groundSource && e.tile) map._ground.redrawn(); });
     // (zoomed out, a coarser tile may be needed that was only asked for meanwhile, or that failed while it was not)
-    gl.on('moveend', () => { download(); askAgainLater(); });
+    gl.on('moveend', () => {
+      if (map._ground) { carryMiddle(gl); follow(map); }
+      download();
+      askAgainLater();
+    });
   }
 
   kit.Map.include({
@@ -200,14 +406,25 @@ window.MB = window.MB || {};
       this.whenStyleReady(() => apply(this)); // (the style is up a moment after the map: what is wanted by then counts)
       return this;
     },
+    // The ground standing up while the map is tilted, on or off.
+    setGround(on) {
+      this._groundWanted = !!on;
+      watch(this);
+      this.whenStyleReady(() => apply(this));
+      return this;
+    },
+    // Whether it is standing now: places are then no plane on the screen, but the ground js/mapkit/terrain.js holds.
+    hasTerrain() { return !!this._ground; },
+    // Whether the eye has that place in sight, and no ground in front of it.
+    inSight(ll, near) { return !this._ground || this._ground.sees(kit.latLng(ll), near); },
     // The connection is back: tiles that did not come are asked for again, at once.
     refreshRelief() {
-      if (this._relief) { round = 0; askAgain(); }
+      if (sources(this).length) { round = 0; askAgain(); }
       return this;
     },
     // How many tiles of the view are not shaded, and how many of those are still on their way (js/export.js).
-    reliefMissing() { return this._relief ? kit.terrain.missing() : 0; },
-    reliefLoading() { return this._relief ? [...wanted.values()].filter(t => !t.failed && needed(t)).length : 0; }
+    reliefMissing() { return sources(this).length ? kit.terrain.missing() : 0; },
+    reliefLoading() { return sources(this).length ? [...wanted.values()].filter(t => !t.failed && needed(t)).length : 0; }
   });
 
   kit.terrain = {

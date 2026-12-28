@@ -762,7 +762,7 @@ window.MB = window.MB || {};
     if (!map.getBearing() && !map.getPitch()) return within(cellsFor(map.viewBounds(), size, max));
     if (!within(cellsFor(map.flatBounds(), size, max))) return null;
     // on the plane of the ground, where the screen is a trapezoid with its near edge down (js/mapkit/map.js, toPlane)
-    const s = map.getSize(), screen = [[0, 0], [s.x, 0], [s.x, s.y], [0, s.y]].map(p => map.planeOf(p));
+    const screen = map.viewCorners().map(ll => map.toPlane(ll));
     const seen = cellsFor(map.viewBounds(), size, Infinity).map(cell => {
       const b = cell.bounds, pts = [b.getSouthWest(), b.getSouthEast(), b.getNorthEast(), b.getNorthWest()].map(ll => map.toPlane(ll));
       return overlap(screen, pts) ? { cell, near: Math.max(...pts.map(p => p.y)) } : null;

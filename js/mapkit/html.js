@@ -77,7 +77,8 @@ window.MB = window.MB || {};
    *   - turned, it is that plane turned about the middle. The turn is read off the engine itself - the center and
    *     two points a tile apart from it, three projections for the whole pass - rather than built from the bearing
    *     here, so whatever the engine does with the camera is what the elements follow.
-   * Tilted, the ground is no longer a plane on screen and only the engine can answer, so it is asked per element.
+   * Tilted, the ground is no longer a plane on screen and only the engine can answer, so it is asked per element
+   * (or the ground itself, where it stands up: js/mapkit/terrain.js).
    *
    * What comes back is that camera and the two questions asked of it: where a place is (project), and how far the
    * ground has moved on the screen since (shift) - which has an answer only while the camera has done nothing but pan
@@ -86,7 +87,11 @@ window.MB = window.MB || {};
   function cameraFrame(map) {
     const gl = map.engine(), size = map.getSize(), center = map._rawCenter();
     const zoom = map.getZoom(), bearing = gl.getBearing(), pitch = gl.getPitch();
-    const direct = ll => { const p = latLng(ll), s = gl.project([p.lng, p.lat]); return point(s.x, s.y); };
+    const direct = ll => {
+      if (map._ground) return map.toScreen(ll);
+      const p = latLng(ll), s = gl.project([p.lng, p.lat]);
+      return point(s.x, s.y);
+    };
     // The same camera but for the place it looks at (a map of another size has its middle somewhere else).
     const panned = () => {
       const s = map.getSize();

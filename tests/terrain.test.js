@@ -37,7 +37,7 @@ function ready(net) {
     }
   };
   a.hide = hidden => { context.document.hidden = hidden; a.listeners.visibilitychange(); };
-  a.gl.refreshTiles = (id, tiles) => { assert.equal(id, a.map._relief); tiles.forEach(t => a.refreshed.push(t.z + '/' + t.x + '/' + t.y)); };
+  a.gl.refreshTiles = (id, tiles) => { assert.ok(id && (id === a.map._relief || id === a.map._groundSource), 'a source that is there'); tiles.forEach(t => a.refreshed.push(t.z + '/' + t.x + '/' + t.y)); };
   a.base = true;
   a.map.baseMapLoaded = () => a.base;
   a.MB.elevStore = {
@@ -311,10 +311,125 @@ test('switched while the graphics context is lost, relief is as wanted once the 
   assert.deepEqual(a.relief(), [id], 'and nothing is done where nothing changed');
 });
 
+/* ---------------------------------------------------------------- the ground standing up */
+
+// The engine with ground of its own to stand up: `heights(z, x, y)` in meters at a place in shares of the world, drawn in
+// the tiles of one level, under a camera that looks at the plane straight down (what is far off the ground is nearer).
+function standing(heights, z) {
+  const a = ready(), gl = a.gl;
+  a.told = [];
+  gl.terrain = null;
+  gl.painter = { terrainFacilitator: { depthDirty: false } };
+  gl.stop = () => {};
+  gl.handlers = {};
+  gl.transform = { elevation: 0, center: { lng: 0, lat: 0 }, tileZoom: z, setElevation(e) { this.elevation = e; } };
+  gl.getTerrain = () => gl.terrain && gl.terrain.options;
+  gl.setTerrain = o => {
+    a.told.push(o && Object.assign({}, o));
+    gl.terrain = o && {
+      options: o, exaggeration: o.exaggeration,
+      tileManager: { getRenderableTiles: () => { const all = [], n = 1 << z; for (let x = 0; x < n; x++) for (let y = 0; y < n; y++) all.push({ tileID: { canonical: { z, x, y } } }); return all; } },
+      getMinMaxElevation: () => ({ minElevation: a.lo * gl.terrain.exaggeration, maxElevation: a.hi * gl.terrain.exaggeration }),
+      getElevation: (id, x, y, extent) => heights((id.canonical.x + x / extent) / (1 << z), (id.canonical.y + y / extent) / (1 << z)) * gl.terrain.exaggeration,
+      getElevationForLngLatZoom: () => 100 * gl.terrain.exaggeration
+    };
+  };
+  a.lo = 0; a.hi = 1000;
+  a.tilt = pitch => { gl._pitch = pitch; gl.fire('move'); if (!a.moving) gl.fire('moveend'); };
+  gl.isMoving = () => !!a.moving;
+  return a;
+}
+
+test('the ground stands only while the map is tilted, and off or flat it asks the engine nothing', () => {
+  const a = standing(() => 0, 1);
+  a.tilt(40);
+  a.tilt(0);
+  assert.deepEqual([a.map.hasTerrain(), a.told, Object.keys(a.protocols)], [false, [], []], 'off: nothing at all');
+  a.map.setGround(true);
+  assert.deepEqual([a.map.hasTerrain(), a.told], [false, []], 'on, but flat');
+  a.tilt(40);
+  const id = a.map._groundSource;
+  assert.deepEqual([a.map.hasTerrain(), a.told], [true, [{ source: id, exaggeration: 1 }]]);
+  assert.deepEqual([a.gl.sources[id].type, a.gl.sources[id].tileSize, a.gl.sources[id].encoding, a.gl.sources[id].maxzoom], ['raster-dem', 256, 'terrarium', 12]);
+  a.tilt(0);
+  assert.deepEqual([a.map.hasTerrain(), a.told.length, a.told[1]], [false, 2, null]);
+  a.tilt(30);
+  a.map.setGround(false);
+  assert.deepEqual([a.map.hasTerrain(), a.map._groundSource, Object.keys(a.gl.sources).filter(k => /ground/.test(k))], [false, null, []]);
+});
+
+test('the ground grows out of the flat map with the tilt, without a jump, and is told so once a frame', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.moving = true;
+  let last = 0;
+  for (let pitch = 0.5; pitch <= 60; pitch += 0.5) {
+    a.tilt(pitch);
+    const share = a.gl.terrain.exaggeration;
+    assert.ok(share >= last && share - last < 0.04, 'at ' + pitch);
+    last = share;
+  }
+  assert.equal(last, 1);
+  assert.equal(a.told.length, 1, 'the engine is not made to begin anew for it');
+  a.tilt(0);
+  assert.deepEqual([a.map.hasTerrain(), a.gl.terrain.exaggeration], [true, 0], 'while it moves it lies flat');
+  a.moving = false;
+  a.gl.fire('moveend');
+  assert.deepEqual([a.map.hasTerrain(), a.gl.terrain], [false, null], 'and is gone at the end');
+});
+
+test('an animation carries the middle over the ground; a drag and its glide are the engine\'s', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.moving = true;
+  a.tilt(40);
+  const held = (handlers, ease) => { a.gl._elevationFreeze = true; a.gl.transform.elevation = 7; a.gl.handlers = handlers; a.gl._easeOptions = ease; a.gl.fire('move'); return [a.gl._elevationFreeze, a.gl.transform.elevation]; };
+  assert.deepEqual(held({}, {}), [false, 100]);
+  assert.deepEqual(held({ _terrainMovement: true }, {}), [true, 7]);
+  assert.deepEqual(held({}, { freezeElevation: true }), [true, 7]);
+});
+
+test('the two share what is wanted: a tile comes to both, and one switched off leaves the other its own', async () => {
+  const a = standing(() => 0, 1);
+  a.map.setRelief(true);
+  a.map.setGround(true);
+  a.tilt(30);
+  await a.refuse(11, 1, 1);
+  a.refreshed.length = 0;
+  await a.tick();
+  assert.deepEqual(a.refreshed, ['11/1/1', '11/1/1'], 'told to both sources');
+  a.net = never;
+  await a.refuse(11, 2, 1);
+  a.refreshed.length = 0;
+  a.map.setRelief(false);
+  assert.deepEqual(a.refreshed, ['11/2/1'], 'the ground asks for its own again');
+  a.map.setGround(false);
+  assert.equal(a.map.reliefMissing(), 0);
+});
+
+test('with the graphics context lost the engine holds no ground, and it stands again once the engine is back', () => {
+  const a = standing(() => 0, 1);
+  a.map.setGround(true);
+  a.tilt(40);
+  a.gl.fire('webglcontextlost');
+  assert.deepEqual([a.map.hasTerrain(), a.gl.terrain], [false, null]);
+  a.tilt(45);
+  assert.equal(a.told.length, 1, 'nothing meanwhile');
+  a.gl.fire('style.load');
+  assert.deepEqual([a.map.hasTerrain(), a.gl.terrain.exaggeration], [true, 1]);
+});
+
+// The engine's insides the ground is read from: another version of it that names one of them otherwise is found here.
+test('every inside of the engine that is used is in the vendored engine', () => {
+  const engine = read('vendor/maplibre/maplibre-gl-csp.js');
+  for (const has of ['getRenderableTiles(){', 'getMinMaxElevation(', 'getElevation(', 'getElevationForLngLatZoom(', 'getElevationForLngLat(', 'locationToScreenPoint(e,t)', 'screenPointToMercatorCoordinateAtZ(',
+    'terrainFacilitator', 'depthDirty', 'this._elevationFreeze=!0', '_terrainMovement', 'freezeElevation', 'this._easeOptions', '_requestedCameraState', 'setElevation(e)', 'get tileZoom()', 'this.exaggeration=']) assert.ok(engine.includes(has), has);
+});
+
 /* ---------------------------------------------------------------- the switch, the credit, the project */
 
 function app() {
-  const credits = [], shaded = [], listeners = {}, box = { innerHTML: '', tick: null, querySelector: () => (box.tick = { addEventListener: (t, fn) => { box.change = fn; }, focus() {} }) };
+  const credits = [], shaded = [], stood = [], cameras = [], listeners = {}, box = { innerHTML: '', ticks: {}, querySelector: q => ({ addEventListener: (t, fn) => { box.ticks[q] = fn; }, focus() {} }) };
   const L = { featureGroup: () => ({ options: {}, addTo() { return this; }, eachLayer() {}, hasLayer: () => false }), latLng: (a, b) => ({ lat: a, lng: b }), latLngBounds: () => ({ isValid: () => false }) };
   const ctx = { L, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, Object, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     window: { addEventListener: (t, fn) => { listeners[t] = fn; } },
@@ -327,13 +442,13 @@ function app() {
     autosave: () => saves.push(1), multi: new Set(), selected: null, toast() {}, featureLayers: {}, flushEdits: () => false,
     currentStyle: {}, measureStyle: {}, features: { draft: () => null, settleDraft() {}, leaveText() {}, rebuild: fn => fn() }, applyZOrder() {}, dropFromSelection() {},
     clearAll() { MB.state.layers = []; MB.groups = {}; MB.state.activeLayerId = null; },
-    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {}, setRelief: on => shaded.push(on), refreshRelief: () => shaded.push('again'),
+    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {}, setRelief: on => shaded.push(on), setGround: on => stood.push(on), getPitch: () => (cameras.length ? cameras[cameras.length - 1].pitch : 0), setCamera: c => cameras.push(c), refreshRelief: () => shaded.push('again'),
       attributionControl: { addAttribution: t => credits.push('+' + t), removeAttribution: t => credits.push('-' + t) } }
   });
   MB.newProject();
   MB.terrain.init();
   saves.length = 0;
-  return { MB, credits, shaded, saves, box, listeners };
+  return { MB, credits, shaded, stood, cameras, saves, box, listeners };
 }
 const reopen = (a, p) => { a.MB.loadProject(plain(p)); return a.MB.state.terrain.relief; };
 
@@ -354,7 +469,7 @@ test('a project without relief is written as it always was, and one with it brin
 
 test('only a true is on, whatever a file holds', () => {
   const a = app(), p = plain(a.MB.serializeProject());
-  for (const terrain of [undefined, null, true, 'on', [], { relief: 'true' }, { relief: 1 }, { relief: { a: 1 } }, { relief: false, threeD: true }]) {
+  for (const terrain of [undefined, null, true, 'on', [], { relief: 'true' }, { relief: 1 }, { relief: { a: 1 } }, { relief: false, threeD: 'yes' }]) {
     assert.equal(reopen(a, Object.assign({}, p, { terrain })), false, JSON.stringify(terrain));
     assert.equal('terrain' in a.MB.serializeProject(), false);
   }
@@ -376,7 +491,7 @@ test('the credit is up exactly while relief is, in words of its own', () => {
   a.MB.terrain.setRelief(true);
   a.MB.emit('project');
   assert.equal(a.credits.length, 1, 'once');
-  assert.match(a.credits[0], /^\+Relief: .*mapterhorn\.com\/attribution.*Mapterhorn<\/a>, Copernicus GLO-30$/);
+  assert.match(a.credits[0], /^\+Terrain: .*mapterhorn\.com\/attribution.*Mapterhorn<\/a>, Copernicus GLO-30$/);
   // an exported picture leaves the readout's credit out (js/export.js), and must not leave this one out with it
   assert.equal(read('js/elevation.js').includes(a.credits[0].slice(1)), false);
   a.MB.terrain.setRelief(false);
@@ -391,8 +506,28 @@ test('Settings shows the switch as it is, however it was switched, and says who 
   assert.match(a.box.innerHTML, /tiles\.mapterhorn\.com/);
   a.MB.terrain.setRelief(true);
   assert.match(a.box.innerHTML, / checked> Relief shading/);
-  a.box.change({ target: { checked: false } });
+  a.box.ticks['#setRelief']({ target: { checked: false } });
   assert.equal(a.MB.terrain.relief, false);
   a.listeners.online();
   assert.equal(a.shaded[a.shaded.length - 1], 'again', 'back online: tiles that did not come are asked for again');
+});
+
+test('3D terrain is a switch of its own: saved beside relief, and switched on it tilts a flat map', () => {
+  const a = app();
+  a.MB.terrain.setThreeD(true);
+  assert.deepEqual(plain(a.MB.serializeProject()).terrain, { threeD: true });
+  assert.deepEqual([a.stood[a.stood.length - 1], a.cameras.map(c => c.pitch)], [true, [50]]);
+  a.MB.terrain.renderSection();
+  assert.match(a.box.innerHTML, /id="setThreeD"[^>]* checked> 3D terrain/);
+  a.MB.terrain.setRelief(true);
+  const p = plain(a.MB.serializeProject());
+  assert.deepEqual(p.terrain, { relief: true, threeD: true });
+  a.box.ticks['#setThreeD']({ target: { checked: false } });
+  assert.deepEqual([a.MB.terrain.relief, a.MB.terrain.threeD, a.credits.length], [true, false, 1], 'and the credit stays for the other');
+  a.cameras.length = 0;
+  reopen(a, p);
+  assert.deepEqual([a.MB.terrain.threeD, a.stood[a.stood.length - 1], a.cameras.filter(c => c.pitch)], [true, true, []], 'an opened project keeps the camera it was saved with');
+  a.cameras.splice(0, Infinity, { pitch: 30 });
+  a.MB.terrain.setThreeD(true);
+  assert.deepEqual(a.cameras, [{ pitch: 30 }], 'a tilted map is left as it is');
 });

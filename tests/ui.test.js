@@ -1218,10 +1218,10 @@ test('Settings → Terrain: the switch, the source, and a hint naming the host t
   }
   // ticking it is the whole consent, so what it costs is said where it is asked for and in the privacy policy
   const privacy = read('privacy.html');
-  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\), or open a project saved with relief shading on \(Mapterhorn\)\./);
+  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\), or open a project saved with relief shading or 3D terrain on \(Mapterhorn\)\./);
   assert.match(read('README.md'), /^\| Elevation \| .*Mapterhorn.*AWS Terrain Tiles.*Settings → Terrain \|$/m);
   // the About panel names the sources, with the attribution the terrain tiles require word for word
-  assert.match(html, /<li><b>Elevation<\/b> and <b>relief shading<\/b> \(Settings → Terrain, off until you turn them on or open a project saved with relief on\)/);
+  assert.match(html, /<li><b>Elevation<\/b>, <b>relief shading<\/b> and <b>3D terrain<\/b> \(Settings → Terrain, off until you turn them on or open a project saved with relief or 3D on\)/);
   for (const required of [
     'Mapzen',
     'ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;',

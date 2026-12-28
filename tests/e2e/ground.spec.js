@@ -1,0 +1,277 @@
+// 3D ground in a real browser: up only while the map is tilted, everything drawn lying on it where the eye sees it, what
+// is clicked and drawn landing on the place under the pointer, and the flat map untouched by it. (Run with: npm run e2e)
+//
+// The service is answered from this file with hills built here (support/ramp.js).
+'use strict';
+const { test, expect } = require('@playwright/test');
+const { guard, start, still, at, click, drag } = require('./support/app');
+const { hillPng, flatPng } = require('./support/ramp');
+
+guard(test);
+
+const HOST = 'https://tiles.mapterhorn.com/**';
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+const HILLS = z => hillPng(512, 900, z), DEAD_SEA = () => flatPng(512, -400);
+const ground = page => page.evaluate(() => MB.test.ground());
+const camera = (page, bearing, pitch) => page.evaluate(([b, p]) => MB.test.setCamera(b, p), [bearing, pitch]);
+const point = (page, ll) => page.evaluate(p => MB.test.toPoint(p.lat, p.lng), ll);
+const place = (page, p) => page.evaluate(q => MB.test.toLatLng(q.x, q.y), p);
+const off = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const features = page => page.evaluate(() => MB.serializeProject().features);
+
+// The app over hills 900 m high, 3D switched on. Zoom 12: tiles of about ten kilometers, some of each in view.
+async function hills(page, body) {
+  await start(page, { tiles: true });
+  const asked = [];
+  await page.route(HOST, r => { asked.push(r.request().url()); return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: (body || HILLS)(Number(/\/(\d+)\/\d+\/\d+\.webp/.exec(r.request().url())[1])) }); });
+  await page.evaluate(() => MB.test.setView(40, -100, 12));
+  return asked;
+}
+async function up(page, bearing, pitch) {
+  await page.evaluate(() => MB.terrain.setThreeD(true));
+  await camera(page, bearing, pitch);
+  await settled(page);
+}
+async function settled(page) {
+  await still(page);
+  await page.waitForFunction(() => MB.test.ground().up && MB.test.ground().whole);
+  await still(page);
+}
+const add = (page, list) => page.evaluate(fs => fs.forEach(f => MB.restoreFeature(Object.assign({ layerId: MB.activeLayer().id, style: Object.assign({}, MB.currentStyle) }, f))), list);
+
+test('switched on, a flat map is tilted and the ground stands up; flat again nothing of it is left on the map', async ({ page }) => {
+  const asked = await hills(page);
+  expect(await ground(page)).toMatchObject({ up: false, engine: false, sources: 0 });
+  await page.locator('.tabs button[data-tab="settings"]').click();
+  await page.locator('#setThreeD').check();
+  await settled(page);
+  expect(await page.evaluate(() => MB.test.camera())).toEqual({ bearing: 0, pitch: 50 });
+  expect(await ground(page)).toMatchObject({ up: true, engine: true, share: 1, held: false, sources: 1 });
+  expect((await ground(page)).high).toBeGreaterThan(500);
+  expect(new Set(asked).size, 'each tile once').toBe(asked.length);
+  await expect(page.locator('[data-mb="credits"]')).toContainText('Mapterhorn, Copernicus GLO-30');
+
+  await camera(page, 0, 0);
+  await still(page);
+  expect(await ground(page)).toMatchObject({ up: false, engine: false, middle: 0, held: false });
+  await camera(page, 0, 40);
+  await settled(page);
+  await page.locator('#setThreeD').uncheck();
+  await still(page);
+  expect(await ground(page), 'and switched off nothing at all').toMatchObject({ up: false, engine: false, sources: 0 });
+});
+
+test('a pixel read is the place drawn there, at every tilt and turn', async ({ page }) => {
+  await hills(page);
+  for (const [bearing, pitch] of [[0, 5], [0, 30], [135, 30], [0, 60], [-60, 60]]) {
+    await up(page, bearing, pitch);
+    expect(await page.evaluate(() => MB.test.thereAndBack()), bearing + '/' + pitch).toBeLessThan(0.5);
+    // and the engine, which draws it, has the place at the same pixel
+    const p = { x: 420, y: 330 }, ll = await place(page, p);
+    expect(off(await page.evaluate(q => MB.test.enginePoint(q.lat, q.lng), ll), p), 'the engine agrees').toBeLessThan(1);
+  }
+});
+
+test('the camera goes on evenly as the ground comes up and goes down, above and below the sea', async ({ page }) => {
+  for (const body of [HILLS, DEAD_SEA]) {
+    await hills(page, body);
+    await up(page, 0, 40);
+    // down through nought and up again in small steps: no step of the camera is out of line with the ones beside it
+    const steps = await page.evaluate(async () => {
+      const out = [], frame = () => new Promise(r => requestAnimationFrame(r));
+      for (const pitch of [6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6]) {
+        MB.test.setCamera(0, pitch); await frame(); await frame();
+        out.push(Object.assign({ zoom: MB.test.view().zoom, share: MB.test.ground().share }, MB.test.eye()));
+      }
+      return out;
+    });
+    const heights = steps.map(s => s.up), span = Math.max(...heights) - Math.min(...heights);
+    for (let i = 1; i < steps.length; i++) expect(Math.abs(heights[i] - heights[i - 1]), 'step ' + i).toBeLessThan(Math.max(120, span / 2));
+    expect(steps[6].share).toBe(0);
+    expect(new Set(steps.map(s => s.zoom.toFixed(6))).size, 'and the zoom is left alone').toBe(1);
+  }
+});
+
+test('an animation carries the middle over the ground: no jump at its end, nor as the map comes flat', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  const run = what => page.evaluate(async what => {
+    const out = [];
+    if (what === 'flat') MB.test.tiltTo(0); else MB.test.glideTo(40.03, -100.05, 12);
+    for (let still = 0; still < 6;) {
+      await new Promise(r => requestAnimationFrame(r));
+      out.push({ up: MB.test.eye().up, middle: MB.test.ground().middle, zoom: MB.test.view().zoom, moving: MB.test.moving() });
+      still = MB.test.moving() ? 0 : still + 1;
+    }
+    return out;
+  }, what);
+  for (const what of ['flight', 'flat']) {
+    const steps = await run(what), last = steps[steps.length - 1], arrived = steps.findIndex(s => !s.moving);
+    expect(arrived, what).toBeGreaterThan(2);
+    // the frame before it stood still is where it stands: easing out, the last step is a small one
+    expect(Math.abs(steps[arrived - 1].middle - last.middle), what + ': the middle').toBeLessThan(40);
+    expect(Math.abs(steps[arrived - 1].up - last.up), what + ': the camera').toBeLessThan(60);
+    expect(steps.every(s => Math.abs(s.zoom - 12) < 1e-6), what + ': the zoom').toBe(true);
+  }
+  expect(await ground(page)).toMatchObject({ up: false, middle: 0, held: false });
+});
+
+test('coming off the ground a drag and a flight right after go where they go on a flat map', async ({ page }) => {
+  for (const body of [HILLS, DEAD_SEA]) {
+    await hills(page, body);
+    await up(page, 0, 45);
+    await page.evaluate(() => MB.test.tiltTo(0));
+    await page.waitForFunction(() => !MB.test.camera().pitch);
+    await still(page);
+    expect(await ground(page)).toMatchObject({ up: false, middle: 0, held: false });
+    const held = await place(page, { x: 400, y: 300 });
+    await drag(page, { x: 400, y: 300 }, { x: 520, y: 380 });
+    await still(page);
+    const now = await point(page, held);
+    // (a map let go of may glide on, in the direction it was going)
+    expect(now.x, 'the place went with the pointer').toBeGreaterThan(518);
+    expect(now.y).toBeGreaterThan(378);
+    await page.evaluate(() => MB.test.glideTo(40.1, -100.2, 13));
+    await still(page);
+    const v = await page.evaluate(() => MB.test.view());
+    expect([v.lat.toFixed(4), v.lng.toFixed(4), v.zoom]).toEqual(['40.1000', '-100.2000', 13]);
+  }
+});
+
+test('a drag on standing ground ends with the middle free again, and the ground still up', async ({ page }) => {
+  await hills(page);
+  await up(page, 20, 50);
+  await drag(page, { x: 420, y: 330 }, { x: 520, y: 400 });
+  await settled(page);
+  expect(await ground(page)).toMatchObject({ up: true, held: false });
+  expect(await page.evaluate(() => MB.test.thereAndBack())).toBeLessThan(0.5);
+});
+
+test('shapes, pins and texts lie on the ground: each is clicked where the eye sees it', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  const spots = await Promise.all([{ x: 300, y: 300 }, { x: 460, y: 300 }, { x: 460, y: 400 }, { x: 300, y: 400 }, { x: 560, y: 260 }, { x: 640, y: 420 }, { x: 560, y: 470 }].map(p => place(page, p)));
+  const ll = spots.map(p => [p.lat, p.lng]);
+  await add(page, [
+    { id: 'area', type: 'polygon', latlngs: [ll.slice(0, 4)] },
+    { id: 'line', type: 'line', latlngs: [ll[4], ll[5]] },
+    { id: 'pin', type: 'marker', latlng: ll[6] }
+  ]);
+  await still(page);
+  await click(page, { x: 380, y: 350 });
+  await expect.poll(() => page.evaluate(() => MB.selected && MB.selected.mb.id)).toBe('area');
+  await click(page, { x: 720, y: 200 });
+  await expect.poll(() => page.evaluate(() => MB.selected && MB.selected.mb.id)).toBe(null);
+  // halfway along the line as the map has it, which on a slope is not halfway on the screen
+  const half = await point(page, { lat: (spots[4].lat + spots[5].lat) / 2, lng: (spots[4].lng + spots[5].lng) / 2 });
+  await click(page, half);
+  await expect.poll(() => page.evaluate(() => MB.selected && MB.selected.mb.id)).toBe('line');
+  await click(page, { x: 560, y: 458 });
+  await expect.poll(() => page.evaluate(() => MB.selected && MB.selected.mb.id), 'the pin stands with its foot on its place').toBe('pin');
+});
+
+test('what is drawn lands under the pointer, and a corner dragged goes where it is let go', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  const want = [{ x: 300, y: 280 }, { x: 480, y: 300 }, { x: 420, y: 420 }], places = [];
+  for (const p of want) places.push(await place(page, p));
+  await page.evaluate(() => MB.tools.set('polygon'));
+  for (const p of want) await click(page, p);
+  await click(page, want[0]);
+  await expect.poll(async () => (await features(page)).length).toBe(1);
+  const made = (await features(page))[0], ring = await page.evaluate(id => MB.test.ring(id), made.id);
+  expect(ring.length).toBe(3);
+  for (let i = 0; i < 3; i++) expect(off(await point(page, ring[i]), want[i]), 'corner ' + i).toBeLessThan(1.5);
+
+  await page.evaluate(() => MB.tools.set('select'));
+  await click(page, { x: 400, y: 330 });
+  await expect.poll(() => page.evaluate(() => MB.selected && MB.selected.mb.id)).toBe(made.id);
+  await still(page);
+  await drag(page, want[1], { x: 540, y: 340 });
+  const after = await page.evaluate(id => MB.test.ring(id), made.id);
+  const moved = await Promise.all(after.map(p => point(page, p)));
+  expect(Math.min(...moved.map(p => off(p, { x: 540, y: 340 }))), 'a corner is where it was let go').toBeLessThan(3);
+  expect(off(moved[0], want[0]), 'the others stayed').toBeLessThan(1.5);
+});
+
+test('a shape moved goes by the ground under the pointer, keeping its size and its form', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  const ring = await Promise.all([{ x: 320, y: 300 }, { x: 460, y: 300 }, { x: 460, y: 400 }].map(p => place(page, p)));
+  await add(page, [{ id: 'area', type: 'polygon', latlngs: [ring.map(p => [p.lat, p.lng])] }]);
+  await click(page, { x: 430, y: 330 });
+  await page.evaluate(() => MB.tools.set('move'));
+  const from = { x: 430, y: 330 }, to = { x: 520, y: 400 }, a = await place(page, from), b = await place(page, to);
+  await drag(page, from, to);
+  await still(page);
+  const now = await page.evaluate(() => MB.test.ring('area')), size = l => Math.abs(l[1].lng - l[0].lng);
+  now.forEach((p, i) => {
+    expect(p.lng - ring[i].lng, 'corner ' + i).toBeCloseTo(b.lng - a.lng, 3);
+    expect(p.lat - ring[i].lat, 'corner ' + i).toBeCloseTo(b.lat - a.lat, 3);
+  });
+  expect(size(now)).toBeCloseTo(size(ring), 5);
+});
+
+test('what lies behind a hill is not caught through it', async ({ page }) => {
+  await hills(page, z => hillPng(512, 3000, z)); // (steep enough to hide something from an eye 30 degrees above the horizon)
+  await up(page, 0, 60);
+  // the hill in the middle of a tile of level 12, looked at from the south: its far side is out of sight
+  const n = 4096, x = Math.floor((-100 + 180) / 360 * n), y = Math.floor((1 - Math.log(Math.tan(Math.PI / 4 + 40 * Math.PI / 360)) / Math.PI) / 2 * n);
+  const lat = v => 360 / Math.PI * Math.atan(Math.exp((1 - 2 * v / n) * Math.PI)) - 90, lng = (x + 0.5) / n * 360 - 180;
+  await page.evaluate(([la, ln]) => { MB.test.setView(la, ln, 13); }, [lat(y + 0.5), lng]);
+  await settled(page);
+  const seen = await page.evaluate(([list, ln]) => list.map(la => MB.test.inSight(la, ln)), [[lat(y + 0.7), lat(y + 0.25)], lng]);
+  expect(seen, 'the near side is in sight, the far side is not').toEqual([true, false]);
+  await add(page, [
+    { id: 'near', type: 'line', latlngs: [[lat(y + 0.7), lng - 0.01], [lat(y + 0.7), lng + 0.01]] },
+    { id: 'far', type: 'line', latlngs: [[lat(y + 0.25), lng - 0.01], [lat(y + 0.25), lng + 0.01]] },
+    { id: 'behind', type: 'polygon', latlngs: [[[lat(y + 0.2), lng - 0.01], [lat(y + 0.2), lng + 0.01], [lat(y + 0.3), lng + 0.01], [lat(y + 0.3), lng - 0.01]]] }
+  ]);
+  await still(page);
+  const pick = async la => { const p = await point(page, { lat: la, lng }); return page.evaluate(q => MB.test.pickAt(q.x, q.y), p); };
+  expect(await pick(lat(y + 0.7))).toBe('near');
+  expect(await pick(lat(y + 0.25))).toBe(null);
+});
+
+test('with the ground gone the flat map is the picture and the places it was before', async ({ page }) => {
+  const shot = async () => {
+    await still(page);
+    await page.waitForFunction(() => MB.test.baseMapIn());
+    const a = await at(page, { x: 250, y: 200 });
+    let last = '';
+    for (;;) { const now = (await page.screenshot({ clip: { x: a.x, y: a.y, width: 400, height: 300 } })).toString('base64'); if (now === last) return now; last = now; await page.waitForTimeout(150); }
+  };
+  const read = () => page.evaluate(() => [[250, 200], [401.5, 333.25], [700, 500]].map(p => { const q = MB.test.toLatLng(p[0], p[1]), r = MB.test.toPoint(q.lat, q.lng); return [q.lat, q.lng, r.x, r.y]; }));
+  await hills(page);
+  await add(page, [{ id: 'area', type: 'polygon', latlngs: [[[40.01, -100.03], [40.01, -99.99], [39.99, -99.99]]] }]);
+  const picture = await shot(), numbers = await read();
+  await up(page, 0, 50);
+  await camera(page, 0, 0);
+  expect(await shot()).toBe(picture);
+  expect(await read(), 'to the last bit').toEqual(numbers);
+});
+
+test('the graphics context lost while the ground stands: it is as wanted when it is back', async ({ page }) => {
+  await hills(page);
+  await up(page, 0, 50);
+  await page.evaluate(() => MB.test.withoutGraphics(() => {}));
+  await settled(page);
+  expect(await ground(page)).toMatchObject({ up: true, sources: 1 });
+  expect(await page.evaluate(() => MB.test.thereAndBack())).toBeLessThan(0.5);
+  await page.evaluate(() => MB.test.withoutGraphics(() => MB.terrain.setThreeD(false)));
+  await still(page);
+  expect(await ground(page)).toMatchObject({ up: false, engine: false, sources: 0 });
+});
+
+test('relief and 3D share their tiles: one switched off leaves the other whole', async ({ page }) => {
+  await hills(page);
+  await page.evaluate(() => MB.terrain.setRelief(true));
+  await up(page, 0, 50);
+  await page.evaluate(() => MB.terrain.setRelief(false));
+  await settled(page);
+  expect((await ground(page)).high).toBeGreaterThan(500);
+  await page.evaluate(() => { MB.terrain.setRelief(true); MB.terrain.setThreeD(false); });
+  await still(page);
+  await page.waitForFunction(() => MB.test.ground().whole);
+  expect(await page.evaluate(() => MB.test.relief())).toMatchObject({ layers: 1, sources: 1 });
+});

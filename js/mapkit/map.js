@@ -492,11 +492,17 @@ window.MB = window.MB || {};
     // The upright box around what is on screen: the four corners of the map's own element, which flat and north-up
     // are the two it has always been (the other two add nothing), and turned or tilted are four different places.
     getBounds() {
-      const s = this._size;
-      const b = latLngBounds(this.containerPointToLatLng([0, s.y]), this.containerPointToLatLng([s.x, 0]));
-      b.extend(this.containerPointToLatLng([0, 0]));
-      b.extend(this.containerPointToLatLng([s.x, s.y]));
+      const [nw, ne, se, sw] = this.viewCorners();
+      const b = latLngBounds(sw, ne);
+      b.extend(nw);
+      b.extend(se);
       return b;
+    },
+    // Those four places, from the top left on round. Where the ground stands up they are those of its lowest: a hill
+    // in a corner of the screen hides what is behind it, but the view goes on to the sides of it.
+    viewCorners() {
+      const s = this._size, at = this._ground ? p => this._ground.low(point(p)) : p => this.containerPointToLatLng(p);
+      return [[0, 0], [s.x, 0], [s.x, s.y], [0, s.y]].map(at);
     },
     // The ground to load and to draw on for this view: the same box, whole. Nothing on the screen is outside it, so
     // no strip of the map is left without its data. It needs no cap because the tilt has one (MAX_PITCH): at the
@@ -596,9 +602,11 @@ window.MB = window.MB || {};
     // uses (js/edit/). Neither of the two older answers will do for a drag - project/unproject above are pixels of
     // the whole world at a zoom and not of the screen at all, and latLngToContainerPoint rounds to whole pixels,
     // which at a middling zoom is several meters of ground per step. These are unrounded and they are each other's
-    // inverse. Turned or tilted the ground is no longer a plane on screen, so the engine answers instead.
+    // inverse. Turned or tilted the ground is no longer a plane on screen, so the engine answers instead - and where
+    // the ground stands up, what it stands at (js/mapkit/terrain.js, _ground).
     toScreen(ll) {
       if (this.getBearing() || this.getPitch()) {
+        if (this._ground) return this._ground.project(latLng(ll));
         const p = this._gl.project(toLngLat(ll));
         return point(p.x, p.y);
       }
@@ -607,6 +615,7 @@ window.MB = window.MB || {};
     fromScreen(p) {
       const q = point(p);
       if (this.getBearing() || this.getPitch()) {
+        if (this._ground) return this._ground.unproject(q);
         const ll = this._gl.unproject([q.x, q.y]);
         return latLng(ll.lat, ll.lng);
       }

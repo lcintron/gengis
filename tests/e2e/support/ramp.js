@@ -78,4 +78,11 @@ const rampPng = size => tilePng(size, rampMeters, 'ramp/' + size);
 // One height everywhere: for the readings a spec wants to be a given number (the deepest trench, the highest summit).
 const flatPng = (size, meters) => tilePng(size, () => meters, 'flat/' + size + '/' + meters);
 
-module.exports = { rampPng, flatPng, terrarium, rampMeters };
+// Hills, `top` meters high in the middle of every tile of level 12 and nought along its edges: the same hills whichever
+// level they are read at, as real ground is.
+function hillPng(size, top, z) {
+  const k = Math.PI * Math.pow(2, 12 - z) / size;
+  return tilePng(size, (x, y) => top * Math.pow(Math.sin(k * (x + 0.5)) * Math.sin(k * (y + 0.5)), 2), 'hill/' + size + '/' + top + '/' + z);
+}
+
+module.exports = { rampPng, flatPng, hillPng, terrarium, rampMeters };

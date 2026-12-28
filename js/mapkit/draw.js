@@ -999,7 +999,13 @@ window.MB = window.MB || {};
 
   /* ---------------------------------------------------------------- places and pixels
    * One place to turn a place into a pixel on screen. Flat and north-up that is the kit's own projection, which is
-   * the pixel the engine draws at and costs nothing per vertex; turned or tilted it is the engine's own. */
+   * the pixel the engine draws at and costs nothing per vertex; turned or tilted it is the engine's own - or the
+   * ground's, where that stands up (js/mapkit/terrain.js). */
+  function askEngine(map, lng, lat) {
+    if (map._ground) return map._ground.project({ lng, lat });
+    const p = map.engine().project([lng, lat]);
+    return point(p.x, p.y);
+  }
 
   // `shift` is a whole world of longitude: the same ground in the copy east or west of this one, which is how an
   // object near the antimeridian is asked for where the view really draws it (see copyShifts).
@@ -1007,8 +1013,7 @@ window.MB = window.MB || {};
     if (shift) return screenOfLngLat(map, [ll.lng + shift, ll.lat], look);
     if (look && look.flat) return kit.project(ll, look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
-      const p = map.engine().project([ll.lng, ll.lat]);
-      return point(p.x, p.y);
+      return askEngine(map, ll.lng, ll.lat);
     }
     return map.latLngToContainerPoint(ll);
   }
@@ -1017,8 +1022,7 @@ window.MB = window.MB || {};
     if (shift) c = [c[0] + shift, c[1]];
     if (look && look.flat) return kit.project([c[1], c[0]], look.zoom)._round()._subtract(look.origin);
     if (map.getBearing() || map.getPitch()) {
-      const p = map.engine().project(c);
-      return point(p.x, p.y);
+      return askEngine(map, c[0], c[1]);
     }
     return map.latLngToContainerPoint([c[1], c[0]]);
   }
@@ -1154,10 +1158,43 @@ window.MB = window.MB || {};
     return half + ((r && num(r.tolerance, 0)) || 0) + (look ? look.touch : (kit.Browser.touch ? TOUCH_PAD : 0));
   }
 
+  // A path on standing ground goes up and down between its places: it is asked for at least every so many pixels of
+  // the map, straight as the map has it.
+  const LAID = 12;
+  const mercator = (map, c, shift) => kit.project([c[1], c[0] + (shift || 0)], map.getZoom());
+  function laidOut(map, coords) {
+    const out = [], zoom = map.getZoom();
+    let was = null;
+    for (const c of coords) {
+      const p = mercator(map, c), n = was ? Math.min(64, Math.ceil(was.distanceTo(p) / LAID)) : 1;
+      for (let i = 1; i < n; i++) { const ll = kit.unproject(point(was.x + (p.x - was.x) * i / n, was.y + (p.y - was.y) * i / n), zoom); out.push([ll.lng, ll.lat]); }
+      out.push(c);
+      was = p;
+    }
+    return out;
+  }
+  /* What is under a pixel of standing ground is the ground's own answer, asked once per look and pixel: whether that
+   * place is inside a shape needs no pixel of the shape at all, and nothing behind a ridge is ever hit by it. */
+  function placeUnder(map, p, look) {
+    if (look && look.under && look.under.x === p.x && look.under.y === p.y) return look.under.at;
+    const at = kit.project(map.fromScreen(p), map.getZoom());
+    if (look) look.under = { x: p.x, y: p.y, at };
+    return at;
+  }
+  // The rings and lines of an object on the map's own plane.
+  function partsOnMap(layer, map, shift) {
+    const g = geometryFor(layer), lay = coords => coords.map(c => mercator(map, c, shift));
+    if (!g) return [];
+    if (g.type === 'MultiPolygon') return g.coordinates.reduce((all, rings) => all.concat(rings.map(lay)), []);
+    return g.type === 'LineString' ? [lay(g.coordinates)] : g.type === 'Polygon' || g.type === 'MultiLineString' ? g.coordinates.map(lay) : [];
+  }
+  const IN_SIGHT = 24; // pixels of the map between the ground met and the thing itself that are still the same place
+
   // One ring or line of GeoJSON places, in pixels, added to `out`: whole, but for what a tilted camera has behind it.
   // What is left of a ring is one ring still, closed along the cut; what is left of a line can be several.
   function pathOnScreen(map, coords, look, shift, out, ring) {
     if (!coords.length) return;
+    if (map._ground) coords = laidOut(map, coords);
     const depth = look ? look.depth : depthOf(map), at = c => screenOfLngLat(map, c, look, shift);
     if (!depth) { out.push(coords.map(at)); return; }
     const zoom = map.getZoom();
@@ -1192,6 +1229,7 @@ window.MB = window.MB || {};
     return out;
   }
 
+  const midway = (a, b) => point((a.x + b.x) / 2, (a.y + b.y) / 2);
   // How far p is from the segment a-b, squared.
   function sqToSegment(p, a, b) {
     let x = a.x, y = a.y, dx = b.x - x, dy = b.y - y;
@@ -1229,6 +1267,8 @@ window.MB = window.MB || {};
     return out[0] || null;
   }
 
+  const EVERYWHERE = new Bounds(point(-1e7, -1e7), point(1e7, 1e7)); // (partly behind the camera: only its own ink can tell)
+
   const hitTest = {
     // The box the object covers on screen, as wide as the pointer's tolerance makes it. Null: nothing to hit.
     // All four corners of its box of ground go through the projection, not two: turn the camera and the box's
@@ -1258,6 +1298,14 @@ window.MB = window.MB || {};
       const box = boxOf(layer);
       if (!box) return null;
       const b = new Bounds();
+      if (map._ground) {                        // from the lowest ground in the view to the highest: a hill in the box is in it
+        const depth = look ? look.depth : depthOf(map);
+        for (const c of [[box[0], box[3]], [box[2], box[3]], [box[2], box[1]], [box[0], box[1]]]) {
+          if (depth && depth(mercator(map, c, shift)) < CUT_AT) return EVERYWHERE;
+          for (const p of map._ground.reach({ lng: c[0] + (shift || 0), lat: c[1] })) b.extend(p);
+        }
+        return b.pad(clickPad(layer, look));
+      }
       if (look && !look.depth) {               // the usual case, and asked of every object there is
         b.extend(screenOfLngLat(map, [box[0], box[3]], look, shift));
         b.extend(screenOfLngLat(map, [box[2], box[3]], look, shift));
@@ -1295,7 +1343,7 @@ window.MB = window.MB || {};
         if (!box) return false;
         for (const dx of copiesOf(map, look)) {
           const q = dx ? point(here.x - dx, here.y) : here;
-          if (box.contains(q)) return true;
+          if (box.contains(q)) return !map._ground || map.inSight(layer.getLatLng(), IN_SIGHT);
         }
         return false;
       }
@@ -1307,7 +1355,7 @@ window.MB = window.MB || {};
         for (const dx of copiesOf(map, look)) {
           const ex = here.x - dx - c.x, ey = here.y - c.y;
           if (ex < -r || ex > r || ey < -r || ey > r) continue;
-          if (ex * ex + ey * ey <= r * r) return true;
+          if (ex * ex + ey * ey <= r * r) return !map._ground || map.inSight(layer.getLatLng(), IN_SIGHT);
         }
         return false;
       }
@@ -1331,7 +1379,8 @@ window.MB = window.MB || {};
         if (!box) continue;
         for (const dx of copiesOf(map, look)) {
           const q = dx ? point(here.x - dx, here.y) : here;
-          if (box.contains(q) && insideParts(partsOf(layer, map, look, shift), q)) return true;
+          if (!box.contains(q)) continue;
+          if (map._ground ? insideParts(partsOnMap(layer, map, shift), placeUnder(map, q, look)) : insideParts(partsOf(layer, map, look, shift), q)) return true;
         }
       }
       return false;
@@ -1344,17 +1393,25 @@ window.MB = window.MB || {};
         return screenOf(map, layer.getLatLng(), look, shift).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
       }
       if (layer instanceof ImageOverlay) { const c = imageCorners(layer, map, look, shift); return !!c && insideParts([c], p); }
+      if (map._ground && layer.options.fill && insideParts(partsOnMap(layer, map, shift), placeUnder(map, p, look))) return true;
       const parts = partsOf(layer, map, look, shift);
       if (!parts.length) return false;
       // A filled shape is hit anywhere inside it; an unfilled one, and a line, only near their own ink. (A ring
       // comes back closed, so walking its points walks its closing side too.)
-      if (layer.options.fill && insideParts(parts, p)) return true;
+      if (layer.options.fill && !map._ground && insideParts(parts, p)) return true;
       if (layer.options.stroke === false) return false;
       const pad = clickPad(layer, look), sq = pad * pad;
       for (const part of parts) {
-        for (let i = 1; i < part.length; i++) if (sqToSegment(p, part[i - 1], part[i]) <= sq) return true;
+        for (let i = 1; i < part.length; i++) {
+          if (sqToSegment(p, part[i - 1], part[i]) <= sq && (!map._ground || this._lineInSight(layer, map, shift, midway(part[i - 1], part[i])))) return true;
+        }
       }
       return false;
+    },
+    // Whether the ground seen where a stretch of a line is drawn is the line's own, or a ridge in front of it.
+    _lineInSight(layer, map, shift, at) {
+      const met = kit.project(map.fromScreen(at), map.getZoom()), near = IN_SIGHT * IN_SIGHT;
+      return partsOnMap(layer, map, shift).some(part => part.some((q, i) => i > 0 && sqToSegment(met, part[i - 1], q) <= near));
     }
   };
 

@@ -198,6 +198,10 @@ over.
 | ELEV-13 | Ground seen before is shaded with no connection; ground never seen is simply not shaded, and is once the connection is back | e2e:terrain.spec.js + unit:terrain.test.js | | |
 | ELEV-14 | A Mapterhorn that is slow or gone holds up neither the base map nor anything else; tiles it did not give are asked for again by themselves, less and less often, and not while the page is hidden | e2e:terrain.spec.js + unit:terrain.test.js | | |
 | ELEV-15 | Relief switched while the graphics context is lost is as wanted once the map is back; an export that lacks some of it says so | e2e:terrain.spec.js + unit:terrain.test.js | | |
+| ELEV-16 | 3D terrain: off by default; switched on it tilts a flat map, and the ground stands up only while the map is tilted; flat again the picture and every place are what they were | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-17 | On standing ground shapes, lines, pins and texts lie where the ground is; a click, a drawn corner, a dragged corner and a moved shape go by the place under the pointer; nothing behind a hill is caught through it | e2e:ground.spec.js | | |
+| ELEV-18 | The camera goes on evenly as the ground comes up, goes down or passes under a flight, above and below the sea | e2e:ground.spec.js + unit:terrain.test.js | | |
+| ELEV-19 | 3D terrain is saved with the project, only when on, and stands again after a lost graphics context | e2e:ground.spec.js + unit:terrain.test.js | | |
 
 ## Data and live
 

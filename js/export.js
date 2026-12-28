@@ -248,7 +248,7 @@ window.MB = window.MB || {};
       } else {
         await whenTilesIn(5000); // the map as it is, with its tiles in it
       }
-      if (MB.terrain && MB.terrain.relief) { status('Loading the relief shading…'); await whenReliefIn(5000); }
+      if (MB.terrain && (MB.terrain.relief || map.hasTerrain())) { status('Loading the terrain…'); await whenReliefIn(5000); }
       if (!theSameMap()) throw new Error('The map changed while the picture was being made. Nothing was saved.');
       /* One size for the whole picture.
        *
@@ -403,7 +403,7 @@ window.MB = window.MB || {};
         if (!(await MB.download(out, blob))) { this.status(''); return; } // the app's share sheet: cancelled, or it failed (said there)
         this.status(`Saved: ${(blob.size / 1048576).toFixed(1)} MB` +
           (blurry ? ' · the sharper map tiles did not load: the map is at screen detail' : '') +
-          (bare ? ' · some of the relief shading did not load' : '') +
+          (bare ? ' · some of the terrain did not load' : '') +
           (scale < c.scale - 0.01 ? ` · this device drew it at ${Math.round(scale * 10) / 10}×` : ''));
         MB.toast('Exported ' + out);
       } catch (e) {

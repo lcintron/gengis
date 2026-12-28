@@ -18,7 +18,7 @@ window.MB = window.MB || {};
     mgrsGrid: { on: false },    // the MGRS grid overlay (js/mgrs.js)
     latlonGrid: { on: false },  // the latitude/longitude grid (js/grids.js)
     gridLabels: 'edges',        // grid labels along the edges, or along the center lines
-    terrain: { relief: false }, // relief shading (js/terrainui.js)
+    terrain: { relief: false, threeD: false }, // relief shading and 3D terrain (js/terrainui.js)
     coordFormat: 'dd',          // coordinates shown as dd (decimal degrees), dm or dms
     layers: [],           // [{id, name, visible, locked}] bottom -> top
     activeLayerId: null,

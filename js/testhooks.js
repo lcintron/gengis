@@ -331,6 +331,30 @@ window.MB = window.MB || {};
         onBase: i > 0 && stack.slice(0, i).every(id => id.indexOf('mb-basemap') === 0) && !stack.slice(i + 1).some(id => id.indexOf('mb-basemap') === 0) };
     },
 
+    // The ground standing up (js/mapkit/terrain.js): whether it does, the share of its height, the engine's sources left
+    // of it, the highest it is, the height of the middle and whether it is held there, and whether every tile is in.
+    ground() {
+      const gl = MB.map.engine(), t = gl.terrain, g = MB.map._ground;
+      if (g) g._look();
+      return { up: MB.map.hasTerrain(), engine: !!t, share: t ? t.exaggeration : 0, high: g ? g._hi : 0, middle: gl.transform.elevation, held: !!gl._elevationFreeze,
+        whole: !MB.map.reliefLoading() && !MB.map.reliefMissing() && gl.areTilesLoaded(),
+        sources: Object.keys(gl.getStyle().sources).filter(id => id.indexOf('mb-ground-') === 0).length };
+    },
+    // Moves of the camera that take their time, as the app's own buttons make them.
+    tiltTo(pitch) { MB.map.setCamera({ pitch }, { animate: true }); },
+    glideTo(lat, lng, zoom) { MB.map.setView([lat, lng], zoom, { animate: true }); },
+    // Whether the eye has a place in sight, and no hill in front of it.
+    inSight(lat, lng) { return MB.map.inSight([lat, lng]); },
+    // Where the camera itself is: degrees, and meters above the sea.
+    eye() { const tr = MB.map.engine().transform, at = tr.getCameraLngLat(); return { lat: at.lat, lng: at.lng, up: tr.getCameraAltitude() }; },
+    // How far off its pixel a place comes back that was read at one, over the whole view, at the worst.
+    thereAndBack() {
+      const s = MB.map.getSize();
+      let worst = 0;
+      for (let x = 20; x < s.x; x += 60) for (let y = 20; y < s.y; y += 50) worst = Math.max(worst, MB.map.toScreen(MB.map.fromScreen(L.point(x, y))).distanceTo(L.point(x, y)));
+      return worst;
+    },
+
     // The waits before relief tiles that did not come are asked for again, shortened (js/mapkit/terrain.js).
     reliefAgain(ms) { MB.kit.terrain.againMs.splice(0, Infinity, ms); },
     // The graphics context taken away as a driver does it, `during` run without one, and the context given back.

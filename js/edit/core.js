@@ -251,23 +251,35 @@ window.MB = window.MB || {};
       best = atPoint(layer.getLatLng());
       if (!edgeInReach(layer.getLatLng(), layer.getRadius(), on)) return best;
     }
+    // Where the ground stands up a side is straight on the plane of the map and not on the screen: its nearest place is
+    // looked for there, and how far off that is, on the screen again.
+    const standing = !!(MB.map.hasTerrain && MB.map.hasTerrain());
+    const near = (a, b) => {
+      const f = footOn(on.p, a, b);
+      if (f.distanceTo(on.p) > on.tol) return null;
+      const latlng = MB.map.fromPlane(f);
+      return { latlng, at: MB.map.toScreen(latlng) };
+    };
     for (const part of partsOf(layer)) {
-      const px = part.map(ll => MB.map.toScreen(ll));
+      const px = part.map(ll => (standing ? MB.map.toPlane(ll) : MB.map.toScreen(ll)));
       const last = part.length - 1;
       // a ring is closed: the segment from its last point back to its first is an edge like any other
       const segs = open ? last : part.length;
       for (let i = 0; i < segs; i++) {
         const j = (i + 1) % part.length;
-        const f = footOn(p, px[i], px[j]);
+        const met = standing ? near(px[i], px[j]) : null;
+        if (standing && !met) continue;
+        const f = met ? met.at : footOn(p, px[i], px[j]);
         const d = f.distanceTo(p);
         if (best && d >= best.dist) continue;
-        const da = f.distanceTo(px[i]), db = f.distanceTo(px[j]);
+        const ends = met ? [part[i], part[j]].map(ll => MB.map.toScreen(ll)) : [px[i], px[j]];
+        const da = f.distanceTo(ends[0]), db = f.distanceTo(ends[1]);
         let latlng = null, kind = KIND_EDGE;
         if (Math.min(da, db) < tol) {           // near one end of that segment: the end is the catch
           const k = da <= db ? i : j;
           latlng = copyLL(part[k]);
           kind = open && (k === 0 || k === last) ? KIND_END : KIND_VERTEX;
-        } else latlng = MB.map.fromScreen(f);
+        } else latlng = met ? met.latlng : MB.map.fromScreen(f);
         best = { latlng, layer, kind, dist: d };
       }
     }

@@ -198,11 +198,26 @@ test('an exported picture waits for the relief and is credited for it', async ({
   expect(got.line).not.toContain('relief');
 });
 
+test('an exported picture of standing ground is whole, credited, and leaves the ground as it was', async ({ page }) => {
+  await start(page, { tiles: true });
+  await service(page);
+  await page.evaluate(() => { MB.terrain.setThreeD(true); MB.test.setCamera(0, 50); });
+  await page.waitForFunction(() => MB.test.ground().up && MB.test.ground().high > 500 && MB.test.ground().whole);
+  await still(page);
+  const was = await page.evaluate(() => MB.test.eye());
+  const made = await exported(page);
+  expect(made.words).toContain('Mapterhorn, Copernicus GLO-30');
+  expect(made.line).not.toContain('did not load');
+  await still(page);
+  expect(await page.evaluate(() => MB.test.ground())).toMatchObject({ up: true, held: false });
+  expect((await page.evaluate(() => MB.test.eye())).up).toBeCloseTo(was.up, 0);
+});
+
 test('an exported picture that lacks some of the relief says so', async ({ page }) => {
   await start(page, { tiles: true });
   await service(page, { error: true });
   await tick(page, true);
-  expect((await exported(page)).line).toContain('some of the relief shading did not load');
+  expect((await exported(page)).line).toContain('some of the terrain did not load');
 });
 
 test.describe('on a phone', () => {
