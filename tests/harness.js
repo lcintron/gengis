@@ -379,7 +379,6 @@ function makeApp(o) {
   return app;
 }
 
-// A project file's content.
 // What the real js/project.js leaves out of a stored project on its way to the cloud.
 const { withoutCredentials } = (() => {
   const MB = { deepClone: v => JSON.parse(JSON.stringify(v)) }, ctx = { window: { MB }, MB };
@@ -387,6 +386,7 @@ const { withoutCredentials } = (() => {
   return MB;
 })();
 
+// A project file's content.
 function project(id, name, n, extra) {
   const features = [];
   for (let i = 0; i < (n || 1); i++) features.push({ id: id + '-f' + i, type: 'marker', latlng: [i * 0.001, i * 0.002], style: { color: '#e53935' }, name: 'F' + i });

@@ -73,11 +73,12 @@ window.MB = window.MB || {};
   // A source still waiting for its key: a {key} in an address of its own, and none given on this device.
   const unfilled = d => !d.key && [d].concat(Array.isArray(d.sublayers) ? d.sublayers : []).some(x => x && /\{key\}/.test(x.url));
   // Of the sources here that read the same as one in a project, the one it means: with the very address, then with the
-  // id it was saved with, then the first. One waiting for its key is never taken where another has its own.
+  // id it was saved with, then the first. An address with a {key} in it may have been cleaned, and says less than the
+  // id: that goes first then. One waiting for its key is never taken where another has its own.
   function theOne(like, url, ids) {
     const ready = like.filter(d => !unfilled(d)), from = ready.length ? ready : like;
     const exact = from.filter(d => withoutLogin(d.url) === withoutLogin(url)), known = list => list.find(d => (ids || []).includes(d.id));
-    return known(exact) || exact[0] || known(from) || from[0];
+    return (/\{key\}/.test(url) && known(from)) || known(exact) || exact[0] || known(from) || from[0];
   }
 
   /* ---------- what the app knows, by URI ---------- */
@@ -110,12 +111,20 @@ window.MB = window.MB || {};
     Object.keys(declared).forEach(k => { out[k] = MB.builtinOption(k, declared[k][0]); });
     return out;
   }
+  // A blended map's layers, without what is none (a file may hold anything), and the opacity of each still its own.
+  function onlyLayers(d) {
+    if (!Array.isArray(d.sublayers)) return;
+    const real = d.sublayers.map(s => !!s && typeof s === 'object');
+    if (Array.isArray(d.alphas)) d.alphas = d.alphas.filter((a, i) => real[i] !== false);
+    d.sublayers = d.sublayers.filter((s, i) => real[i]);
+  }
   // A definition as it may leave the device: no key field, no credentials in URLs, nor among what a WMS server is
   // asked with besides (there it is known by its name, as in an address, and goes whole).
   function exportable(def) {
     const d = clone(def);
     delete d.key;
     if (d.url) d.url = sanitizeUrl(d.url);
+    onlyLayers(d);
     if (Array.isArray(d.sublayers)) d.sublayers = d.sublayers.map(s => Object.assign({}, s, { url: sanitizeUrl(s.url) })); // a blended map's layers
     if (d.wmsParams) d.wmsParams = Object.fromEntries(Object.entries(d.wmsParams).filter(([k]) => !isSecret(k)));
     return d;
@@ -305,7 +314,7 @@ window.MB = window.MB || {};
     const clean = o => { if ('uri' in o) o.uri = address(o.uri); };
     if (out.tileProviders) {
       out.tileProviders = definitions(out.tileProviders);
-      out.tileProviders.forEach(d => { if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]); });
+      out.tileProviders.forEach(d => { onlyLayers(d); if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]); });
     }
     if (out.customDataSources) out.customDataSources = definitions(out.customDataSources);
     [out.dataSources, out.liveTraffic && out.liveTraffic.sources, out.vesselTraffic && out.vesselTraffic.sources].forEach(list => (list || []).forEach(clean));
@@ -333,7 +342,8 @@ window.MB = window.MB || {};
       const d = clone(def);
       delete d.key;
       d.url = withoutLogin(d.url);
-      if (Array.isArray(d.sublayers)) d.sublayers.forEach(s => { if (s && s.url) s.url = withoutLogin(s.url); });
+      onlyLayers(d);
+      if (Array.isArray(d.sublayers)) d.sublayers.forEach(s => { if (s.url) s.url = withoutLogin(s.url); });
       return d;
     };
     // (one here that still waits for its key does not stand in the way of one that brings it)

@@ -176,6 +176,14 @@ test('of sources that read the same, a project opens with the very address, then
   assert.equal(opens([one, two, three], as('elsewhere')).used.id, 'one', 'the first');
   assert.equal(opens([one, two], as('elsewhere')).count, 2, 'and none is added');
 
+  // a cleaned address reads like that of a source with its key in a field: there the id says which
+  const field = source('field', 'key={key}', { key: 'K1' }), inside = source('inside', 'key=K2');
+  for (const mine of [[field, inside], [inside, field]]) {
+    assert.equal(opens(mine, saved(source('inside', 'key={key}'))).used.id, 'inside');
+    assert.equal(opens(mine, saved(source('field', 'key={key}'))).used.id, 'field');
+    assert.equal(opens(mine, saved(source('field', 'key=K2'))).used.id, 'inside', 'an address that is whole goes before the id');
+  }
+
   // the same address, and only what it is asked with besides differs: the id again
   const roads = source('roads', 'a=1', { wmsParams: { MAP: 'roads' } }), rail = source('rail', 'a=1', { wmsParams: { MAP: 'rail' } });
   assert.equal(opens([roads, rail], saved(rail)).used.id, 'rail');
@@ -199,4 +207,17 @@ test('a source still waiting for its key never takes the place of one that has i
   // alone, it is the one there is
   assert.equal(opens([broken], saved(broken)).used.id, 'broken');
   assert.equal(opens([broken], saved(broken)).count, 1);
+});
+
+test('what is no layer of a blended map is dropped, with its opacity, wherever the map goes', () => {
+  const layer = at => ({ type: 'xyz', url: 'https://' + at + '.example.com/{z}/{x}/{y}' });
+  const odd = { id: 'm', name: 'm', type: 'multi', url: layer('a').url, alphas: [1, 0.2, 0.5, 0.3], sublayers: [layer('a'), null, layer('b'), 'x'] };
+  const right = Object.assign({}, odd, { alphas: [1, 0.5], sublayers: [layer('a'), layer('b')] });
+  const { MB, used } = opens([], saved(odd));
+  assert.deepEqual(plain(used), right, 'opened');
+  assert.deepEqual(plain(MB.serializeProject()).tileProviders, [right], 'and saved');
+  // one an earlier version left in this device's list, or in a stored project
+  assert.deepEqual(plain(page([odd]).serializeProject()).tileProviders, [right]);
+  assert.deepEqual(plain(MB.withoutCredentials(saved(odd))).tileProviders, [right]);
+  assert.deepEqual(plain(MB.projectForFile(saved(odd))).tileProviders, [right]);
 });
