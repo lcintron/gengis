@@ -52,14 +52,15 @@ window.MB = window.MB || {};
   const wasDrag = press => press.far >= CLICK_PX;
   // How far a drag sideways turns the map, in degrees for every pixel: a quarter turn in 300 px.
   const TURN_PER_PX = 0.3;
-  /* What a wheel's first notch looks like, against the start of a swipe on a trackpad: a step in lines (Firefox),
-   * or whole notches of 120, which is what a mouse reports, and a step of some size. Both, because some browsers
+  /* What a wheel's first notch looks like, against the start of a swipe on a trackpad: a step of a whole
+   * line or more (Firefox: a fine wheel and some touchpads give parts of one), or whole notches of 120, which is what
+   * a mouse reports, and a step of some size. Both, because some browsers
    * give 120 for the smallest swipe as well - and at 30 px a step the engine calls a swipe a wheel too, once the
    * event after it has come. (deltaMode is read before deltaY, as the engine does: Firefox gives lines only to a page
    * that has asked for them first.)
    * A pinch on a trackpad arrives as a wheel with Ctrl, and is never one. */
   const WHEEL_PAUSE = 400;   // the engine's own: after so many ms without an event, the next one is a first one
-  const isNotch = e => !e.ctrlKey && (e.deltaMode === 1 ? !!e.deltaY
+  const isNotch = e => !e.ctrlKey && (e.deltaMode === 1 ? Math.abs(e.deltaY) >= 1
     : !!e.wheelDeltaY && e.wheelDeltaY % 120 === 0 && Math.abs(e.deltaY) >= 30);
   const DEG = Math.PI / 180;
   // A screen vector turned by so many degrees clockwise on screen (y counts downwards, which is why this is the
