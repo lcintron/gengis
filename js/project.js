@@ -27,12 +27,13 @@ window.MB = window.MB || {};
   // Whole names, whatever their case and with "-", "_" or nothing between their words (mapkey: MAP_KEY, map-key...).
   const SECRET_NAMES = new Set(['key', 'apikey', 'xapikey', 'authkey', 'mapkey', 'subscriptionkey', 'token', 'accesstoken', 'authtoken', 'idtoken',
     'auth', 'authorization', 'signature', 'sig', 'secret', 'clientsecret', 'appid', 'ticket', 'session', 'sessionid',
-    'user', 'username', 'login', 'password', 'passwd', 'pass', 'pwd', 'license']);
+    'password', 'passwd', 'pass', 'pwd']);
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
   const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_]/g, ''));
+  // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
+  const withoutLogin = u => String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
   function sanitizeUrl(u) {
-    // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
-    let s = String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
+    const s = withoutLogin(u);
     const q = s.indexOf('?');
     if (q < 0) return s;
     const params = s.slice(q + 1).split('&').map(part => { const i = part.indexOf('='); const name = i < 0 ? part : part.slice(0, i); return isSecret(name) ? name + '={key}' : part; });
@@ -69,6 +70,16 @@ window.MB = window.MB || {};
   const normUrl = u => cutSlashes(cutQuery(sanitizeUrl(u))).replace(/^([a-z]+:\/\/[^/?#]*)/i, m => m.toLowerCase());
   const sameUrl = (a, b) => normUrl(a) === normUrl(b);
 
+  // A source still waiting for its key: a {key} in an address of its own, and none given on this device.
+  const unfilled = d => !d.key && [d].concat(Array.isArray(d.sublayers) ? d.sublayers : []).some(x => x && /\{key\}/.test(x.url));
+  // Of the sources here that read the same as one in a project, the one it means: with the very address, then with the
+  // id it was saved with, then the first. One waiting for its key is never taken where another has its own.
+  function theOne(like, url, ids) {
+    const ready = like.filter(d => !unfilled(d)), from = ready.length ? ready : like;
+    const exact = from.filter(d => withoutLogin(d.url) === withoutLogin(url)), known = list => list.find(d => (ids || []).includes(d.id));
+    return known(exact) || exact[0] || known(from) || from[0];
+  }
+
   /* ---------- what the app knows, by URI ---------- */
 
   // Dataset definitions: the built-in catalog plus this device's custom ArcGIS layers.
@@ -78,7 +89,7 @@ window.MB = window.MB || {};
   }
   // A custom layer may point at the same service as a built-in dataset (to style it differently): an entry says
   // which of the two it is for, and both keep their own toggle.
-  const datasetByUrl = (url, custom) => datasets().find(d => !!d.custom === !!custom && sameUrl(d.url, url)) || datasets().find(d => sameUrl(d.url, url));
+  const datasetByUrl = (url, custom) => { const like = datasets().filter(d => sameUrl(d.url, url)); return theOne(like.filter(d => !!d.custom === !!custom), url) || theOne(like, url); };
   const datasetById = id => datasets().find(d => d.id === id);
 
   // Custom tile providers are told apart by what decides how their tiles are fetched and placed: URL, WMS layers,
@@ -86,7 +97,7 @@ window.MB = window.MB || {};
   const RENDERING = ['type', 'layers', 'tileSize', 'format'];
   const renderingOf = p => RENDERING.map(k => String(p[k] == null || p[k] === '' ? { type: 'xyz', tileSize: 256, format: 'image/png' }[k] || '' : p[k])).join('|');
   const sameProvider = (a, b) => sameUrl(a.url, b.url) && renderingOf(a) === renderingOf(b);
-  const providerLike = def => (MB.settings.providers || []).find(p => sameProvider(p, def));
+  const providerLike = (def, ids) => theOne((MB.settings.providers || []).filter(p => sameProvider(p, def)), def.url, ids);
 
   // The declared basemap options and their valid choices: the only settings keys a project may carry or set.
   function declaredOptions() {
@@ -109,10 +120,26 @@ window.MB = window.MB || {};
     if (d.wmsParams) d.wmsParams = Object.fromEntries(Object.entries(d.wmsParams).filter(([k]) => !isSecret(k)));
     return d;
   }
-  // A project as it was stored here, on its way out as it stands (js/cloudsync.js): an earlier version may have
-  // stored a credential with the base map it uses.
-  MB.withoutCredentials = p => (p && Array.isArray(p.tileProviders)
-    ? Object.assign({}, p, { tileProviders: p.tileProviders.map(d => (d && typeof d === 'object' ? exportable(d) : d)) }) : p);
+  // A project as it may leave the device: every address in it is cleaned here, and nowhere else - for a save
+  // (serializeProject), and for one an earlier version stored that goes out as it stands (js/cloudsync.js). A new
+  // address in a project belongs in here.
+  function withoutCredentials(p) {
+    if (!p || typeof p !== 'object') return p;
+    const out = Object.assign({}, p), record = o => !!o && typeof o === 'object';
+    const change = (o, k, fn) => { if (record(o) && k in o) o[k] = fn(o[k]); };
+    const each = fn => list => (Array.isArray(list) ? list.map(o => (record(o) ? fn(o) : o)) : list);
+    const cleaned = k => o => { if (!record(o)) return o; const c = Object.assign({}, o); change(c, k, sanitizeUrl); return c; };
+    const sources = o => { if (!record(o)) return o; const c = Object.assign({}, o); change(c, 'sources', each(cleaned('uri'))); return c; };
+    change(out, 'basemap', cleaned('tiles'));
+    change(out, 'tileProviders', each(exportable));
+    change(out, 'customDataSources', each(exportable));
+    change(out, 'dataSources', each(cleaned('uri')));
+    change(out, 'liveTraffic', sources);
+    change(out, 'vesselTraffic', sources);
+    change(out, 'drones', cleaned('uri'));
+    return out;
+  }
+  MB.withoutCredentials = withoutCredentials;
 
   // The base map in use -> { name, tiles, layers?, options }
   function basemapRef(key) {
@@ -120,18 +147,17 @@ window.MB = window.MB || {};
     if (MB.basemaps[key]) { ref.name = MB.basemaps[key].name; ref.tiles = MB.basemaps[key].url; }
     else if (key && key.startsWith('custom:')) {
       const p = MB.getProvider(key.slice(7));
-      if (p) { ref.name = p.name; ref.tiles = sanitizeUrl(p.url); RENDERING.forEach(k => { if (p[k] != null && p[k] !== '') ref[k] = p[k]; }); }
+      if (p) { ref.name = p.name; ref.tiles = p.url; RENDERING.forEach(k => { if (p[k] != null && p[k] !== '') ref[k] = p[k]; }); }
     }
     return ref;
   }
   // A saved reference -> the key the app uses, or null when the base map is not known here. defs: the definitions saved
-  // with it. Sources told apart only by a credential read the same in a project: the one it was saved with has its id.
+  // with it, by whose id it is told from others that read the same.
   function basemapKey(ref, defs) {
     if (!ref || !ref.tiles) return null;
     const builtin = Object.keys(MB.basemaps).find(k => sameUrl(MB.basemaps[k].url, ref.tiles));
     if (builtin) return builtin;
-    const def = Object.assign({}, ref, { url: ref.tiles });
-    const p = (defs || []).map(d => d && MB.getProvider(d.id)).find(x => x && sameProvider(x, def)) || providerLike(def);
+    const p = providerLike(Object.assign({}, ref, { url: ref.tiles }), (defs || []).map(d => d && d.id));
     return p ? 'custom:' + p.id : null;
   }
 
@@ -141,7 +167,7 @@ window.MB = window.MB || {};
     return {
       sources: MB.adsb.sources.map(s => {
         const c = MB.adsb.srcConf(s.id);
-        return s.kind === 'receiver' ? { kind: 'receiver', uri: sanitizeUrl(c.url || ''), enabled: !!c.on, refreshSeconds: c.interval }
+        return s.kind === 'receiver' ? { kind: 'receiver', uri: c.url || '', enabled: !!c.on, refreshSeconds: c.interval }
           : { uri: s.site, enabled: !!c.on, refreshSeconds: c.interval };
       }),
       hiddenTypes: cf.off.slice(), labels: !!cf.labels, ground: !!cf.ground
@@ -198,7 +224,7 @@ window.MB = window.MB || {};
         dataSources: Object.keys(s.dataLayers || {}).map(id => {
           const d = datasetById(id), e = s.dataLayers[id];
           if (!d) return null;
-          const entry = { uri: sanitizeUrl(d.url), name: d.name, enabled: !!(e === true || (e && e.on)), hidden: (e && Array.isArray(e.off)) ? e.off.slice() : [] };
+          const entry = { uri: d.url, name: d.name, enabled: !!(e === true || (e && e.on)), hidden: (e && Array.isArray(e.off)) ? e.off.slice() : [] };
           if (d.custom) entry.custom = true;
           return entry;
         }).filter(Boolean)
@@ -218,8 +244,8 @@ window.MB = window.MB || {};
       p.basemap = basemapRef(s.basemap);
       // only the definitions this project uses, and nothing secret in them
       const prov = s.basemap && s.basemap.startsWith('custom:') ? MB.getProvider(s.basemap.slice(7)) : null;
-      p.tileProviders = prov ? [exportable(prov)] : [];
-      p.customDataSources = (MB.settings.dataServices || []).filter(c => s.dataLayers && s.dataLayers['custom:' + c.id]).map(exportable);
+      p.tileProviders = prov ? [prov] : [];
+      p.customDataSources = (MB.settings.dataServices || []).filter(c => s.dataLayers && s.dataLayers['custom:' + c.id]);
       p.dataOpacity = MB.data ? MB.data.settings.opacity : 1;
       p.liveTraffic = trafficRef();
       p.vesselTraffic = vesselRef();
@@ -235,7 +261,7 @@ window.MB = window.MB || {};
       p.autoColor = s.autoColor !== false;
       p.defaults = { shape: clone(MB.currentStyle), measure: clone(MB.measureStyle) };
     }
-    return p;
+    return withoutCredentials(p);
   };
 
   MB.isProject = p => !!p && typeof p === 'object' && (p.format === FORMAT || p.app === 'map-builder');
@@ -274,8 +300,8 @@ window.MB = window.MB || {};
    * what no save writes and takes the credentials out; this does all three to the stored copy itself. */
   MB.projectForFile = function (p) {
     const out = only(migrate(p), SAVED);
-    const definitions = list => list.filter(d => realUrl(d.url)).map(exportable);
-    const address = u => (realUrl(u) ? sanitizeUrl(u) : '');
+    const definitions = list => list.filter(d => realUrl(d.url));
+    const address = u => (realUrl(u) ? u : '');
     const clean = o => { if ('uri' in o) o.uri = address(o.uri); };
     if (out.tileProviders) {
       out.tileProviders = definitions(out.tileProviders);
@@ -291,7 +317,7 @@ window.MB = window.MB || {};
       const opts = b.options, declared = declaredOptions();
       if (opts) b.options = Object.fromEntries(Object.keys(opts).filter(k => declared[k] && declared[k].includes(opts[k])).map(k => [k, opts[k]]));
     }
-    return out;
+    return withoutCredentials(out);
   };
 
   /* ---------- reading ---------- */
@@ -300,20 +326,31 @@ window.MB = window.MB || {};
   // are kept. Returns true when the base map has to be rebuilt.
   function importDefinitions(p) {
     const st = MB.settings;
+    // With the addresses and the parameters as they stand in the file: one of an earlier version may need the
+    // credential in them, its map goes on working here, and no save writes it again. (A key field is no part of a file,
+    // and a name:password@ is refused by the browser.)
+    const given = def => {
+      const d = clone(def);
+      delete d.key;
+      d.url = withoutLogin(d.url);
+      if (Array.isArray(d.sublayers)) d.sublayers.forEach(s => { if (s && s.url) s.url = withoutLogin(s.url); });
+      return d;
+    };
+    // (one here that still waits for its key does not stand in the way of one that brings it)
+    const has = (mine, d) => !!mine && (!unfilled(mine) || unfilled(d));
     let changed = false, basemap = false;
     (p.tileProviders || []).forEach(x => {
       if (!x || !realUrl(x.url)) return; // (an address with a control character in it is no address: see realUrl)
-      if (providerLike(x)) return;
-      const d = exportable(x);
-      if (x.wmsParams) d.wmsParams = clone(x.wmsParams); // (a file of an earlier version may need the credential in it: its map goes on working here, and no save writes it again)
+      const d = given(x);
+      if (has(providerLike(d, [d.id]), d)) return;
       if (!d.id || MB.getProvider(d.id)) d.id = MB.uid();
       st.providers.push(d); changed = basemap = true;
     });
     (p.customDataSources || []).forEach(c => {
       if (!c || !realUrl(c.url)) return;
       st.dataServices = st.dataServices || [];
-      if (st.dataServices.some(x => sameUrl(x.url, c.url))) return;
-      const d = exportable(c);
+      const d = given(c);
+      if (has(theOne(st.dataServices.filter(x => sameUrl(x.url, d.url)), d.url, [d.id]), d)) return;
       if (!d.id || st.dataServices.some(x => x.id === d.id)) d.id = MB.uid();
       st.dataServices.push(d); changed = true;
     });
@@ -351,7 +388,7 @@ window.MB = window.MB || {};
     return {
       sources: MB.ais.sources.map(s => {
         const c = MB.ais.srcConf(s.id);
-        return s.kind === 'receiver' ? { kind: 'receiver', uri: sanitizeUrl(c.url || ''), enabled: !!c.on, refreshSeconds: c.interval }
+        return s.kind === 'receiver' ? { kind: 'receiver', uri: c.url || '', enabled: !!c.on, refreshSeconds: c.interval }
           : { uri: s.site, enabled: !!c.on };
       }),
       hiddenTypes: cf.off.slice(), labels: !!cf.labels, stationary: !!cf.stationary
@@ -383,7 +420,7 @@ window.MB = window.MB || {};
   function droneRef() {
     if (!MB.mavlink) return undefined;
     const cf = MB.mavlink.conf();
-    return { connection: cf.kind, uri: sanitizeUrl(cf.url || ''), enabled: !!cf.on, labels: !!cf.labels, trails: !!cf.trails };
+    return { connection: cf.kind, uri: cf.url || '', enabled: !!cf.on, labels: !!cf.labels, trails: !!cf.trails };
   }
 
   function applyDrones(t) {

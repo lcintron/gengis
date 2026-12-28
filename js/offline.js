@@ -680,7 +680,7 @@ window.MB = window.MB || {};
   // know, and a query of nothing but a key ("?KEY") - which cannot be told from "see ?help".
   // the names a key or a password rides under, whatever is around them (as js/project.js has them for an address)
   const SECRET = '(?:x[-_]?)?api[-_]?key|auth[-_]?key|map[-_]?key|subscription[-_]?key|key|(?:access|auth|id)[-_]?token|token|auth|authorization|' +
-    'signature|sig|(?:client[-_]?)?secret|app[-_]?id|ticket|session(?:[-_]?id)?|user(?:[-_]?name)?|login|pass(?:word|wd)?|pwd|license';
+    'signature|sig|(?:client[-_]?)?secret|app[-_]?id|ticket|session(?:[-_]?id)?|pass(?:word|wd)?|pwd';
   const SECRET_VALUE = new RegExp('\\b(?:' + SECRET + ')=\\S*', 'gi');
   const SAY = 1000; // how much of a message is read at all: a console line is 200 characters, so this is room enough
   const why = e => {

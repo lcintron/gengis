@@ -305,8 +305,7 @@ function makeApp(o) {
     features: { textFocused: () => !!app.typing, leaveText: () => { app.left++; const f = app.onLeave; app.onLeave = null; if (f) f(); } },
     flushEdits: () => { app.flushed = (app.flushed || 0) + 1; return false; },
     ask: async (message, yes, no, opts) => { app.asked.push({ message, yes, no, opts }); return app.answer; }, // (MB.ask: app.answer is the reply)
-    escapeHtml: s => String(s),
-    withoutCredentials: p => Object.assign({}, p, p.secret ? { secret: 'left out' } : {}), // (js/project.js: here a field of that name)
+    escapeHtml: s => String(s), withoutCredentials,
     loadProject: (data) => { loaded.push(data); state.projectId = data.id; state.projectName = data.name; state.current = JSON.parse(JSON.stringify(data)); },
     // what the real app saves of the open project: with its own version, and this device's own live-traffic server
     serializeProject: () => Object.assign(JSON.parse(JSON.stringify(state.current || {})), { generator: { name: 'GenGIS', version: o.version || '1.0' }, liveTraffic: { sources: [{ kind: 'receiver', uri: 'http://' + tabId + '.local:8080' }] } })
@@ -381,6 +380,13 @@ function makeApp(o) {
 }
 
 // A project file's content.
+// What the real js/project.js leaves out of a stored project on its way to the cloud.
+const { withoutCredentials } = (() => {
+  const MB = { deepClone: v => JSON.parse(JSON.stringify(v)) }, ctx = { window: { MB }, MB };
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/project.js'), 'utf8'), vm.createContext(ctx), { filename: 'js/project.js' });
+  return MB;
+})();
+
 function project(id, name, n, extra) {
   const features = [];
   for (let i = 0; i < (n || 1); i++) features.push({ id: id + '-f' + i, type: 'marker', latlng: [i * 0.001, i * 0.002], style: { color: '#e53935' }, name: 'F' + i });

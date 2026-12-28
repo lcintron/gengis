@@ -21,13 +21,13 @@ function secret(name) {
 }
 
 const SECRETS = ['key', 'api_key', 'access_token', 'token', 'auth', 'authorization', 'signature', 'sig', 'secret', 'password', 'pass', 'app_id', 'client_secret',
-  'authkey', 'auth_token', 'id_token', 'map_key', 'mapkey', 'subscription-key', 'x-api-key', 'ticket', 'session', 'sessionid', 'pwd', 'passwd', 'username', 'user', 'login', 'license'];
+  'authkey', 'auth_token', 'id_token', 'map_key', 'mapkey', 'subscription-key', 'x-api-key', 'ticket', 'session', 'sessionid', 'pwd', 'passwd'];
 
 test('a credential is known by its name, in any case and with "-", "_" or nothing between the words', () => {
   for (const name of SECRETS) {
     for (const as of [name, name.toUpperCase(), name.replace(/[-_]/g, ''), name.replace(/[-_]/g, '-'), name.replace(/[-_]/g, '_')]) assert.ok(secret(as), as);
   }
-  for (const as of ['MapKey', 'map-key', 'subscriptionKey', 'X-Api-Key', 'session_id', 'user%5Fname', 'auth%2Dkey']) assert.ok(secret(as), as);
+  for (const as of ['MapKey', 'map-key', 'subscriptionKey', 'X-Api-Key', 'session_id', 'map%5Fkey', 'auth%2Dkey']) assert.ok(secret(as), as);
 });
 
 test('nothing a map server is asked with is taken for one, nor a name that only has one in it', () => {
@@ -40,8 +40,10 @@ test('nothing a map server is asked with is taken for one, nor a name that only 
     'layer', 'style', 'tilematrixset', 'tilematrix', 'tilerow', 'tilecol', 'z', 'q', 's', 'r', 'size', 'scale', 'tilesize', 'lang', 'v', 'n', 'g', 'mkt', 'it', 'shading',
     // ArcGIS services
     'f', 'where', 'outFields', 'geometry', 'geometryType', 'inSR', 'outSR', 'spatialRel', 'returnGeometry', 'resultRecordCount', 'resultOffset', 'maxAllowableOffset', 'layerDefs', 'imageSR', 'bboxSR',
+    // who asks, and on what terms: the server may need it, and it opens nothing by itself
+    'user', 'username', 'login', 'license',
     // with one of the names in them, and not one
-    'keyword', 'keywords', 'monkey', 'tokens', 'author', 'users', 'user_layer', 'signal', 'passes', 'sessions', 'mapkeys', 'licensed', 'keymap'];
+    'keyword', 'keywords', 'monkey', 'tokens', 'author', 'users', 'user_layer', 'signal', 'passes', 'sessions', 'mapkeys', 'keymap'];
   for (const name of harmless) for (const as of [name, name.toUpperCase()]) assert.ok(!secret(as), as);
 });
 
@@ -58,5 +60,5 @@ test('the console\'s own list (js/offline.js) has every one of them', () => {
   const pattern = new Function(src.slice(at, end) + 'return SECRET;')();
   const whole = new RegExp('^(?:' + pattern + ')$', 'i');
   for (const name of SECRETS) for (const as of [name, name.replace(/[-_]/g, ''), name.toUpperCase()]) assert.ok(whole.test(as), as);
-  for (const name of ['map', 'monkey', 'keyword', 'format', 'users']) assert.ok(!whole.test(name), name);
+  for (const name of ['map', 'monkey', 'keyword', 'format', 'users', 'user', 'username', 'login', 'license']) assert.ok(!whole.test(name), name);
 });
