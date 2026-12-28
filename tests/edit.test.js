@@ -57,7 +57,6 @@ function load() {
   vm.createContext(ctx);
   for (const f of ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js']) vm.runInContext(read(f), ctx, { filename: f });
   const kit = ctx.window.MB.kit;
-  ctx.L = kit;
 
   // A degree is 100 px, east and north; the map is 800 x 600.
   const handlers = {};

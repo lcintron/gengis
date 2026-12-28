@@ -129,7 +129,7 @@ function app() {
     getPane() { return { appendChild() {} }; }
     getContainer() { return { classList: classList(), appendChild() {} }; }
   }
-  const L = {
+  const kit = {
     marker: (ll, o) => new Marker(ll, o),
     featureGroup: () => new Group(),
     latLng: (a, b) => (b === undefined ? { lat: a.lat, lng: a.lng } : { lat: a, lng: b }),
@@ -145,7 +145,7 @@ function app() {
   };
   const heard = {}; // what the page's own window listens for
   const ctx = {
-    window: { addEventListener(t, fn) { (heard[t] = heard[t] || []).push(fn); }, removeEventListener() {} }, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    window: { MB: { kit }, addEventListener(t, fn) { (heard[t] = heard[t] || []).push(fn); }, removeEventListener() {} }, console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: {
       get activeElement() { return kbd.el; },
@@ -204,7 +204,7 @@ function app() {
   // it is, and the box it is drawn with is asked for the keyboard the moment it is there, so the app does hear that
   // first focus of a new box (an empty box remembers nothing: js/features.js, textWentIn).
   const placeText = () => {
-    const layer = L.marker(L.latLng(1, 2), { textMarker: true, text: '' });
+    const layer = kit.marker(kit.latLng(1, 2), { textMarker: true, text: '' });
     MB.groups[MB.activeLayer().id].addLayer(layer);
     MB.tools.created('text', layer);
     layer.textBox.enable();
@@ -212,7 +212,7 @@ function app() {
     return layer;
   };
   return {
-    MB, L, saves, toasts, placeText,
+    MB, saves, toasts, placeText,
     windowHears: (t, e) => (heard[t] || []).forEach(fn => fn(e)),
     windowFocused: v => { kbd.window = v; },
     caretAnswers: fn => { caret.answer = fn; }, // what the browser says of a point on the page

@@ -169,8 +169,8 @@ window.MB = window.MB || {};
     // opening, a phone turned sideways) it goes on drawing for the size it had, while its element is another one.
     size() { const s = MB.map.getSize(); return { x: s.x, y: s.y }; },
 
-    toPoint(lat, lng) { return cp(L.latLng(lat, lng)); },
-    toLatLng(x, y) { const ll = MB.map.containerPointToLatLng(L.point(x, y)); return { lat: ll.lat, lng: ll.lng }; },
+    toPoint(lat, lng) { return cp(MB.kit.latLng(lat, lng)); },
+    toLatLng(x, y) { const ll = MB.map.containerPointToLatLng(MB.kit.point(x, y)); return { lat: ll.lat, lng: ll.lng }; },
 
     // Every vertex of an object, in pixels relative to #map; one point for a point object.
     vertices(id) { return latlngs(id).map(cp); },
@@ -258,12 +258,12 @@ window.MB = window.MB || {};
           // to a page, and an error in a picture's own file.
           .replace('<svg', kind === 'undrawable' ? '<svg nobody:said="this"' : '<svg');
       const icon = () => (empty
-        ? L.divIcon({ className: 'mb-place', iconSize: null, html: '<span></span>' })   // nothing to draw: the kit must give up on it
+        ? MB.kit.divIcon({ className: 'mb-place', iconSize: null, html: '<span></span>' })   // nothing to draw: the kit must give up on it
         : text
-          ? L.divIcon({ className, iconSize: null, html })
-          : L.divIcon({ className, html, iconSize: [22, 22], iconAnchor: [11, 11] }));
+          ? MB.kit.divIcon({ className, iconSize: null, html })
+          : MB.kit.divIcon({ className, html, iconSize: [22, 22], iconAnchor: [11, 11] }));
       if (!MB.map.getPane('mb-places')) MB.map.createPane('mb-places').style.zIndex = 365;
-      const put = (pane, at) => L.marker(MB.map.containerPointToLatLng(L.point(at.x, at.y)),
+      const put = (pane, at) => MB.kit.marker(MB.map.containerPointToLatLng(MB.kit.point(at.x, at.y)),
         { pane, icon: icon(), interactive: false, keyboard: false }).addTo(MB.map);
       MB.test._twice = (MB.test._twice || []);
       MB.test._twice.forEach(m => m.remove());
@@ -276,12 +276,12 @@ window.MB = window.MB || {};
      * both markers must still be there to be clicked. Returns what each of them is drawn as. */
     twinsAtOnePoint(at) {
       if (at) {
-        const where = MB.map.containerPointToLatLng(L.point(at.x, at.y));
-        const icon = () => L.divIcon({ className: 'mb-data-icon', iconSize: [22, 22], iconAnchor: [11, 11],
+        const where = MB.map.containerPointToLatLng(MB.kit.point(at.x, at.y));
+        const icon = () => MB.kit.divIcon({ className: 'mb-data-icon', iconSize: [22, 22], iconAnchor: [11, 11],
           html: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="rgba(255,255,255,.92)" stroke="#ef6c00" stroke-width="2.3"/></svg>' });
         if (!MB.map.getPane('mb-data-markers')) MB.map.createPane('mb-data-markers').style.zIndex = 366;
         (MB.test._twins || []).forEach(m => m.remove());
-        MB.test._twins = [0, 1].map(() => L.marker(where, { pane: 'mb-data-markers', icon: icon() }).addTo(MB.map));
+        MB.test._twins = [0, 1].map(() => MB.kit.marker(where, { pane: 'mb-data-markers', icon: icon() }).addTo(MB.map));
       }
       return (MB.test._twins || []).map(m => MB.map.drawnMarker(m));   // asked again once they are drawn
     },
@@ -410,7 +410,7 @@ window.MB = window.MB || {};
     thereAndBack() {
       const s = MB.map.getSize();
       let worst = 0;
-      for (let x = 20; x < s.x; x += 60) for (let y = 20; y < s.y; y += 50) worst = Math.max(worst, MB.map.toScreen(MB.map.fromScreen(L.point(x, y))).distanceTo(L.point(x, y)));
+      for (let x = 20; x < s.x; x += 60) for (let y = 20; y < s.y; y += 50) worst = Math.max(worst, MB.map.toScreen(MB.map.fromScreen(MB.kit.point(x, y))).distanceTo(MB.kit.point(x, y)));
       return worst;
     },
 
@@ -456,7 +456,7 @@ window.MB = window.MB || {};
       // A picture laid on the ground is no element of the page: the map lays it on four corners it works out from
       // the angle the object holds, so what is drawn is the angle its top edge is drawn at.
       if (l && l.mb.type === 'svg' && l.mb.svg && l.mb.svg.mode === 'ground') {
-        const c = L.draw.groundCorners(l);
+        const c = MB.kit.draw.groundCorners(l);
         return c ? MB.normAngle(MB.edgeAngleXY(MB.map.toScreen(c[0]), MB.map.toScreen(c[1])) - 90) : null;
       }
       const el = drawnEl(l);
@@ -517,7 +517,7 @@ window.MB = window.MB || {};
     },
     // The four corners a picture on the ground covers, as places: what the map really lays it on.
     groundCorners(id) {
-      const l = at(id), c = l && L.draw.groundCorners(l);
+      const l = at(id), c = l && MB.kit.draw.groundCorners(l);
       return c ? c.map(p => [p.lat === undefined ? p[0] : p.lat, p.lng === undefined ? p[1] : p.lng]) : null;
     },
     // How far apart two places are on the ground, in meters: what says whether an edit was a similarity of the
@@ -600,7 +600,7 @@ window.MB = window.MB || {};
       if (!base) return null;
       const level = base.tileLevel();
       if (level < 0) return null; // (below the first level of this provider's world)
-      const p = MB.map.project(L.latLng(lat, lng), base.tileZoom()).divideBy(base.tileSize()).floor();
+      const p = MB.map.project(MB.kit.latLng(lat, lng), base.tileZoom()).divideBy(base.tileSize()).floor();
       return { x: p.x, y: p.y, z: level }; // z: the level the address names (512 px: one less)
     },
 

@@ -84,7 +84,7 @@ window.MB = window.MB || {};
   // The northing at the bottom of a band on the central meridian, rounded down to 100 km: where the band's rows start.
   function bandMinNorthing(bi) { return Math.floor(toUtm(bandRange(bi)[0], -177, 1).n / 100000) * 100000; } // zone 1's central meridian
 
-  // An MGRS reference to its square: { text, zone, band, center (L.LatLng), corners ([sw, se, ne, nw]), size (m) }.
+  // An MGRS reference to its square: { text, zone, band, center (MB.kit.LatLng), corners ([sw, se, ne, nw]), size (m) }.
   // Also a 100 km square ("18SUJ") or a grid zone ("18S"). null if it is not a valid reference.
   function parse(input) {
     const s = String(input || '').toUpperCase().replace(/^MGRS[:\s]*/, '').replace(/\s+/g, '');
@@ -94,7 +94,7 @@ window.MB = window.MB || {};
       if (!z) return null;
       const [s0, n0] = bandRange(bi);
       return { text: `${zone}${m[2]}`, zone, band: m[2], size: null,
-        center: L.latLng((s0 + n0) / 2, (z[1] + z[2]) / 2), corners: [[s0, z[1]], [s0, z[2]], [n0, z[2]], [n0, z[1]]].map(c => L.latLng(c)) };
+        center: MB.kit.latLng((s0 + n0) / 2, (z[1] + z[2]) / 2), corners: [[s0, z[1]], [s0, z[2]], [n0, z[2]], [n0, z[1]]].map(c => MB.kit.latLng(c)) };
     }
     m = /^(\d{1,2})([C-HJ-NP-X])([A-HJ-NP-Z])([A-HJ-NP-V])(\d{0,10})$/.exec(s);
     if (!m || m[5].length % 2) return null;
@@ -110,7 +110,7 @@ window.MB = window.MB || {};
     while (n0 < min) n0 += 2000000;
     if (south) n0 -= 10000000;
     const sq = digits ? size : 100000, half = sq / 2;
-    const ll = (e, n) => { const p = fromUtm(zone, e, n); return L.latLng(p.lat, p.lon); };
+    const ll = (e, n) => { const p = fromUtm(zone, e, n); return MB.kit.latLng(p.lat, p.lon); };
     const center = ll(e0 + half, n0 + half);
     const [lo, hi] = bandRange(bi);
     if (center.lat < lo - 1 || center.lat > hi + 1) return null; // a row letter that is not in this band
@@ -133,8 +133,8 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-mgrs'); // above the data layers and declination, under the place names
       pane.style.zIndex = 363;
       pane.style.pointerEvents = 'none';
-      this.renderer = L.canvas({ pane: 'mb-mgrs', padding: 0.1 });
-      this.group = L.layerGroup();
+      this.renderer = MB.kit.canvas({ pane: 'mb-mgrs', padding: 0.1 });
+      this.group = MB.kit.layerGroup();
       MB.map.on('moveend resize groundrest', () => { if (this.on) this.render(); }); // resize: the side panel or the window (the labels' clear area)
       this.apply();
     },
@@ -190,7 +190,7 @@ window.MB = window.MB || {};
         }
         if (N >= 84) { const part = [[84, w], [84, e]]; if (line(part)) lines.gzd.push(part); }
       }
-      const add = (list, color, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-mgrs', color, weight, opacity, interactive: false }).addTo(this.group); };
+      const add = (list, color, weight, opacity) => { if (list.length) MB.kit.polyline(list, { renderer: this.renderer, pane: 'mb-mgrs', color, weight, opacity, interactive: false }).addTo(this.group); };
       add(lines.fine, FINE, 1, 0.55);
       add(lines.sq, SQ100, 1.4, 0.9);
       add(lines.gzd, GZD, 2.2, 0.95);

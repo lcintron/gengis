@@ -40,7 +40,7 @@ function load(metersPerPixel) {
   const ctx = { window: { MB: { state: { units: 'metric' } } }, console };
   const el = fakeEl();
   ctx.document = { createElement: () => el };
-  ctx.L = {
+  ctx.window.MB.kit = {
     Control: { extend: proto => function (options) { Object.assign(this, proto); this.options = Object.assign({}, proto.options, options); } },
     DomUtil: { create: () => el },
     DomEvent: { disableClickPropagation() {} }

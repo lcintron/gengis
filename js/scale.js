@@ -33,14 +33,14 @@ window.MB = window.MB || {};
   const CHAR_PX = 6;
   const widthOf = el => (el.getBoundingClientRect ? el.getBoundingClientRect().width : 0);
 
-  MB.TwoBlockScale = L.Control.extend({
+  MB.TwoBlockScale = MB.kit.Control.extend({
     options: { position: 'bottomright', maxWidth: 200 },
 
     onAdd(map) {
       this._map = map;
-      this._el = L.DomUtil.create('div', 'mb-scale');
+      this._el = MB.kit.DomUtil.create('div', 'mb-scale');
       this._labels = null; this._w = this._mid = this._end = this._showMid = null; this._midPx = this._endPx = 0; // (built, and written, afresh)
-      L.DomEvent.disableClickPropagation(this._el);
+      MB.kit.DomEvent.disableClickPropagation(this._el);
       map.on('move zoom zoomend moveend resize', this.update, this);
       this.update();
       return this._el;

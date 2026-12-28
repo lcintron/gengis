@@ -200,7 +200,7 @@ window.MB = window.MB || {};
       const pts = this.outline(this.down.p, MB.map.mouseEventToContainerPoint(e), e.shiftKey);
       if (!pts) return;
       const ls = Object.assign(MB.pathStyle(MB.newShapeStyle()), { interactive: false, dashArray: '6,4' });
-      if (!this.preview) this.preview = L.polygon(pts, ls).addTo(MB.map);
+      if (!this.preview) this.preview = MB.kit.polygon(pts, ls).addTo(MB.map);
       else this.preview.setLatLngs(pts);
     },
     onUp(e) {

@@ -26,17 +26,17 @@ window.MB = window.MB || {};
     init() {
       if (!MB.map || this.btn) return;
       const self = this;
-      const Ctl = L.Control.extend({
+      const Ctl = MB.kit.Control.extend({
         options: { position: 'topright' },
         onAdd() {
-          const ctl = self.ctl = L.DomUtil.create('div', 'mb-compass-ctl');
-          L.DomEvent.disableClickPropagation(ctl);
-          const bar = L.DomUtil.create('div', 'mb-bar mb-compass', ctl);
-          const a = self.btn = L.DomUtil.create('a', '', bar);
+          const ctl = self.ctl = MB.kit.DomUtil.create('div', 'mb-compass-ctl');
+          MB.kit.DomEvent.disableClickPropagation(ctl);
+          const bar = MB.kit.DomUtil.create('div', 'mb-bar mb-compass', ctl);
+          const a = self.btn = MB.kit.DomUtil.create('a', '', bar);
           a.href = '#';
           a.setAttribute('role', 'button');
           a.innerHTML = ICON;
-          L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); self.faceNorth(); });
+          MB.kit.DomEvent.on(a, 'click', e => { MB.kit.DomEvent.preventDefault(e); self.faceNorth(); });
           self.render();
           return ctl;
         }

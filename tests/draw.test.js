@@ -40,7 +40,7 @@ function load() {
     drawn.push(l);
     return l;
   };
-  const L = ctx.L = Object.assign({}, kit, {
+  ctx.window.MB.kit = Object.assign({}, kit, {
     polyline: (lls, o) => fake('polyline', lls, o),
     polygon: (lls, o) => fake('polygon', lls, o),
     // a rectangle is built from a box of ground, in the corner order every rectangle of a project is written in

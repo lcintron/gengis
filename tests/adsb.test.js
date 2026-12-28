@@ -34,7 +34,7 @@ function makeAdsb(count) {
     removeLayer: m => { layers.delete(m); }, closePopup() {}, setView(ll, zoom) { map.view = [ll[0], ll[1], zoom]; },
     attributionControl: { addAttribution() {}, removeAttribution() {} }
   };
-  const L = {
+  const kit = {
     marker(ll, opts) {
       const el = node();
       el.firstChild = node(); el.lastChild = node();
@@ -72,12 +72,12 @@ function makeAdsb(count) {
     native: { app: false, platform: 'web' }, // (js/native.js, outside the Android app: MB.getText is fetch)
     getText: async (url, timeout) => { const r = await fetch(url, { cache: 'no-store' }); return { ok: r.ok, status: r.status, text: await r.text() }; },
     escapeHtml: s => String(s), zoomText: t => String(t), setZoomText() {}, settings: {}, saveSettings() {}, autosave: null, toast() {}, on() {}, emit() {},
-    map, chosenZoom: () => map.getZoom(), tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
+    map, kit, chosenZoom: () => map.getZoom(), tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
     ICON: { search: '' }, data: { sourceOpen: () => false, infoIcon: () => '', dotHtml: id => '<span id="' + id + '"></span>', setDot: () => {} }
   };
   const ctx = {
     window: { MB, gengisDesktop: {} }, MB, // (the desktop app: the community networks are offered there only)
-    L, Date: FakeDate, fetch, AbortController, URL, console,
+    Date: FakeDate, fetch, AbortController, URL, console,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0,
     document: { hidden: false, addEventListener() {}, createElement: node, getElementById: id => (id === 'mapwrap' ? wrap : null), querySelector: () => null },
     navigator: { onLine: true }, location: { protocol: 'http:' }
@@ -411,9 +411,9 @@ test('a receiver address with a long run of ? in it is read through once, for ai
   const air = makeAdsb().A;
   // js/ais.js needs nothing of the page to be read, so it is run here beside it rather than in a harness of its own
   const sea = (() => {
-    const ctx = { window: {}, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, URL, setTimeout, clearTimeout,
+    const ctx = { window: { MB: { kit: {} } }, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, URL, setTimeout, clearTimeout,
       setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ style: {}, appendChild() {} }), getElementById: () => null },
-      L: {}, fetch: async () => ({}), navigator: {}, performance: { now: () => 0 } };
+      fetch: async () => ({}), navigator: {}, performance: { now: () => 0 } };
     vm.createContext(ctx);
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/ais.js'), 'utf8'), ctx, { filename: 'js/ais.js' });
     return ctx.window.MB.ais;

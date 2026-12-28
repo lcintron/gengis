@@ -35,13 +35,13 @@ function loadInk() {
   const added = [];
   const held = { dragging: true, touchZoom: true, doubleClickZoom: true };
   const handler = name => ({ enabled: () => held[name], disable() { held[name] = false; }, enable() { held[name] = true; } });
-  const L = {
-    point: (x, y) => ({ x, y, add(p) { return L.point(this.x + p.x, this.y + p.y); }, distanceTo(p) { return Math.hypot(this.x - p.x, this.y - p.y); } }),
+  const kit = {
+    point: (x, y) => ({ x, y, add(p) { return kit.point(this.x + p.x, this.y + p.y); }, distanceTo(p) { return Math.hypot(this.x - p.x, this.y - p.y); } }),
     polyline: (lls, o) => ({ lls, options: o, addTo(m) { added.push(this); return this; }, setLatLngs(v) { this.lls = v; return this; } }),
     LineUtil: { simplify: pts => pts }
   };
   const MB = {
-    settings: {}, state: { layers: [] }, saveSettings() {},
+    kit, settings: {}, state: { layers: [] }, saveSettings() {},
     escapeHtml: s => String(s),
     pathStyle: st => ({ color: st.color, weight: st.weight, opacity: st.opacity }),
     containerPointToLatLng: p => p,
@@ -59,7 +59,7 @@ function loadInk() {
     getElementById: id => (id === 'mapwrap' ? wrap : id === 'map' ? map : null),
     createElement: () => el(''), addEventListener() {}, hidden: false
   };
-  const ctx = { MB, L, document: doc, console, Math, Date, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame() {} };
+  const ctx = { MB, document: doc, console, Math, Date, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame() {} };
   ctx.window = ctx;
   // the window itself listens too: a mark given up is settled wherever its pointer is let go
   const winListeners = {};

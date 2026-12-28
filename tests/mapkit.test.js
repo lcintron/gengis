@@ -1,7 +1,7 @@
 'use strict';
 // The map kit's own ground: class extension, events, and the value types (js/mapkit/class.js, js/mapkit/geo.js,
 // MB.kit). The kit is GenGIS's own replacement for what the map library hands the app today, so that the app's
-// ~250 L.* call sites survive the engine being replaced.
+// ~300 MB.kit.* call sites survive the engine being replaced.
 //
 // Here it is held to what it must be on its own, with no map library anywhere near it: the arithmetic is written out
 // a second time from the slippy-map and haversine formulas every tile server and every chart states, so that these
@@ -57,10 +57,12 @@ test('the page loads the kit, and the installed app keeps it', () => {
   assert.ok(html.indexOf('vendor/maplibre/maplibre-gl-csp.js') < order[0], 'and the engine before the kit');
 });
 
-// The kit is what the app runs on: the app says L, which is the kit (js/mapkit/class.js makes the alias, and one
-// commit at the end renames it away). Nothing above js/mapkit/ reaches the engine itself.
+// The kit is what the app runs on, by its own name: no file reaches for the global of the library it took the place
+// of. Nothing above js/mapkit/ reaches the engine itself.
 test('the app runs on the kit, and only the kit reaches the engine', () => {
-  assert.match(read('js/mapkit/class.js'), /window\.L = kit;/, 'the app\'s L is the kit');
+  for (const f of fs.readdirSync(path.join(ROOT, 'js'), { recursive: true }).filter(f => f.endsWith('.js'))) {
+    assert.doesNotMatch(read('js/' + f), /\bwindow\.L\b|\btypeof L\b|(^|[^\w$.'"])L\.[A-Za-z_]/m, `js/${f} says L; the kit is MB.kit`);
+  }
   const files = fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js'));
   for (const f of files) {
     assert.equal(/\bmaplibregl\b/.test(read('js/' + f)), false,
@@ -595,7 +597,7 @@ test('the projection in meters, which the shape arithmetic reads', () => {
 });
 
 /* ---------------------------------------------------------------- the names the switch hands over
- * When window.L becomes the kit, these are the ones the app reaches for under the library's own names. */
+ * The ones the app reaches for under the previous library's own names. */
 
 test('a handler already listening is left exactly as it is', () => {
   const o = evented(), seen = [];

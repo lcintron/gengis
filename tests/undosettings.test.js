@@ -16,13 +16,13 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 // js/project.js), with the objects on the map standing in for js/features.js - this is about the settings a project
 // carries, so the objects are kept as plain records and rebuilt from them.
 function app() {
-  const L = {
+  const kit = {
     featureGroup: () => ({ options: {}, addTo() { return this; }, eachLayer() {}, hasLayer: () => false }),
     latLng: (a, b) => ({ lat: a, lng: b }),
     latLngBounds: () => ({ isValid: () => false }),
     tileLayer: () => ({ addTo() { return this; }, bringToBack() {} })
   };
-  const ctx = { window: {}, L, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, Object,
+  const ctx = { window: { MB: { kit } }, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, Object,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: { createElement: () => ({ style: {}, appendChild() {} }) } };
   vm.createContext(ctx);

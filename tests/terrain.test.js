@@ -1022,9 +1022,9 @@ test('every inside of the engine that is used is in the vendored engine', () => 
 
 function app() {
   const credits = [], shaded = [], stood = [], cameras = [], listeners = {}, box = { innerHTML: '', ticks: {}, querySelector: q => ({ addEventListener: (t, fn) => { box.ticks[q] = fn; }, focus() {} }) };
-  const L = { featureGroup: () => ({ options: {}, addTo() { return this; }, eachLayer() {}, hasLayer: () => false }), latLng: (a, b) => ({ lat: a, lng: b }), latLngBounds: () => ({ isValid: () => false }) };
-  const ctx = { L, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, Object, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
-    window: { addEventListener: (t, fn) => { listeners[t] = fn; } },
+  const kit = { featureGroup: () => ({ options: {}, addTo() { return this; }, eachLayer() {}, hasLayer: () => false }), latLng: (a, b) => ({ lat: a, lng: b }), latLngBounds: () => ({ isValid: () => false }) };
+  const ctx = { console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, Object, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    window: { MB: { kit }, addEventListener: (t, fn) => { listeners[t] = fn; } },
     document: { activeElement: null, getElementById: id => (id === 'terrainSection' ? box : null), createElement: () => ({ style: {}, appendChild() {} }) } };
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/store.js', 'js/project.js', 'js/terrainui.js']) vm.runInContext(read(f), ctx, { filename: f });

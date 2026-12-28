@@ -12,8 +12,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -47,7 +47,7 @@ const el = tag => { const e = fakeEl(tag); e.classList.el = e; return e; };
 function loadShapes() {
   const els = { mapwrap: el(), toolbar: el(), shapeBtn: el('button'), rectBtn: el('button') };
   const ctx = {
-    window: { addEventListener() {} }, L: {}, console, Math, Date, setTimeout,
+    window: { MB: { kit: {} }, addEventListener() {} }, console, Math, Date, setTimeout,
     document: { addEventListener() {}, getElementById: id => els[id] || null, createElement: tag => el(tag) }
   };
   vm.createContext(ctx);
@@ -109,13 +109,13 @@ function circleBox(opts) {
       return true;
     }
   };
-  const L = {
+  const kit = {
     divIcon: i => ({ options: i }),
     latLng: (lat, lng) => ll(lat, lng),
     circle: (at, opt) => ({ options: opt, setStyle(s) { Object.assign(this.options, s); }, setLatLng(v) { this.at = v; }, setRadius(r) { this.options.radius = r; }, addTo() { return this; } }),
     DomEvent: { disableClickPropagation() {}, disableScrollPropagation() {}, on() {}, stopPropagation() {} }
   };
-  const ctx = { window: {}, L, console, Math, Date, Object, String, document: doc };
+  const ctx = { window: { MB: { kit } }, console, Math, Date, Object, String, document: doc };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'js/util.js' }); // the real parseDistance, inputUnit and units
   const M = ctx.window.MB;
@@ -154,7 +154,7 @@ function loadGeometry() {
   const src = read('js/geometry.js');
   const snap = /\n  MB\.snap = \{[\s\S]*?\n  \};/.exec(src)[0], geo = /\n  MB\.geometry = \{[\s\S]*?\n  \};/.exec(src)[0];
   const M = { SNAP_PX: 15, tools: {}, pxDist: (a, b) => Math.hypot(a.lat - b.lat, a.lng - b.lng) };
-  const L = {
+  M.kit = {
     Polyline: class {}, Polygon: class {},
     circleMarker: (ll, o) => ({ o, text: null, setLatLng() {}, setStyle(s) { Object.assign(this.o, s); }, setRadius(r) { this.o.radius = r; },
       bindTooltip(t) { this.text = t; }, setTooltipContent(t) { this.text = t; }, addTo() { return this; } })
@@ -165,7 +165,7 @@ function loadGeometry() {
     createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer(l) { removed.push(l); },
     on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); }
   };
-  const ctx = { MB: M, L, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
+  const ctx = { MB: M, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
   vm.runInNewContext(snap + '\n' + geo, ctx, { filename: 'js/geometry.js (snap, geometry)' });
   M.geometry.init();
   return { MB: M, removed, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
@@ -344,8 +344,8 @@ test('a turned rectangle keeps its corners through a save, an undo, a copy and a
   const rect = /case 'rectangle': \{([\s\S]*?)\n      \}/.exec(features);
   assert.ok(rect, 'js/features.js restores a rectangle in a case of its own');
   assert.match(rect[1], /const ring = MB\.rectRing\(all\)/, 'the corners to keep, or null for the box');
-  assert.match(rect[1], /layer\.setLatLngs\(ring\.map\(p => L\.latLng\(p\.lat, p\.lng\)\)\)/);
-  assert.match(rect[1], /L\.rectangle\(L\.latLngBounds\(all\), st\)/, 'an upright one is still built from its bounds');
+  assert.match(rect[1], /layer\.setLatLngs\(ring\.map\(p => MB\.kit\.latLng\(p\.lat, p\.lng\)\)\)/);
+  assert.match(rect[1], /MB\.kit\.rectangle\(MB\.kit\.latLngBounds\(all\), st\)/, 'an upright one is still built from its bounds');
   // the strict test is for an import only: a polygon tagged "rectangle" that is not one keeps its shape
   assert.match(read('js/storage.js'), /const rect = p\.type === 'rectangle' && MB\.isRectRing\(rings\[0\], true\);/);
 });
@@ -511,9 +511,9 @@ test('the circle takes a typed radius, in a label on the map at the end of a dim
   assert.match(mount[0], /el\.className = 'mb-dim radius-row';/);
   assert.match(mount[0], /MB\.map\.getContainer\(\)\.appendChild\(el\)/);
   assert.match(mount[0], /line\.className = 'mb-dim-line';/, 'with the dimension line');
-  assert.match(mount[0], /L\.DomEvent\.disableClickPropagation\(el\)/);
-  assert.match(mount[0], /L\.DomEvent\.disableScrollPropagation\(el\)/);
-  assert.match(mount[0], /L\.DomEvent\.on\(el, 'mousemove', L\.DomEvent\.stopPropagation\)/, 'the pointer over the label does not drag the radius');
+  assert.match(mount[0], /MB\.kit\.DomEvent\.disableClickPropagation\(el\)/);
+  assert.match(mount[0], /MB\.kit\.DomEvent\.disableScrollPropagation\(el\)/);
+  assert.match(mount[0], /MB\.kit\.DomEvent\.on\(el, 'mousemove', MB\.kit\.DomEvent\.stopPropagation\)/, 'the pointer over the label does not drag the radius');
   assert.match(read('js/ink.js'), /#toolbar, \.mb-scale-box, \.mb-dim'\)/, 'a finger on the label draws nothing on the map either');
   // docked under the instructions until there is a circle, attached to it after; never taken off the page while
   // it is being typed in

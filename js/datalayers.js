@@ -455,7 +455,7 @@ window.MB = window.MB || {};
       const ds = this.sets[id];
       if (!ds || ds.enabled) return;
       ds.enabled = true;
-      if (!ds.group) ds.group = L.featureGroup([]);
+      if (!ds.group) ds.group = MB.kit.featureGroup([]);
       ds.group.addTo(MB.map);
       const st = this.stateFor(id);
       st.on = true;
@@ -621,7 +621,7 @@ window.MB = window.MB || {};
         }
         const level = this.levelFor(ds.def, zoom);
         const max = ds.def.maxCells || MAX_CELLS;
-        const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : cellsInView(level.cellSize, max);
+        const cells = level.whole ? [{ key: 'all', bounds: MB.kit.latLngBounds([-90, -180], [90, 180]) }] : cellsInView(level.cellSize, max);
         if (!cells) { ds.status = 'View too large: zoom in'; return; }
         ds.farCut = !!cells.farCut;
         const prefix = 'L' + level.idx + ':';
@@ -780,7 +780,7 @@ window.MB = window.MB || {};
     for (let lat = s; lat < n; lat += size) {
       for (let lng = w; lng < e; lng += size) {
         const la = +lat.toFixed(2), lo = +lng.toFixed(2);
-        out.push({ key: la + '_' + lo, bounds: L.latLngBounds([la, lo], [la + size, lo + size]) });
+        out.push({ key: la + '_' + lo, bounds: MB.kit.latLngBounds([la, lo], [la + size, lo + size]) });
         if (out.length > max + 1) return out;
       }
     }
@@ -1121,8 +1121,8 @@ window.MB = window.MB || {};
     const lines = [];
     pairs.forEach(p => {
       // the casing first (drawn under the line), solid, not clickable
-      if (casing) lines.push(L.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), interactive: false })));
-      const line = L.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), interactive: true }));
+      if (casing) lines.push(MB.kit.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), interactive: false })));
+      const line = MB.kit.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), interactive: true }));
       const names = [p.a.label, p.b.label].filter(Boolean);
       if (names.length) line.bindTooltip(esc(names.join(' / ')), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
       lines.push(line);
@@ -1210,7 +1210,7 @@ window.MB = window.MB || {};
   function seamOffCorner(ring) {
     if (ring.length < 4) return ring;
     const a = ring[0], b = ring[1];
-    const mid = L.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+    const mid = MB.kit.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
     return [mid].concat(ring.slice(1), [mid]);
   }
 
@@ -1236,7 +1236,7 @@ window.MB = window.MB || {};
       const inward = inwardSign(ring, hole);
       const line = seamOffCorner(ring);
       for (const [weight, opacity, extra] of widths) {
-        out.push(L.polyline([line], Object.assign({}, base, extra, { weight, opacity, lineOffset: inward * weight / 2 })));
+        out.push(MB.kit.polyline([line], Object.assign({}, base, extra, { weight, opacity, lineOffset: inward * weight / 2 })));
       }
     }
     return out.length ? out : null;
@@ -1246,7 +1246,7 @@ window.MB = window.MB || {};
   // of layers for the whole dataset), so this is no longer a renderer of anything - only the tolerance is still
   // read, by the hit test, which is why it is still handed to every object.
   function dataRenderer() {
-    if (!MB.data.renderer) MB.data.renderer = L.canvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
+    if (!MB.data.renderer) MB.data.renderer = MB.kit.canvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
     return MB.data.renderer;
   }
   MB.data.dataRenderer = dataRenderer;
@@ -1273,18 +1273,18 @@ window.MB = window.MB || {};
   }
   function makeIcon(def, p) {
     const s = def.iconSize || 22;
-    return L.divIcon({ className: 'mb-data-icon', html: def.icon(p || {}), iconSize: [s, s], iconAnchor: [s / 2, s / 2] });
+    return MB.kit.divIcon({ className: 'mb-data-icon', html: def.icon(p || {}), iconSize: [s, s], iconAnchor: [s / 2, s / 2] });
   }
 
   function buildGeoJson(ds, geojson) {
     const def = ds.def;
     const renderer = dataRenderer();
-    return L.geoJSON(geojson, {
+    return MB.kit.geoJSON(geojson, {
       pane: 'mb-data', renderer,
       style: f => def.style(f.properties || {}),
       pointToLayer: (f, ll) => def.icon
-        ? L.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', keyboard: false })
-        : L.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, def.style(f.properties || {}))),
+        ? MB.kit.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', keyboard: false })
+        : MB.kit.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, def.style(f.properties || {}))),
       onEachFeature: (f, layer) => {
         const p = f.properties || {};
         layer._mbBands = bandLayers(layer); // a vignette or a comb, drawn under the area and carried with it
@@ -1293,7 +1293,7 @@ window.MB = window.MB || {};
         layer.on('click', e => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return;
-          L.DomEvent.stopPropagation(e);
+          MB.kit.DomEvent.stopPropagation(e);
           MB.data.identify(e.latlng, e.containerPoint, layer);
         });
       }
@@ -1305,12 +1305,12 @@ window.MB = window.MB || {};
   // Does a click at this point concern the layer? Points within a few pixels; lines and outlines within the click
   // tolerance; for a tiled dataset, only the square the point is in (a tap near an edge is not also its neighbour).
   // The test against what is drawn is the map kit's, done against the very geometry the engine was given
-  // (js/mapkit/draw.js, L.hitTest).
+  // (js/mapkit/draw.js, MB.kit.hitTest).
   function hitTest(ds, l, lp, cp) {
     try {
       if (l.getLatLng) return MB.map.latLngToContainerPoint(l.getLatLng()).distanceTo(cp) <= 14;
-      if (ds.def.tiled && l instanceof L.Polygon) return L.hitTest.inside(l, lp);
-      return L.hitTest.at(l, lp);
+      if (ds.def.tiled && l instanceof MB.kit.Polygon) return MB.kit.hitTest.inside(l, lp);
+      return MB.kit.hitTest.at(l, lp);
     } catch (err) { return false; }
   }
 
@@ -1379,14 +1379,14 @@ window.MB = window.MB || {};
       (byLayer[l.id] || []).slice().reverse().forEach(f => {
         if (!map.hasLayer(f)) return;
         try {
-          if (f instanceof L.Path) { if (L.hitTest.at(f, lp)) shapes.push(f); }
+          if (f instanceof MB.kit.Path) { if (MB.kit.hitTest.at(f, lp)) shapes.push(f); }
           else if (f.getLatLng) {
             // what is drawn: the (rotated) image of a pinned SVG or the text box, not the icon's unrotated wrapper
             const el = f.getElement && f.getElement(), shown = el ? Array.from(el.querySelectorAll('img, svg, textarea')) : [];
             if (el && (shown.length ? shown.some(covers) : covers(el))) marks.push(f);
           }
           // ground images: by the four corners they are drawn between, which is what a turned one really covers
-          else if (f.getBounds) { if (L.hitTest.at(f, lp)) shapes.push(f); }
+          else if (f.getBounds) { if (MB.kit.hitTest.at(f, lp)) shapes.push(f); }
         } catch (e) { /* ignore */ }
       });
     });
@@ -1415,7 +1415,7 @@ window.MB = window.MB || {};
     if (highlighted.own) { // the user's object: drawn over it, so its own style is never touched
       if (highlighted.layer.setHighlight) highlighted.layer.setHighlight(false);
       const el = highlighted.layer.getElement && highlighted.layer.getElement();
-      if (el) L.DomUtil.removeClass(el, 'mb-ident-hl');
+      if (el) MB.kit.DomUtil.removeClass(el, 'mb-ident-hl');
       highlighted = null;
       return;
     }
@@ -1433,7 +1433,7 @@ window.MB = window.MB || {};
     if (h.own) {
       if (h.layer.setHighlight) h.layer.setHighlight(true);
       const el = h.layer.getElement && h.layer.getElement();
-      if (el) L.DomUtil.addClass(el, 'mb-ident-hl');
+      if (el) MB.kit.DomUtil.addClass(el, 'mb-ident-hl');
       highlighted = h;
       return;
     }
@@ -1509,7 +1509,7 @@ window.MB = window.MB || {};
     // Hand the popup a DOM node, not the HTML string: popup.update() (called when frequencies arrive) builds
     // string content afresh, which would wipe the loaded frequencies, the listeners and the expanded state.
     const content = document.createElement('div'); content.innerHTML = html;
-    const popup = identifyPopup = L.popup({ minWidth: Math.max(160, Math.min(280, MB.map.getSize().x - 72)), maxWidth: Math.max(200, Math.min(400, MB.map.getSize().x - 72)), maxHeight: Math.round(MB.map.getSize().y * 0.6), className: 'mb-data-popup', autoPanPadding: [12, 12] }).setLatLng(latlng).setContent(content.firstElementChild).openOn(MB.map);
+    const popup = identifyPopup = MB.kit.popup({ minWidth: Math.max(160, Math.min(280, MB.map.getSize().x - 72)), maxWidth: Math.max(200, Math.min(400, MB.map.getSize().x - 72)), maxHeight: Math.round(MB.map.getSize().y * 0.6), className: 'mb-data-popup', autoPanPadding: [12, 12] }).setLatLng(latlng).setContent(content.firstElementChild).openOn(MB.map);
     let pinned = hits.length === 1 ? hits[0] : null; // the expanded entry stays highlighted when the pointer leaves the list
     popup.on('remove', () => { pinned = null; clearHighlight(); });
     popup._mbHits = hits;
@@ -1596,15 +1596,15 @@ window.MB = window.MB || {};
     let measures = '', where = '';
     try {
       const l = h.layer;
-      if (l instanceof L.Polygon) {
+      if (l instanceof MB.kit.Polygon) {
         const ll = l.getLatLngs(), outer = ll.map(x => MB.isLatLng(x[0]) ? x : x[0]); // each part's outer ring
         measures = row('Area', MB.formatArea(MB.polygonArea(ll))) + row('Perimeter', MB.formatDistance(MB.pathLength(MB.isLatLng(ll[0]) ? ll : outer, true)));
-      } else if (l instanceof L.Polyline) measures = row('Length', MB.formatDistance(MB.pathLength(l.getLatLngs())));
+      } else if (l instanceof MB.kit.Polyline) measures = row('Length', MB.formatDistance(MB.pathLength(l.getLatLngs())));
       if (l.getBounds) {
         const b = l.getBounds(), c = b.getCenter();
         where = row('Center', MB.formatLatLng(c)) +
           row('Extent', `N ${b.getNorth().toFixed(4)}, S ${b.getSouth().toFixed(4)}, E ${b.getEast().toFixed(4)}, W ${b.getWest().toFixed(4)}`, 'Bounding box, degrees') +
-          row('Size', `${MB.formatDistance(L.latLng(c.lat, b.getWest()).distanceTo(L.latLng(c.lat, b.getEast())))} × ${MB.formatDistance(L.latLng(b.getSouth(), c.lng).distanceTo(L.latLng(b.getNorth(), c.lng)))}`, 'Bounding box, east-west × north-south');
+          row('Size', `${MB.formatDistance(MB.kit.latLng(c.lat, b.getWest()).distanceTo(MB.kit.latLng(c.lat, b.getEast())))} × ${MB.formatDistance(MB.kit.latLng(b.getSouth(), c.lng).distanceTo(MB.kit.latLng(b.getNorth(), c.lng)))}`, 'Bounding box, east-west × north-south');
       } else if (l.getLatLng) where = row('Position', MB.formatLatLng(l.getLatLng()));
     } catch (e) { /* ignore */ }
     const level = MB.data.levelFor(def, MB.chosenZoom());

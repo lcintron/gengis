@@ -80,7 +80,7 @@ window.MB = window.MB || {};
   const preview = o => Object.assign({ pane: PANE, interactive: false }, o);
   // The map's own projection, which is the frame a rectangle's corners are worked out in.
   const px = ll => MB.map.project(ll, MB.map.getZoom());
-  const unpx = p => MB.map.unproject(L.point(p.x, p.y), MB.map.getZoom());
+  const unpx = p => MB.map.unproject(MB.kit.point(p.x, p.y), MB.map.getZoom());
   const rectMode = () => (MB.rectDraw && MB.rectDraw.mode) || 'corner';
 
   // The corners the rectangle modes make of the points placed and the point the pointer is at, or null while there
@@ -91,7 +91,7 @@ window.MB = window.MB || {};
     const mode = rectMode();
     if (mode === 'corner') {
       // the two places themselves, so a corner that caught something keeps that catch's own numbers
-      const b = L.latLngBounds(pts[0], to);
+      const b = MB.kit.latLngBounds(pts[0], to);
       return [b.getSouthWest(), b.getNorthWest(), b.getNorthEast(), b.getSouthEast()];
     }
     if (mode === 'center') return MB.rectFromCenter(px(pts[0]), px(to)).map(unpx);
@@ -227,14 +227,14 @@ window.MB = window.MB || {};
         // a white disc with the object's own color round it, the size these dots have always been (and the size of
         // the reach a click on one is allowed, above)
         dots[i] = (m.rect && i === 0 ? startMarker(ll)
-          : L.circleMarker(ll, preview({ radius: 6, color: o.pathOptions.color, weight: 2, opacity: 1, fill: true, fillColor: '#ffffff', fillOpacity: 1 }))).addTo(MB.map);
+          : MB.kit.circleMarker(ll, preview({ radius: 6, color: o.pathOptions.color, weight: 2, opacity: 1, fill: true, fillColor: '#ffffff', fillOpacity: 1 }))).addTo(MB.map);
       });
       if (!this.cursor) return;
       // The dot under the pointer is made on the first move and not before: a tool armed while the pointer is away
       // from the map leaves nothing on it.
       if (!cursorDot) {
-        cursorDot = L.marker(this.cursor, preview({
-          icon: L.divIcon({ className: 'mb-draw-cursor', iconSize: [12, 12], iconAnchor: [6, 6], html: '' }), keyboard: false
+        cursorDot = MB.kit.marker(this.cursor, preview({
+          icon: MB.kit.divIcon({ className: 'mb-draw-cursor', iconSize: [12, 12], iconAnchor: [6, 6], html: '' }), keyboard: false
         })).addTo(MB.map);
       } else cursorDot.setLatLng(this.cursor);
     },
@@ -373,14 +373,14 @@ window.MB = window.MB || {};
     place(ll) {
       if (this.mode === 'text') {
         if (MB.tools.textWaits) return; // its layer is hidden, so its box could never be typed in (js/tools.js)
-        const layer = L.marker(ll, { textMarker: true, text: '' });
+        const layer = MB.kit.marker(ll, { textMarker: true, text: '' });
         MB.tools.created('text', layer);
         // the box takes the keyboard the moment it is there, so what is typed next goes into the text just placed
         if (layer.textBox && layer.textBox.enable) layer.textBox.enable();
         if (layer.textBox && layer.textBox.focus) layer.textBox.focus();
         return;
       }
-      MB.tools.created('marker', L.marker(ll, { icon: style().markerStyle.icon }));
+      MB.tools.created('marker', MB.kit.marker(ll, { icon: style().markerStyle.icon }));
     },
 
     // The shape in hand, done. Whether one was really made (too little of it: nothing, and the tool stays as it was).
@@ -395,7 +395,7 @@ window.MB = window.MB || {};
         this.pts = [];
         this.redraw();
         MB.snap.hide();
-        MB.tools.created('circle', L.circle(center, Object.assign({ radius: r }, o)));
+        MB.tools.created('circle', MB.kit.circle(center, Object.assign({ radius: r }, o)));
         return true;
       }
       if (m.rect) {
@@ -404,7 +404,7 @@ window.MB = window.MB || {};
         this.pts = [];
         this.redraw();
         MB.snap.hide();
-        const layer = L.rectangle(L.latLngBounds(ring), Object.assign({}, o));
+        const layer = MB.kit.rectangle(MB.kit.latLngBounds(ring), Object.assign({}, o));
         // A turned rectangle is kept corner by corner, in the order it was made: its box would straighten it. An
         // upright one is its box, in the order every rectangle of a project is written in - which is what it is
         // given back as when the project is opened again (js/features.js, MB.restoreFeature).
@@ -421,8 +421,8 @@ window.MB = window.MB || {};
       }
       if (pts.length < (closed ? 3 : m.least)) return false;
       const type = this.mode;
-      const layer = type === 'polygon' ? L.polygon(pts, Object.assign({}, o))
-        : L.polyline(pts, Object.assign({}, o, { fill: false }));
+      const layer = type === 'polygon' ? MB.kit.polygon(pts, Object.assign({}, o))
+        : MB.kit.polyline(pts, Object.assign({}, o, { fill: false }));
       this.pts = [];
       this.redraw();
       MB.snap.hide(); // the catch it was finished on is announced afresh on the next move
@@ -436,8 +436,8 @@ window.MB = window.MB || {};
   // The first point of a rectangle: the dot the center mode draws as an X, because that point is the middle of the
   // rectangle and not a corner of it (css/app.css, .mb-rect-center .rect-start-marker).
   function startMarker(ll) {
-    return L.marker(ll, preview({
-      icon: L.divIcon({ className: 'mb-draw-cursor rect-start-marker visible', iconSize: [14, 14], iconAnchor: [7, 7], html: '' }),
+    return MB.kit.marker(ll, preview({
+      icon: MB.kit.divIcon({ className: 'mb-draw-cursor rect-start-marker visible', iconSize: [14, 14], iconAnchor: [7, 7], html: '' }),
       keyboard: false
     }));
   }
@@ -455,12 +455,12 @@ window.MB = window.MB || {};
     if (m.point) return; // one click: there is nothing to preview but the cursor
     if (m.circle) {
       // off the map until there is a center to draw it around (where it would be is nowhere in particular)
-      shape = L.circle(MB.map.getCenter(), preview(Object.assign({ radius: 0 }, o.pathOptions)));
+      shape = MB.kit.circle(MB.map.getCenter(), preview(Object.assign({ radius: 0 }, o.pathOptions)));
       return;
     }
-    if (m.rect) shape = L.polygon([], preview(Object.assign({}, o.pathOptions)));
-    else line = L.polyline([], preview(Object.assign({}, o.templineStyle, { fill: false }))).addTo(MB.map);
-    ghost = L.polyline([], preview(Object.assign({}, o.hintlineStyle, { fill: false }))).addTo(MB.map);
+    if (m.rect) shape = MB.kit.polygon([], preview(Object.assign({}, o.pathOptions)));
+    else line = MB.kit.polyline([], preview(Object.assign({}, o.templineStyle, { fill: false }))).addTo(MB.map);
+    ghost = MB.kit.polyline([], preview(Object.assign({}, o.hintlineStyle, { fill: false }))).addTo(MB.map);
   }
 
   function clear() {

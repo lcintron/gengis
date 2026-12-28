@@ -21,8 +21,8 @@ const STEPPER = ui.slice(ui.indexOf('function stepper(range)'), ui.indexOf('func
 // One Size row of Properties: the slider with its px readout, and (opts.stepper) the number box the real stepper
 // puts beside it.
 function row(opts) {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date, setTimeout, clearTimeout, setInterval, clearInterval };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date, setTimeout, clearTimeout, setInterval, clearInterval };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   const MB = ctx.window.MB, calls = [], dispatched = [];

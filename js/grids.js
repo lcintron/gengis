@@ -59,8 +59,8 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-grid'); // with the MGRS grid: above the data layers, under the place names
       pane.style.zIndex = 364;
       pane.style.pointerEvents = 'none';
-      this.renderer = L.canvas({ pane: 'mb-grid', padding: 0.1 });
-      this.group = L.layerGroup();
+      this.renderer = MB.kit.canvas({ pane: 'mb-grid', padding: 0.1 });
+      this.group = MB.kit.layerGroup();
       // the clear area changes with the side panel, a docked toolbar or the window
       MB.map.on('moveend resize groundrest', () => { if (this.latlonOn) this.render(); }); // (groundrest: the hills have come up, and the lines are elsewhere on the screen)
       MB.on('units', () => { if (this.latlonOn) this.render(); }); // the coordinate format: new values and label widths
@@ -177,7 +177,7 @@ window.MB = window.MB || {};
           continue;
         }
         const t = (value - vp) / (vq - vp);
-        return L.point(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+        return MB.kit.point(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
       }
       return null;
     },
@@ -233,8 +233,8 @@ window.MB = window.MB || {};
         if (placed.some(q => hit(q, box))) return;
         placed.push(box);
         const mid = s.center && (l.cls === 'v' || l.cls === 'h') ? ' mb-grid-mid' : '';
-        L.marker(l.at, { pane, interactive: false, keyboard: false,
-          icon: L.divIcon({ className: `mb-grid-label mb-grid-${l.cls}${mid}${extra ? ' ' + extra : ''}`, iconSize: null, html: `<span>${MB.escapeHtml(l.text)}</span>` }) }).addTo(group);
+        MB.kit.marker(l.at, { pane, interactive: false, keyboard: false,
+          icon: MB.kit.divIcon({ className: `mb-grid-label mb-grid-${l.cls}${mid}${extra ? ' ' + extra : ''}`, iconSize: null, html: `<span>${MB.escapeHtml(l.text)}</span>` }) }).addTo(group);
       });
     },
 
@@ -263,7 +263,7 @@ window.MB = window.MB || {};
         const spot = this.labelSpot(this.onScreen([[y, W], [y, E]]), text, s, 'h');
         if (spot) labels.push({ at: this.placeOf(spot), text, cls: spot.cls });
       }
-      const add = (list, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false }).addTo(this.group); };
+      const add = (list, weight, opacity) => { if (list.length) MB.kit.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false }).addTo(this.group); };
       add(lines, 1, 0.6);
       add(major, 2, 0.85);
       this.placeLabels(this.group, 'mb-grid', labels, 'mb-grid-ll');

@@ -44,7 +44,7 @@ function makeData(opts) {
     viewBounds: () => ({ getSouth: () => 39, getNorth: () => 41, getWest: () => -101, getEast: () => -99 }), // flat, the view itself
     removeLayer() {}, getSize: () => ({ x: 800, y: 600 })
   };
-  const L = {
+  const kit = {
     featureGroup: () => group(),
     latLngBounds: (a, b) => ({ a, b, contains: () => true, intersects: () => true }),
     // What a band symbol is made of: lines along an area's outline (the drawing itself is the map kit's).
@@ -69,13 +69,13 @@ function makeData(opts) {
     isLatLng: v => !!v && typeof v === 'object' && 'lat' in v && 'lng' in v,
     debounce: fn => fn,
     ICON: { trash: '<svg/>' }, zoomIcon: '', richValue: s => String(s),
-    map, state: { dataLayers: opts.dataLayers ? JSON.parse(JSON.stringify(opts.dataLayers)) : {} },
+    map, kit, state: { dataLayers: opts.dataLayers ? JSON.parse(JSON.stringify(opts.dataLayers)) : {} },
     settings: { dataServices: (opts.services || []).map(s => Object.assign({}, s)) },
     saveSettings() {}, autosave() {}, toast() {},
     on() {}, emit: e => events.push(e), zoomText: t => String(t), formatZoom: z => String(z)
   };
   const ctx = {
-    window: { MB }, MB, L, fetch, console, URL, URLSearchParams, Date, Math, JSON, Promise,
+    window: { MB }, MB, fetch, console, URL, URLSearchParams, Date, Math, JSON, Promise,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     performance: { now: () => 0 },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },

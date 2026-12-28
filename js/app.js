@@ -110,7 +110,7 @@
 
   function start() {
     try {
-      MB.map = L.map('map', {
+      MB.map = MB.kit.map('map', {
         center: [40.7128, -74.006], zoom: 13,
         // The wheel and the pinch settle on quarter levels (tiles exist at whole levels only: a quarter level shows
         // the nearest whole one scaled, nothing more to load), so one wheel notch is a quarter level. The buttons,
@@ -119,9 +119,9 @@
         worldCopyJump: true, doubleClickZoom: true
       });
     } catch (e) { noMapMessage(e); return; }
-    L.control.zoom({ position: 'topright' }).addTo(MB.map);
+    MB.kit.control.zoom({ position: 'topright' }).addTo(MB.map);
     // The map data's credits only: the map library is credited with the other libraries (About, README, its own LICENSE).
-    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
+    MB.kit.control.attribution({ position: 'bottomleft', prefix: false }).addTo(MB.map);
     // What the end-to-end tests find the map by, so no test names the map library (js/testhooks.js).
     MB.map.getContainer().dataset.mbEngine = 'maplibre';
     // The graphics context gone for good: the map cannot come back in this page, so say so where the map was and

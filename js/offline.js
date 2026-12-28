@@ -32,7 +32,7 @@ window.MB = window.MB || {};
     for (let reach = 8 * size; ; reach *= 2) {
       const box = [[Math.max(s, lat - reach), Math.max(w, lng - reach / narrow)], [Math.min(n, lat + reach), Math.min(e, lng + reach / narrow)]];
       const all = box[0][0] === s && box[0][1] === w && box[1][0] === n && box[1][1] === e;
-      const cells = MB.data.cellsFor(L.latLngBounds(box), size, Infinity).map(cell => ({ cell, away: away(cell) })).sort((a, b) => a.away - b.away).slice(0, MAX_DATA_CELLS);
+      const cells = MB.data.cellsFor(MB.kit.latLngBounds(box), size, Infinity).map(cell => ({ cell, away: away(cell) })).sort((a, b) => a.away - b.away).slice(0, MAX_DATA_CELLS);
       // (past the reach of the box there may be nearer ones than its corners)
       if (all || (cells.length === MAX_DATA_CELLS && cells[MAX_DATA_CELLS - 1].away <= reach)) return cells.map(c => c.cell);
     }
@@ -226,7 +226,7 @@ window.MB = window.MB || {};
           const level = MB.data.levelFor(ds.def, z);
           if (seen.has(level.idx)) continue;
           seen.add(level.idx);
-          const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : MB.data.cellsFor(bounds, level.cellSize, MAX_DATA_CELLS);
+          const cells = level.whole ? [{ key: 'all', bounds: MB.kit.latLngBounds([-90, -180], [90, 180]) }] : MB.data.cellsFor(bounds, level.cellSize, MAX_DATA_CELLS);
           const cut = cells.length > MAX_DATA_CELLS;
           parts.push({ ds, level, cells: cut ? nearestCells(bounds, level.cellSize, middle) : cells, cut });
         }
@@ -268,7 +268,7 @@ window.MB = window.MB || {};
       job.started = true; // from here it is filling the cache, and a delete is refused rather than queued behind it
       this.read(); // another window may have added or deleted an area while this waited
       const prev = opts.id ? this.areas.find(a => a.id === opts.id) : null; // what a re-download replaces, read before it does
-      const bounds = L.latLngBounds(opts.bounds); // (the data layers below are loaded by cells of ground)
+      const bounds = MB.kit.latLngBounds(opts.bounds); // (the data layers below are loaded by cells of ground)
       const box = MB.tileAddress.box(bounds);
       // The base map really on screen, which is the project's own wherever the map can draw it. A base map the map
       // cannot draw is not the one the user is looking at, and storing its tiles would fill the cache with pictures
@@ -606,7 +606,7 @@ window.MB = window.MB || {};
         const tiles = A.can(spec) ? A.count(spec, box, zMin, zMax) : 0; // exactly the addresses the download will store
         const over = tiles > cap;
         const part = anyData && $('#oaData').checked ? Array.from(new Set(this.dataParts(bounds, zMin, zMax, middle).filter(p => p.cut).map(p => p.ds.def.name))) : [];
-        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(L.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`
+        $('#oaEstimate').innerHTML = `<div><span>Tiles</span><span>${tiles.toLocaleString()}${over ? ' (over the ' + cap.toLocaleString() + ' cap)' : ''}</span></div><div><span>Estimated size</span><span>~${this.estimateMB(tiles, bm, spec).toFixed(1)} MB</span></div><div><span>Area</span><span>${MB.formatDistance(bounds.getSouthWest().distanceTo(MB.kit.latLng(bounds.getSouth(), bounds.getEast())))} × ${MB.formatDistance(bounds.getSouthWest().distanceTo(MB.kit.latLng(bounds.getNorth(), bounds.getWest())))}</span></div>`
           + (part.length ? `<div><span>Data</span><span class="warn">Stored only around the middle, zoom in for a smaller area: ${esc(part.join(', '))}</span></div>` : '');
         $('#oaStart').disabled = over || tiles === 0;
         return { zMin, zMax, tiles };

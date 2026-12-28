@@ -33,7 +33,7 @@ window.MB = window.MB || {};
   let onRemove = null;   // the listener that takes them off when the object leaves the map
   let pressLive = false; // a press on a handle that has not been given up
 
-  const deep = ll => (Array.isArray(ll) ? ll.map(deep) : L.latLng(ll.lat, ll.lng));
+  const deep = ll => (Array.isArray(ll) ? ll.map(deep) : MB.kit.latLng(ll.lat, ll.lng));
   // The ring or line at a path inside what getLatLngs() answered ([] is a line's own points).
   const at = (lls, path) => path.reduce((list, i) => list[i], lls);
   const samePath = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -44,8 +44,8 @@ window.MB = window.MB || {};
     : { of: ll => MB.map.toScreen(ll), at: p => MB.map.fromScreen(p) });
   const mid = (a, b) => { const px = pixels(); return px.at(px.of(a).add(px.of(b)).divideBy(2)); };
   const len = p => Math.sqrt(p.x * p.x + p.y * p.y);
-  const unit = p => { const n = len(p); return n > 1e-9 ? L.point(p.x / n, p.y / n) : null; };
-  const along = (p, u, d) => p.add(L.point(u.x * d, u.y * d));
+  const unit = p => { const n = len(p); return n > 1e-9 ? MB.kit.point(p.x / n, p.y / n) : null; };
+  const along = (p, u, d) => p.add(MB.kit.point(u.x * d, u.y * d));
 
   // Every ring and line of an object: where it sits in getLatLngs(), its points, and whether it closes.
   function partsOf(layer) {
@@ -67,8 +67,8 @@ window.MB = window.MB || {};
 
   function handle(kind, ll, info) {
     const px = SIZE[kind] || 14;
-    const h = L.marker(ll, {
-      icon: L.divIcon({ className: 'mb-edit-h mb-' + kind, iconSize: [px, px], iconAnchor: [px / 2, px / 2] }),
+    const h = MB.kit.marker(ll, {
+      icon: MB.kit.divIcon({ className: 'mb-edit-h mb-' + kind, iconSize: [px, px], iconAnchor: [px / 2, px / 2] }),
       keyboard: false, zIndexOffset: 2000, bubblingMouseEvents: false, pane: 'mb-edit'
     }).addTo(MB.map);
     h._mb = Object.assign({ kind, path: [], i: 0 }, info || {});
@@ -82,7 +82,7 @@ window.MB = window.MB || {};
       // this), so picking a handle up and putting it down never drops the selection, and a right-click is answered
       // below and never reaches the object's own menu.
       el._mbDisableClick = true;
-      L.DomEvent.on(el, 'mousedown touchstart', e => { if (ours(e)) L.DomEvent.stopPropagation(e); });
+      MB.kit.DomEvent.on(el, 'mousedown touchstart', e => { if (ours(e)) MB.kit.DomEvent.stopPropagation(e); });
       el.addEventListener('pointerdown', e => grab(h, e));
       el.addEventListener('contextmenu', e => rightClick(h, e));
       if (kind === 'midpoint') el.addEventListener('click', () => clicked(h));
@@ -155,7 +155,7 @@ window.MB = window.MB || {};
     if (!layer.getLatLngs || MB.isFeatureLocked(layer)) return;
     const work = deep(layer.getLatLngs()), pts = at(work, h._mb.path), ll = h.getLatLng();
     if (!pts) return;
-    pts.splice(h._mb.i + 1, 0, L.latLng(ll.lat, ll.lng));
+    pts.splice(h._mb.i + 1, 0, MB.kit.latLng(ll.lat, ll.lng));
     layer.setLatLngs(work);
     MB.featureEdited(layer, 'edit');
     edit.handles.attach(layer); // the second click of a double-click then lands on the vertex this made, and adds nothing
@@ -178,7 +178,7 @@ window.MB = window.MB || {};
           // The point is made here, and this handle goes on as its vertex. The others would all be a place out from
           // here on, so they go until the drag is over and they are put out again.
           const pts = at(work, path), ll = h.getLatLng();
-          pts.splice(i + 1, 0, L.latLng(ll.lat, ll.lng));
+          pts.splice(i + 1, 0, MB.kit.latLng(ll.lat, ll.lng));
           i += 1;
           layer.setLatLngs(work);
           marks.slice().forEach(m => { if (m !== h) drop(m); });
@@ -187,7 +187,7 @@ window.MB = window.MB || {};
       move(p, ev) {
         const r = MB.edit.snap.track(p, { exclude: [layer], alt: !!(ev && ev.altKey) });
         const pts = at(work, path);
-        pts[i] = L.latLng(r.latlng.lat, r.latlng.lng);
+        pts[i] = MB.kit.latLng(r.latlng.lat, r.latlng.lng);
         layer.setLatLngs(work);
         h.setLatLng(pts[i]);
         neighbors.forEach(m => m.setLatLng(mid(pts[m._mb.i], pts[(m._mb.i + 1) % pts.length])));
@@ -240,7 +240,7 @@ window.MB = window.MB || {};
   }
 
   function grabCenter(layer, h, e) {
-    const before = L.latLng(layer.getLatLng().lat, layer.getLatLng().lng);
+    const before = MB.kit.latLng(layer.getLatLng().lat, layer.getLatLng().lng);
     MB.edit.gesture(e, {
       keepClicks: true,
       holds: () => [layer],

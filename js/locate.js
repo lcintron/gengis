@@ -61,35 +61,35 @@
       beams.style.zIndex = 639;
       beams.style.pointerEvents = 'none';
       const self = this;
-      const Ctl = L.Control.extend({
+      const Ctl = MB.kit.Control.extend({
         options: { position: 'topright' },
         onAdd() {
-          const ctl = L.DomUtil.create('div', 'mb-locate-ctl');
-          L.DomEvent.disableClickPropagation(ctl);
-          const bar = self.bar = L.DomUtil.create('div', 'mb-bar mb-locate', ctl);
-          const a = self.btn = L.DomUtil.create('a', '', bar);
+          const ctl = MB.kit.DomUtil.create('div', 'mb-locate-ctl');
+          MB.kit.DomEvent.disableClickPropagation(ctl);
+          const bar = self.bar = MB.kit.DomUtil.create('div', 'mb-bar mb-locate', ctl);
+          const a = self.btn = MB.kit.DomUtil.create('a', '', bar);
           a.href = '#';
           a.setAttribute('role', 'button');
           a.innerHTML = ICON;
-          L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); self.press(); });
-          const b = self.back = L.DomUtil.create('a', 'mb-locate-back', bar); // shown while the map is off the position
+          MB.kit.DomEvent.on(a, 'click', e => { MB.kit.DomEvent.preventDefault(e); self.press(); });
+          const b = self.back = MB.kit.DomUtil.create('a', 'mb-locate-back', bar); // shown while the map is off the position
           b.href = '#';
           b.setAttribute('role', 'button');
           b.title = 'Back to my location';
           b.setAttribute('aria-label', b.title);
           b.innerHTML = BACK;
           b.hidden = true;
-          L.DomEvent.on(b, 'click', e => { L.DomEvent.preventDefault(e); self.recenter(); });
+          MB.kit.DomEvent.on(b, 'click', e => { MB.kit.DomEvent.preventDefault(e); self.recenter(); });
           // the pin: a button of its own below the bar, apart from it (it adds to the map; the others move it)
-          const pinBar = self.pinBar = L.DomUtil.create('div', 'mb-bar mb-locate mb-locate-pinbar', ctl);
+          const pinBar = self.pinBar = MB.kit.DomUtil.create('div', 'mb-bar mb-locate mb-locate-pinbar', ctl);
           pinBar.hidden = true; // shown while the position is known
-          const p = self.pinBtn = L.DomUtil.create('a', 'mb-locate-pin', pinBar);
+          const p = self.pinBtn = MB.kit.DomUtil.create('a', 'mb-locate-pin', pinBar);
           p.href = '#';
           p.setAttribute('role', 'button');
           p.title = 'Drop a pin at my location';
           p.setAttribute('aria-label', p.title);
           p.innerHTML = MB.ICON.pinAdd;
-          L.DomEvent.on(p, 'click', e => { L.DomEvent.preventDefault(e); self.dropPin(); });
+          MB.kit.DomEvent.on(p, 'click', e => { MB.kit.DomEvent.preventDefault(e); self.dropPin(); });
           self.render();
           return ctl;
         }
@@ -109,7 +109,7 @@
     // The copy of a position nearest the map's center (the map wraps round the world: worldCopyJump).
     near(latlng) {
       const c = MB.map.getCenter();
-      return L.latLng(latlng.lat, latlng.lng + Math.round((c.lng - latlng.lng) / 360) * 360);
+      return MB.kit.latLng(latlng.lat, latlng.lng + Math.round((c.lng - latlng.lng) / 360) * 360);
     },
 
     unfollow() {
@@ -222,8 +222,8 @@
       const course = h.src === 'course', key = (course ? 'c' : 'm') + Math.round(h.spread);
       if (!this.beam || this.beam._key !== key) {
         if (this.beam) MB.map.removeLayer(this.beam);
-        this.beam = L.marker(fix.latlng, { pane: 'mb-locate-beam', interactive: false, keyboard: false,
-          icon: L.divIcon({ className: 'mb-heading', iconSize: [96, 96], iconAnchor: [48, 48], html: `<div class="mb-heading-rot mb-ground-angle">${beamSvg(h.spread, course)}</div>` }) }).addTo(MB.map);
+        this.beam = MB.kit.marker(fix.latlng, { pane: 'mb-locate-beam', interactive: false, keyboard: false,
+          icon: MB.kit.divIcon({ className: 'mb-heading', iconSize: [96, 96], iconAnchor: [48, 48], html: `<div class="mb-heading-rot mb-ground-angle">${beamSvg(h.spread, course)}</div>` }) }).addTo(MB.map);
         this.beam._key = key;
       } else this.beam.setLatLng(fix.latlng);
       const el = this.beam.getElement();
@@ -251,7 +251,7 @@
 
     onFix(p) {
       if (this.watchId == null) return;
-      const latlng = L.latLng(p.coords.latitude, p.coords.longitude), accuracy = Math.max(0, p.coords.accuracy || 0);
+      const latlng = MB.kit.latLng(p.coords.latitude, p.coords.longitude), accuracy = Math.max(0, p.coords.accuracy || 0);
       this.fix = { latlng, accuracy, at: p.timestamp || Date.now() };
       this.decl = MB.declination ? MB.declination.declination(latlng.lat, latlng.lng) : 0; // a compass reads magnetic north
       // no compass (or not lately): the direction of travel, while moving
@@ -260,8 +260,8 @@
         this.setHeading(moving ? { deg: c.heading, src: 'course', spread: 16 } : null);
       } else this.setHeading(this.heading); // the beam follows the dot
       if (!this.ring) {
-        this.ring = L.circle(latlng, { radius: accuracy, pane: 'mb-locate', interactive: false, color: BLUE, weight: 1, opacity: .6, fillColor: BLUE, fillOpacity: .12 }).addTo(MB.map);
-        this.dot = L.circleMarker(latlng, { radius: 7, pane: 'mb-locate', interactive: false, color: '#fff', weight: 2.5, fillColor: BLUE, fillOpacity: 1 }).addTo(MB.map);
+        this.ring = MB.kit.circle(latlng, { radius: accuracy, pane: 'mb-locate', interactive: false, color: BLUE, weight: 1, opacity: .6, fillColor: BLUE, fillOpacity: .12 }).addTo(MB.map);
+        this.dot = MB.kit.circleMarker(latlng, { radius: 7, pane: 'mb-locate', interactive: false, color: '#fff', weight: 2.5, fillColor: BLUE, fillOpacity: 1 }).addTo(MB.map);
       } else {
         this.ring.setLatLng(latlng).setRadius(accuracy);
         this.dot.setLatLng(latlng);

@@ -198,10 +198,10 @@ window.MB = window.MB || {};
     return out;
   }
   function circleRing(center, mRadius) {
-    const s = L.circleShape(center, mRadius), ring = [];
+    const s = MB.kit.circleShape(center, mRadius), ring = [];
     for (let i = 0; i < CIRCLE_POINTS; i++) {
       const a = (i / CIRCLE_POINTS) * 2 * Math.PI;
-      ring.push(L.unproject(L.point(s.center.x + s.rx * Math.cos(a), s.center.y + s.ry * Math.sin(a)), s.zoom));
+      ring.push(MB.kit.unproject(MB.kit.point(s.center.x + s.rx * Math.cos(a), s.center.y + s.ry * Math.sin(a)), s.zoom));
     }
     return ring;
   }
@@ -212,8 +212,8 @@ window.MB = window.MB || {};
   // each of them, which is the whole cost of the search. It is measured on the ground (groundReach below): the
   // radii are the ground's own pixels, and on a tilted map a circle is drawn nowhere near that wide.
   function edgeInReach(center, mRadius, on) {
-    const s = L.circleShape(center, mRadius);
-    const k = L.scale(MB.map.getZoom()) / L.scale(s.zoom); // its pixels at that zoom, in the pixels of this one
+    const s = MB.kit.circleShape(center, mRadius);
+    const k = MB.kit.scale(MB.map.getZoom()) / MB.kit.scale(s.zoom); // its pixels at that zoom, in the pixels of this one
     const d = (on.tilted ? MB.map.toPlane(center) : MB.map.toScreen(center)).distanceTo(on.p);
     return d >= Math.min(s.rx, s.ry) * k - on.tol && d <= Math.max(s.rx, s.ry) * k + on.tol;
   }
@@ -224,7 +224,7 @@ window.MB = window.MB || {};
     if (!MB.map.getPitch()) return { p, tol, tilted: false };
     const q = MB.map.planeOf(p);
     const corners = [[-tol, -tol], [tol, -tol], [tol, tol], [-tol, tol]];
-    const far = Math.max(...corners.map(([x, y]) => MB.map.planeOf(p.add(L.point(x, y))).distanceTo(q)));
+    const far = Math.max(...corners.map(([x, y]) => MB.map.planeOf(p.add(MB.kit.point(x, y))).distanceTo(q)));
     return { p: q, tol: far, tilted: true };
   }
   // The point of the segment a-b nearest p, and how far that is.
@@ -235,9 +235,9 @@ window.MB = window.MB || {};
       const t = ((p.x - x) * dx + (p.y - y) * dy) / dot;
       if (t > 1) { x = b.x; y = b.y; } else if (t > 0) { x += dx * t; y += dy * t; }
     }
-    return L.point(x, y);
+    return MB.kit.point(x, y);
   }
-  const copyLL = ll => L.latLng(ll.lat, ll.lng);
+  const copyLL = ll => MB.kit.latLng(ll.lat, ll.lng);
 
   // The nearest catch this one object offers, or null. dist is how far the pointer is from the object's own line,
   // which is what decides between two objects; the place that comes back can be a vertex a little further off (the
@@ -302,7 +302,7 @@ window.MB = window.MB || {};
      *   alt        the Alt key: snapping is suspended while it is held */
     find(p, opts) {
       opts = opts || {};
-      p = L.point(p);
+      p = MB.kit.point(p);
       const tol = opts.tolerance == null ? MB.SNAP_PX : opts.tolerance;
       let best = null;
       const take = c => { if (c && c.dist <= tol && (!best || c.dist < best.dist)) best = c; };

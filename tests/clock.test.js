@@ -32,7 +32,7 @@ function load(clockSettings) {
   const timers = new Map(); let ids = 0, saves = 0;
   const listeners = {};
   const map = { controls: [] };
-  const L = {
+  const kit = {
     DomUtil: { create: cls => fakeEl(cls) },
     DomEvent: { disableClickPropagation() {} },
     Control: {
@@ -52,14 +52,14 @@ function load(clockSettings) {
   const wrap = { classList: { toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); }, contains: c => classes.has(c) } };
   const document = { hidden: false, addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); }, getElementById: id => (id === 'mapwrap' ? wrap : null) };
   const MB = {
-    map,
+    map, kit,
     settings: clockSettings === undefined ? {} : { clock: clockSettings },
     saveSettings() { saves++; },
     escapeHtml: s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]),
     ICON: { clock: '<svg></svg>' }
   };
   const ctx = {
-    window: { MB }, L, document, Intl, Date,
+    window: { MB }, document, Intl, Date,
     setTimeout: (fn, ms) => { const id = ++ids; timers.set(id, { fn, ms }); return id; },
     clearTimeout: id => { timers.delete(id); }
   };

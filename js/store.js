@@ -25,7 +25,7 @@ window.MB = window.MB || {};
     svgLibrary: {}        // id -> {id, name, dataUrl, aspect}
   };
 
-  MB.groups = {};         // layerId -> L.featureGroup
+  MB.groups = {};         // layerId -> MB.kit.featureGroup
   MB.featureLayers = {};  // featureId -> the map object (with .mb metadata)
   MB.selected = null;
 
@@ -211,7 +211,7 @@ window.MB = window.MB || {};
     };
     if (Array.isArray(opts.fields) && opts.fields.length) layer.fields = opts.fields.map(String); // fields kept with no value yet (attrtable.js)
     MB.state.layers.push(layer);
-    const g = L.featureGroup();
+    const g = MB.kit.featureGroup();
     MB.groups[layer.id] = g;
     if (layer.visible) g.addTo(MB.map);
     if (opts.activate !== false) MB.state.activeLayerId = layer.id;

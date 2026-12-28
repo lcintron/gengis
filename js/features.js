@@ -493,7 +493,7 @@ window.MB = window.MB || {};
     if (!MB.rectRing(ring)) return; // upright (or no longer four corners): nothing to square
     const sq = MB.squareRect(ring);
     if (!sq) return;
-    layer.setLatLngs(sq.map(p => L.latLng(p.lat, p.lng)));
+    layer.setLatLngs(sq.map(p => MB.kit.latLng(p.lat, p.lng)));
   }
   MB.resquare = resquare; // (the Move tool's drag squares up what it let go of: js/scaletool.js)
 
@@ -519,7 +519,7 @@ window.MB = window.MB || {};
       if (!MB.tools.picks(t) && t !== 'present') return;
       const shift = e.originalEvent && e.originalEvent.shiftKey;
       if (t !== 'present') { // locked objects too: selected, but not editable (selectFeature)
-        L.DomEvent.stopPropagation(e);
+        MB.kit.DomEvent.stopPropagation(e);
         if (shift) MB.toggleMulti(layer); else MB.selectFeature(layer);
         if (MB.ui && MB.ui.revealFeature) MB.ui.revealFeature(layer);
         if (shift) return;
@@ -550,7 +550,7 @@ window.MB = window.MB || {};
       if (!MB.tools.picks(MB.tools.current)) return;
       const tgt = e.originalEvent && e.originalEvent.target;
       if (tgt && tgt.tagName === 'TEXTAREA' && !tgt.readOnly && document.activeElement === tgt) return; // native menu while typing
-      L.DomEvent.stop(e);
+      MB.kit.DomEvent.stop(e);
       const { latlng, x, y } = pointerAt(e); // the menu's place, its coordinates and Other info: the pointer's
       if (MB.multi.size > 1 && MB.multi.has(layer)) {
         MB.emit('multi-contextmenu', { layer, latlng, x, y });
@@ -626,7 +626,7 @@ window.MB = window.MB || {};
     const t = layer.mb.type;
     if (t === 'text' && patch) textSizing(layer.mb.style, patch = Object.assign({}, patch));
     const st = Object.assign(layer.mb.style, patch || {});
-    if (layer instanceof L.Path) {
+    if (layer instanceof MB.kit.Path) {
       const ls = MB.pathStyle(st);
       if (t === 'line' || t === 'measure-line' || t === 'ink') ls.fill = false; // open lines are never filled
       layer.setStyle(ls);
@@ -637,7 +637,7 @@ window.MB = window.MB || {};
       layer.setIcon(MB.markerIcon(st));
       if (MB.markerShape(st) === 'icon' && !MB.iconData && MB.icons) MB.icons.need(); // drawn as a dot until the icon set is there
       const el = layer.getElement && layer.getElement();
-      if (el && (MB.selected === layer || (MB.multi && MB.multi.has(layer)))) L.DomUtil.addClass(el, 'mb-selected');
+      if (el && (MB.selected === layer || (MB.multi && MB.multi.has(layer)))) MB.kit.DomUtil.addClass(el, 'mb-selected');
       // (the move cursor is the tool's own, on the map itself: css/app.css, #map.mb-move)
       if (patch && ('markerShape' in patch || 'markerSize' in patch)) { // its name label and measurements sit around the new shape
         if (MB.ui && MB.ui.bindNameTip) MB.ui.bindNameTip(layer); else { MB.updateLabel(layer); MB.updateTooltip(layer); }
@@ -770,7 +770,7 @@ window.MB = window.MB || {};
 
   MB.svgPinIcon = function (lib, svg) {
     const w = Math.max(4, +svg.width || 48), h = w / (lib.aspect || 1);
-    return L.divIcon({
+    return MB.kit.divIcon({
       className: 'mb-svg-pin',
       // The drawing lies on the ground: its own angle is against north, so it turns back as the map turns
       // (.mb-ground-angle, css/app.css). Its box is centered on the point, so both turns are about that point.
@@ -782,21 +782,21 @@ window.MB = window.MB || {};
   // An image lying on the ground, which can be turned. The map lays a picture on its four corners, so the angle the
   // object holds is all it has to say: the corners of its (upright) box are turned about the middle by that angle
   // and the picture is drawn between them (js/mapkit/draw.js).
-  MB.GroundImage = L.ImageOverlay.extend({
+  MB.GroundImage = MB.kit.ImageOverlay.extend({
     drawAngle() { return MB.normAngle(this.mb && this.mb.svg && this.mb.svg.rotation); }
   });
 
   MB.buildSvgLayer = function (latlng, svg) {
     const lib = MB.state.svgLibrary[svg.svgId];
     if (!lib) return null;
-    latlng = L.latLng(latlng);
+    latlng = MB.kit.latLng(latlng);
     if (svg.mode === 'ground') {
       const b = MB.boundsAround(latlng, svg.width, svg.width / (lib.aspect || 1));
       return new MB.GroundImage(lib.dataUrl, b, {
         interactive: true, opacity: svg.opacity == null ? 1 : svg.opacity
       });
     }
-    return L.marker(latlng, { icon: MB.svgPinIcon(lib, svg), draggable: false });
+    return MB.kit.marker(latlng, { icon: MB.svgPinIcon(lib, svg), draggable: false });
   };
 
   MB.svgCenter = function (layer) {
@@ -812,7 +812,7 @@ window.MB = window.MB || {};
       layer.setOpacity(svg.opacity == null ? 1 : svg.opacity);
     } else if (layer.setIcon) {
       layer.setIcon(MB.svgPinIcon(lib, svg));
-      if (MB.selected === layer && layer.getElement()) L.DomUtil.addClass(layer.getElement(), 'mb-selected');
+      if (MB.selected === layer && layer.getElement()) MB.kit.DomUtil.addClass(layer.getElement(), 'mb-selected');
     }
     MB.updateTooltip(layer); // the name label and a position label sit around the (resized) image
   };
@@ -833,7 +833,7 @@ window.MB = window.MB || {};
     if (!lib) return null;
     const d = MB.svgDefaults;
     // a picture scales with the map (its real-world size), placed about a quarter of the view wide
-    const raster = lib.kind === 'raster', ll = L.latLng(latlng);
+    const raster = lib.kind === 'raster', ll = MB.kit.latLng(latlng);
     const mpp = 156543.03392 * Math.cos(ll.lat * Math.PI / 180) / Math.pow(2, MB.map.getZoom());
     const mode = raster ? 'ground' : d.mode;
     const width = raster ? Math.min(320, MB.map.getSize().x / 4) * mpp : (d.mode === 'ground' ? d.widthM : d.widthPx);
@@ -850,9 +850,9 @@ window.MB = window.MB || {};
   // all end it there).
   function addGroundHandle(layer) {
     removeGroundHandle(layer);
-    const h = L.marker(layer.getBounds().getCenter(), {
+    const h = MB.kit.marker(layer.getBounds().getCenter(), {
       draggable: false, zIndexOffset: 2000,
-      icon: L.divIcon({ className: 'mb-handle', iconSize: [16, 16], iconAnchor: [8, 8], html: '<span></span>' })
+      icon: MB.kit.divIcon({ className: 'mb-handle', iconSize: [16, 16], iconAnchor: [8, 8], html: '<span></span>' })
     }).addTo(MB.map);
     const el = h.getElement();
     if (el) {
@@ -863,7 +863,7 @@ window.MB = window.MB || {};
         let was = null;
         MB.edit.gesture(e, {
           holds: () => [layer],
-          start() { const b = layer.getBounds(); was = L.latLngBounds(b.getSouthWest(), b.getNorthEast()); },
+          start() { const b = layer.getBounds(); was = MB.kit.latLngBounds(b.getSouthWest(), b.getNorthEast()); },
           move(p) {
             const svg = layer.mb.svg, lib = MB.state.svgLibrary[svg.svgId] || { aspect: 1 };
             const c = MB.map.fromScreen(p.subtract(grab));
@@ -921,7 +921,7 @@ window.MB = window.MB || {};
     if (editable && moveOnly) MB.scaler.attach(layer, { frame: true }); // what is being moved: its box, as the Scale tool's without handles
     if (layer.setSelected) layer.setSelected(true); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
     const el = layer.getElement && layer.getElement();
-    if (el) L.DomUtil.addClass(el, 'mb-selected');
+    if (el) MB.kit.DomUtil.addClass(el, 'mb-selected');
     MB.emit('selection', layer);
   };
 
@@ -937,7 +937,7 @@ window.MB = window.MB || {};
     if (l.mb && l.mb.type === 'svg') removeGroundHandle(l);
     if (l.setSelected) l.setSelected(false);
     const el = l.getElement && l.getElement();
-    if (el) L.DomUtil.removeClass(el, 'mb-selected');
+    if (el) MB.kit.DomUtil.removeClass(el, 'mb-selected');
     MB.emit('selection', null);
   };
 
@@ -1057,7 +1057,7 @@ window.MB = window.MB || {};
   // The label text: the ticked measurements one per line, or the global summary for a shape with none ticked.
   MB.measureLabelText = function (layer) {
     const keys = MB.shownMeasures(layer);
-    if (!keys.length) return layer instanceof L.Path && MB.state.showMeasurements ? MB.measureText(layer) : '';
+    if (!keys.length) return layer instanceof MB.kit.Path && MB.state.showMeasurements ? MB.measureText(layer) : '';
     const m = MB.featureMeasure(layer);
     return keys.map(k => {
       const v = k === 'area' ? MB.formatArea(m.area) : k === 'position' ? MB.formatLatLng(MB.featureCenter(layer)) : MB.formatDistance(m[k]);
@@ -1134,10 +1134,10 @@ window.MB = window.MB || {};
     const color = layer.mb.style.color;
     for (let i = 0; i < needed; i++) {
       const a = pts[i], b = pts[i + 1];
-      const mid = L.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
-      const icon = L.divIcon({ className: 'mb-seg-label', html: `<span style="color:${color}">${MB.formatDistance(a.distanceTo(b))}</span>`, iconSize: null });
+      const mid = MB.kit.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+      const icon = MB.kit.divIcon({ className: 'mb-seg-label', html: `<span style="color:${color}">${MB.formatDistance(a.distanceTo(b))}</span>`, iconSize: null });
       if (!layer._mbSeg[i]) {
-        const mk = L.marker(mid, { icon, interactive: false, keyboard: false });
+        const mk = MB.kit.marker(mid, { icon, interactive: false, keyboard: false });
         layer._mbSeg[i] = mk;
         g.addLayer(mk);
       } else { layer._mbSeg[i].setLatLng(mid); layer._mbSeg[i].setIcon(icon); }
@@ -1227,7 +1227,7 @@ window.MB = window.MB || {};
     else bounds = layer.getBounds();
     if (bounds) {
       const c = bounds.getCenter();
-      latlng = L.latLng(lb.v === 'top' ? bounds.getNorth() : lb.v === 'bottom' ? bounds.getSouth() : c.lat,
+      latlng = MB.kit.latLng(lb.v === 'top' ? bounds.getNorth() : lb.v === 'bottom' ? bounds.getSouth() : c.lat,
         lb.h === 'left' ? bounds.getWest() : lb.h === 'right' ? bounds.getEast() : c.lng);
     } else {
       latlng = layer.getLatLng();
@@ -1247,13 +1247,13 @@ window.MB = window.MB || {};
       `font-size:${size}px;color:${color};` + (px < 3 ? 'visibility:hidden;' : '') +
       (lb.bg ? '' : 'background:transparent;border-color:transparent;text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;');
     hookHeld();
-    const icon = L.divIcon({ className: labelClass(layer), html: `<span class="mb-name-label" style="${css}">${MB.escapeHtml(m.name)}</span>`, iconSize: [0, 0] });
+    const icon = MB.kit.divIcon({ className: labelClass(layer), html: `<span class="mb-name-label" style="${css}">${MB.escapeHtml(m.name)}</span>`, iconSize: [0, 0] });
     if (layer._mbLabel) {
       layer._mbLabel.setLatLng(latlng);
       layer._mbLabel.setIcon(icon);
       if (!g.hasLayer(layer._mbLabel)) g.addLayer(layer._mbLabel);
     } else {
-      layer._mbLabel = L.marker(latlng, { icon, keyboard: false, zIndexOffset: 500, bubblingMouseEvents: true }); // (the map has its clicks too while drawing: a point can go there)
+      layer._mbLabel = MB.kit.marker(latlng, { icon, keyboard: false, zIndexOffset: 500, bubblingMouseEvents: true }); // (the map has its clicks too while drawing: a point can go there)
       layer._mbLabel.on('click contextmenu', e => layer.fire(e.type, e)); // the name is its object: a click on it is a click on the object
       g.addLayer(layer._mbLabel);
     }
@@ -1279,7 +1279,7 @@ window.MB = window.MB || {};
     return ll.map(toArr);
   }
   function fromArr(a) {
-    if (Array.isArray(a) && typeof a[0] === 'number') return L.latLng(a[0], a[1]);
+    if (Array.isArray(a) && typeof a[0] === 'number') return MB.kit.latLng(a[0], a[1]);
     return a.map(fromArr);
   }
   function flattenLatLngs(ll) {
@@ -1314,21 +1314,21 @@ window.MB = window.MB || {};
     const st = MB.pathStyle(d.style);
     let layer = null;
     switch (d.type) {
-      case 'marker': layer = L.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;
-      case 'text': layer = L.marker(fromArr(d.latlng), { textMarker: true, text: d.text || '' }); break;
-      case 'line': case 'measure-line': layer = L.polyline(fromArr(d.latlngs), st); break;
-      case 'ink': layer = L.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false })); break; // (ink.js)
-      case 'polygon': case 'measure-area': layer = L.polygon(fromArr(d.latlngs), st); break;
+      case 'marker': layer = MB.kit.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;
+      case 'text': layer = MB.kit.marker(fromArr(d.latlng), { textMarker: true, text: d.text || '' }); break;
+      case 'line': case 'measure-line': layer = MB.kit.polyline(fromArr(d.latlngs), st); break;
+      case 'ink': layer = MB.kit.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false })); break; // (ink.js)
+      case 'polygon': case 'measure-area': layer = MB.kit.polygon(fromArr(d.latlngs), st); break;
       case 'rectangle': {
         // A turned rectangle (the drawing tool's three-point mode) is kept corner by corner: its bounding box would
         // straighten it on every undo, reload, duplicate or import. An upright one takes the box, as it always has.
         const all = flattenLatLngs(fromArr(d.latlngs));
         const ring = MB.rectRing(all); // the corners to keep, or null for the box
-        layer = L.rectangle(L.latLngBounds(all), st);
-        if (ring) layer.setLatLngs(ring.map(p => L.latLng(p.lat, p.lng)));
+        layer = MB.kit.rectangle(MB.kit.latLngBounds(all), st);
+        if (ring) layer.setLatLngs(ring.map(p => MB.kit.latLng(p.lat, p.lng)));
         break;
       }
-      case 'circle': layer = L.circle(fromArr(d.latlng), Object.assign({ radius: d.radius }, st)); break;
+      case 'circle': layer = MB.kit.circle(fromArr(d.latlng), Object.assign({ radius: d.radius }, st)); break;
       case 'svg': layer = MB.buildSvgLayer(fromArr(d.latlng), d.svg); break;
     }
     if (!layer) return null;

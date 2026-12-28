@@ -214,7 +214,7 @@ const newDevice = opts => ({
 function offlineApp(device, opts) {
   const dev = device || newDevice();
   const math = (opts && opts.math) || Math;
-  const L = fakeLibrary();
+  const kit = fakeLibrary();
   const cache = dev.cache;
   const ls = dev.ls;
   const fetched = [];
@@ -222,11 +222,11 @@ function offlineApp(device, opts) {
   const view = { zoom: 12, bounds: [[40.6, -74.1], [40.8, -73.9]] };
   const node = () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false }, setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], innerHTML: '', textContent: '' });
   const map = {
-    getZoom: () => view.zoom, getBounds: () => L.latLngBounds(view.bounds),
+    getZoom: () => view.zoom, getBounds: () => kit.latLngBounds(view.bounds),
     // What should I load, and the same view flat and north-up (js/mapkit/map.js): every view here is flat already,
     // so both are the view itself.
-    viewBounds: () => L.latLngBounds(view.bounds),
-    flatBounds: () => L.latLngBounds(view.bounds),
+    viewBounds: () => kit.latLngBounds(view.bounds),
+    flatBounds: () => kit.latLngBounds(view.bounds),
     on() {}, off() {}, hasLayer: () => false, addLayer() {}, removeLayer() {}
   };
   // Tile requests can be held part-way, so a test can look at the app while a download is in flight.
@@ -243,7 +243,7 @@ function offlineApp(device, opts) {
   const logs = [];  // what the app would write to the console
   const dom = { splash: null }; // the start-up splash, while the app still has one up
   const ctx = {
-    window: {}, L, Math: math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal, Image,
+    window: { MB: { kit } }, Math: math, Date, JSON, Promise, URL, URLSearchParams, Request, Response, AbortController, AbortSignal, Image,
     console: { warn: (...a) => logs.push(a.map(v => String(v && v.message ? v.message : v)).join(' ')), log() {}, error() {} },
     document: { createElement: node, getElementById: id => (id === 'splash' ? dom.splash : null), body: { appendChild() {} }, addEventListener() {} },
     navigator: { onLine: true, storage: {}, locks: dev.locks || undefined },
@@ -255,7 +255,6 @@ function offlineApp(device, opts) {
     clearTimeout, setInterval: () => 0, clearInterval: () => {}
   };
   ctx.window.caches = cache.api;
-  ctx.window.L = L;
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/store.js', 'js/mapsources.js', 'js/tiles.js', 'js/offline.js']) {
     vm.runInContext(read(f), ctx, { filename: f });
@@ -272,7 +271,7 @@ function offlineApp(device, opts) {
   const use = key => { MB.state.basemap = key; };
   use('esriSat');
   const hold = () => { let release; held.on = new Promise(r => { release = r; }); return () => { held.on = null; release(); }; };
-  return { MB, L, cache, view, fetched, pictures, page: ctx, signals, timers, logs, dom, use, providers, toasts, hold, device: dev, storage: ls, cached: () => cache.keysOf(CACHE) };
+  return { MB, kit, cache, view, fetched, pictures, page: ctx, signals, timers, logs, dom, use, providers, toasts, hold, device: dev, storage: ls, cached: () => cache.keysOf(CACHE) };
 }
 
 /* ---------------------------------------------------------------- the addresses */
@@ -2817,7 +2816,7 @@ test('the preload fetches the next level\'s addresses inside the middle of the v
   app.use('custom:big512');
   await app.MB.tilePrefetch.run();
   // the middle half of the view, one level in: for a 512 px provider at zoom 12 that is level 12
-  const padded = app.L.latLngBounds(app.view.bounds).pad(-0.25);
+  const padded = app.kit.latLngBounds(app.view.bounds).pad(-0.25);
   const box = app.MB.tileAddress.box(padded);
   const want = addressesOf(providerOf('custom:big512'), box, 13, 13, false);
   assert.ok(want.length > 3 && want.length <= 24, 'a handful of tiles, under the preload\'s own limit');
@@ -2828,7 +2827,7 @@ test('the preload fetches the next level\'s addresses inside the middle of the v
   app.fetched.length = 0;
   app.MB.tilePrefetch.lastKey = '';
   const flat = app.MB.map.viewBounds;
-  app.MB.map.viewBounds = () => app.L.latLngBounds([[40.5, -74.4], [41.4, -73.6]]);
+  app.MB.map.viewBounds = () => app.kit.latLngBounds([[40.5, -74.4], [41.4, -73.6]]);
   await app.MB.tilePrefetch.run();
   assert.deepEqual(sorted(app.fetched), sorted(want), 'the same tiles');
   app.MB.map.viewBounds = flat;
@@ -2877,7 +2876,7 @@ test('an area holds every data cell over it, up to what a download may ask for, 
     loadCell: async (ds, cell) => { loaded.push(ds.def.id + ' ' + cell.key); }
   };
   const area = async bounds => { loaded.length = 0; await O.download({ name: 'A', bounds, zMin: 10, zMax: 10, includeData: true }); return id => new Set(loaded.filter(k => k.startsWith(id + ' '))).size; };
-  const cut = bounds => plain(O.dataParts(app.L.latLngBounds(bounds), 10, 10).filter(p => p.cut).map(p => p.ds.def.id));
+  const cut = bounds => plain(O.dataParts(app.kit.latLngBounds(bounds), 10, 10).filter(p => p.cut).map(p => p.ds.def.id));
 
   const small = [[40, -74.4], [40.3, -74]]; // 6 by 8 of the fine cells
   let n = await area(small);
@@ -2891,7 +2890,7 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   assert.equal(O.areas[O.areas.length - 1].dataCells, 300, 'and the record counts what is held');
 
   // what is kept of that layer is the ground around the middle of the view, wherever in the area that is
-  const box = app.L.latLngBounds(large);
+  const box = app.kit.latLngBounds(large);
   const away = (c, m) => { const p = c.bounds.getCenter(); return Math.hypot(p.lat - m.lat, (p.lng - m.lng) * Math.cos(m.lat * Math.PI / 180)); };
   for (const middle of [{ lat: 40.3, lng: -74.5 }, { lat: 40.05, lng: -74.95 }]) {
     const all = app.MB.data.cellsFor(box, 0.05, Infinity).map(c => away(c, middle)).sort((a, b) => a - b);
@@ -2903,13 +2902,13 @@ test('an area holds every data cell over it, up to what a download may ask for, 
   let made = 0;
   const cellsFor = app.MB.data.cellsFor;
   app.MB.data.cellsFor = (b, size, max) => { const cells = cellsFor(b, size, max); made += cells.length; return cells; };
-  assert.equal(O.dataParts(app.L.latLngBounds([[-60, -170], [70, 170]]), 10, 10, { lat: 40, lng: -100 })[0].cells.length, 200);
+  assert.equal(O.dataParts(app.kit.latLngBounds([[-60, -170], [70, 170]]), 10, 10, { lat: 40, lng: -100 })[0].cells.length, 200);
   assert.ok(made < 5000, made + ' cells of more than ten million looked at');
 
   // a view over the 180th meridian: its middle is told as -179 and its bounds reach to 192, or the other way round
   for (const [bounds, lng, near] of [[[[30, 170], [50, 192]], -179, 181], [[[30, -192], [50, -170]], 179, -181]]) {
     made = 0;
-    const cells = O.dataParts(app.L.latLngBounds(bounds), 10, 10, { lat: 40, lng }).find(p => p.ds.def.id === 'fine').cells;
+    const cells = O.dataParts(app.kit.latLngBounds(bounds), 10, 10, { lat: 40, lng }).find(p => p.ds.def.id === 'fine').cells;
     assert.equal(cells.length, 200);
     cells.forEach(c => assert.ok(away(c, { lat: 40, lng: near }) < 1, 'beside the middle, not at the far edge'));
     assert.ok(made < 5000, made + ' cells looked at');

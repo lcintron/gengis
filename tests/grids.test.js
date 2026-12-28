@@ -18,8 +18,7 @@ const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 // js/grids.js, with only what its module body touches.
 function loadGrids(map) {
   const ctx = {
-    window: { MB: {} }, Math, Date, JSON, Number, String, Array, Object, isNaN,
-    L: { point: (x, y) => ({ x, y }) },
+    window: { MB: { kit: { point: (x, y) => ({ x, y }) } } }, Math, Date, JSON, Number, String, Array, Object, isNaN,
     document: { getElementById: () => null }
   };
   ctx.window.window = ctx.window;

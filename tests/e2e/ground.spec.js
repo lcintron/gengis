@@ -285,7 +285,7 @@ for (const zoom of [16, 17, 18]) {
   for (const how of ['little by little', 'at once']) {
     test('at zoom ' + zoom + ' heights that come ' + how + ' around a Ctrl+drag change neither the zoom nor the tilt', async ({ page }) => {
       await start(page, { tiles: true });
-      if (how === 'at once') await page.evaluate(() => { L.terrain.riseMs = 1; });
+      if (how === 'at once') await page.evaluate(() => { MB.kit.terrain.riseMs = 1; });
       let give = null, waits = null;
       await page.route(HOST, async r => { await waits; return r.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: flatPng(512, 1500) }); });
       const moments = ['before', 'during', 'after'];

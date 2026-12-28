@@ -1145,8 +1145,8 @@ window.MB = window.MB || {};
   /* What an object of a pane is drawn with, as the app has always handed it over: one of these is made per pane and
    * given to every object in it (js/datalayers.js, js/tracklogs.js, js/grids.js, js/mgrs.js, js/declination.js).
    * The engine draws the objects itself, so it draws nothing and holds nothing - it carries the options the hit test
-   * below reads, which is the click tolerance that pane wants. (The name is the previous library's, like every other
-   * L.* the app still calls; it is renamed with them.) */
+   * below reads, which is the click tolerance that pane wants. (The name is the previous library's, like
+   * every other the app has kept.) */
   const inert = function () { return this; };
   kit.canvas = options => ({ options: options || {}, addTo: inert, remove: inert, on: inert, off: inert, once: inert });
 

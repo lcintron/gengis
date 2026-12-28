@@ -52,7 +52,7 @@ window.MB = window.MB || {};
     const out = [pts[0]];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i], n = Math.max(1, Math.ceil(a.distanceTo(b) / step));
-      for (let k = 1; k <= n; k++) out.push(L.point(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n));
+      for (let k = 1; k <= n; k++) out.push(MB.kit.point(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n));
     }
     return out;
   }
@@ -149,7 +149,7 @@ window.MB = window.MB || {};
       const p = this.point(e);
       this.stroke = {
         id: e.pointerId, type: e.pointerType, style, pts: [p],
-        preview: L.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false })).addTo(MB.map)
+        preview: MB.kit.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false })).addTo(MB.map)
       };
     },
     move(e) {
@@ -264,7 +264,7 @@ window.MB = window.MB || {};
     },
     point(e) {
       const r = MB.map.getContainer().getBoundingClientRect();
-      return L.point(e.clientX - r.left, e.clientY - r.top);
+      return MB.kit.point(e.clientX - r.left, e.clientY - r.top);
     },
 
     /* ---------- erasing ---------- */
@@ -304,7 +304,7 @@ window.MB = window.MB || {};
           const d = MB.serializeFeature(f), id = f.mb.id;
           MB.removeFeature(id, { silent: true }); // (no history step of its own: the wipe is one, at the end)
           pieces[id] = runs.map(run => { // what is left of it: its own stroke, as it was drawn
-            const left = Object.assign({}, d, { id: undefined, latlngs: L.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
+            const left = Object.assign({}, d, { id: undefined, latlngs: MB.kit.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
             const l = MB.restoreFeature(left);
             return l && l.mb.id;
           }).filter(Boolean);
@@ -341,8 +341,8 @@ window.MB = window.MB || {};
 
     // The stroke as an object: its points thinned (what the eye cannot tell apart), a tap as a dot.
     add(s) {
-      let pts = s.pts.length > 2 ? L.LineUtil.simplify(s.pts, 0.6) : s.pts.slice();
-      if (pts.length === 1) pts = [pts[0], pts[0].add(L.point(0.5, 0))];
+      let pts = s.pts.length > 2 ? MB.kit.LineUtil.simplify(s.pts, 0.6) : s.pts.slice();
+      if (pts.length === 1) pts = [pts[0], pts[0].add(MB.kit.point(0.5, 0))];
       const layer = inkLayer();
       if (!layer.visible) { MB.setLayerVisible(layer.id, true); MB.toast('The Annotations layer was hidden: it is shown again'); }
       const f = MB.restoreFeature({ type: 'ink', layerId: layer.id, style: s.style, latlngs: pts.map(p => { const ll = MB.map.containerPointToLatLng(p); return [ll.lat, ll.lng]; }) });

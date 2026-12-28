@@ -292,9 +292,9 @@ window.MB = window.MB || {};
         `<select id="radiusUnit" aria-label="Radius unit">${Object.keys(MB.distanceUnits).map(u => `<option value="${u}">${u}</option>`).join('')}</select>` +
         '<button type="button" class="radius-clear" aria-label="Clear radius" title="Clear radius">✕</button>';
       MB.map.getContainer().appendChild(el);
-      L.DomEvent.disableClickPropagation(el); // typing in the label is not a click on the map (which would place a circle)
-      L.DomEvent.disableScrollPropagation(el);
-      L.DomEvent.on(el, 'mousemove', L.DomEvent.stopPropagation); // the pointer over the label does not drag the radius out from under it
+      MB.kit.DomEvent.disableClickPropagation(el); // typing in the label is not a click on the map (which would place a circle)
+      MB.kit.DomEvent.disableScrollPropagation(el);
+      MB.kit.DomEvent.on(el, 'mousemove', MB.kit.DomEvent.stopPropagation); // the pointer over the label does not drag the radius out from under it
       const box = this.box(), sel = this.unitSel();
       sel.value = MB.inputUnit('radius').label;
       box.addEventListener('input', () => { this.live = false; this.read(); }); // typed over: no longer a readout
@@ -471,7 +471,7 @@ window.MB = window.MB || {};
     // the plane is the screen and this is the number it always was.
     radiusPx(anchor, meters) {
       const dLng = Math.min(179, (meters / 40075017) * 360 / Math.max(0.01, Math.cos(anchor.lat * Math.PI / 180))); // (a radius of thousands of km does not wrap the world)
-      const a = MB.map.toPlane(anchor)._round(), b = MB.map.toPlane(L.latLng(anchor.lat, anchor.lng + dLng))._round();
+      const a = MB.map.toPlane(anchor)._round(), b = MB.map.toPlane(MB.kit.latLng(anchor.lat, anchor.lng + dLng))._round();
       return a.distanceTo(b);
     },
 
@@ -497,7 +497,7 @@ window.MB = window.MB || {};
       }
       const color = this.color || (this.color = MB.newShapeStyle().color);
       if (!this.ghost) {
-        this.ghost = L.circle(latlng, { radius: this.locked, color, weight: 1.5, dashArray: '5,5', fill: false, interactive: false }).addTo(MB.map);
+        this.ghost = MB.kit.circle(latlng, { radius: this.locked, color, weight: 1.5, dashArray: '5,5', fill: false, interactive: false }).addTo(MB.map);
       } else {
         if (this.ghost.options.color !== color) this.ghost.setStyle({ color });
         this.ghost.setLatLng(latlng);
@@ -566,7 +566,7 @@ window.MB = window.MB || {};
 
     point(e) {
       const r = MB.map.getContainer().getBoundingClientRect();
-      return L.point(e.clientX - r.left, e.clientY - r.top);
+      return MB.kit.point(e.clientX - r.left, e.clientY - r.top);
     },
     // The click or move the mode would have had from a mouse (it does the catching, the preview and the readout).
     fire(type, p, e) {
@@ -640,7 +640,7 @@ window.MB = window.MB || {};
     inDouble: false, // whether the double-click that finishes a measurement is still being dealt with
 
     init() {
-      this.tempGroup = L.featureGroup([]).addTo(MB.map);
+      this.tempGroup = MB.kit.featureGroup([]).addTo(MB.map);
       this.tip = document.createElement('div');
       this.tip.className = 'mb-measure-tip';
       MB.map.getContainer().appendChild(this.tip);
@@ -683,8 +683,8 @@ window.MB = window.MB || {};
     },
     _buildTemp() {
       const st = this._tempStyle();
-      this.tempLine = L.polyline([], Object.assign({}, st, { fill: false })).addTo(this.tempGroup);
-      this.tempPoly = L.polygon([], st).addTo(this.tempGroup);
+      this.tempLine = MB.kit.polyline([], Object.assign({}, st, { fill: false })).addTo(this.tempGroup);
+      this.tempPoly = MB.kit.polygon([], st).addTo(this.tempGroup);
     },
     // Restyle the measurement in progress (the defaults or the color variation changed) without losing its points.
     restyleTemp() {
@@ -701,7 +701,7 @@ window.MB = window.MB || {};
       const last = this.pts[this.pts.length - 1];
       if (last && last.equals(e.latlng)) return;
       this.pts.push(e.latlng);
-      L.circleMarker(e.latlng, { radius: 4, color: (this.style || MB.measureStyle).color, fillColor: '#1b1f27', fillOpacity: 1, weight: 2, interactive: false }).addTo(this.tempGroup);
+      MB.kit.circleMarker(e.latlng, { radius: 4, color: (this.style || MB.measureStyle).color, fillColor: '#1b1f27', fillOpacity: 1, weight: 2, interactive: false }).addTo(this.tempGroup);
       this._redraw(e.latlng, e.containerPoint);
     },
 
@@ -710,7 +710,7 @@ window.MB = window.MB || {};
     // The double-click that finishes a measurement: with "Keep drawing tool active" off it also puts the tool away,
     // and the map's own zoom must not be given back inside this very press (js/edit/draw.js).
     _dbl(e) {
-      L.DomEvent.stop(e);
+      MB.kit.DomEvent.stop(e);
       this.inDouble = true;
       try { this.finish(); } finally { this.inDouble = false; }
     },

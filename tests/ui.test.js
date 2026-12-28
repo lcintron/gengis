@@ -85,7 +85,7 @@ test('the community networks and aisstream.io wait for zoom 8; your own receiver
 
 test('my location: a pin button drops a marker at the position, only while it is known, and leaves the map alone', () => {
   const loc = js['locate.js'], css = read('css/app.css');
-  assert.match(loc, /const b = self\.back = L\.DomUtil\.create\('a', 'mb-locate-back', bar\)[\s\S]*?const pinBar = self\.pinBar = L\.DomUtil\.create\('div', 'mb-bar mb-locate mb-locate-pinbar', ctl\)[\s\S]*?self\.pinBtn = L\.DomUtil\.create\('a', 'mb-locate-pin', pinBar\)/,
+  assert.match(loc, /const b = self\.back = MB\.kit\.DomUtil\.create\('a', 'mb-locate-back', bar\)[\s\S]*?const pinBar = self\.pinBar = MB\.kit\.DomUtil\.create\('div', 'mb-bar mb-locate mb-locate-pinbar', ctl\)[\s\S]*?self\.pinBtn = MB\.kit\.DomUtil\.create\('a', 'mb-locate-pin', pinBar\)/,
     'below the back button, in a bar of its own (not in the location bar)');
   assert.match(loc, /pinBar\.hidden = true;/, 'hidden until there is a position');
   assert.match(loc, /this\.bar\.classList\.toggle\('following'/, 'only the location bar is lit, not the pin');

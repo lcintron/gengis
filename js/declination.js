@@ -140,8 +140,8 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-decl'); // above the data layers, under place names and live traffic
       pane.style.zIndex = 362;
       pane.style.pointerEvents = 'none';
-      this.renderer = L.canvas({ pane: 'mb-decl', padding: 0.1 });
-      this.group = L.layerGroup();
+      this.renderer = MB.kit.canvas({ pane: 'mb-decl', padding: 0.1 });
+      this.group = MB.kit.layerGroup();
       MB.map.on('moveend', () => { if (this.on) this.render(); this.tickStatus(); });
       // right-click → Other info: the click popup at a point, with the declination (open) whether or not the source is on;
       // the objects there listed too, as a click lists them (and a selected one stays selected)
@@ -209,15 +209,15 @@ window.MB = window.MB || {};
       const placed = [];
       lines.forEach((segs, level) => {
         const color = Math.abs(level) < 1e-9 ? AGONIC : (level > 0 ? EAST : WEST);
-        L.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false }).addTo(this.group);
+        MB.kit.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false }).addTo(this.group);
         // labels along the line, apart from each other and from the other lines' labels
         segs.forEach(s => {
           const m = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
           if (m[0] < 30 || m[1] < 20 || m[0] > size.x - 30 || m[1] > size.y - 20) return;
           if (placed.some(q => (q[2] === level ? 260 : 60) > Math.hypot(q[0] - m[0], q[1] - m[1]))) return;
           placed.push([m[0], m[1], level]);
-          L.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false,
-            icon: L.divIcon({ className: 'mb-decl-label', iconSize: null, html: `<span style="color:${color}">${levelText(level, iv)}</span>` }) }).addTo(this.group);
+          MB.kit.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false,
+            icon: MB.kit.divIcon({ className: 'mb-decl-label', iconSize: null, html: `<span style="color:${color}">${levelText(level, iv)}</span>` }) }).addTo(this.group);
         });
       });
     },

@@ -44,7 +44,7 @@ window.MB = window.MB || {};
 
   MB.places = {
     kinds: KINDS,
-    markers: new Map(), // label id -> L.marker
+    markers: new Map(), // label id -> MB.kit.marker
     list: null,         // every name: { id, name, lat, lon, min, max, style }
 
     conf() {
@@ -114,9 +114,9 @@ window.MB = window.MB || {};
       placed.forEach(([p, lon]) => {
         let m = this.markers.get(p.id);
         if (m) { if (m._lon !== lon) { m.setLatLng([p.lat, lon]); m._lon = lon; } return; }
-        m = L.marker([p.lat, lon], {
+        m = MB.kit.marker([p.lat, lon], {
           pane: 'mb-places', interactive: false, keyboard: false,
-          icon: L.divIcon({ className: 'mb-place mb-place-' + p.style, iconSize: null, html: `<span>${MB.escapeHtml(p.name)}</span>` })
+          icon: MB.kit.divIcon({ className: 'mb-place mb-place-' + p.style, iconSize: null, html: `<span>${MB.escapeHtml(p.name)}</span>` })
         });
         m._lon = lon;
         m.addTo(map);

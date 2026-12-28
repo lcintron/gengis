@@ -11,8 +11,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -42,7 +42,7 @@ test('a marker is a pin unless it has a shape: a dot, diamond, square or triangl
 
 test('a marker is drawn, restyled and labelled by its shape; Properties offers the shapes and a size', () => {
   const features = read('js/features.js'), ui = read('js/ui.js');
-  assert.match(features, /case 'marker': layer = L\.marker\(fromArr\(d\.latlng\), \{ icon: MB\.markerIcon\(d\.style\) \}\)/);
+  assert.match(features, /case 'marker': layer = MB\.kit\.marker\(fromArr\(d\.latlng\), \{ icon: MB\.markerIcon\(d\.style\) \}\)/);
   assert.match(features, /layer\.setIcon\(MB\.markerIcon\(st\)\)/);
   assert.match(features, /let box = MB\.markerBox\(m\.style\);/, 'the name label sits around the shape');
   assert.match(features, /'markerShape' in patch \|\| 'markerSize' in patch/, 'a new shape moves its labels');
@@ -68,7 +68,7 @@ test('a right-click on a marker never takes it off the map: no edit mode in a dr
   // The marker tool makes a plain marker and hands it over (js/edit/draw.js): there is no edit mode in any of the
   // drawing modes at all, so none of them can leave a removal handler on a pin.
   const draw = read('js/edit/draw.js');
-  assert.match(draw, /MB\.tools\.created\('marker', L\.marker\(ll, \{ icon: style\(\)\.markerStyle\.icon \}\)\);/);
+  assert.match(draw, /MB\.tools\.created\('marker', MB\.kit\.marker\(ll, \{ icon: style\(\)\.markerStyle\.icon \}\)\);/);
   // the box a text is written in is asked for the keyboard and for nothing else (js/edit/text.js)
   assert.equal(draw.split('\n').filter(l => /\.textBox\b/.test(l)).length, 2, 'on two lines, and nowhere else');
   assert.match(draw, /if \(layer\.textBox && layer\.textBox\.enable\) layer\.textBox\.enable\(\);\s*\n\s*if \(layer\.textBox && layer\.textBox\.focus\) layer\.textBox\.focus\(\);/);
@@ -218,7 +218,7 @@ test('review fixes: one table at a time, never one inside another; entity names 
 test('a name label is its object: a click on it selects the object and shows its data', () => {
   const features = read('js/features.js');
   assert.match(features, /layer\._mbLabel\.on\('click contextmenu', e => layer\.fire\(e\.type, e\)\);/);
-  assert.doesNotMatch(features, /_mbLabel = L\.marker\(latlng, \{ icon, interactive: false/);
+  assert.doesNotMatch(features, /_mbLabel = MB\.kit\.marker\(latlng, \{ icon, interactive: false/);
   // but not in the way of dragging its object: passed through while it is selected, and with the drag and draw tools
   assert.match(features, /className: labelClass\(layer\)/);
   assert.match(features, /el\.classList\.toggle\('mb-label-held', heldNow\(l\)\)/);
@@ -303,7 +303,7 @@ test('the popup: wide enough to read, words kept whole, no Select on the object 
   assert.match(dl, /const act = presenting \? '' : `<div class="btn-row"\$\{h\.layer === MB\.selected \? ' hidden' : ''\}>/);
   assert.match(dl, /b\.parentNode\.hidden = !!h && h\.layer === MB\.selected;/, 'and following the selection while the popup is open');
   assert.match(css, /@supports not \(field-sizing: content\) \{[^}]*\.attr-table textarea\.attr-multi \{ overflow: auto; resize: vertical;/, 'a long cell reachable where boxes do not size themselves');
-  assert.match(dl, /L\.popup\(\{ minWidth: Math\.max\(160, Math\.min\(280, MB\.map\.getSize\(\)\.x - 72\)\),/);
+  assert.match(dl, /MB\.kit\.popup\(\{ minWidth: Math\.max\(160, Math\.min\(280, MB\.map\.getSize\(\)\.x - 72\)\),/);
   assert.match(css, /\.mb-popup-content \.mb-datatable td \{ overflow-wrap: break-word; \}/);
   assert.match(css, /\.mb-popup-content \.mb-rich \{ overflow-wrap: break-word; \}/);
 });

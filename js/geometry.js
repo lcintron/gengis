@@ -21,7 +21,7 @@ window.MB = window.MB || {};
   function mark(layer, on) {
     if (layer.setSelected) layer.setSelected(on); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
     const el = layer.getElement && layer.getElement();
-    if (el) L.DomUtil[on ? 'addClass' : 'removeClass'](el, 'mb-selected');
+    if (el) MB.kit.DomUtil[on ? 'addClass' : 'removeClass'](el, 'mb-selected');
   }
 
   // Put a feature back at a given position of the draw order.
@@ -257,7 +257,7 @@ window.MB = window.MB || {};
 
   const SHAPE_TYPES = ['polygon', 'rectangle', 'circle', 'measure-area'];
   MB.isJoinableShape = l => SHAPE_TYPES.includes(l.mb.type);
-  const merc = L.Projection && L.Projection.SphericalMercator;
+  const merc = MB.kit.Projection && MB.kit.Projection.SphericalMercator;
   const closeRing = r => (r.length && (r[0][0] !== r[r.length - 1][0] || r[0][1] !== r[r.length - 1][1]) ? r.concat([r[0]]) : r);
   const ringXY = lls => closeRing(lls.map(p => { const q = merc.project(p); return [q.x, q.y]; }));
 
@@ -291,7 +291,7 @@ window.MB = window.MB || {};
     const u = MB.shapeUnion(layers);
     if (!u.polygon) { MB.toast(u.error, 5000); return null; }
     const shapes = u.shapes, first = shapes[0].mb;
-    const rings = u.polygon.map(r => r.slice(0, -1).map(p => toArr(merc.unproject(L.point(p[0], p[1])))));
+    const rings = u.polygon.map(r => r.slice(0, -1).map(p => toArr(merc.unproject(MB.kit.point(p[0], p[1])))));
     const named = shapes.find(l => l.mb.name);
     const d = { type: shapes.every(l => l.mb.type === 'measure-area') ? 'measure-area' : 'polygon', layerId: first.layerId,
       name: named ? named.mb.name : '', style: MB.deepClone(first.style), label: first.label ? MB.deepClone(first.label) : undefined,
@@ -329,7 +329,7 @@ window.MB = window.MB || {};
         pts.forEach((p, i) => { const dd = MB.pxDist(p, ll); if (dd < bd) { bd = dd; bi = i; } });
         if (bd <= 1.5) {
           kind = 'vertex';
-          if (other instanceof L.Polyline && !(other instanceof L.Polygon) && (bi === 0 || bi === pts.length - 1)) kind = 'endpoint';
+          if (other instanceof MB.kit.Polyline && !(other instanceof MB.kit.Polygon) && (bi === 0 || bi === pts.length - 1)) kind = 'endpoint';
           if (!other.getLatLngs) kind = 'point';
         }
       } catch (err) { /* ignore */ }
@@ -337,7 +337,7 @@ window.MB = window.MB || {};
       const radius = kind === 'endpoint' || kind === 'close' ? 11 : 8;
       const text = { edge: 'on edge', vertex: 'vertex', endpoint: 'line end', point: 'point', close: 'close' }[kind];
       if (!this.marker) {
-        this.marker = L.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pane: 'mb-snap' });
+        this.marker = MB.kit.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pane: 'mb-snap' });
         this.marker.bindTooltip(text, { permanent: true, direction: 'right', offset: [12, 0], className: 'mb-snap-tip', pane: 'mb-snap' });
       }
       this.marker.setLatLng(ll); this.marker.setStyle({ color }); this.marker.setRadius(radius);

@@ -31,20 +31,20 @@ window.MB = window.MB || {};
     // the top to move the window by (its title bar is hidden while presenting).
     build() {
       const self = this;
-      const Ctl = L.Control.extend({
+      const Ctl = MB.kit.Control.extend({
         options: { position: 'topright' },
         onAdd() {
-          const bar = L.DomUtil.create('div', 'mb-bar mb-present-ctl');
+          const bar = MB.kit.DomUtil.create('div', 'mb-bar mb-present-ctl');
           const button = (act, html, title) => {
-            const a = L.DomUtil.create('a', '', bar);
+            const a = MB.kit.DomUtil.create('a', '', bar);
             a.href = '#'; a.setAttribute('role', 'button'); a.dataset.act = act; a.innerHTML = html;
             a.title = title; a.setAttribute('aria-label', title);
-            L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); if (act === 'exit') self.exit(); else self.toggleFullscreen(); });
+            MB.kit.DomEvent.on(a, 'click', e => { MB.kit.DomEvent.preventDefault(e); if (act === 'exit') self.exit(); else self.toggleFullscreen(); });
             return a;
           };
           button('exit', ICONS.exit, 'Exit presenter mode (Esc)');
           self.fsBtn = button('fs', ICONS.full, 'Full screen');
-          L.DomEvent.disableClickPropagation(bar);
+          MB.kit.DomEvent.disableClickPropagation(bar);
           return bar;
         }
       });

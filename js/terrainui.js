@@ -31,19 +31,19 @@ window.MB = window.MB || {};
     // menu stays open while they are switched, so that both can be.
     initButton() {
       const self = this;
-      const Ctl = L.Control.extend({
+      const Ctl = MB.kit.Control.extend({
         options: { position: 'topright' },
         onAdd() {
-          const bar = L.DomUtil.create('div', 'mb-bar mb-terrain');
-          L.DomEvent.disableClickPropagation(bar);
-          const a = self.btn = L.DomUtil.create('a', '', bar);
+          const bar = MB.kit.DomUtil.create('div', 'mb-bar mb-terrain');
+          MB.kit.DomEvent.disableClickPropagation(bar);
+          const a = self.btn = MB.kit.DomUtil.create('a', '', bar);
           a.href = '#'; a.id = 'terrainBtn';
           a.setAttribute('role', 'button');
           a.setAttribute('aria-haspopup', 'menu');
           a.setAttribute('aria-expanded', 'false');
           a.setAttribute('aria-controls', 'terrainMenu');
           a.innerHTML = MB.ICON.mountain;
-          L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); self.menu.toggle(); });
+          MB.kit.DomEvent.on(a, 'click', e => { MB.kit.DomEvent.preventDefault(e); self.menu.toggle(); });
           a.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); self.menu.open(); } });
           return bar;
         }

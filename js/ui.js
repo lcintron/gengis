@@ -37,7 +37,7 @@ window.MB = window.MB || {};
   const TILE_FADE_MS = 200;
   MB.applyTileFade = function () {
     if (!MB.map) return;
-    const on = !!(MB.settings && MB.settings.tileFade === true) && L.Browser.any3d;
+    const on = !!(MB.settings && MB.settings.tileFade === true) && MB.kit.Browser.any3d;
     MB.map.setTileFade(on ? TILE_FADE_MS : 0);
   };
 
@@ -1907,7 +1907,7 @@ window.MB = window.MB || {};
       if (seen.length) pois = seen;
     }
     if (MB.ui.poiLayer) MB.map.removeLayer(MB.ui.poiLayer);
-    const g = L.featureGroup([]).addTo(MB.map);
+    const g = MB.kit.featureGroup([]).addTo(MB.map);
     MB.ui.poiLayer = g;
     const center = MB.map.getCenter();
     pois.sort((a, b) => a.latlng.distanceTo(center) - b.latlng.distanceTo(center));
@@ -1915,7 +1915,7 @@ window.MB = window.MB || {};
     const list = document.createElement('div');
     list.className = 'poi-list';
     pois.forEach(p => {
-      const cm = L.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9 });
+      const cm = MB.kit.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9 });
       cm.bindTooltip(esc(p.name), { direction: 'top', className: 'mb-name-tip', offset: [0, -6] });
       cm.on('click', () => addPoi(p));
       cm.addTo(g);
@@ -2224,9 +2224,9 @@ window.MB = window.MB || {};
   };
 
   function initStatus() {
-    const Status = L.Control.extend({
+    const Status = MB.kit.Control.extend({
       onAdd() {
-        const div = L.DomUtil.create('div', 'mb-status');
+        const div = MB.kit.DomUtil.create('div', 'mb-status');
         div.textContent = '—';
         this._div = div;
         return div;

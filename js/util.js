@@ -243,14 +243,14 @@ window.MB = window.MB || {};
     const lat1 = latlng.lat * D2R, lng1 = latlng.lng * D2R, br = bearingDeg * D2R, dr = dist / EARTH_R;
     const lat2 = Math.asin(Math.sin(lat1) * Math.cos(dr) + Math.cos(lat1) * Math.sin(dr) * Math.cos(br));
     const lng2 = lng1 + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(lat1), Math.cos(dr) - Math.sin(lat1) * Math.sin(lat2));
-    return L.latLng(lat2 / D2R, ((lng2 / D2R) + 540) % 360 - 180);
+    return MB.kit.latLng(lat2 / D2R, ((lng2 / D2R) + 540) % 360 - 180);
   };
 
   // Bounds for a rectangle of w x h meters centered on `center`.
   MB.boundsAround = function (center, wMeters, hMeters) {
     const dLat = (hMeters / 2) / 111320;
     const dLng = (wMeters / 2) / (111320 * Math.max(0.01, Math.cos(center.lat * D2R)));
-    return L.latLngBounds([center.lat - dLat, center.lng - dLng], [center.lat + dLat, center.lng + dLng]);
+    return MB.kit.latLngBounds([center.lat - dLat, center.lng - dLng], [center.lat + dLat, center.lng + dLng]);
   };
 
   /* ---------- rectangles (flat Web-Mercator math) ----------
@@ -556,7 +556,7 @@ window.MB = window.MB || {};
     let m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*[,;\s]\s*([+-]?\d+(?:\.\d+)?)$/);
     if (m) {
       const lat = +m[1], lng = +m[2];
-      if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return L.latLng(lat, lng);
+      if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return MB.kit.latLng(lat, lng);
       return null;
     }
     const re = /([NSEW])?\s*([+-]?\d+(?:\.\d+)?)(?:\s*[°D:]\s*|\s+)?(?:(\d+(?:\.\d+)?)(?:\s*['′M:]\s*|\s+)?)?(?:(\d+(?:\.\d+)?)\s*["″S]?)?\s*([NSEW])?/g;
@@ -575,7 +575,7 @@ window.MB = window.MB || {};
     if (parts.length !== 2) return null;
     let a = parts[0], b = parts[1];
     if ((a.h === 'E' || a.h === 'W') || (b.h === 'N' || b.h === 'S')) { const t = a; a = b; b = t; }
-    if (Math.abs(a.v) <= 90 && Math.abs(b.v) <= 180) return L.latLng(a.v, b.v);
+    if (Math.abs(a.v) <= 90 && Math.abs(b.v) <= 180) return MB.kit.latLng(a.v, b.v);
     return null;
   };
 
@@ -610,7 +610,7 @@ window.MB = window.MB || {};
   };
 
   MB.pinIcon = function (color) {
-    return L.divIcon({
+    return MB.kit.divIcon({
       className: 'mb-pin',
       html: MB.pinIconSvg(color || '#e4572e'),
       iconSize: [26, 40],
@@ -695,7 +695,7 @@ window.MB = window.MB || {};
       // the set is not loaded yet, or the name is unknown: a dot the same size, drawn again once it is (features.js)
       html = inner ? MB.iconMarkerSvg(inner, color, s, st.markerHalo !== false, st.markerRotation) : MB.shapeSvg('dot', color, s);
     } else html = MB.shapeSvg(shape, color, s);
-    return L.divIcon({ className: 'mb-pin mb-pin-' + shape, html, iconSize: [s, s], iconAnchor: [s / 2, s / 2],
+    return MB.kit.divIcon({ className: 'mb-pin mb-pin-' + shape, html, iconSize: [s, s], iconAnchor: [s / 2, s / 2],
       popupAnchor: [0, -s / 2], tooltipAnchor: [0, -s / 2] });
   };
   // The marker's box around its point, in px (where its name label and measurements go).

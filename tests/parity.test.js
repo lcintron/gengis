@@ -39,7 +39,7 @@ const ASKS_THE_ENGINE = /MB\s*\.\s*test\s*\.\s*engine\b/;
 
 // The library's own members. Each rule is written to catch the ways a name can be reached (a.b, a['b'], a taken out
 // of MB) without rejecting the app's own names that read alike: .marker-icon-btn is the Icon button, `rpm: 90` is an
-// engine speed, `attrs._id` is an imported field, a local `L` is a length, and an svg inside one of the app's own
+// engine speed, `attrs._id` is an imported field, and an svg inside one of the app's own
 // mb-* elements is the app's own drawing.
 const DATA_KEYS = 'id|ids|args|key|keys|name|type|count';
 const FACTORIES = 'marker|latLng|latLngBounds|point|bounds|polyline|polygon|circle|circleMarker|rectangle|tileLayer|divIcon|icon|imageOverlay|featureGroup|layerGroup|map|control|svg|canvas|extend|setOptions|stamp';
@@ -52,9 +52,10 @@ const LAYERS = '(MB\\s*\\.\\s*(selected|multi)|\\b(layer|feature|shape|f|l)\\b)'
 const ELEMENTS = 'path|canvas|image|g';
 const IN_MAP = 'path|svg|canvas|image|g';
 const RULES = [
-  // the library global: its classes and namespaces are capitalized, its factories are the few names above
-  [new RegExp(`(^|[^\\w$.])L\\s*\\.\\s*([A-Z]|(${FACTORIES})\\b)`), 'the library global (L.x)'],
-  [/(^|[^\w$.])L\s*\[\s*['"]/, 'the library global, by name (L["x"])'],
+  // the map kit: its classes and namespaces are capitalized, its factories are the few names above
+  [new RegExp(`MB\\s*\\.\\s*kit\\s*\\.\\s*([A-Z]|(${FACTORIES})\\b)`), 'the map kit (MB.kit.x)'],
+  [/MB\s*\.\s*kit\s*\[\s*['"]/, 'the map kit, by name (MB.kit["x"])'],
+  [/MB\s*\[\s*['"]kit['"]|\{[^{}]*\bkit\b[^{}]*\}\s*=\s*MB\b|=\s*MB\s*\.\s*kit\s*(;|,|$)/, 'the map kit, taken out of MB'],
   // the map and the layer objects it draws with, however they are reached
   [/MB\s*\.\s*(map|featureLayers|groups|baseLayer)\b/, 'the map or its layers (MB.map, MB.featureLayers, MB.groups, MB.baseLayer)'],
   [/MB\s*\[\s*['"](map|featureLayers|groups|baseLayer)['"]/, 'the map or its layers, by name'],
@@ -134,10 +135,12 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     'MB.locate.fix.latlng.lat',
     "const east = info.latlng.lng;",
     'MB.search.marker._latlng.lat',
-    // the library global, and a text's box
-    "L['marker'](latlng)",
-    'new L.Marker(latlng)',
-    'L.circle(ll, { radius: 5 })',
+    // the map kit, and a text's box
+    "MB.kit['marker'](latlng)",
+    'new MB.kit.Marker(latlng)',
+    'MB.kit.circle(ll, { radius: 5 })',
+    'const { kit } = MB;',
+    'const kit = MB.kit;',
     "layer['textBox'].enable()",
     'layer.textBox.focus()'
   ];
@@ -173,8 +176,6 @@ test('the rules above catch what they are for, and leave the app\'s own names al
     "test.skip(await page.evaluate(() => MB.test.engine) !== 'maplibre');",
     // names that only read like the library's
     '{ rpm: 90, alt: 100 }',
-    'const L = points.length;',
-    'expect(L.toFixed(1)).toBe(\'12.0\');',
     'const id = f.attributes._id;',
     'const wrap = (..._args) => 0;',
     'const url = URL.createObjectURL(blob);'
@@ -198,8 +199,7 @@ test('nothing in the tile-address work names the map library or asks a layer of 
   const at = src.indexOf('MB.tilePrefetch');
   assert.ok(at > 0, 'js/tiles.js is still the addresses and the preload');
   const forbidden = [
-    [/(^|[^\w$.])L\s*\./, 'the library global (L.x)'],
-    [/(^|[^\w$.])L\s*\[/, 'the library global, by name (L["x"])'],
+    [/MB\s*(\.\s*kit\b|\[\s*['"]kit['"])/, 'the map kit (MB.kit)'],
     [/MB\s*\.\s*baseLayer\b/, 'the base map on screen (MB.baseLayer)'],
     [/\.\s*getTileUrl\s*\(/, 'a layer asked for an address (.getTileUrl)'],
     [/\.\s*(project|unproject|latLngToPoint|pointToLatLng)\s*\(/, 'the library\'s own projection arithmetic'],
@@ -425,17 +425,17 @@ test('every generated fixture is the file that was generated, read and committed
 // is enough to load them, as tests/text.test.js does).
 function styleCatalogs() {
   const ctx = {
-    window: {}, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: { createElement: () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false }, appendChild() {} }), getElementById: () => null },
-    L: {
+    window: { MB: { kit: {
       marker: () => ({}), featureGroup: () => ({ options: {} }), latLng: (a, b) => ({ lat: a, lng: b }),
       latLngBounds: () => ({ isValid: () => false }), divIcon: o => ({ options: o }), point: (x, y) => ({ x, y }),
       polyline: () => ({}), polygon: () => ({}), rectangle: () => ({}), circle: () => ({}),
       Path: class Path {}, Marker: class Marker {}, Util: { falseFn: () => false },
       ImageOverlay: Object.assign(function () {}, { extend: () => class {}, prototype: { _reset() {}, _animateZoom() {} } }),
       DomUtil: { addClass() {}, removeClass() {} }, DomEvent: { stop() {}, on() {}, off() {} }
-    }
+    } } }
   };
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/features.js', 'js/fillpatterns.js']) vm.runInContext(read(f), ctx, { filename: f });
@@ -489,7 +489,7 @@ const WMS_OPTIONS = {
 // The two modules with the fixture providers as the device's own, and nothing of any map library under them.
 function storeWithNoLibrary() {
   const ctx = {
-    window: {}, L: {}, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    window: { MB: { kit: {} } }, console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: { createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }), getElementById: () => null, body: { appendChild() {} } }
   };

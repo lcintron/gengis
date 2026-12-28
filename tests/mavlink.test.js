@@ -31,11 +31,11 @@ function fakeKit() {
     layers: new Set(), removeLayer(l) { this.layers.delete(l); }, distance: haversine,
     createPane() { return { style: {}, classList: { toggle() {} } }; }, getPane() { return { classList: { toggle() {} } }; }, closePopup() {}
   };
-  const L = {
+  const kit = {
     marker: (ll, o) => layer('marker', o, { ll }), divIcon: o => o, polyline: (lls, o) => layer('polyline', o, { lls }),
     popup: () => layer('popup', {}, { setContent() { return this; }, openOn() { return this; } }), DomEvent: { stopPropagation() {} }
   };
-  return { L, map };
+  return { kit, map };
 }
 
 function load(files, opts) {
@@ -48,7 +48,7 @@ function load(files, opts) {
   };
   const ctx = { MB, console, setTimeout, clearTimeout, setInterval: () => 0, TextDecoder, performance, Date, Math };
   ctx.window = ctx;
-  if (opts.map) { const f = fakeKit(); ctx.L = f.L; MB.map = f.map; }
+  if (opts.map) { const f = fakeKit(); MB.kit = f.kit; MB.map = f.map; }
   vm.createContext(ctx);
   files.forEach(f => vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f }));
   return MB;

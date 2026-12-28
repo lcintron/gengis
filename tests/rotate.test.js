@@ -11,8 +11,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -106,7 +106,7 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
 
 test('a ground image can be turned: the angle is the object\'s, and the map lays it on turned corners', () => {
   const features = read('js/features.js');
-  const gi = features.match(/MB\.GroundImage = L\.ImageOverlay\.extend\(\{[\s\S]*?\n  \}\);/)[0];
+  const gi = features.match(/MB\.GroundImage = MB\.kit\.ImageOverlay\.extend\(\{[\s\S]*?\n  \}\);/)[0];
   // The map draws a picture between four corners of its own choosing (js/mapkit/draw.js), so the object only has to
   // say how far it is turned; turning the corners and hit-testing the turned quad are the map's, and are proven in
   // tests/mapkitdraw.test.js ("a picture on the ground is laid on its four corners" and "...is hit over the picture").
@@ -114,7 +114,7 @@ test('a ground image can be turned: the angle is the object\'s, and the map lays
     'a crafted Infinity never reaches the corners either');
   assert.match(features, /return new MB\.GroundImage\(lib\.dataUrl, b, \{/, 'that is what a ground image is built as');
   // and a click on one goes through the same test as everything else drawn
-  assert.match(read('js/datalayers.js'), /else if \(f\.getBounds\) \{ if \(L\.hitTest\.at\(f, lp\)\) shapes\.push\(f\); \}/);
+  assert.match(read('js/datalayers.js'), /else if \(f\.getBounds\) \{ if \(MB\.kit\.hitTest\.at\(f, lp\)\) shapes\.push\(f\); \}/);
 });
 
 test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it back', () => {
@@ -130,7 +130,7 @@ test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it ba
   const sr = scale.match(/startRotate\(e\) \{[\s\S]*?\n    \},/)[0];
   assert.match(sr, /if \(!targets\.length \|\| !MB\.edit\.canStart\(e\) \|\| this\.frame\) return;/);
   assert.match(sr, /MB\.isFeatureLocked/);
-  assert.match(sr, /pivot = L\.point\(\(r\.x0 \+ r\.x1\) \/ 2, \(r\.y0 \+ r\.y1\) \/ 2\)/, 'the turn is about the middle of the box');
+  assert.match(sr, /pivot = MB\.kit\.point\(\(r\.x0 \+ r\.x1\) \/ 2, \(r\.y0 \+ r\.y1\) \/ 2\)/, 'the turn is about the middle of the box');
   assert.match(sr, /base: targets\.length === 1 \? startAngle\(targets\[0\]\) : null/);
   assert.match(sr, /this\.listen\(e\)/, 'the pointer capture, the map handlers and the window listeners a drag shares');
   // Shift: whole 15° of the angle the one object ends up at, or of the turn itself for a group

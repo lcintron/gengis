@@ -1,8 +1,8 @@
 /* GenGIS map kit - class extension and events.
  *
- * The kit is GenGIS's own replacement for the value types and object model the app gets from its map library today
- * (MB.kit). It holds no drawing and knows no map: it is the vocabulary the app's ~250 L.* call sites speak, so that
- * when the engine changes the call sites do not. Nothing in the app uses it yet.
+ * The kit (MB.kit) is GenGIS's own: the value types and the object model the app speaks to its map in. It holds no
+ * drawing and knows no map: it is the vocabulary of the app's ~300 MB.kit.* call sites, so that when the engine
+ * changes the call sites do not.
  *
  * This file is the two things everything else here is built on:
  *   - Class.extend, the way the app declares a subclass of something the library gave it (a control, a tile layer,
@@ -22,9 +22,6 @@ window.MB = window.MB || {};
 
   const kit = MB.kit = MB.kit || {};
 
-  // TEMPORARY: the app's ~250 L.* call sites go on saying what they said until the one rename commit. The alias is
-  // this very object, so everything the other kit files add to it is there under both names.
-  window.L = kit;
 
   // Copy every own name of each source onto the target, as the library's own extend does.
   function extend(dest) {

@@ -137,7 +137,7 @@ window.MB = window.MB || {};
       if (!waitingFor.size) return;
       zoomHint = document.createElement('div');
       zoomHint.className = 'mb-zoom-hint';
-      const Hint = L.Control.extend({ onAdd: () => zoomHint });
+      const Hint = MB.kit.Control.extend({ onAdd: () => zoomHint });
       MB.liveZoomHintCtl = new Hint({ position: dockPos() }).addTo(MB.map); // stacked above the altitude legend
     }
     zoomHint.textContent = 'Zoom in to see live ' + [...waitingFor].sort().join(' and ');
@@ -568,15 +568,15 @@ window.MB = window.MB || {};
       if (!e.marker || e.kind !== a.kind) {
         this.drop(e);
         const size = TYPES[a.kind].size;
-        e.marker = L.marker(ll, {
+        e.marker = MB.kit.marker(ll, {
           pane: 'mb-adsb', keyboard: false, bubblingMouseEvents: true,
-          icon: L.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+          icon: MB.kit.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
             html: `<div class="mb-ac-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
         });
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
-          L.DomEvent.stopPropagation(ev);
+          MB.kit.DomEvent.stopPropagation(ev);
           this.select(e.id);
         });
         e.marker.addTo(MB.map);
@@ -624,7 +624,7 @@ window.MB = window.MB || {};
         <div class="scale"><span class="gnd" style="background:${GROUND_COLOR}" title="On the ground"></span><span class="bar" style="background:linear-gradient(90deg,${stops.join(',')})"></span></div>
         <div class="ticks"><span class="gnd">GND</span><span class="axis">${LEGEND_TICKS.map(t => `<i style="left:${legendPos(t)}%">${t >= 40000 ? '40k+' : (t ? t / 1000 + 'k' : '0')}</i>`).join('')}</span></div>`;
       // a map control in the corner with the scale bar: the column there stacks it above (css), so they never overlap
-      const Legend = L.Control.extend({ onAdd: () => el });
+      const Legend = MB.kit.Control.extend({ onAdd: () => el });
       this.legendCtl = new Legend({ position: dockPos() }).addTo(MB.map);
       this.legend = el;
     },
@@ -650,7 +650,7 @@ window.MB = window.MB || {};
       const node = document.createElement('div');
       node.className = 'mb-popup mb-ac-info';
       node.innerHTML = '<div class="mb-popup-title"></div><table class="mb-datatable"></table><div class="mb-ac-look"></div><div class="mb-ac-links"></div>';
-      const popup = L.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
+      const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
       popup.on('remove', () => {
         if (this.popup !== popup) return;
         this.popup = null; this.selected = null;
@@ -772,7 +772,7 @@ window.MB = window.MB || {};
       box.innerHTML = `<button type="button" class="btn small with-icon">${MB.ICON.search}Look up aircraft details</button>`;
       // stop the click here: the button is replaced below, and a click from an element that is no longer in the
       // page reaches the map, which closes the popup
-      box.querySelector('button').addEventListener('click', ev => { L.DomEvent.stop(ev); show(); });
+      box.querySelector('button').addEventListener('click', ev => { MB.kit.DomEvent.stop(ev); show(); });
     },
 
     // "Find aircraft": a tracked callsign, registration or address is selected on the map; otherwise an

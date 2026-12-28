@@ -582,15 +582,15 @@ window.MB = window.MB || {};
       if (!e.marker || e.shape !== shape) {
         this.drop(e);
         const size = SIZE[shape];
-        e.marker = L.marker(ll, {
+        e.marker = MB.kit.marker(ll, {
           pane: 'mb-ais', keyboard: false, bubblingMouseEvents: true,
-          icon: L.divIcon({ className: 'mb-vs mb-vs-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+          icon: MB.kit.divIcon({ className: 'mb-vs mb-vs-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
             html: `<div class="mb-vs-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-vs-label"></span>` })
         });
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
-          L.DomEvent.stopPropagation(ev);
+          MB.kit.DomEvent.stopPropagation(ev);
           this.select(e.mmsi);
         });
         e.marker.addTo(MB.map);
@@ -635,7 +635,7 @@ window.MB = window.MB || {};
       const node = document.createElement('div');
       node.className = 'mb-popup mb-vs-info';
       node.innerHTML = '<div class="mb-popup-title"></div><table class="mb-datatable"></table><div class="mb-vs-links"></div>';
-      const popup = L.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -6], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
+      const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -6], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
       popup.on('remove', () => {
         if (this.popup !== popup) return;
         this.popup = null; this.selected = null;

@@ -54,7 +54,7 @@ window.MB = window.MB || {};
   function planeBox(b) {
     if (!b || !turnedMap()) return b;
     if (!Number.isFinite(b.x0) || !Number.isFinite(b.y0) || !Number.isFinite(b.x1) || !Number.isFinite(b.y1)) return b; // a box of nothing
-    const pts = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => planeOf(L.point(x, y)));
+    const pts = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => planeOf(MB.kit.point(x, y)));
     return { x0: Math.min(...pts.map(q => q.x)), y0: Math.min(...pts.map(q => q.y)),
       x1: Math.max(...pts.map(q => q.x)), y1: Math.max(...pts.map(q => q.y)) };
   }
@@ -110,18 +110,18 @@ window.MB = window.MB || {};
   // box itself is to be drawn (place). Its geometry's bounds, or what a point object shows.
   function rectOf(layer, plane) {
     const to = plane ? cp : screenCp, around = (lls, closed) => (plane ? boxAround(lls, cp) : screenBox(lls, closed));
-    if (layer instanceof L.Circle) {
+    if (layer instanceof MB.kit.Circle) {
       // Turned or tilted, the box around the ring the map draws it as (js/mapkit/draw.js): its east edge is not
       // the right-hand one there, nor is a tilted one as tall as it is wide.
-      if (turnedMap()) return around(L.draw.circleRing(layer.getLatLng(), layer.getRadius()).map(([lng, lat]) => L.latLng(lat, lng)));
+      if (turnedMap()) return around(MB.kit.draw.circleRing(layer.getLatLng(), layer.getRadius()).map(([lng, lat]) => MB.kit.latLng(lat, lng)));
       // North-up and flat, its own half width and height about its center. (Worked out in the projection, so a
       // circle reaching past the 180° line is as wide as any other.)
-      const c = to(layer.getLatLng()), s = L.circleShape(layer.getLatLng(), layer.getRadius()), k = Math.pow(2, MB.map.getZoom() - s.zoom);
+      const c = to(layer.getLatLng()), s = MB.kit.circleShape(layer.getLatLng(), layer.getRadius()), k = Math.pow(2, MB.map.getZoom() - s.zoom);
       return { x0: c.x - s.rx * k, y0: c.y - s.ry * k, x1: c.x + s.rx * k, y1: c.y + s.ry * k };
     }
-    if (layer.getLatLngs) return around(layer.getLatLngs(), layer instanceof L.Polygon);
-    if (layer.getBounds && !(layer instanceof L.Marker)) {
-      if (turnedMap()) return around(L.draw.groundCorners(layer) || [], true); // the corners the map draws it at
+    if (layer.getLatLngs) return around(layer.getLatLngs(), layer instanceof MB.kit.Polygon);
+    if (layer.getBounds && !(layer instanceof MB.kit.Marker)) {
+      if (turnedMap()) return around(MB.kit.draw.groundCorners(layer) || [], true); // the corners the map draws it at
       // a turned ground image: its bounds are still upright, so what it covers is where the map draws its corners
       const turned = layer.mb.type === 'svg' && layer.setBounds && MB.normAngle(layer.mb.svg && layer.mb.svg.rotation);
       const px = turned && MB.map.hasLayer(layer) && layer.pxBounds && layer.pxBounds();
@@ -159,7 +159,7 @@ window.MB = window.MB || {};
     const turned = turnedMap();
     layers.forEach(l => {
       if (!MB.map.hasLayer(l)) return;
-      if (turned && u && l instanceof L.Circle && circleInside(u, l, plane)) return;
+      if (turned && u && l instanceof MB.kit.Circle && circleInside(u, l, plane)) return;
       const r = rectOf(l, plane);
       if (!r) return;
       u = u ? { x0: Math.min(u.x0, r.x0), y0: Math.min(u.y0, r.y0), x1: Math.max(u.x1, r.x1), y1: Math.max(u.y1, r.y1), cut: u.cut || r.cut } : r;
@@ -192,9 +192,9 @@ window.MB = window.MB || {};
     else if (t === 'marker') { sn.pos = cp(layer.getLatLng()); if (iconMarker(layer)) sn.size = MB.markerSize(layer.mb.style); } // an icon marker is resized too
     else sn.pts = mapNested(layer.getLatLngs(), cp);
     if (MB.hasRotation(layer)) sn.rot = MB.getRotation(layer); // its own angle, turned along with its place
-    sn.orig = { lls: layer.getLatLngs && !(layer instanceof L.Circle) ? mapNested(layer.getLatLngs(), p => L.latLng(p.lat, p.lng)) : null,
-      ll: layer.getLatLng ? L.latLng(layer.getLatLng()) : null, radius: layer.getRadius ? layer.getRadius() : null,
-      bounds: t === 'svg' && layer.setBounds ? L.latLngBounds(layer.getBounds().getSouthWest(), layer.getBounds().getNorthEast()) : null,
+    sn.orig = { lls: layer.getLatLngs && !(layer instanceof MB.kit.Circle) ? mapNested(layer.getLatLngs(), p => MB.kit.latLng(p.lat, p.lng)) : null,
+      ll: layer.getLatLng ? MB.kit.latLng(layer.getLatLng()) : null, radius: layer.getRadius ? layer.getRadius() : null,
+      bounds: t === 'svg' && layer.setBounds ? MB.kit.latLngBounds(layer.getBounds().getSouthWest(), layer.getBounds().getNorthEast()) : null,
       style: MB.deepClone(layer.mb.style), svgWidth: t === 'svg' ? layer.mb.svg.width : null };
     return sn;
   }
@@ -213,7 +213,7 @@ window.MB = window.MB || {};
       // moving with the group: the others still scale by the group's own factor).
       const size = sn.size && s !== 1 ? Math.max(6, Math.min(96, Math.round(sn.size * s))) : 0;
       const es = size && lone ? size / sn.size : s; // the factor its place really takes (an icon marker is scaled alike both ways)
-      layer.setLatLng(ll(es === s ? to(sn.pos) : L.point(ax + (sn.pos.x - ax) * es, ay + (sn.pos.y - ay) * es)));
+      layer.setLatLng(ll(es === s ? to(sn.pos) : MB.kit.point(ax + (sn.pos.x - ax) * es, ay + (sn.pos.y - ay) * es)));
       if (size) MB.applyStyle(layer, { markerSize: size }, { noCommit: true });
     }
     else if (t === 'text') {
@@ -224,9 +224,9 @@ window.MB = window.MB || {};
         const r0 = lone && sn.r, r1 = r0 && rectOf(layer, true);
         if (r1) {
           const fx = (ax - r0.x0) / ((r0.x1 - r0.x0) || 1), fy = (ay - r0.y0) / ((r0.y1 - r0.y0) || 1);
-          const want = to(L.point(r0.x0 + fx * (r0.x1 - r0.x0), r0.y0 + fy * (r0.y1 - r0.y0))); // where that point of the box goes
+          const want = to(MB.kit.point(r0.x0 + fx * (r0.x1 - r0.x0), r0.y0 + fy * (r0.y1 - r0.y0))); // where that point of the box goes
           const p = cp(layer.getLatLng());
-          layer.setLatLng(ll(L.point(p.x + (want.x - fx * (r1.x1 - r1.x0)) - r1.x0, p.y + (want.y - fy * (r1.y1 - r1.y0)) - r1.y0)));
+          layer.setLatLng(ll(MB.kit.point(p.x + (want.x - fx * (r1.x1 - r1.x0)) - r1.x0, p.y + (want.y - fy * (r1.y1 - r1.y0)) - r1.y0)));
         }
       }
     } else if (t === 'svg') {
@@ -273,11 +273,11 @@ window.MB = window.MB || {};
   // Where the pointer is, in container pixels, and where that is on the plane of the ground.
   function pointerPx(e) {
     const m = MB.map.getContainer().getBoundingClientRect();
-    return L.point(e.clientX - m.left, e.clientY - m.top);
+    return MB.kit.point(e.clientX - m.left, e.clientY - m.top);
   }
   // `level`: read at the height of what is held, as all of one pull at a handle is (levelOf).
   const pointerPlane = (e, level) => planeOf(pointerPx(e), level);
-  const levelOf = r => (MB.map.hasTerrain && MB.map.hasTerrain() ? ll(L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) : null);
+  const levelOf = r => (MB.map.hasTerrain && MB.map.hasTerrain() ? ll(MB.kit.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) : null);
   const onePoint = l => l.mb.type === 'marker' || l.mb.type === 'text';
   const holdGround = on => { if (MB.map.holdGround) MB.map.holdGround(on, 'scale'); }; // (no heights arrive under what is being changed)
 
@@ -290,8 +290,8 @@ window.MB = window.MB || {};
       box.innerHTML = Object.keys(HANDLES).map(h => `<span class="mb-scale-h" data-h="${h}"></span>`).join('')
         + '<span class="mb-rot-h" data-h="rot" title="Rotate (Shift: 15° steps)" aria-label="Rotate"></span>';
       MB.map.getContainer().appendChild(box);
-      L.DomEvent.disableClickPropagation(box); // a handle is not a click on the map (which would deselect)
-      L.DomEvent.disableScrollPropagation(box);
+      MB.kit.DomEvent.disableClickPropagation(box); // a handle is not a click on the map (which would deselect)
+      MB.kit.DomEvent.disableScrollPropagation(box);
       box.querySelectorAll('.mb-scale-h').forEach(h => h.addEventListener('pointerdown', e => this.start(e, h.dataset.h)));
       box.querySelector('.mb-rot-h').addEventListener('pointerdown', e => this.startRotate(e));
       this.tip = document.createElement('div'); // the angle beside the pointer while turning
@@ -368,7 +368,7 @@ window.MB = window.MB || {};
       holdGround(true);
       const r = unionRect(targets, true);
       if (!r) { holdGround(false); return; }
-      const pivot = L.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), level = levelOf(r), p = pointerPlane(e, level);
+      const pivot = MB.kit.point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), level = levelOf(r), p = pointerPlane(e, level);
       this.drag = {
         rot: true, r, pivot, level, grab: p, a0: Math.atan2(p.y - pivot.y, p.x - pivot.x) * 180 / Math.PI,
         base: targets.length === 1 ? startAngle(targets[0]) : null, // the angle it is at, for Shift to snap the turn to whole steps
@@ -426,7 +426,7 @@ window.MB = window.MB || {};
 
     // The selection as it was when the handle was grabbed, scaled by sx, sy about the point (ax, ay) on the plane.
     scale(sx, sy, ax, ay) {
-      const to = p => L.point(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy);
+      const to = p => MB.kit.point(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy);
       const lone = this.drag.snaps.length === 1; // one object: the box is its own, so a size that stops stops its place too
       this.drag.snaps.forEach(sn => transform(sn, to, sx, ax, ay, lone));
       this.place();
@@ -450,7 +450,7 @@ window.MB = window.MB || {};
     rotate(deg) {
       const d = this.drag, pivot = d.pivot;
       d.angle = deg; // how far it ended up turned (nothing to save if that is nothing)
-      const to = p => { const q = MB.rotateXY(p.x, p.y, pivot.x, pivot.y, deg); return L.point(q[0], q[1]); };
+      const to = p => { const q = MB.rotateXY(p.x, p.y, pivot.x, pivot.y, deg); return MB.kit.point(q[0], q[1]); };
       d.snaps.forEach(sn => {
         transform(sn, to, 1); // its points (and its place) turned about the pivot
         if (sn.rot != null) MB.setRotation(sn.layer, sn.rot + deg); // and a text or an image turned about its own middle
@@ -479,7 +479,7 @@ window.MB = window.MB || {};
       if (!r) return;
       const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
       const sn = snapshot(layer);
-      transform(sn, p => { const q = MB.rotateXY(p.x, p.y, cx, cy, a); return L.point(q[0], q[1]); }, 1);
+      transform(sn, p => { const q = MB.rotateXY(p.x, p.y, cx, cy, a); return MB.kit.point(q[0], q[1]); }, 1);
       if (sn.rot != null) MB.setRotation(layer, sn.rot + a);
       MB.updateTooltip(layer);
       this.follow(layer);
@@ -577,7 +577,7 @@ window.MB = window.MB || {};
       // A pin is taken by its head, and on standing ground what is behind the head is another hill: there it goes by
       // its foot, as far as the pointer goes on the screen, and the others with it.
       const held = MB.map.hasTerrain && MB.map.hasTerrain() ? targets.find(l => onePoint(l) && this.on(l, e, p)) : null; // (whatever of the group is on the hill behind)
-      const foot = held ? screenCp(held.getLatLng()).subtract(p) : L.point(0, 0);
+      const foot = held ? screenCp(held.getLatLng()).subtract(p) : MB.kit.point(0, 0);
       const ground = q => planeOf(q.add(foot));
       const one = dr.snaps.length === 1 ? dr.snaps[0] : null;
       // a marker or a text is one point, so it is what the drag can drop onto a catch
