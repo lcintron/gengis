@@ -803,7 +803,7 @@ test('the project goes out as a package, with what cannot go named', async () =>
   await a.C.exportPackage();
   assert.equal(a.seen.downloads.length, 1);
   assert.equal(a.seen.downloads[0].name, 'My map.zip');
-  assert.match(a.toasts.join(' '), /TAK data package exported \(9 objects\) · 1 object left out/);
+  assert.match(a.toasts.join(' '), /TAK data package exported \(9 objects\) · 1 picture left out/);
   const bytes = new Uint8Array(await a.seen.downloads[0].blob.arrayBuffer());
   const r = await a.C.readPackage(bytes);
   assert.equal(r.events.length, 9, 'and the package reads back as those objects');
@@ -1028,8 +1028,9 @@ test('a file of far too many events asks first, imports as many as the limit all
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.equal(n, 5000, 'as many as copying a file layer into the project allows');
   assert.equal(asked.length, 1);
-  assert.match(asked[0], /^Import 5,000 objects into the project\?/);
-  assert.match(a.toasts.join(' '), / \u00b7 1,000 skipped/, 'and the rest are counted: ' + a.toasts.join(' '));
+  assert.match(asked[0], /^This file holds 6,000 objects\. Import the first 5,000\?/, asked[0]);
+  assert.match(a.toasts.join(' '), / \u00b7 1,000 more left out \(5,000 at a time\)/, 'and the rest are counted: ' + a.toasts.join(' '));
+  assert.ok(!/skipped/.test(a.toasts.join(' ')), 'what was left out for the cap is not "skipped"');
   assert.ok(ms < 30000, 'in ' + ms + ' ms');
   assert.equal(a.seen.layers.length, 1, 'all of it in one layer');
   assert.deepEqual(plain(a.seen.commits), ['import TAK'], 'and one step to undo');
@@ -1106,7 +1107,7 @@ test('a .cot file larger than a few megabytes is not read at all', async () => {
   const a = app();
   const big = { name: 'huge.cot', size: 5 * 1048576, text: () => { throw new Error('it was read'); } };
   assert.equal(await a.C.openFiles([big]), 0);
-  assert.match(a.toasts.join(' '), /Nothing to import/);
+  assert.deepEqual(plain(a.toasts), ['\u201chuge.cot\u201d is too large (4 MB at most)'], 'said once, with the limit in it');
 });
 
 test('one import builds only so many points, however many the file holds', async () => {
@@ -1125,7 +1126,7 @@ test('one import builds only so many points, however many the file holds', async
   const points = a.seen.made.reduce((s2, d) => s2 + (d.latlngs ? (d.latlngs[0].length || d.latlngs.length) : 1), 0);
   assert.ok(n > 0 && n < 204, 'some of them, not all: ' + n);
   assert.ok(points <= 400000 + 2000, 'at most four hundred thousand points: ' + points);
-  assert.match(a.toasts.join(' '), / skipped/);
+  assert.match(a.toasts.join(' '), / more left out \(5,000 at a time\)/, a.toasts.join(' '));
   assert.ok(ms < 60000, 'in ' + ms + ' ms');
 });
 
@@ -1161,7 +1162,7 @@ test('the export toast counts what was simplified and what could not go at all',
   a.MB.featureLayers.m = { mb: Object.assign({ id: 'm' }, OBJECTS.marker) };
   a.MB.featureLayers.pic = { mb: { id: 'pic', type: 'svg', latlng: [1, 2], svg: { svgId: 's' }, style: styleOf() } };
   await a.C.exportPackage();
-  assert.match(a.toasts.join(' '), /TAK data package exported \(2 objects\) · 1 object left out · 1 simplified/, a.toasts.join(' '));
+  assert.match(a.toasts.join(' '), /TAK data package exported \(2 objects\) · 1 picture left out · 1 simplified/, a.toasts.join(' '));
 });
 
 test('fill: only a shape that can be filled carries one, and an unfilled one stays unfilled', () => {
@@ -1315,4 +1316,114 @@ test('a byte limit that is not a number leaves the zip reader its own limit', as
   const z = MB.imports.read.zip(bytes);
   assert.equal(new TextDecoder().decode(await z.read('a.txt', NaN)).length, 5, 'it is read, within the zip\'s own bound');
   await assert.rejects(() => z.read('a.txt', 2), /too large/);
+});
+
+/* ---------------------------------------------------------------- what the review of 03c62e1 found */
+
+// Every value read() reads, with a long run of something that is not what it expects in it. A pattern that leaves
+// the engine a choice over a run of characters costs the square of its length, and a crafted event would hold the
+// page (or the live link) for minutes; every one of these must cost its own length.
+test('a long run of anything in any value of an event costs its own length, not the square of it', () => {
+  // (100,000 characters: an event with one of these in it is still inside LIMITS.event, so it is really read and
+  //  not only counted. The two longest are there for the other path: one that is too large to read at all.)
+  const runs = ['1'.repeat(100000), ' '.repeat(100000), ','.repeat(100000), '.'.repeat(100000), '-'.repeat(100000),
+    'a'.repeat(100000), '"'.repeat(100000), "'".repeat(100000), '1'.repeat(50000) + 'x', '-'.repeat(50000) + '1',
+    '9'.repeat(40000) + '.' + '9'.repeat(40000) + 'e', '1'.repeat(240000) + 'x', '.'.repeat(240000)];
+  // where a value goes: the point's attributes, the event's own, and every detail a kind of event is read by
+  const places = [
+    r => event({ point: { lat: r, lon: '2' } }, ''),
+    r => event({ point: { lat: '1', lon: r } }, ''),
+    r => event({ point: { lat: '1', lon: '2', hae: r, ce: r, le: r } }, ''),
+    r => event({ uid: r, type: 'b-m-p-s-m' }, ''),
+    r => event({ type: r }, ''),
+    r => event({ how: r, type: 'b-m-p-s-m' }, ''),
+    r => event({ time: r, start: r, stale: r, type: 'b-m-p-s-m' }, ''),
+    r => event({ type: 'a-f-G-U-C' }, "<contact callsign='" + r + "'/>"),
+    r => event({ type: 'a-f-G-U-C' }, "<track course='" + r + "' speed='" + r + "'/>"),
+    r => event({ type: 'a-f-G-U-C' }, "<__group name='" + r + "' role='" + r + "'/>"),
+    r => event({ type: 'b-m-p-s-m' }, '<remarks>' + r + '</remarks>'),
+    r => event({ type: 'u-d-f' }, "<strokeColor value='" + r + "'/><fillColor value='" + r + "'/><strokeWeight value='" + r + "'/>" + links([[1, 2], [3, 4]])),
+    r => event({ type: 'b-m-p-s-m' }, "<color argb='" + r + "'/><color value='" + r + "'/>"),
+    r => event({ type: 'u-d-c-c' }, "<shape><ellipse major='" + r + "' minor='" + r + "' angle='" + r + "'/></shape>"),
+    r => event({ type: 'u-d-f' }, "<link point='" + r + "," + r + "'/><link point='1,2'/><link point='3,4'/>"),
+    r => event({ type: 'u-d-r' }, "<link point='" + r + "'/>" + links([[1, 2], [1, 3], [2, 3], [2, 2]])),
+    r => event({ type: 'b-m-r' }, "<link uid='" + r + "' callsign='" + r + "' point='1,2'/><link point='3,4'/>"),
+    r => event({ type: 'u-rb-a' }, "<range value='" + r + "'/><bearing value='" + r + "'/><inclination value='" + r + "'/>"
+      + "<rangeUnits value='" + r + "'/><bearingUnits value='" + r + "'/><northRef value='" + r + "'/>"),
+    r => event({ type: 'u-d-f-m' }, "<link line='" + r + "'/>"),
+    r => event({ type: 't-x-d-d' }, "<link uid='" + r + "'/>")
+  ];
+  const t0 = process.hrtime.bigint();
+  let read = 0;
+  for (const r of runs) {
+    for (const place of places) {
+      const got = C.parse(place(r));
+      got.events.forEach(ev => { C.read(ev, now); C.toXml(ev); C.wire(ev, now); read++; });
+    }
+  }
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(read > 100, 'the events were read: ' + read);
+  // A few hundred events of 100 kB each: seconds at worst on a busy machine, not the minutes a pattern that
+  // backtracks takes over a run that long.
+  assert.ok(ms < 30000, 'it took ' + Math.round(ms) + ' ms');
+});
+
+test('a number is a number and nothing else, however long the value is', () => {
+  const long = '1'.repeat(100) + '.5';
+  assert.equal(C.read(one({ type: 'b-m-p-s-m', point: { lat: long, lon: '2' } }, ''), now).ignored, 'bad', 'longer than any number is not a number');
+  assert.equal(item({ type: 'b-m-p-s-m', point: { lat: '1.23456789012345', lon: '-2.5e-3' } }, '').lon, -0.0025, 'and one written any usual way is read');
+  assert.equal(item({ type: 'u-d-c-c' }, "<shape><ellipse major='1234567890123456789012345678901234567' minor='1234567890123456789012345678901234567'/></shape>").radius, 20015086);
+  assert.equal(C.read(one({ type: 'u-d-c-c' }, "<shape><ellipse major='12345678901234567890123456789012345678901' minor='1'/></shape>"), now).ignored, 'other', '41 characters is not a number');
+});
+
+test('entry names in a zip cost their own length, however many dots they hold', async () => {
+  const name = ('.a'.repeat(20000) + '.' + 'b'.repeat(20000) + '!');  // 60 kB of dots and letters, no real extension
+  const t0 = process.hrtime.bigint();
+  const r = await C.readPackage(zipOf([{ name: 'MANIFEST/manifest.xml', data: manifestXml('Dots') }, { name, data: 'x' }]));
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.equal(r.events.length, 0);
+  assert.equal(r.skipped.length, 1, 'it is named as left out');
+  assert.ok(ms < 3000, 'in ' + ms + ' ms');
+  assert.equal(MB.imports.read.zip(C.zip([{ name: 'a.b.c.cot', data: new TextEncoder().encode('x') }])).names[0], 'a.b.c.cot', 'and a name with dots in it still reads as its last one');
+});
+
+test('points that come to a whole world apart are not run on: they stay as they were written', () => {
+  // A ring around a pole: each step is a long way round, not two sides of one meridian.
+  const pole = item({ type: 'u-d-f', point: { lat: 80, lon: 0 } }, links([[0, 170], [10, -70], [0, 50], [0, 170]]));
+  assert.deepEqual(plain(pole.latlngs), [[0, 170], [10, -70], [0, 50]], 'as written, closed as a ring');
+  assert.equal(pole.kind, 'polygon');
+  // and a real crossing still runs on
+  const across = item({ type: 'u-d-f', point: { lat: 0, lon: 180 } }, links([[0, 179], [0, -179]]));
+  assert.deepEqual(plain(across.latlngs), [[0, 179], [0, 181]]);
+});
+
+test('an unfilled shape keeps a fill to switch on', () => {
+  const off = Object.assign({}, OBJECTS.polygon, { style: styleOf({ fill: false, fillColor: '#00ff00', fillOpacity: 0.4 }) });
+  const back = C.toFeature(C.read(C.parseOne(C.toXml(C.fromFeature(off, { projectId: 'P1', now }))), now).item, styleOf({ fillOpacity: 0.3 }));
+  assert.equal(back.style.fill, false);
+  assert.equal(back.style.fillColor, '#00ff00', 'the color it was drawn with');
+  assert.equal(back.style.fillOpacity, 0.3, 'and an opacity that shows something when the fill is switched on');
+});
+
+test('the points of an object a later event replaces are counted back', async () => {
+  const a = app();
+  const big = (uid, n, t) => "<event uid='" + uid + "' type='u-d-f' time='" + iso(t) + "' start='" + iso(t) + "'><point lat='1' lon='2'/><detail>"
+    + "<link point='1,2'/>".repeat(n) + '</detail></event>';
+  // the same four shapes written again, each time larger: without counting the replaced ones back, the budget
+  // would run out and the later writings would be left out
+  const parts = [];
+  for (let round = 0; round < 3; round++) for (let i = 0; i < 4; i++) parts.push(big('S' + i, 1000 + round * 300, now + round));
+  const n = await a.C.openFiles([cotFile('again.cot', parts.join(''))]);
+  assert.equal(n, 4, 'four objects, whichever writing won');
+  assert.ok(!/more left out/.test(a.toasts.join(' ')), 'and the budget was not eaten by the ones they replaced: ' + a.toasts.join(' '));
+  assert.equal(a.seen.made[0].latlngs[0].length, 1599, 'the last writing of each is the one that is here');
+});
+
+test('the export says what it left out: pictures apart from objects over the cap', async () => {
+  const a = app();
+  for (let i = 0; i < 2100; i++) a.MB.featureLayers['f' + i] = { mb: Object.assign({ id: 'f' + i }, OBJECTS.marker) };
+  a.MB.featureLayers.p1 = { mb: { id: 'p1', type: 'svg', latlng: [1, 2], svg: { svgId: 's' }, style: styleOf() } };
+  a.MB.featureLayers.p2 = { mb: { id: 'p2', type: 'svg', latlng: [1, 2], svg: { svgId: 's' }, style: styleOf() } };
+  await a.C.exportPackage();
+  assert.match(a.toasts.join(' '), /exported \(2,000 objects\) · 2 pictures left out · 100 more left out \(2,000 at a time\)/, a.toasts.join(' '));
 });

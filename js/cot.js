@@ -57,13 +57,19 @@ window.MB = window.MB || {};
   const cut = (s, max) => clean(s).trim().slice(0, max);
   const esc = s => clean(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
 
-  // A number, read strictly: a value must be a number and nothing else. (parseFloat would read "12abc" as 12 and
-  // "0x10" as 0, so a crafted event could put a position somewhere other than where it says.)
-  const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+  /* A number, read strictly: a value must be a number and nothing else. (parseFloat would read "12abc" as 12 and
+   * "0x10" as 0, so a crafted event could put a position somewhere other than where it says.)
+   * Two things keep it cheap on a value that is not a number at all: anything longer than a number can be is refused
+   * before the pattern sees it, and the pattern says where the decimal point may be instead of leaving the engine to
+   * try every way of splitting a run of digits (which costs the square of the run's length on a run that then fails). */
+  const NUM_CHARS = 40; // digits enough for any coordinate, height, speed or radius, and the exponent with them
+  const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
   const num = v => {
     if (typeof v === 'number') return isFinite(v) ? v : null;
-    const s = String(v == null ? '' : v).trim();
-    return NUMBER.test(s) && isFinite(+s) ? +s : null;
+    const s = String(v == null ? '' : v);
+    if (s.length > NUM_CHARS + 2) return null; // (+2: the spaces a value may be written with)
+    const t = s.trim();
+    return t.length <= NUM_CHARS && NUMBER.test(t) && isFinite(+t) ? +t : null;
   };
   const inRange = (v, max) => typeof v === 'number' && isFinite(v) && Math.abs(v) <= max;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -253,10 +259,19 @@ window.MB = window.MB || {};
    * never more than half a world from it - or it would be drawn right across the map the other way. */
   const wrapLon = lon => ((lon + 540) % 360 + 360) % 360 - 180;
   function unwrap(pts) {
-    for (let i = 1; i < pts.length; i++) {
-      const d = pts[i][1] - pts[i - 1][1];
-      if (d > 180 || d < -180) pts[i][1] = round7(pts[i][1] - Math.round(d / 360) * 360);
+    if (pts.length < 2) return pts;
+    const lons = pts.map(p => p[1]);
+    let min = lons[0], max = lons[0];
+    for (let i = 1; i < lons.length; i++) {
+      const d = lons[i] - lons[i - 1];
+      if (d > 180 || d < -180) lons[i] = round7(lons[i] - Math.round(d / 360) * 360);
+      if (lons[i] < min) min = lons[i];
+      if (lons[i] > max) max = lons[i];
     }
+    // A whole world across, or more, once it is run on: these points are not two sides of one meridian (a ring
+    // around a pole, or points simply far apart), and they stay exactly as they were written.
+    if (max - min >= 360) return pts;
+    for (let i = 0; i < pts.length; i++) pts[i][1] = lons[i];
     return pts;
   }
   // "lat,lon" or "lat,lon,hae" as [lat, lon], or null.
@@ -718,7 +733,9 @@ window.MB = window.MB || {};
     if (!type) return null;
     const style = Object.assign({}, baseStyle || MB.currentStyle || MB.defaultStyle || {});
     const filled = !!(item.fill && item.fillOpacity > 0);
-    if (item.fill) { style.fillColor = item.fill; style.fillOpacity = item.fillOpacity; }
+    // An unfilled shape keeps the fill color it was drawn with, and the app's own fill opacity: switching its fill
+    // back on in Properties then shows something, which an opacity of 0 would not.
+    if (item.fill) { style.fillColor = item.fill; if (filled) style.fillOpacity = item.fillOpacity; }
     // Nothing in the event says the shape is filled: it is not. (A line never carries a fill color, and a shape
     // that came from GenGIS and was drawn unfilled carries one with no alpha left.)
     if (type === 'polygon' || type === 'rectangle' || type === 'circle') style.fill = filled;
@@ -840,7 +857,13 @@ window.MB = window.MB || {};
   // A shapefile's companions: no event, and no failure of ours either (that reader takes them with the .shp beside
   // them). A .kmz or a .json in a package is named as left out instead: no reader of the app takes one out of a zip.
   const GEO_PART = /\.(dbf|prj|cpg|shx)$/i;
-  const extOf = n => ((/\.([A-Za-z0-9]+)$/.exec(n || '') || [])[1] || '').toLowerCase();
+  // An entry's kind by its name. The last dot is found by hand and only what follows it is matched, so a crafted
+  // name of 65,000 dots and letters costs its own length and not the square of it.
+  function extOf(n) {
+    const name = String(n == null ? '' : n), at = name.lastIndexOf('.');
+    const ext = at < 0 ? '' : name.slice(at + 1);
+    return ext.length <= 16 && /^[A-Za-z0-9]+$/.test(ext) ? ext.toLowerCase() : '';
+  }
 
   /* A data package: its name, its events, what was left out and why. `geo` and `maps` are the entries another reader
    * of the app takes (KML, GeoJSON and shapefiles; map sources): they are not events and they are not failures.
@@ -955,8 +978,9 @@ window.MB = window.MB || {};
     return known;
   }
 
-  const MAX_COT = 4194304;       // bytes of one .cot file (a package entry is capped tighter, at LIMITS.pkgEntry)
-  const MAX_IMPORT = 5000;       // objects: more than this is asked about first, as copying a file layer in is
+  const MAX_COT = 4194304;          // bytes of one .cot file; a larger one is not read, and the app says so
+  const MAX_IMPORT = 5000;          // objects in one import: as many as a file layer copied into the project, which
+                                    // is asked about first for the same reason (a project that large is slow to edit)
   const MAX_IMPORT_POINTS = 400000; // points in one import, over all its objects: a bound on what a file can build
 
   /* .cot files and TAK data packages as a layer of objects: one import, one undo step. Never throws.
@@ -968,7 +992,7 @@ window.MB = window.MB || {};
     if (!list.length) return 0;
     const now = Date.now(), known = knownUids(), style = MB.currentStyle;
     const geo = [], maps = [], feats = [], at = new Map(); // at: uid -> where its object is in feats
-    let skipped = 0, here = 0, points = 0, name = '';
+    let skipped = 0, here = 0, more = 0, points = 0, name = '', told = 0; // told: files this already spoke about
 
     // One event, read and turned into an object here and now. The same uid twice in one file: the later event wins,
     // as it does on the wire; what the project already has is counted apart from what could not be read at all.
@@ -980,8 +1004,13 @@ window.MB = window.MB || {};
       const d = toFeature(r.item, style);
       if (!d) { skipped++; return true; }
       const was = at.get(r.item.uid);
-      if (was != null) { if (r.item.time >= feats[was].time) feats[was] = { d, time: r.item.time }; return true; }
-      if (feats.length >= MAX_IMPORT || points >= MAX_IMPORT_POINTS) { skipped++; return true; } // (and the rest are counted)
+      if (was != null) {
+        // The same uid again: the later event wins, and the points counted for the one it replaces go with it.
+        if (r.item.time >= feats[was].time) { points += countPoints(d) - countPoints(feats[was].d); feats[was] = { d, time: r.item.time }; }
+        return true;
+      }
+      // Past what one import may hold: counted as left out, apart from what could not be read at all.
+      if (feats.length >= MAX_IMPORT || points >= MAX_IMPORT_POINTS) { more++; return true; }
       points += countPoints(d);
       at.set(r.item.uid, feats.length);
       feats.push({ d, time: r.item.time });
@@ -995,6 +1024,7 @@ window.MB = window.MB || {};
           if (r.connection) {
             toast(hasBridge() ? 'This is a connection package. Import it under Data, TAK.'
               : 'Connection packages work in the GenGIS desktop and Android apps.', 6000);
+            told++;
             continue;
           }
           skipped += r.skipped.length;
@@ -1002,7 +1032,11 @@ window.MB = window.MB || {};
           if (r.maps.length) maps.push(f);
           if (!name) name = r.name || baseOf(f.name);
         } else {
-          if (+f.size > MAX_COT) { skipped++; continue; }
+          if (+f.size > MAX_COT) { // (said with its name: a file that is never read must not look like an empty one)
+            toast('\u201c' + line(f.name, 64) + '\u201d is too large (' + Math.round(MAX_COT / 1048576) + ' MB at most)', 6000);
+            skipped++; told++;
+            continue;
+          }
           const dropped = scan(await f.text(), take); // (counted on its own: scan calls take, which counts as well)
           skipped += dropped;
           if (!name) name = baseOf(f.name);
@@ -1013,17 +1047,21 @@ window.MB = window.MB || {};
     // beside its events. They go the way a dropped file of that kind goes, and are no failure of this import.
     if (geo.length && MB.imports && MB.imports.openFiles) MB.imports.openFiles(geo, { routed: true }).catch(() => {});
     if (maps.length && MB.mapSources && MB.mapSources.importFiles) Promise.resolve(MB.mapSources.importFiles(maps)).catch(() => {});
-    const tail = (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : '') + (here ? ' · ' + here.toLocaleString() + ' already here' : '');
+    const tail = (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : '')
+      + (here ? ' · ' + here.toLocaleString() + ' already here' : '')
+      + (more ? ' · ' + more.toLocaleString() + ' more left out (' + MAX_IMPORT.toLocaleString() + ' at a time)' : '');
     if (!feats.length) {
       if (here) toast('Already in this project: ' + plural(here, 'object') + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 5000);
-      else if (!geo.length && !maps.length) toast(skipped ? 'Nothing to import: ' + skipped.toLocaleString() + ' of it could not be read' : 'No TAK objects in it', 5000);
+      else if (!told && !geo.length && !maps.length) toast(skipped ? 'Nothing to import: ' + skipped.toLocaleString() + ' of it could not be read' : 'No TAK objects in it', 5000);
       return 0;
     }
     // As many objects as a file layer copied into the project: past that it is asked about, since a project that
     // large is slower to edit and to save.
     if (feats.length >= MAX_IMPORT) {
-      const n = plural(feats.length, 'object');
-      if (MB.ask && !(await MB.ask('Import ' + n + ' into the project? Projects this large are slower to edit and save.', 'Import', 'Cancel', { yesIcon: 'copy' }))) return 0;
+      const all = feats.length + more; // what the file really holds, not only what will fit
+      const q = more ? 'This file holds ' + plural(all, 'object') + '. Import the first ' + feats.length.toLocaleString() + '?'
+        : 'Import ' + plural(feats.length, 'object') + ' into the project?';
+      if (MB.ask && !(await MB.ask(q + ' Projects this large are slower to edit and save.', 'Import', 'Cancel', { yesIcon: 'copy' }))) return 0;
     }
 
     const layerName = (name || 'TAK').slice(0, 64);
@@ -1066,26 +1104,35 @@ window.MB = window.MB || {};
   // the GeoJSON export takes them. Pictures and SVG placements have no shape in TAK and are left out.
   async function exportPackage() {
     const now = Date.now(), evs = [];
-    let left = 0, simplified = 0;
+    let pics = 0, cannot = 0, more = 0, simplified = 0;
     for (const id of Object.keys(MB.featureLayers || {})) {
-      if (evs.length >= LIMITS.pkgEntries) { left++; continue; }
+      const l = MB.featureLayers[id], kind = l && l.mb && l.mb.type;
+      if (kind === 'svg') { pics++; continue; }               // a picture or an SVG placement: no shape in TAK
+      if (evs.length >= LIMITS.pkgEntries) { more++; continue; } // past what one package carries
       let ev = null;
       const lost = {};
-      try { ev = fromFeature(MB.serializeFeature(MB.featureLayers[id]), { projectId: MB.state && MB.state.projectId, now, lost }); } catch (e) { ev = null; }
-      if (!ev) { left++; continue; }
-      if (lost.simplified) simplified++; // its holes, its other parts or some of its points stayed behind
+      try { ev = fromFeature(MB.serializeFeature(l), { projectId: MB.state && MB.state.projectId, now, lost }); } catch (e) { ev = null; }
+      if (!ev) { cannot++; continue; }                        // nothing TAK can be told about it (no shape left)
+      if (lost.simplified) simplified++;                      // its holes, its other parts or some of its points stayed behind
       evs.push(ev);
     }
-    if (!evs.length) { toast(left ? 'Nothing to export: pictures and images cannot be sent to TAK' : 'Nothing to export: the project has no objects yet', 5000); return; }
+    if (!evs.length) {
+      toast(pics || cannot ? 'Nothing to export: pictures and images cannot be sent to TAK'
+        : 'Nothing to export: the project has no objects yet', 5000);
+      return;
+    }
     const name = ((MB.state && MB.state.projectName) || 'map').replace(/[^\w\- ]+/g, '_').trim().slice(0, 64) || 'map';
     let out;
     try { out = await MB.download(name + '.zip', new Blob([writePackage(evs, name)], { type: 'application/zip' })); }
     catch (e) { toast('The data package could not be written', 5000); return; }
     if (!out) return; // the app's share sheet: cancelled (it says so itself)
     toast('TAK data package exported (' + plural(evs.length, 'object') + ')'
-      + (left ? ' · ' + plural(left, 'object') + ' left out' : '')
-      + (simplified ? ' · ' + simplified.toLocaleString() + ' simplified' : ''), 4500);
+      + (pics ? ' \u00b7 ' + plural(pics, 'picture') + ' left out' : '')
+      + (cannot ? ' \u00b7 ' + plural(cannot, 'object') + ' left out' : '')
+      + (more ? ' \u00b7 ' + more.toLocaleString() + ' more left out (' + LIMITS.pkgEntries.toLocaleString() + ' at a time)' : '')
+      + (simplified ? ' \u00b7 ' + simplified.toLocaleString() + ' simplified' : ''), 4500);
   }
+
 
   MB.cot = {
     LIMITS, parse, parseOne, read, toXml, wire, fromFeature, toFeature, position, deleteEvent,

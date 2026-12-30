@@ -38,7 +38,12 @@ window.MB = window.MB || {};
   const okLonLat = (x, y) => isFinite(x) && isFinite(y) && Math.abs(x) <= 180.0000001 && Math.abs(y) <= 90.0000001;
   const bytes = b => (b instanceof Uint8Array ? b : new Uint8Array(b));
   const view = u8 => new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  const extOf = name => ((/\.([a-z0-9]+)$/i.exec(name || '') || [])[1] || '').toLowerCase();
+  // A file's or a zip entry's kind by its name. The last dot is found by hand and only what follows it is matched:
+  // a name of 60,000 dots and letters (a crafted zip's) then costs its own length, not the square of it.
+  const extOf = name => {
+    const s = String(name == null ? '' : name), at = s.lastIndexOf('.'), ext = at < 0 ? '' : s.slice(at + 1);
+    return ext.length <= 16 && /^[a-z0-9]+$/i.test(ext) ? ext.toLowerCase() : '';
+  };
   const baseOf = name => String(name || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
   const plural = (n, one, many) => n.toLocaleString() + ' ' + (n === 1 ? one : (many || one + 's'));
   // A feature's value for a field: the feature's own, never one every object inherits (a file with a field named
