@@ -16,7 +16,7 @@
  *   icons for points); its attributes edited in Properties or its attribute table (attrtable.js); exported as GeoJSON
  *   or KML with them
  *
- * API: MB.imports.init(), openFiles(files), list(), record(id), setVisible(id, on), setLook(id, look, { what, done }), zoomTo(id),
+ * API: MB.imports.init(), openFiles(files, { routed }), list(), record(id), setVisible(id, on), setLook(id, look, { what, done }), zoomTo(id),
  *   remove(id), toProject(id), exportFile(id, 'geojson' | 'kml'), openTable(id), openSettings(id),
  *   setValue(rec, feature, key, value), renameField(rec, from, to), deleteField(rec, key), tableAdapter(rec),
  *   enabledCount(), sets() (the shown layers, for datalayers.js's identify), drawn(), isImportFile(file),
@@ -787,7 +787,10 @@ window.MB = window.MB || {};
     chunks.forEach(v => { out.set(v, at); at += v.byteLength; });
     return out;
   }
-  // A zip's files: { names, read(name) -> bytes }. Folders and macOS's __MACOSX copies are left out.
+  // A zip's files: { names, read(name, max) -> bytes }. Folders and macOS's __MACOSX copies are left out.
+  // max (bytes): what one entry may come to unzipped, for a reader with a tighter limit than the whole zip's
+  // (js/cot.js reads a TAK data package entry by entry). An entry that says it is larger is refused before a byte of
+  // it is read, and one that lies about its size while it inflates is stopped at the limit all the same.
   function readZip(buf) {
     const u8 = bytes(buf), dv = view(u8), n = u8.length;
     let eocd = -1;
@@ -797,24 +800,26 @@ window.MB = window.MB || {};
     let p = dv.getUint32(eocd + 16, true), used = 0;
     for (let k = 0; k < count && p + 46 <= n && dv.getUint32(p, true) === 0x02014b50; k++) {
       const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
-      const e = { flags: dv.getUint16(p + 8, true), method: dv.getUint16(p + 10, true), csize: dv.getUint32(p + 20, true), local: dv.getUint32(p + 42, true) };
+      const e = { flags: dv.getUint16(p + 8, true), method: dv.getUint16(p + 10, true), csize: dv.getUint32(p + 20, true), usize: dv.getUint32(p + 24, true), local: dv.getUint32(p + 42, true) };
       const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
       p += 46 + nlen + xlen + clen;
       if (!name.endsWith('/') && !/(^|\/)__MACOSX\//.test(name)) entries.set(name, e);
     }
     return {
       names: Array.from(entries.keys()),
-      async read(name) {
+      async read(name, max) {
         const e = entries.get(name);
         if (!e) throw new Error(name + ' is not in it');
         if (e.flags & 1) throw new Error(name + ' is encrypted');
         if (e.csize === 0xffffffff || e.local === 0xffffffff) throw new Error('it is too large (zip64)');
         if (e.local + 30 > n || dv.getUint32(e.local, true) !== 0x04034b50) throw new Error('it is damaged');
+        const room = Math.min(MAX_UNZIPPED - used, max == null ? Infinity : Math.max(0, max));
+        if (e.usize > room) throw new Error('it is too large unzipped');
         const start = e.local + 30 + dv.getUint16(e.local + 26, true) + dv.getUint16(e.local + 28, true);
         const data = u8.subarray(start, Math.min(n, start + e.csize));
         let out;
-        if (e.method === 0) { if (used + data.length > MAX_UNZIPPED) throw new Error('it is too large unzipped'); out = data.slice(); }
-        else if (e.method === 8) out = await inflate(data, MAX_UNZIPPED - used);
+        if (e.method === 0) { if (data.length > room) throw new Error('it is too large unzipped'); out = data.slice(); }
+        else if (e.method === 8) out = await inflate(data, room);
         else throw new Error(name + ' uses a compression GenGIS cannot read');
         used += out.length;
         return out;
@@ -1064,9 +1069,27 @@ window.MB = window.MB || {};
     },
 
     // Read the files, each layer to the map and kept; a message says what came of them, the panel's notes the rest.
-    async openFiles(files) {
-      const list = Array.from(files || []);
+    // A .cot file and a TAK data package picked here go to the TAK reader instead (js/cot.js), as a dropped one does:
+    // this picker takes .zip and .cot too, and those files hold no layer. `opts.routed` says they have been sorted
+    // already - MB.cot.openFiles hands the KML, GeoJSON and shapefile entries of a package back here with it, and
+    // that hand-over must not be sorted back to the TAK reader again.
+    async openFiles(files, opts) {
+      let list = Array.from(files || []);
       if (!list.length) return [];
+      if (!(opts && opts.routed) && MB.cot && MB.cot.openFiles) {
+        const cots = list.filter(f => /\.cot$/i.test(f.name || ''));
+        let mine = list.filter(f => !/\.cot$/i.test(f.name || ''));
+        const zips = mine.filter(f => /\.zip$/i.test(f.name || ''));
+        const pkgs = zips.length && MB.cot.sortPackages
+          ? await MB.cot.sortPackages(zips).then(r => (r && r.tak) || [], () => []) : [];
+        const takFiles = cots.concat(pkgs);
+        if (takFiles.length) {
+          MB.cot.openFiles(takFiles).catch(() => {}); // (it says what came of them itself)
+          mine = mine.filter(f => !pkgs.includes(f));
+        }
+        if (!mine.length) return [];
+        list = mine;
+      }
       this.job = { name: list.length === 1 ? list[0].name : plural(list.length, 'file') };
       if (MB.busy) MB.busy.set('imports', 'imported files');
       this.changed();
@@ -1563,7 +1586,8 @@ window.MB = window.MB || {};
       if (this._input) return this._input;
       const el = this._input = document.createElement('input');
       el.type = 'file'; el.multiple = true; el.hidden = true;
-      el.accept = '.kml,.kmz,.geojson,.json,.shp,.dbf,.prj,.cpg,.shx,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
+      // (.cot and a TAK data package .zip are taken as well: openFiles hands them to the TAK reader)
+      el.accept = '.kml,.kmz,.geojson,.json,.shp,.dbf,.prj,.cpg,.shx,.zip,.cot,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
       el.addEventListener('change', () => { const files = Array.from(el.files || []); el.value = ''; this.openFiles(files); });
       document.body.appendChild(el);
       return el;
