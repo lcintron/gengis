@@ -6,7 +6,8 @@ package com.luiscintron.gengis;
  *   expiry, SHA-256 fingerprint): never a path, a file name, file bytes, a password or a raw error message. The client
  *   .p12 and the password it was opened with are kept under an AES-GCM key in Android's keystore (its own alias, as
  *   CloudPlugin does); where that fails they are kept in memory only, until the app closes. The CA certificates and
- *   the fingerprints the user confirmed are public, and are kept in clear.
+ *   the fingerprints the user confirmed are public, and are kept in clear. All of it lives in one file under
+ *   getNoBackupFilesDir(), written whole or not at all, so that nothing of the server goes into a cloud backup.
  * - TLS 1.2 and up, client certificate, and a trust manager holding the user's CA alone. Validation is never switched
  *   off. A server certificate whose name does not match (the normal case: TAK Server's own script puts one name in it)
  *   stops the connection with NAME_MISMATCH until the user has confirmed its fingerprint in the dialog below; the
@@ -18,9 +19,7 @@ package com.luiscintron.gengis;
  *   reconnects when it is visible again.
  * Added to the generated project by scripts/android-prepare.js. */
 
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -45,6 +44,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -117,9 +119,14 @@ public class TakPlugin extends Plugin {
     private static final long HELD_MS = 5 * 60 * 1000;     // how long bytes wait for their password
     private static final int PING_MS = 30000;              // the keepalive ping, while it is switched on
     private static final int MAX_UID = 128, MAX_PASSWORD = 256, MAX_NAME = 64;
+    private static final int MAX_PREF = 65536;             // config.pref: larger than any package writes
+    private static final double UNKNOWN = 9999999;         // CoT's own "not known", and the largest value taken
     private static final long MAX_SAFE = 9007199254740991L; // the page counts its tokens up in a JavaScript number
 
-    private static final String PREFS = "gengis_tak";
+    // Kept in a file of its own under getNoBackupFilesDir(), not in SharedPreferences: the generated project has
+    // android:allowBackup on, and neither the certificate nor the server's address belongs in a cloud backup.
+    private static final String STORE = "tak.json";
+    private static final String PREFS = "gengis_tak";       // (an earlier build's store, removed when this one loads)
     private static final String KEY_ALIAS = "gengis-tak";
     private static final String DEFAULT_PASSWORD = "atakatak";  // TAK's own documented default, tried before asking
     private static final String DEFAULT_HOW = "h-g-i-g-o";
@@ -128,6 +135,7 @@ public class TakPlugin extends Plugin {
         "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern IPV4 = Pattern.compile(
         "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
+    private static final Pattern IPV6 = Pattern.compile("^[0-9A-Fa-f:.]{2,45}(%[0-9A-Za-z_.-]{1,32})?$");
     private static final Pattern UID_OK = Pattern.compile("^[^\\p{Cntrl}]{1,128}$");
     private static final Pattern HOW_OK = Pattern.compile("^[a-z](-[a-z0-9]{1,4}){1,5}$");
     private static final Pattern NODE_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]{0,63}$");
@@ -142,10 +150,12 @@ public class TakPlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();   // picking, reading and keeping files
+    private final ExecutorService net = Executors.newSingleThreadExecutor();  // closing sockets, never on the main thread
     private final SecureRandom random = new SecureRandom();
 
     // what is stored, read once and then held here (the client's bytes and password only in this process)
     private boolean loaded;
+    private JSONObject store = new JSONObject();
     private byte[] clientP12;
     private String clientPassword = "";
     private JSObject clientSummary;
@@ -154,10 +164,11 @@ public class TakPlugin extends Plugin {
     private final Map<String, String> pins = new HashMap<>();                 // "host:port" -> SHA-256 fingerprint
 
     private volatile Link link;                                               // the one link of this app
+    private volatile boolean paused;                                          // the app is not in front: no link stays
     private Held held;                                                        // bytes waiting for their password
     private final Map<String, JSObject> refused = new HashMap<>();            // "host:port" -> the peer last refused
     private AlertDialog pinDialog;                                            // open dialog, closed with the plugin
-    private PluginCall pinCall;
+    private PluginCall pinCall, pickCall;                                     // the dialog's, and the picker's
 
     /* A certificate file whose password the user still has to give: kept in memory for five minutes, bytes only. */
     private static final class Held {
@@ -179,7 +190,8 @@ public class TakPlugin extends Plugin {
         int pendingBytes, dropped;                                            // guarded by pending
         boolean flushing;                                                     // a batch is already on the handler
         double tokens = BURST; long tokensAt = System.currentTimeMillis();    // the send rate, guarded by this Link
-        boolean ping; Runnable pinger;
+        volatile boolean opened;                                              // the handshake is through
+        boolean ping; Runnable pinger, watchdog;                              // main thread only
         Link(long token, String host, int port, String pingUid) {
             this.token = token; this.host = host; this.port = port; this.pingUid = pingUid;
         }
@@ -191,11 +203,33 @@ public class TakPlugin extends Plugin {
         Refused(String code) { super(code); this.code = code; }
     }
 
+    /* What a picked client certificate came to: read and checked before anything of it is kept. */
+    private static final class Client {
+        final byte[] p12; final String password; final JSObject summary;
+        Client(byte[] p12, String password, JSObject summary) { this.p12 = p12; this.password = password; this.summary = summary; }
+    }
+
     /* ---------- the page's calls (js/native.js: MB.native.tak) ---------- */
 
     @PluginMethod
     public void state(PluginCall call) {
-        io.execute(() -> { ensureLoaded(); call.resolve(stateObject()); });
+        work(call, "bad_file", () -> { ensureLoaded(); call.resolve(stateObject()); });
+    }
+
+    private interface Body { void run() throws Refused; }
+
+    /* Work off the main thread, on files the user picked: a failure of any kind is one of the page's own codes, and
+     * the call is always answered (a library that throws where it says it does not must not take the app with it). */
+    private void work(PluginCall call, String code, Body body) {
+        try {
+            io.execute(() -> {
+                try { body.run(); }
+                catch (Refused e) { fail(call, e.code); }
+                catch (Throwable t) { fail(call, code); }
+            });
+        } catch (RuntimeException e) {
+            fail(call, code);                                 // the plugin is going away
+        }
     }
 
     // A connection package as an administrator makes it for ATAK: config.pref and the two .p12 files beside it.
@@ -220,31 +254,36 @@ public class TakPlugin extends Plugin {
             fail(call, "bad_request");
             return;
         }
-        io.execute(() -> {
+        work(call, "bad_file", () -> {
             ensureLoaded();
             Held h = held;
-            if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; fail(call, "bad_file"); return; }
-            try {
-                if ("client".equals(kind)) takeClient(h.bytes, password); else takeCa(h.bytes, password);
-                held = null;
-                ok(call, stateObject());
-            } catch (Refused e) {
-                fail(call, e.code);
-            }
+            if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; throw new Refused("bad_file"); }
+            if ("client".equals(kind)) takeClient(h.bytes, password); else takeCa(h.bytes, password);
+            held = null;                                      // (the password itself is used once and kept nowhere)
+            ok(call, stateObject());
         });
     }
 
+    // Everything of the server goes: the link, the certificates, the key they were kept under, and the fingerprints.
     @PluginMethod
     public void forget(PluginCall call) {
         close(link, "CLOSED", null);
-        io.execute(() -> {
+        main.post(this::closeDialog);
+        work(call, "bad_file", () -> {
             ensureLoaded();
             clientP12 = null; clientPassword = ""; clientSummary = null; clientOnDisk = false;
             caCerts = new ArrayList<>();
             synchronized (pins) { pins.clear(); }
             held = null;
             synchronized (refused) { refused.clear(); }
-            prefs().edit().clear().apply();
+            store = new JSONObject();
+            storeFile().delete();
+            new File(storeFile().getPath() + ".tmp").delete();
+            try {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS);   // the next certificate gets a new key
+            } catch (Exception e) { /* nothing was kept under it */ }
             JSObject o = new JSObject();
             o.put("ok", true);
             call.resolve(o);
@@ -266,17 +305,25 @@ public class TakPlugin extends Plugin {
         close(link, null, null);   // one link per app: the one it replaces reports nothing
         link = l;
         ok(call);
-        io.execute(() -> {
-            ensureLoaded();
-            if (l.closed.get()) return;
-            if (clientP12 == null || clientSummary == null || caCerts.isEmpty()) { close(l, "NO_CERT", null); return; }
-            if (clientSummary.optLong("validTo", 0) <= System.currentTimeMillis()) { close(l, "CLIENT_CERT_EXPIRED", null); return; }
-            SSLContext ctx;
-            try { ctx = context(); } catch (Exception e) { close(l, "NO_CERT", null); return; }
-            Thread thread = new Thread(() -> run(l, ctx), "gengis-tak");
-            thread.setDaemon(true);
-            thread.start();
-        });
+        try {
+            io.execute(() -> {
+                try {
+                    ensureLoaded();
+                    if (l.closed.get()) return;
+                    if (paused) { close(l, "BACKGROUND", null); return; }   // asked for while the app is not in front
+                    if (clientP12 == null || clientSummary == null || caCerts.isEmpty()) { close(l, "NO_CERT", null); return; }
+                    if (clientSummary.optLong("validTo", 0) <= System.currentTimeMillis()) { close(l, "CLIENT_CERT_EXPIRED", null); return; }
+                    SSLContext ctx = context();
+                    Thread thread = new Thread(() -> run(l, ctx), "gengis-tak");
+                    thread.setDaemon(true);
+                    thread.start();
+                } catch (Throwable x) {
+                    close(l, "NO_CERT", null);                              // the stored certificate would not open
+                }
+            });
+        } catch (RuntimeException e) {
+            close(l, "FAILED", null);
+        }
     }
 
     @PluginMethod
@@ -334,28 +381,30 @@ public class TakPlugin extends Plugin {
     // "octet-stream" as readily as anything else (js/native.js drops such filters for the same reason). What was
     // picked is checked by its content here.
     private void pick(PluginCall call) {
+        // a second picker replaces the first, whose call is answered rather than left waiting for ever
+        PluginCall before = pickCall;
+        if (before != null && before != call) canceled(before);
+        pickCall = call;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         try { startActivityForResult(call, intent, "picked"); }
-        catch (Exception e) { fail(call, "bad_request"); }
+        catch (Exception e) { pickCall = null; fail(call, "bad_request"); }
     }
 
     // The picker's answer. The call is null when the activity was re-created while it was open and Capacitor could
     // not bring the call back; there is nothing to answer then, and the page asks again.
     @ActivityCallback
     private void picked(PluginCall call, ActivityResult result) {
+        if (call == pickCall) pickCall = null;
         if (call == null) return;
         Uri uri = result == null || result.getData() == null ? null : result.getData().getData();
         if (uri == null) { canceled(call); return; }
         final boolean isPackage = "importPackage".equals(call.getMethodName());
         final String kind = call.getString("kind", "");
-        io.execute(() -> {
+        work(call, "bad_file", () -> {
             ensureLoaded();
-            byte[] bytes;
-            try { bytes = read(uri, isPackage ? PKG_TOTAL : MAX_CERT); }
-            catch (Refused e) { fail(call, e.code); return; }
-            catch (Exception e) { fail(call, "bad_file"); return; }
+            final byte[] bytes = read(uri, isPackage ? PKG_TOTAL : MAX_CERT);
             try {
                 if (isPackage) { call.resolve(readPackage(bytes)); return; }
                 if ("client".equals(kind)) takeClient(bytes, null); else takeCa(bytes, null);
@@ -369,13 +418,13 @@ public class TakPlugin extends Plugin {
                     call.resolve(o);
                     return;
                 }
-                fail(call, e.code);
+                throw e;
             }
         });
     }
 
     // The bytes of a file the user picked, up to a limit; one byte more and it is refused.
-    private byte[] read(Uri uri, int max) throws IOException, Refused {
+    private byte[] read(Uri uri, int max) throws Refused {
         try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
             if (in == null) throw new Refused("bad_file");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -385,6 +434,8 @@ public class TakPlugin extends Plugin {
                 out.write(buf, 0, n);
             }
             return out.toByteArray();
+        } catch (IOException | RuntimeException e) {
+            throw new Refused("bad_file");                    // gone, no longer readable, or no provider for it
         }
     }
 
@@ -396,9 +447,9 @@ public class TakPlugin extends Plugin {
         for (Map.Entry<String, byte[]> e : entries.entrySet()) {
             if (base(e.getKey()).equalsIgnoreCase("config.pref")) { pref = e.getValue(); break; }
         }
-        if (pref == null) throw new Refused("bad_file");
-        String text = new String(pref, StandardCharsets.UTF_8);
-        String connect = entry(text, "connectString0");
+        if (pref == null || pref.length > MAX_PREF) throw new Refused("bad_file");
+        Map<String, String> pairs = prefEntries(new String(pref, StandardCharsets.UTF_8));
+        String connect = pairs.get("connectString0");
         if (connect == null) throw new Refused("bad_file");
         String[] parts = connect.split(":");
         if (parts.length < 3 || !"ssl".equalsIgnoreCase(parts[2].trim())) throw new Refused("not_tls");
@@ -406,17 +457,22 @@ public class TakPlugin extends Plugin {
         int port;
         try { port = Integer.parseInt(parts[1].trim()); } catch (NumberFormatException e) { throw new Refused("bad_file"); }
         if (host.isEmpty() || port < 1 || port > 65535 || !(isIp(host) || HOSTNAME.matcher(host).matches())) throw new Refused("bad_file");
-        byte[] client = named(entries, entry(text, "certificateLocation0"));
-        byte[] ca = named(entries, entry(text, "caLocation0"));
+        byte[] client = named(entries, pairs.get("certificateLocation0"));
+        byte[] ca = named(entries, pairs.get("caLocation0"));
         if (client == null || ca == null) throw new Refused("bad_file");
-        // the package carries its own passwords: nothing here is ever asked of the user
+        // Both files are read and checked before either is kept: a package that is half right changes nothing. It
+        // carries its own passwords, so nothing here is ever asked of the user.
+        final List<X509Certificate> cas;
+        final Client got;
         try {
-            takeCa(ca, entry(text, "caPassword0"));
-            takeClient(client, entry(text, "clientPassword0"));
+            cas = parseCa(ca, pairs.get("caPassword0"));
+            got = parseClient(client, pairs.get("clientPassword0"));
         } catch (Refused e) {
             throw new Refused("need_password".equals(e.code) ? "bad_password" : e.code);
         }
-        String name = entry(text, "description0");
+        storeCa(cas);
+        storeClient(got);
+        String name = pairs.get("description0");
         JSObject o = new JSObject();
         o.put("ok", true);
         o.put("host", host);
@@ -449,19 +505,67 @@ public class TakPlugin extends Plugin {
             }
         } catch (Refused e) {
             throw e;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | RuntimeException e) {
             throw new Refused("bad_file");
         }
         return out;
     }
 
-    // <entry key="connectString0" class="class java.lang.String">1.2.3.4:8089:ssl</entry>, stream 0 only.
-    private static String entry(String pref, String key) {
-        Matcher m = Pattern.compile("<entry[^>]*\\bkey=\"" + Pattern.quote(key) + "\"[^>]*>([^<]*)</entry>",
-            Pattern.CASE_INSENSITIVE).matcher(pref);
-        if (!m.find()) return null;
-        String v = m.group(1).trim();
-        return v.isEmpty() ? null : v;
+    /* config.pref, as <entry key="connectString0" class="class java.lang.String">1.2.3.4:8089:ssl</entry>. Read in
+     * one pass over the text (no pattern that could be made to run away on a crafted file), the first entry of each
+     * name winning; a value's five entities and numeric references are decoded, so a password with "&" in it works. */
+    private static Map<String, String> prefEntries(String pref) {
+        Map<String, String> out = new HashMap<>();
+        for (int i = 0; i < pref.length(); ) {
+            int at = pref.indexOf("<entry", i);
+            if (at < 0) break;
+            // every entry is read within the text up to the next one, so a file of nothing but unfinished entries
+            // costs no more than its length
+            int next = pref.indexOf("<entry", at + 6);
+            int stop = next < 0 ? pref.length() : next;
+            int gt = find(pref, ">", at, stop);
+            int end = gt < 0 ? -1 : find(pref, "</entry>", gt, stop);
+            if (end < 0) { i = stop; continue; }
+            String tag = pref.substring(at, gt);
+            int k = tag.indexOf("key=\""), q = k < 0 ? -1 : tag.indexOf('"', k + 5);
+            if (q > 0) {
+                String key = tag.substring(k + 5, q), value = unescape(pref.substring(gt + 1, end)).trim();
+                if (key.length() <= 64 && !value.isEmpty() && !out.containsKey(key)) out.put(key, value);
+            }
+            i = end + 8;
+        }
+        return out;
+    }
+
+    // The first <what> at or after `from` and wholly before `to`, looked for in that stretch and no further.
+    private static int find(String s, String what, int from, int to) {
+        for (int i = Math.max(0, from), last = to - what.length(); i <= last; i++) if (s.startsWith(what, i)) return i;
+        return -1;
+    }
+
+    // The five named entities and numeric references; anything else is left as it stands.
+    private static String unescape(String s) {
+        if (s.indexOf('&') < 0) return s;
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int semi = c != '&' ? -1 : s.indexOf(';', i + 1);
+            if (semi < 0 || semi - i > 10) { b.append(c); continue; }
+            String name = s.substring(i + 1, semi);
+            String one = "amp".equals(name) ? "&" : "lt".equals(name) ? "<" : "gt".equals(name) ? ">"
+                : "quot".equals(name) ? "\"" : "apos".equals(name) ? "'" : null;
+            if (one == null && name.length() > 1 && name.charAt(0) == '#') {
+                try {
+                    int n = name.charAt(1) == 'x' || name.charAt(1) == 'X'
+                        ? Integer.parseInt(name.substring(2), 16) : Integer.parseInt(name.substring(1));
+                    if (n > 0 && n <= 0x10FFFF) one = new String(Character.toChars(n));
+                } catch (Exception e) { /* left as it stands */ }
+            }
+            if (one == null) { b.append(c); continue; }
+            b.append(one);
+            i = semi;
+        }
+        return b.toString();
     }
 
     private static byte[] named(Map<String, byte[]> entries, String location) {
@@ -479,11 +583,20 @@ public class TakPlugin extends Plugin {
 
     /* ---------- the certificates ---------- */
 
+    private void takeClient(byte[] data, String password) throws Refused {
+        storeClient(parseClient(data, password));
+    }
+
+    private void takeCa(byte[] data, String password) throws Refused {
+        storeCa(parseCa(data, password));
+    }
+
     /* A client .p12: a key and the certificate that goes with it. A password of null means "try the ones it usually
      * is" (none, then TAK's own documented default) and ask for one only when neither opens the file. Only a .p12 is
-     * read here: Android has no reader for a key in a PEM file. */
-    private void takeClient(byte[] data, String password) throws Refused {
-        if (text(data).contains("-----BEGIN")) throw new Refused("bad_file");
+     * read here: Android has no reader for a key in a PEM file, so anything that is not DER is refused at once rather
+     * than asking for a password that would never open it. */
+    private Client parseClient(byte[] data, String password) throws Refused {
+        if (!der(data)) throw new Refused("bad_file");
         String[] tries = password == null ? new String[] { "", DEFAULT_PASSWORD } : new String[] { password };
         KeyStore ks = null;
         String used = "";
@@ -506,18 +619,24 @@ public class TakPlugin extends Plugin {
         }
         if (cert == null) throw new Refused("bad_file");                                  // a truststore, or no key in it
         if (cert.getNotAfter().getTime() <= System.currentTimeMillis()) throw new Refused("expired");
-        clientP12 = data;
-        clientPassword = used;
-        clientSummary = summary(cert);
+        return new Client(data, used, summary(cert));
+    }
+
+    private void storeClient(Client c) {
+        clientP12 = c.p12;
+        clientPassword = c.password;
+        clientSummary = c.summary;
         saveClient();
     }
 
     // A CA file: a truststore .p12, or certificates as PEM or DER. Only the certificate authorities in it are kept;
     // they, and nothing else, become the trust anchors of every connection.
-    private void takeCa(byte[] data, String password) throws Refused {
+    private List<X509Certificate> parseCa(byte[] data, String password) throws Refused {
         List<X509Certificate> found = new ArrayList<>();
         if (text(data).contains("-----BEGIN CERTIFICATE-----")) {
             found = certificates(data);
+        } else if (!der(data)) {
+            throw new Refused("bad_file");
         } else {
             String[] tries = password == null ? new String[] { "", DEFAULT_PASSWORD } : new String[] { password };
             KeyStore ks = null;
@@ -548,6 +667,10 @@ public class TakPlugin extends Plugin {
         List<X509Certificate> cas = new ArrayList<>();
         for (X509Certificate c : found) if (c.getBasicConstraints() >= 0 && !has(cas, c)) cas.add(c);
         if (cas.isEmpty()) throw new Refused("bad_file");
+        return cas;
+    }
+
+    private void storeCa(List<X509Certificate> cas) {
         caCerts = cas;
         saveCa();
     }
@@ -557,6 +680,11 @@ public class TakPlugin extends Plugin {
         return false;
     }
 
+    // DER, as every .p12 and every binary certificate begins: a SEQUENCE.
+    private static boolean der(byte[] data) {
+        return data.length > 8 && (data[0] & 0xff) == 0x30;
+    }
+
     private static KeyStore p12(byte[] data, String password) throws Refused {
         try {
             KeyStore ks = KeyStore.getInstance("PKCS12");
@@ -564,8 +692,8 @@ public class TakPlugin extends Plugin {
             return ks;
         } catch (IOException e) {
             throw new Refused("bad_password");   // a .p12 whose MAC does not verify, or no .p12 at all
-        } catch (GeneralSecurityException e) {
-            throw new Refused("bad_file");
+        } catch (GeneralSecurityException | RuntimeException e) {
+            throw new Refused("bad_file");        // (a reader that throws something it does not declare)
         }
     }
 
@@ -576,7 +704,7 @@ public class TakPlugin extends Plugin {
             for (java.security.cert.Certificate c : f.generateCertificates(new ByteArrayInputStream(data))) {
                 if (c instanceof X509Certificate) out.add((X509Certificate) c);
             }
-        } catch (CertificateException e) {
+        } catch (CertificateException | RuntimeException e) {
             return new ArrayList<>();
         }
         return out;
@@ -588,35 +716,68 @@ public class TakPlugin extends Plugin {
 
     /* ---------- what is kept, and where ---------- */
 
-    private SharedPreferences prefs() { return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+    private File storeFile() { return new File(getContext().getNoBackupFilesDir(), STORE); }
 
     private synchronized void ensureLoaded() {
         if (loaded) return;
         loaded = true;
-        SharedPreferences p = prefs();
-        String client = p.getString("client", null);
-        if (client != null) {
+        getContext().deleteSharedPreferences(PREFS);      // an earlier build kept it where a backup would take it
+        store = readStore();
+        String client = store.optString("client", "");
+        if (!client.isEmpty()) {
             String json = decrypt(client);
             if (json != null) {
                 try {
                     JSONObject o = new JSONObject(json);
                     clientP12 = Base64.decode(o.optString("p12"), Base64.NO_WRAP);
                     clientPassword = o.optString("password", "");
-                    clientSummary = new JSObject(p.getString("clientSummary", "{}"));
+                    clientSummary = new JSObject(store.optString("clientSummary", "{}"));
                     clientOnDisk = true;
                 } catch (Exception e) {
                     clientP12 = null; clientSummary = null; clientOnDisk = false;
                 }
             }
         }
-        String ca = p.getString("ca", null);
-        if (ca != null) caCerts = certificates(ca.getBytes(StandardCharsets.ISO_8859_1));
-        try {
-            JSONObject o = new JSONObject(p.getString("pins", "{}"));
+        String ca = store.optString("ca", "");
+        if (!ca.isEmpty()) caCerts = certificates(ca.getBytes(StandardCharsets.ISO_8859_1));
+        JSONObject kept = store.optJSONObject("pins");
+        if (kept != null) {
             synchronized (pins) {
-                for (Iterable<String> it = () -> o.keys(); ; ) { for (String k : it) pins.put(k, o.optString(k)); break; }
+                for (Iterable<String> it = () -> kept.keys(); ; ) { for (String k : it) pins.put(k, kept.optString(k)); break; }
             }
-        } catch (JSONException e) { /* none kept */ }
+        }
+    }
+
+    private JSONObject readStore() {
+        File f = storeFile();
+        try {
+            if (!f.isFile() || f.length() > PKG_TOTAL) return new JSONObject();
+            byte[] all = new byte[(int) Math.min(f.length(), PKG_TOTAL)];
+            try (InputStream in = new FileInputStream(f)) {
+                for (int off = 0, n; off < all.length && (n = in.read(all, off, all.length - off)) > 0; ) off += n;
+            }
+            return new JSONObject(new String(all, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    // Written whole or not at all: a file half written by a phone that was switched off is no store.
+    private void writeStore() {
+        File f = storeFile(), tmp = new File(f.getPath() + ".tmp");
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(store.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f); }
+        } catch (Exception e) {
+            tmp.delete();
+        }
+    }
+
+    private void put(String key, String value) {
+        try { store.put(key, value); } catch (JSONException e) { /* a string is always a value */ }
     }
 
     // The client's .p12 and the password it opens with, under a key that never leaves Android's keystore. Where that
@@ -626,13 +787,15 @@ public class TakPlugin extends Plugin {
             JSONObject rec = new JSONObject();
             rec.put("p12", Base64.encodeToString(clientP12, Base64.NO_WRAP));
             rec.put("password", clientPassword);
-            prefs().edit().putString("client", encrypt(rec.toString()))
-                .putString("clientSummary", clientSummary.toString()).apply();
+            put("client", encrypt(rec.toString()));
+            put("clientSummary", clientSummary.toString());
             clientOnDisk = true;
         } catch (Exception e) {
-            prefs().edit().remove("client").remove("clientSummary").apply();
+            store.remove("client");
+            store.remove("clientSummary");
             clientOnDisk = false;
         }
+        writeStore();
     }
 
     private void saveCa() {
@@ -644,15 +807,19 @@ public class TakPlugin extends Plugin {
                    .append("\n-----END CERTIFICATE-----\n");
             } catch (GeneralSecurityException e) { /* left out */ }
         }
-        prefs().edit().putString("ca", pem.toString()).apply();
+        put("ca", pem.toString());
+        writeStore();
     }
 
     private void savePins() {
         JSONObject o = new JSONObject();
-        for (Map.Entry<String, String> e : pins.entrySet()) {
-            try { o.put(e.getKey(), e.getValue()); } catch (JSONException x) { /* not reached */ }
+        synchronized (pins) {
+            for (Map.Entry<String, String> e : pins.entrySet()) {
+                try { o.put(e.getKey(), e.getValue()); } catch (JSONException x) { /* not reached */ }
+            }
         }
-        prefs().edit().putString("pins", o.toString()).apply();
+        try { store.put("pins", o); } catch (JSONException e) { /* not reached */ }
+        writeStore();
     }
 
     private static SecretKey key() throws GeneralSecurityException, IOException {
@@ -729,6 +896,13 @@ public class TakPlugin extends Plugin {
      * nothing more is reported for it. */
     private void run(Link l, SSLContext ctx) {
         SSLSocket s = null;
+        // 15 s for everything up to an open link: looking the name up, connecting and the handshake. The socket is
+        // closed from here, off the main thread, so a server that answers nothing cannot leave the link hanging.
+        main.post(() -> {
+            if (l.closed.get() || l.opened) return;
+            l.watchdog = () -> { if (!l.opened) close(l, "TIMEOUT", null); };
+            main.postDelayed(l.watchdog, CONNECT_TIMEOUT);
+        });
         try {
             s = (SSLSocket) ctx.getSocketFactory().createSocket();
             l.sock = s;
@@ -766,18 +940,24 @@ public class TakPlugin extends Plugin {
             if (pin != null && !pin.equals(fp)) { remember(at, peer); close(l, "PIN_CHANGED", peer(peer)); return; }
             if (pin == null && !nameOk) { remember(at, peer); close(l, "NAME_MISMATCH", peer(peer)); return; }
             if (l.closed.get()) return;
+            if (paused) { close(l, "BACKGROUND", null); return; }   // the app went away during the handshake
             s.setSoTimeout(0);
             l.out = s.getOutputStream();
-            JSObject st = new JSObject();
+            l.opened = true;
+            final JSObject st = new JSObject();
             st.put("state", "open");
             st.put("peer", peer(peer));
             st.put("pinned", pin != null);
-            status(l.token, st);
+            // through the same handler every "closed" goes through, so the page cannot be told "closed" before "open"
+            main.post(() -> {
+                if (l.watchdog != null) { main.removeCallbacks(l.watchdog); l.watchdog = null; }
+                if (l.closed.get()) return;
+                status(l.token, st);
+            });
             reader(l, s.getInputStream());
             close(l, "CLOSED", null);
         } catch (Throwable t) {
-            close(l, code(t), null);
-            quietly(s);
+            close(l, code(t, l.opened), null);
         }
     }
 
@@ -900,15 +1080,18 @@ public class TakPlugin extends Plugin {
         notifyListeners("status", o);
     }
 
-    /* Closing: once only, from any thread. code null closes the link the page replaced, which reports nothing. */
+    /* Closing: once only, from any thread. code null closes the link the page replaced, which reports nothing. The
+     * flag is set here and now, so nothing else uses the link; the socket itself is closed on another thread, since
+     * closing a TLS socket writes to the network and the main thread may not (handleOnPause closes links too). */
     private void close(Link l, String code, JSObject peer) {
         if (l == null || !l.closed.compareAndSet(false, true)) return;
         if (link == l) link = null;
         final SSLSocket s = l.sock;
-        quietly(s);
+        offMain(() -> quietly(s));
         l.writer.shutdownNow();
         main.post(() -> {
             if (l.pinger != null) { main.removeCallbacks(l.pinger); l.pinger = null; }
+            if (l.watchdog != null) { main.removeCallbacks(l.watchdog); l.watchdog = null; }
             flush(l);
             if (code == null) return;
             JSObject st = new JSObject();
@@ -919,24 +1102,48 @@ public class TakPlugin extends Plugin {
         });
     }
 
-    private static void quietly(SSLSocket s) {
-        if (s == null) return;
-        try { s.close(); } catch (IOException e) { /* closed already */ }
+    // Never on the main thread, and never left undone because an executor is going away.
+    private void offMain(Runnable r) {
+        try { net.execute(r); }
+        catch (RuntimeException e) {
+            Thread t = new Thread(r, "gengis-tak-close");
+            t.setDaemon(true);
+            t.start();
+        }
     }
 
-    // Why a connection ended, by the kind of failure alone: no message of it ever reaches the page or a log.
-    private static String code(Throwable t) {
-        Throwable c = t;
-        for (int hop = 0; c != null && hop < 8; c = c.getCause(), hop++) {     // (a cause that leads back to itself)
-            if (c instanceof CertificateExpiredException) return "SERVER_CERT_EXPIRED";
-            if (c instanceof java.security.cert.CertPathValidatorException || c instanceof CertificateException) return "UNTRUSTED";
-            if (c == c.getCause()) break;
-        }
+    private static void quietly(SSLSocket s) {
+        if (s == null) return;
+        try { s.close(); } catch (Exception e) { /* closed already, or closing wrote nothing */ }
+    }
+
+    /* Why a connection ended, by the kind of failure alone: no message of it ever reaches the page or a log. A
+     * certificate the server did not accept is said so even after the link was open, since with TLS 1.3 the server's
+     * alert about it arrives after the handshake; any other failure of an open link is the connection breaking. */
+    private static String code(Throwable t, boolean opened) {
+        boolean alert = false;
         if (t instanceof SSLException) {
             String m = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.US);
-            for (String alert : CLIENT_ALERTS) if (m.contains(alert)) return "CLIENT_REJECTED";
-            return "NOT_TLS";                                    // TLS was spoken to something that does not speak it
+            for (String a : CLIENT_ALERTS) if (m.contains(a)) { alert = true; break; }
         }
+        if (alert) return "CLIENT_REJECTED";
+        boolean untrusted = false;
+        Throwable c = t;
+        for (int hop = 0; c != null && hop < 8; hop++) {                       // the whole chain: expiry comes first
+            if (c instanceof CertificateExpiredException) return "SERVER_CERT_EXPIRED";
+            if (c instanceof java.security.cert.CertPathValidatorException) {
+                untrusted = true;
+                if (((java.security.cert.CertPathValidatorException) c).getReason()
+                    == java.security.cert.CertPathValidatorException.BasicReason.EXPIRED) return "SERVER_CERT_EXPIRED";
+            } else if (c instanceof CertificateException) {
+                untrusted = true;
+            }
+            Throwable next = c.getCause();
+            if (next == c) break;                                              // (a cause that leads back to itself)
+            c = next;
+        }
+        if (untrusted) return "UNTRUSTED";
+        if (t instanceof SSLException) return opened ? "RESET" : "NOT_TLS";    // TLS spoken to something that is not
         if (t instanceof UnknownHostException) return "NOT_FOUND";
         if (t instanceof ConnectException) return "REFUSED";
         if (t instanceof SocketTimeoutException) return "TIMEOUT";
@@ -1053,8 +1260,11 @@ public class TakPlugin extends Plugin {
      * every string escaped. The page cannot write XML of its own, nor smuggle a second event into a value. */
     private String event(JSObject w, long now) throws Refused {
         if (w == null) throw new Refused("bad_event");
-        String uid = w.optString("uid", ""), type = w.optString("type", ""), how = w.optString("how", "");
-        if (!UID_OK.matcher(uid).matches() || uid.length() > MAX_UID) throw new Refused("bad_event");
+        // The uid goes out as the page asked for it or not at all: one holding a character XML cannot carry (a
+        // control character, a lone surrogate) is refused rather than quietly becoming another uid, or uid="".
+        String uid = w.optString("uid", "");
+        String type = w.optString("type", ""), how = w.optString("how", "");
+        if (!uid.equals(strip(uid)) || !UID_OK.matcher(uid).matches() || uid.length() > MAX_UID) throw new Refused("bad_event");
         boolean known = "u-rb-a".equals(type) || "t-x-d-d".equals(type);
         if (!known) for (Pattern p : TYPES) if (p.matcher(type).matches()) { known = true; break; }
         if (!known) throw new Refused("bad_event");
@@ -1076,6 +1286,7 @@ public class TakPlugin extends Plugin {
             for (int i = 0; i < detail.length(); i++) node(b, detail.optJSONObject(i), 1, nodes);
         }
         b.append("</detail></event>");
+        if (b.length() > MAX_SEND) throw new Refused("too_large");
         return b.toString();
     }
 
@@ -1083,6 +1294,7 @@ public class TakPlugin extends Plugin {
     private void node(StringBuilder b, JSONObject n, int depth, int[] nodes) throws Refused {
         if (n == null) throw new Refused("bad_event");
         if (depth > MAX_DETAIL_DEPTH || ++nodes[0] > MAX_DETAIL_NODES) throw new Refused("bad_event");
+        if (b.length() > MAX_SEND) throw new Refused("too_large");   // nothing more is built once it is past the cap
         String name = n.optString("name", "");
         if (!NODE_NAME.matcher(name).matches()) throw new Refused("bad_event");
         b.append('<').append(name);
@@ -1093,7 +1305,7 @@ public class TakPlugin extends Plugin {
                     if (!NODE_NAME.matcher(k).matches()) throw new Refused("bad_event");
                     String v = attrs.isNull(k) ? "" : String.valueOf(attrs.opt(k));
                     if (v.length() > MAX_VALUE) throw new Refused("bad_event");
-                    b.append(' ').append(k).append("=\"").append(xml(v)).append('"');
+                    b.append(' ').append(k).append("=\"").append(xml(v, true)).append('"');
                 }
                 break;
             }
@@ -1107,10 +1319,10 @@ public class TakPlugin extends Plugin {
         b.append("</").append(name).append('>');
     }
 
-    // A height or an accuracy the page does not know: CoT's own 9999999.0.
+    // A height or an accuracy the page does not know, or one no height or accuracy could be: CoT's own 9999999.0.
     private static String unknown(JSObject w, String key) {
         double v = w.optDouble(key, Double.NaN);
-        if (w.isNull(key) || Double.isNaN(v) || Double.isInfinite(v)) return "9999999.0";
+        if (w.isNull(key) || Double.isNaN(v) || Double.isInfinite(v) || Math.abs(v) > UNKNOWN) return "9999999.0";
         return num(v, 1);
     }
 
@@ -1120,18 +1332,32 @@ public class TakPlugin extends Plugin {
     protected void handleOnPause() {
         super.handleOnPause();
         // The app is no longer in front (the file picker and the share sheet do this too): the link goes, and nothing
-        // here reopens it. A call waiting for the picker is untouched, so it still answers when the user comes back.
+        // here reopens it, not even a connect the page asks for meanwhile. A call waiting for the picker is untouched,
+        // so it still answers when the user comes back. The socket itself is closed off this thread (close()).
+        paused = true;
         close(link, "BACKGROUND", null);
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        paused = false;   // the page reconnects by itself when it sees the app again
     }
 
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
         close(link, null, null);
-        if (pinDialog != null) { pinDialog.dismiss(); pinDialog = null; }
-        if (pinCall != null) { canceled(pinCall); pinCall = null; }
+        closeDialog();
         held = null;
         io.shutdownNow();
+        net.shutdown();   // (not Now: a socket still to be closed is closed first)
+    }
+
+    // On the main thread: an open fingerprint dialog goes, and whoever is waiting for it is answered.
+    private void closeDialog() {
+        if (pinDialog != null) { pinDialog.dismiss(); pinDialog = null; }
+        if (pinCall != null) { canceled(pinCall); pinCall = null; }
     }
 
     /* ---------- small things ---------- */
@@ -1141,9 +1367,9 @@ public class TakPlugin extends Plugin {
     }
 
     // An address rather than a name: no SNI is sent for it, and Android's verifier wants an IP entry in the
-    // certificate for it (a bare IPv6 address carries colons; the page never brackets it).
+    // certificate for it (a bare IPv6 address carries colons and may name a zone; the page never brackets it).
     private static boolean isIp(String host) {
-        return IPV4.matcher(host).matches() || host.indexOf(':') >= 0;
+        return IPV4.matcher(host).matches() || (host.indexOf(':') >= 0 && IPV6.matcher(host).matches());
     }
 
     private JSObject summary(X509Certificate c) {
@@ -1201,8 +1427,12 @@ public class TakPlugin extends Plugin {
 
     private static String cut(String s, int max) { return s.length() <= max ? s : s.substring(0, max); }
 
-    // XML 1.0 text: the five entities escaped, and the characters it forbids dropped (a surrogate pair kept whole).
-    private static String xml(String s) {
+    private static String xml(String s) { return xml(s, false); }
+
+    /* XML 1.0: the five entities escaped, and the characters it forbids dropped (a surrogate pair kept whole). In an
+     * attribute a tab, a line feed and a carriage return are written as references, since a parser would otherwise
+     * hand the reader a space in their place. */
+    private static String xml(String s, boolean attr) {
         StringBuilder b = new StringBuilder(s.length() + 16);
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -1211,7 +1441,21 @@ public class TakPlugin extends Plugin {
             else if (c == '>') b.append("&gt;");
             else if (c == '"') b.append("&quot;");
             else if (c == '\'') b.append("&apos;");
+            else if (attr && (c == '\t' || c == '\n' || c == '\r')) b.append("&#").append((int) c).append(';');
             else if (c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD)) b.append(c);
+            else if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                b.append(c).append(s.charAt(++i));
+            }
+        }
+        return b.toString();
+    }
+
+    // The same characters dropped, nothing escaped: for a value that is checked after it has been made writable.
+    private static String strip(String s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD)) b.append(c);
             else if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
                 b.append(c).append(s.charAt(++i));
             }
