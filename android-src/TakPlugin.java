@@ -54,6 +54,7 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.NoRouteToHostException;
 import java.net.PortUnreachableException;
+import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -73,6 +74,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -123,10 +125,10 @@ public class TakPlugin extends Plugin {
     private static final double UNKNOWN = 9999999;         // CoT's own "not known", and the largest value taken
     private static final long MAX_SAFE = 9007199254740991L; // the page counts its tokens up in a JavaScript number
 
-    // Kept in a file of its own under getNoBackupFilesDir(), not in SharedPreferences: the generated project has
-    // android:allowBackup on, and neither the certificate nor the server's address belongs in a cloud backup.
+    // Kept in a file of its own under getNoBackupFilesDir(): the generated project has android:allowBackup on, and
+    // neither the certificate nor the server's address belongs in a cloud backup.
     private static final String STORE = "tak.json";
-    private static final String PREFS = "gengis_tak";       // (an earlier build's store, removed when this one loads)
+    private static final int MAX_STORE = 16 << 20;          // room for everything the caps above allow to be kept
     private static final String KEY_ALIAS = "gengis-tak";
     private static final String DEFAULT_PASSWORD = "atakatak";  // TAK's own documented default, tried before asking
     private static final String DEFAULT_HOW = "h-g-i-g-o";
@@ -150,7 +152,6 @@ public class TakPlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();   // picking, reading and keeping files
-    private final ExecutorService net = Executors.newSingleThreadExecutor();  // closing sockets, never on the main thread
     private final SecureRandom random = new SecureRandom();
 
     // what is stored, read once and then held here (the client's bytes and password only in this process)
@@ -165,10 +166,10 @@ public class TakPlugin extends Plugin {
 
     private volatile Link link;                                               // the one link of this app
     private volatile boolean paused;                                          // the app is not in front: no link stays
-    private Held held;                                                        // bytes waiting for their password
+    private volatile Held held;                                               // bytes waiting for their password
     private final Map<String, JSObject> refused = new HashMap<>();            // "host:port" -> the peer last refused
-    private AlertDialog pinDialog;                                            // open dialog, closed with the plugin
-    private PluginCall pinCall, pickCall;                                     // the dialog's, and the picker's
+    private volatile AlertDialog pinDialog;                                   // open dialog, closed with the plugin
+    private volatile PluginCall pinCall, pickCall;                            // the dialog's, and the picker's
 
     /* A certificate file whose password the user still has to give: kept in memory for five minutes, bytes only. */
     private static final class Held {
@@ -180,6 +181,7 @@ public class TakPlugin extends Plugin {
      * closed while an event is being written, touches nothing of the next one. */
     private static final class Link {
         final long token; final String host; final int port; final String pingUid;
+        volatile Socket plain;                                                // what the TLS socket is layered over
         volatile SSLSocket sock;
         volatile OutputStream out;
         final AtomicBoolean closed = new AtomicBoolean(false);
@@ -191,7 +193,7 @@ public class TakPlugin extends Plugin {
         boolean flushing;                                                     // a batch is already on the handler
         double tokens = BURST; long tokensAt = System.currentTimeMillis();    // the send rate, guarded by this Link
         volatile boolean opened;                                              // the handshake is through
-        boolean ping; Runnable pinger, watchdog;                              // main thread only
+        Runnable pinger, watchdog;                                            // main thread only
         Link(long token, String host, int port, String pingUid) {
             this.token = token; this.host = host; this.port = port; this.pingUid = pingUid;
         }
@@ -213,22 +215,22 @@ public class TakPlugin extends Plugin {
 
     @PluginMethod
     public void state(PluginCall call) {
-        work(call, "bad_file", () -> { ensureLoaded(); call.resolve(stateObject()); });
+        work(call, () -> { ensureLoaded(); call.resolve(stateObject()); });
     }
 
     private interface Body { void run() throws Refused; }
 
     /* Work off the main thread, on files the user picked: a failure of any kind is one of the page's own codes, and
      * the call is always answered (a library that throws where it says it does not must not take the app with it). */
-    private void work(PluginCall call, String code, Body body) {
+    private void work(PluginCall call, Body body) {
         try {
             io.execute(() -> {
                 try { body.run(); }
                 catch (Refused e) { fail(call, e.code); }
-                catch (Throwable t) { fail(call, code); }
+                catch (Throwable t) { fail(call, "bad_file"); }
             });
         } catch (RuntimeException e) {
-            fail(call, code);                                 // the plugin is going away
+            fail(call, "bad_file");                           // the plugin is going away
         }
     }
 
@@ -254,7 +256,7 @@ public class TakPlugin extends Plugin {
             fail(call, "bad_request");
             return;
         }
-        work(call, "bad_file", () -> {
+        work(call, () -> {
             ensureLoaded();
             Held h = held;
             if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; throw new Refused("bad_file"); }
@@ -269,7 +271,7 @@ public class TakPlugin extends Plugin {
     public void forget(PluginCall call) {
         close(link, "CLOSED", null);
         main.post(this::closeDialog);
-        work(call, "bad_file", () -> {
+        work(call, () -> {
             ensureLoaded();
             clientP12 = null; clientPassword = ""; clientSummary = null; clientOnDisk = false;
             caCerts = new ArrayList<>();
@@ -381,9 +383,7 @@ public class TakPlugin extends Plugin {
     // "octet-stream" as readily as anything else (js/native.js drops such filters for the same reason). What was
     // picked is checked by its content here.
     private void pick(PluginCall call) {
-        // a second picker replaces the first, whose call is answered rather than left waiting for ever
-        PluginCall before = pickCall;
-        if (before != null && before != call) canceled(before);
+        if (pickCall != null) { canceled(call); return; }   // one picker at a time: the one already open stands
         pickCall = call;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -402,7 +402,7 @@ public class TakPlugin extends Plugin {
         if (uri == null) { canceled(call); return; }
         final boolean isPackage = "importPackage".equals(call.getMethodName());
         final String kind = call.getString("kind", "");
-        work(call, "bad_file", () -> {
+        work(call, () -> {
             ensureLoaded();
             final byte[] bytes = read(uri, isPackage ? PKG_TOTAL : MAX_CERT);
             try {
@@ -503,8 +503,6 @@ public class TakPlugin extends Plugin {
                 }
                 out.put(name, bytes.toByteArray());
             }
-        } catch (Refused e) {
-            throw e;
         } catch (IOException | RuntimeException e) {
             throw new Refused("bad_file");
         }
@@ -721,7 +719,6 @@ public class TakPlugin extends Plugin {
     private synchronized void ensureLoaded() {
         if (loaded) return;
         loaded = true;
-        getContext().deleteSharedPreferences(PREFS);      // an earlier build kept it where a backup would take it
         store = readStore();
         String client = store.optString("client", "");
         if (!client.isEmpty()) {
@@ -743,7 +740,7 @@ public class TakPlugin extends Plugin {
         JSONObject kept = store.optJSONObject("pins");
         if (kept != null) {
             synchronized (pins) {
-                for (Iterable<String> it = () -> kept.keys(); ; ) { for (String k : it) pins.put(k, kept.optString(k)); break; }
+                for (Iterator<String> it = kept.keys(); it.hasNext(); ) { String k = it.next(); pins.put(k, kept.optString(k)); }
             }
         }
     }
@@ -751,8 +748,8 @@ public class TakPlugin extends Plugin {
     private JSONObject readStore() {
         File f = storeFile();
         try {
-            if (!f.isFile() || f.length() > PKG_TOTAL) return new JSONObject();
-            byte[] all = new byte[(int) Math.min(f.length(), PKG_TOTAL)];
+            if (!f.isFile() || f.length() > MAX_STORE) return new JSONObject();
+            byte[] all = new byte[(int) f.length()];
             try (InputStream in = new FileInputStream(f)) {
                 for (int off = 0, n; off < all.length && (n = in.read(all, off, all.length - off)) > 0; ) off += n;
             }
@@ -763,17 +760,17 @@ public class TakPlugin extends Plugin {
     }
 
     // Written whole or not at all: a file half written by a phone that was switched off is no store.
-    private void writeStore() {
+    private boolean writeStore() {
         File f = storeFile(), tmp = new File(f.getPath() + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(store.toString().getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
-            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f); }
-        } catch (Exception e) {
-            tmp.delete();
-        }
+            if (tmp.renameTo(f)) return true;
+        } catch (Exception e) { /* the store stays as it was */ }
+        tmp.delete();
+        return false;
     }
 
     private void put(String key, String value) {
@@ -789,12 +786,13 @@ public class TakPlugin extends Plugin {
             rec.put("password", clientPassword);
             put("client", encrypt(rec.toString()));
             put("clientSummary", clientSummary.toString());
-            clientOnDisk = true;
+            clientOnDisk = writeStore();          // kept only once it really is on disk
+            return;
         } catch (Exception e) {
             store.remove("client");
             store.remove("clientSummary");
-            clientOnDisk = false;
         }
+        clientOnDisk = false;
         writeStore();
     }
 
@@ -895,7 +893,6 @@ public class TakPlugin extends Plugin {
      * ends. A link closed meanwhile (a new connect, disconnect, the app in the background) is left to the closer:
      * nothing more is reported for it. */
     private void run(Link l, SSLContext ctx) {
-        SSLSocket s = null;
         // 15 s for everything up to an open link: looking the name up, connecting and the handshake. The socket is
         // closed from here, off the main thread, so a server that answers nothing cannot leave the link hanging.
         main.post(() -> {
@@ -904,22 +901,28 @@ public class TakPlugin extends Plugin {
             main.postDelayed(l.watchdog, CONNECT_TIMEOUT);
         });
         try {
-            s = (SSLSocket) ctx.getSocketFactory().createSocket();
-            l.sock = s;
-            if (l.closed.get()) { quietly(s); return; }
+            // TLS is layered over a plain socket of our own, so that closing the link can close that one: closing a
+            // plain socket writes nothing and returns at once, wherever it is done, and it frees a thread stuck in a
+            // read or a write straight away. Handing the name to createSocket also lets Android set SNI itself.
+            Socket p = new Socket();
+            l.plain = p;
+            if (l.closed.get()) { quietly(l); return; }
             long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT;   // 15 s for the connection and the handshake
-            s.connect(new InetSocketAddress(l.host, l.port), CONNECT_TIMEOUT);
+            p.connect(new InetSocketAddress(l.host, l.port), CONNECT_TIMEOUT);
+            p.setKeepAlive(true);
+            p.setTcpNoDelay(true);
+            SSLSocket s = (SSLSocket) ctx.getSocketFactory().createSocket(p, l.host, l.port, true);
+            l.sock = s;
+            if (l.closed.get()) { quietly(l); return; }
             s.setSoTimeout((int) Math.max(1000, deadline - System.currentTimeMillis()));
-            s.setKeepAlive(true);
-            s.setTcpNoDelay(true);
             s.setEnabledProtocols(modern(s.getSupportedProtocols()));
-            if (!isIp(l.host)) {
+            if (!isIp(l.host)) {                      // SNI: Android sets it from the name above too, this says so
                 try {
-                    SSLParameters p = s.getSSLParameters();
+                    SSLParameters params = s.getSSLParameters();
                     List<SNIServerName> names = new ArrayList<>();
                     names.add(new SNIHostName(l.host));
-                    p.setServerNames(names);
-                    s.setSSLParameters(p);
+                    params.setServerNames(names);
+                    s.setSSLParameters(params);
                 } catch (Exception e) { /* no SNI for this name: the handshake goes on without it */ }
             }
             s.startHandshake();
@@ -960,6 +963,8 @@ public class TakPlugin extends Plugin {
             close(l, code(t, l.opened), null);
         }
     }
+
+
 
     // TLS 1.2 and up only.
     private static String[] modern(String[] supported) {
@@ -1081,13 +1086,14 @@ public class TakPlugin extends Plugin {
     }
 
     /* Closing: once only, from any thread. code null closes the link the page replaced, which reports nothing. The
-     * flag is set here and now, so nothing else uses the link; the socket itself is closed on another thread, since
-     * closing a TLS socket writes to the network and the main thread may not (handleOnPause closes links too). */
+     * flag is set here and now, so nothing else uses the link, and the plain socket under the TLS one goes with it,
+     * which is what frees a thread waiting on the network. The TLS socket itself is closed on a thread of its own,
+     * since closing it may want to write a last message and the main thread may not (handleOnPause closes links). */
     private void close(Link l, String code, JSObject peer) {
         if (l == null || !l.closed.compareAndSet(false, true)) return;
         if (link == l) link = null;
-        final SSLSocket s = l.sock;
-        offMain(() -> quietly(s));
+        plainly(l);
+        offMain(() -> quietly(l));
         l.writer.shutdownNow();
         main.post(() -> {
             if (l.pinger != null) { main.removeCallbacks(l.pinger); l.pinger = null; }
@@ -1102,19 +1108,27 @@ public class TakPlugin extends Plugin {
         });
     }
 
-    // Never on the main thread, and never left undone because an executor is going away.
-    private void offMain(Runnable r) {
-        try { net.execute(r); }
-        catch (RuntimeException e) {
+    // A thread of its own each time, so that one close which does not come back holds up no other.
+    private static void offMain(Runnable r) {
+        try {
             Thread t = new Thread(r, "gengis-tak-close");
             t.setDaemon(true);
             t.start();
+        } catch (Throwable e) {
+            /* the plain socket is closed already: nothing is left open on the network */
         }
     }
 
-    private static void quietly(SSLSocket s) {
-        if (s == null) return;
-        try { s.close(); } catch (Exception e) { /* closed already, or closing wrote nothing */ }
+    // The socket under the TLS one: closing it writes nothing, so it is safe on any thread, the main one included.
+    private static void plainly(Link l) {
+        Socket p = l.plain;
+        if (p != null) try { p.close(); } catch (Exception e) { /* closed already */ }
+    }
+
+    private static void quietly(Link l) {
+        plainly(l);
+        SSLSocket s = l.sock;
+        if (s != null) try { s.close(); } catch (Exception e) { /* closed already, or closing wrote nothing */ }
     }
 
     /* Why a connection ended, by the kind of failure alone: no message of it ever reaches the page or a log. A
@@ -1231,11 +1245,10 @@ public class TakPlugin extends Plugin {
     private void pinging(Link l, boolean on) {
         if (l.closed.get()) return;
         if (l.pinger != null) { main.removeCallbacks(l.pinger); l.pinger = null; }
-        l.ping = on;
         if (!on) return;
         l.pinger = new Runnable() {
             public void run() {
-                if (l.closed.get() || !l.ping) return;
+                if (l.closed.get() || l.pinger != this) return;
                 if (l.out != null && l.queued.get() < MAX_BACKLOG) write(l, ping(l).getBytes(StandardCharsets.UTF_8));
                 main.postDelayed(this, PING_MS);
             }
@@ -1264,7 +1277,7 @@ public class TakPlugin extends Plugin {
         // control character, a lone surrogate) is refused rather than quietly becoming another uid, or uid="".
         String uid = w.optString("uid", "");
         String type = w.optString("type", ""), how = w.optString("how", "");
-        if (!uid.equals(strip(uid)) || !UID_OK.matcher(uid).matches() || uid.length() > MAX_UID) throw new Refused("bad_event");
+        if (!uid.equals(strip(uid)) || !UID_OK.matcher(uid).matches()) throw new Refused("bad_event");
         boolean known = "u-rb-a".equals(type) || "t-x-d-d".equals(type);
         if (!known) for (Pattern p : TYPES) if (p.matcher(type).matches()) { known = true; break; }
         if (!known) throw new Refused("bad_event");
@@ -1300,14 +1313,13 @@ public class TakPlugin extends Plugin {
         b.append('<').append(name);
         JSONObject attrs = n.optJSONObject("attrs");
         if (attrs != null) {
-            for (Iterable<String> it = () -> attrs.keys(); ; ) {
-                for (String k : it) {
-                    if (!NODE_NAME.matcher(k).matches()) throw new Refused("bad_event");
-                    String v = attrs.isNull(k) ? "" : String.valueOf(attrs.opt(k));
-                    if (v.length() > MAX_VALUE) throw new Refused("bad_event");
-                    b.append(' ').append(k).append("=\"").append(xml(v, true)).append('"');
-                }
-                break;
+            for (Iterator<String> it = attrs.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!NODE_NAME.matcher(k).matches()) throw new Refused("bad_event");
+                String v = attrs.isNull(k) ? "" : String.valueOf(attrs.opt(k));
+                if (v.length() > MAX_VALUE) throw new Refused("bad_event");
+                if (b.length() > MAX_SEND) throw new Refused("too_large");
+                b.append(' ').append(k).append("=\"").append(xml(v, true)).append('"');
             }
         }
         JSONArray kids = n.optJSONArray("kids");
@@ -1351,7 +1363,6 @@ public class TakPlugin extends Plugin {
         closeDialog();
         held = null;
         io.shutdownNow();
-        net.shutdown();   // (not Now: a socket still to be closed is closed first)
     }
 
     // On the main thread: an open fingerprint dialog goes, and whoever is waiting for it is answered.
