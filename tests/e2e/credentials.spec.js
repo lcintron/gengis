@@ -140,7 +140,7 @@ test('a project an earlier version saved with it opens with its map, and is kept
 // other device as well, with nothing of the key whose name is broken in two in what goes there.
 test('a map source whose address is wrapped over lines draws here and on another device, without its key there', async ({ page, browser }) => {
   const xml = XML.replace('https://wms.example.com/wms?api_key=SECRET-A', '\n    https://wms.exam\n    ple.com/\n\twms?api\n    _key=SECRET-A\n').replace('&amp;token', '\n    &amp;to\n    ken');
-  const { asked } = await start(page);
+  const { asked, said } = await start(page);
   await page.evaluate(async t => {
     await MB.mapSources.importFiles([new File([t], 'ours.xml')]);
     MB.setBasemap('custom:' + MB.settings.providers[0].id);
@@ -155,6 +155,7 @@ test('a map source whose address is wrapped over lines draws here and on another
     return JSON.stringify(MB.serializeProject());
   });
   expect(text).not.toContain('SECRET');
+  expect(said.join('\n')).not.toContain('SECRET');
 
   const there = await (await browser.newContext({ baseURL: test.info().project.use.baseURL, serviceWorkers: 'block' })).newPage();
   const other = await start(there);

@@ -256,12 +256,15 @@ test('an address wrapped over lines is the same one: on both devices, saved by e
     assert.ok(!/SEC|RET/.test(JSON.stringify(out)));
   }
 
-  // a blended map's layers, and the {key} a source waits for
+  // a blended map's layers, a data layer, and the {key} a source waits for
   const layer = at => ({ type: 'xyz', url: 'https://' + at + '.example.com/{z}/\n{x}/{y}?to\nken=SECRET' });
   const blended = { id: 'm', name: 'm', type: 'multi', url: layer('a').url, alphas: [1, 1], sublayers: [layer('a'), layer('b')] };
   const { MB, used } = opens([], saved(blended));
   assert.deepEqual(plain(used.sublayers).map(l => l.url), ['a', 'b'].map(at => 'https://' + at + '.example.com/{z}/{x}/{y}?token=SECRET'));
   assert.deepEqual(plain(MB.serializeProject()).tileProviders[0].sublayers.map(l => l.url), ['a', 'b'].map(at => 'https://' + at + '.example.com/{z}/{x}/{y}?token={key}'));
+  const pads = Object.assign(saved(source('w', 'map=a')), { customDataSources: [{ id: 'c', name: 'Pads', url: 'https://d.example.com/\nFeatureServer/0?to\nken=SECRET' }] });
+  assert.equal(opens([], pads).MB.settings.dataServices[0].url, 'https://d.example.com/FeatureServer/0?token=SECRET');
+  assert.equal(plain(MB.withoutCredentials(pads)).customDataSources[0].url, 'https://d.example.com/FeatureServer/0?token={key}');
   assert.equal(opens([source('waits', 'ticket={k\ney}'), source('whole', 'ticket=1')], saved(source('waits', 'ticket={key}'))).used.id, 'whole');
 
   // any other control character: no address, as before
@@ -276,9 +279,12 @@ test('a credential is seen with the indentation of a wrapped line around its nam
       assert.ok(!JSON.stringify(out).includes('SECRET'), JSON.stringify(q) + ' -> ' + JSON.stringify(out.tileProviders));
       assert.deepEqual(out.tileProviders[0].wmsParams, { MAP: 'a b' });
     }
-    // and the source here is found again by what was written
-    MB.state.basemap = 'osm';
-    MB.loadProject(p);
-    assert.deepEqual([MB.state.basemap, MB.settings.providers.length], ['custom:w', 1]);
+    // and the source here is found again, by what was written and by what an earlier version stored, key and all
+    for (const file of [p, stored]) {
+      MB.state.basemap = 'osm';
+      MB.loadProject(plain(file));
+      assert.equal(MB.state.basemap, 'custom:w');
+      assert.deepEqual(plain(MB.settings.providers), [def]);
+    }
   }
 });

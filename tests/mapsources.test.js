@@ -1,6 +1,7 @@
 'use strict';
 // Map sources from a file that wraps its lines (js/mapsources.js): the address is read as the browser reads it, and a
-// source an earlier version took with the breaks in it is the same one. (With real files: tests/e2e/tiles.spec.js.)
+// source an earlier version took with the breaks in it is the same one. (With real files: tests/e2e/tiles.spec.js; in
+// a real browser: tests/e2e/credentials.spec.js.)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

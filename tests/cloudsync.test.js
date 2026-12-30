@@ -44,7 +44,7 @@ test('a project an earlier version stored with a credential in it is uploaded wi
 });
 
 test('every address of a stored project is uploaded without its credential, not only the base map\'s', async () => {
-  const url = 'https://a.example.com/x?map=a&authkey=SECRET', clean = 'https://a.example.com/x?map=a&authkey={key}', at = u => ({ sources: [{ kind: 'receiver', uri: u, enabled: true }] });
+  const url = 'https://a.example.com/\nx?map=a&authkey=SECRET&to\n  ken=SECRET', clean = 'https://a.example.com/x?map=a&authkey={key}&to  ken={key}', at = u => ({ sources: [{ kind: 'receiver', uri: u, enabled: true }] });
   const every = u => ({ basemap: { name: 'Ours', tiles: u }, tileProviders: [{ id: 'w', url: u }], customDataSources: [{ id: 'c', url: u }], dataSources: [{ uri: u, custom: true }],
     liveTraffic: at(u), vesselTraffic: at(u), drones: { connection: 'ws', uri: u } });
   const { server, app } = await connected({ projects: [project('p1', 'Alpha', 1, every(url))] });
