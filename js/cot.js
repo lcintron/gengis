@@ -992,7 +992,8 @@ window.MB = window.MB || {};
     if (!list.length) return 0;
     const now = Date.now(), known = knownUids(), style = MB.currentStyle;
     const geo = [], maps = [], feats = [], at = new Map(); // at: uid -> where its object is in feats
-    let skipped = 0, here = 0, more = 0, points = 0, name = '', told = 0; // told: files this already spoke about
+    const big = [];               // files too large to read at all, named in the message at the end
+    let skipped = 0, here = 0, more = 0, dense = 0, points = 0, name = '', told = 0; // told: a file this already spoke about
 
     // One event, read and turned into an object here and now. The same uid twice in one file: the later event wins,
     // as it does on the wire; what the project already has is counted apart from what could not be read at all.
@@ -1009,8 +1010,10 @@ window.MB = window.MB || {};
         if (r.item.time >= feats[was].time) { points += countPoints(d) - countPoints(feats[was].d); feats[was] = { d, time: r.item.time }; }
         return true;
       }
-      // Past what one import may hold: counted as left out, apart from what could not be read at all.
-      if (feats.length >= MAX_IMPORT || points >= MAX_IMPORT_POINTS) { more++; return true; }
+      // Past what one import may hold: counted as left out, and by which of the two bounds stopped it, apart from
+      // what could not be read at all.
+      if (feats.length >= MAX_IMPORT) { more++; return true; }
+      if (points >= MAX_IMPORT_POINTS) { dense++; return true; }
       points += countPoints(d);
       at.set(r.item.uid, feats.length);
       feats.push({ d, time: r.item.time });
@@ -1032,11 +1035,9 @@ window.MB = window.MB || {};
           if (r.maps.length) maps.push(f);
           if (!name) name = r.name || baseOf(f.name);
         } else {
-          if (+f.size > MAX_COT) { // (said with its name: a file that is never read must not look like an empty one)
-            toast('\u201c' + line(f.name, 64) + '\u201d is too large (' + Math.round(MAX_COT / 1048576) + ' MB at most)', 6000);
-            skipped++; told++;
-            continue;
-          }
+          // Never read, and named at the end (it must not look like a file with nothing in it, and a message of its
+          // own would be gone by the time the import says what it did).
+          if (+f.size > MAX_COT) { big.push(line(f.name, 64)); continue; }
           const dropped = scan(await f.text(), take); // (counted on its own: scan calls take, which counts as well)
           skipped += dropped;
           if (!name) name = baseOf(f.name);
@@ -1047,18 +1048,25 @@ window.MB = window.MB || {};
     // beside its events. They go the way a dropped file of that kind goes, and are no failure of this import.
     if (geo.length && MB.imports && MB.imports.openFiles) MB.imports.openFiles(geo, { routed: true }).catch(() => {});
     if (maps.length && MB.mapSources && MB.mapSources.importFiles) Promise.resolve(MB.mapSources.importFiles(maps)).catch(() => {});
+    // What one file this large is called, or how many there were.
+    const tooLarge = !big.length ? ''
+      : (big.length === 1 ? '\u201c' + big[0] + '\u201d is too large' : plural(big.length, 'file') + ' are too large')
+        + ' (' + Math.round(MAX_COT / 1048576) + ' MB at most)';
     const tail = (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : '')
       + (here ? ' · ' + here.toLocaleString() + ' already here' : '')
-      + (more ? ' · ' + more.toLocaleString() + ' more left out (' + MAX_IMPORT.toLocaleString() + ' at a time)' : '');
+      + (more ? ' · ' + more.toLocaleString() + ' more left out (' + MAX_IMPORT.toLocaleString() + ' at a time)' : '')
+      + (dense ? ' · ' + dense.toLocaleString() + ' left out (too many points for one import)' : '')
+      + (tooLarge ? ' · ' + tooLarge : '');
     if (!feats.length) {
-      if (here) toast('Already in this project: ' + plural(here, 'object') + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 5000);
+      if (here) toast('Already in this project: ' + plural(here, 'object') + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : '') + (tooLarge ? ' · ' + tooLarge : ''), 5000);
+      else if (tooLarge) toast(tooLarge + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 6000);
       else if (!told && !geo.length && !maps.length) toast(skipped ? 'Nothing to import: ' + skipped.toLocaleString() + ' of it could not be read' : 'No TAK objects in it', 5000);
       return 0;
     }
     // As many objects as a file layer copied into the project: past that it is asked about, since a project that
     // large is slower to edit and to save.
     if (feats.length >= MAX_IMPORT) {
-      const all = feats.length + more; // what the file really holds, not only what will fit
+      const all = feats.length + more + dense; // what the file really holds, not only what will fit
       const q = more ? 'This file holds ' + plural(all, 'object') + '. Import the first ' + feats.length.toLocaleString() + '?'
         : 'Import ' + plural(feats.length, 'object') + ' into the project?';
       if (MB.ask && !(await MB.ask(q + ' Projects this large are slower to edit and save.', 'Import', 'Cancel', { yesIcon: 'copy' }))) return 0;

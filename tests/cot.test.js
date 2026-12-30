@@ -1103,11 +1103,21 @@ test('a file of large events is turned into objects as it is read, and does not 
   assert.equal(a.seen.made[0].latlngs[0].length, 299, 'and the objects are all there, points and all');
 });
 
-test('a .cot file larger than a few megabytes is not read at all', async () => {
+test('a .cot file larger than a few megabytes is not read at all, and is named', async () => {
   const a = app();
-  const big = { name: 'huge.cot', size: 5 * 1048576, text: () => { throw new Error('it was read'); } };
-  assert.equal(await a.C.openFiles([big]), 0);
+  const big = n => ({ name: n, size: 5 * 1048576, text: () => { throw new Error('it was read'); } });
+  assert.equal(await a.C.openFiles([big('huge.cot')]), 0);
   assert.deepEqual(plain(a.toasts), ['\u201chuge.cot\u201d is too large (4 MB at most)'], 'said once, with the limit in it');
+  // picked with others: the import's own message names it too, so it is not lost behind the result
+  const b = app();
+  const n = await b.C.openFiles([big('huge.cot'), cotFile('one.cot', event({ uid: 'm1', type: 'b-m-p-s-m' }, "<contact callsign='One'/>"))]);
+  assert.equal(n, 1);
+  assert.deepEqual(plain(b.toasts), ['Imported 1 object from \u201cone\u201d \u00b7 \u201chuge.cot\u201d is too large (4 MB at most)'],
+    'the layer is named after the file that was read, and the one that was not is named too: ' + b.toasts.join(' '));
+  // several of them: how many, rather than every name
+  const c = app();
+  await c.C.openFiles([big('a.cot'), big('b.cot'), cotFile('one.cot', event({ uid: 'm1', type: 'b-m-p-s-m' }, "<contact callsign='One'/>"))]);
+  assert.match(c.toasts.join(' '), / \u00b7 2 files are too large \(4 MB at most\)$/, c.toasts.join(' '));
 });
 
 test('one import builds only so many points, however many the file holds', async () => {
@@ -1126,7 +1136,8 @@ test('one import builds only so many points, however many the file holds', async
   const points = a.seen.made.reduce((s2, d) => s2 + (d.latlngs ? (d.latlngs[0].length || d.latlngs.length) : 1), 0);
   assert.ok(n > 0 && n < 204, 'some of them, not all: ' + n);
   assert.ok(points <= 400000 + 2000, 'at most four hundred thousand points: ' + points);
-  assert.match(a.toasts.join(' '), / more left out \(5,000 at a time\)/, a.toasts.join(' '));
+  assert.match(a.toasts.join(' '), / left out \(too many points for one import\)/, a.toasts.join(' '));
+  assert.ok(!/at a time/.test(a.toasts.join(' ')), 'the points are what stopped it, not the count: ' + a.toasts.join(' '));
   assert.ok(ms < 60000, 'in ' + ms + ' ms');
 });
 
