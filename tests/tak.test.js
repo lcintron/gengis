@@ -228,6 +228,20 @@ test('the dialogs: one at a time per window, and a file that needs a password is
   assert.deepEqual(await othersTurn, { canceled: true });
   open[0]({ canceled: false, filePaths: [file] });
   assert.equal((await first).ok, true);
+  // a page that reloads itself while its dialog is open still has only that one
+  const again = [];
+  T.set({ dialog: { showOpenDialog: () => new Promise(res => again.push(res)), showMessageBox: electron.dialog.showMessageBox } });
+  const held = ask('tak:import', wc);
+  await until(() => again.length === 1, 'the dialog to open');
+  wc.listeners['did-start-navigation']({ isMainFrame: true, isSameDocument: false });
+  assert.deepEqual(await ask('tak:import', wc), { canceled: true }, 'a reload does not clear the guard');
+  assert.equal(again.length, 1, 'and opens no second dialog');
+  again[0]({ canceled: true });
+  assert.deepEqual(await held, { canceled: true });
+  const third = ask('tak:import', wc);
+  await until(() => again.length === 2, 'once it closed, asking opens a dialog again');
+  again[1]({ canceled: true });
+  assert.deepEqual(await third, { canceled: true });
   T.set({ dialog: electron.dialog });
   openAnswer = () => ({ canceled: true });
 
@@ -257,6 +271,46 @@ test('the dialogs: one at a time per window, and a file that needs a password is
   assert.deepEqual(await ask('tak:unlock-cert', at_once, { kind: 'client', password: 'no' }), { error: 'gone' });
   assert.equal(T.pending.size, 0, 'and the file is gone');
   assert.deepEqual(await ask('tak:unlock-cert', at_once, { kind: 'client', password: 'other-one' }), { error: 'gone' });
+});
+
+test('Forget while a file is being read wins: nothing is stored behind it', async () => {
+  freshStore('forgetrace');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: [] });
+  // the dialog is answered, and Forget comes while the file is being read
+  const file = await packageFile(pki);
+  const locked = await certs.p12({ certs: [pki.client.certDer], key: pki.client.keyDer, password: 'other-one', legacy: true });
+  const lockedFile = path.join(TMP, 'race.p12');
+  fs.writeFileSync(lockedFile, locked);
+  const after = () => ({ client: null, ca: [], kept: false, canEncrypt: true });
+
+  // importPackage
+  openAnswer = () => { const r = { canceled: false, filePaths: [file] }; call('tak:forget', wc); return r; };
+  assert.deepEqual(await ask('tak:import', wc), { canceled: true }, 'the package is not stored');
+  assert.deepEqual(await call('tak:state', wc), after());
+  // pickCert
+  openAnswer = () => { const r = { canceled: false, filePaths: [path.join(TMP, 'ca-race.pem')] }; call('tak:forget', wc); return r; };
+  fs.writeFileSync(path.join(TMP, 'ca-race.pem'), pki.root.certPem);
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'ca' }), { canceled: true });
+  assert.deepEqual(await call('tak:state', wc), after());
+  // unlockCert: the file is picked first, then Forget arrives while the password is being tried
+  openAnswer = () => ({ canceled: false, filePaths: [lockedFile] });
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'client' }), { needPassword: true });
+  const unlocking = ask('tak:unlock-cert', wc, { kind: 'client', password: 'other-one' });
+  await call('tak:forget', wc);
+  assert.deepEqual(await unlocking, { canceled: true }, 'the certificate is not stored');
+  assert.deepEqual(await call('tak:state', wc), after());
+  assert.equal(T.pending.size, 0, 'and Forget let the held file go');
+
+  // an unlock that finishes after another file was picked lets go of its own, not the new one
+  openAnswer = () => ({ canceled: false, filePaths: [lockedFile] });
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'client' }), { needPassword: true });
+  const mine = T.pending.get(wc.id);
+  const slow = ask('tak:unlock-cert', wc, { kind: 'client', password: 'no' });
+  T.pending.set(wc.id, { kind: 'client', buf: Buffer.from('another file'), at: Date.now(), tries: 0, busy: false });
+  assert.deepEqual(await slow, { error: 'bad_password' });
+  assert.notEqual(T.pending.get(wc.id), mine, 'the one picked later is still there');
+  assert.ok(T.pending.get(wc.id), 'and was not dropped by the older call');
 });
 
 test('a window may not ask to connect faster than it could use the answers', async () => {
@@ -924,6 +978,19 @@ test('whatever rubbish comes first, events arrive again within a bounded number 
   assert.ok(needed < 120, 'most rubbish does not even cost that: ' + needed + ' of 120 rounds did');
 });
 
+test('a read of any size is taken in pieces, so the caps hold whatever the socket hands over at once', () => {
+  // One read of 4 MB: nothing of it is an event, and the reader must not hold it all to find that out.
+  const link = fakeLink();
+  assert.deepEqual(framed(link, [Buffer.alloc(4 << 20, 0x79)]), []);
+  assert.ok(link.len < 65536 + 16, 'it kept no more than a read: ' + link.len);
+  // the same with an event over the cap in it, then a good one: one drop, and the good one arrives
+  const link2 = fakeLink();
+  const big = '<event uid="big" type="a-f-G"><detail><remarks>' + 'y'.repeat(2 << 20) + '</remarks></detail></event>';
+  assert.deepEqual(framed(link2, [Buffer.from(big + GOOD)]), [GOOD]);
+  assert.equal(link2.dropped, 1);
+  assert.ok(link2.len < 65536 + 16, 'and it gave the room back: ' + link2.len);
+});
+
 test('an event that is too large is dropped and counted, and the next one still arrives', () => {
   // just over the cap, and well over it, in one read and in many: the size that used to slip past was the one
   // that still fitted the reader's buffer
@@ -1126,9 +1193,9 @@ test('what the page asks to send is sent whole, or refused: nothing is quietly l
   assert.ok(one.xml.includes('<remarks>a line of remarks</remarks>'));
   assert.ok(one.xml.includes('<link uid="x"><point lat="1"/></link>'));
   assert.ok(one.xml.includes('time="2026-12-30T12:00:00.000Z"'));
-  // a value the page does not have is no attribute, not the word "null"
+  // a value the page has not got is written as an empty one, as the Android side writes it
   assert.ok(T.eventXml(wire({ detail: [node('contact', { callsign: 'Pat', team: null, role: undefined })] }), at).xml
-    .includes('<contact callsign="Pat"/>'));
+    .includes('<contact callsign="Pat" team="" role=""/>'));
 
   // what is refused
   refused({ detail: [node('event', { uid: 'ghost' })] }, 'an event inside an event');
@@ -1177,17 +1244,21 @@ test('what the page asks to send is sent whole, or refused: nothing is quietly l
   for (let i = 0; i < 200; i++) wide['a' + i] = i;
   assert.ok(T.eventXml(wire({ detail: [node('contact', wide)] }), at).xml.includes('a199="199"'));
 
-  // control characters are not XML at all, and the uid is what is left once they are gone
+  // a text or a value loses what XML cannot carry; a uid is taken as it stands or not at all, because another
+  // uid is another object
   assert.ok(T.eventXml(wire({ detail: [node('remarks', {}, [], 'a\u0007b\u0000c')] }), at).xml.includes('<remarks>abc</remarks>'));
   refused({ uid: '\ud800' }, 'a uid of a lone surrogate');
   refused({ uid: '\u0001\u0002' }, 'a uid of nothing but characters XML cannot carry');
-  assert.ok(T.eventXml(wire({ uid: 'keep\ud800me' }), at).xml.includes('uid="keepme"'));
+  refused({ uid: 'keep\ud800me' }, 'a uid with a lone surrogate in it');
+  refused({ uid: 'keep\u0007me' }, 'a uid with a control character in it');
+  refused({ uid: 'keep\uffffme' }, 'a uid with a character XML forbids');
+  assert.ok(T.eventXml(wire({ uid: 'GenGIS-7-9 caf\u00e9 \ud83d\ude80' }), at).xml.includes('uid="GenGIS-7-9 caf\u00e9 \ud83d\ude80"'), 'a uid that is fine goes as it is');
   // the white space of a value survives the trip: a reader would turn the characters themselves into spaces
   assert.ok(T.eventXml(wire({ detail: [node('contact', { callsign: 'a\tb\nc\rd' })] }), at).xml
     .includes('callsign="a&#9;b&#10;c&#13;d"'));
 
   // a height or an error that is missing or past what CoT can say is unknown, and that is not a refusal
-  assert.ok(T.eventXml(wire({ hae: 1e300, ce: -5, le: null }), at).xml.includes('hae="9999999.0" ce="0.0" le="9999999.0"'));
+  assert.ok(T.eventXml(wire({ hae: 1e300, ce: -5, le: null }), at).xml.includes('hae="9999999.0" ce="9999999.0" le="9999999.0"'), 'an error below none is no error');
   assert.ok(T.eventXml(wire({ hae: -1e300, ce: 2, le: 3 }), at).xml.includes('hae="9999999.0" ce="2.0" le="3.0"'));
   assert.ok(T.eventXml(wire({ hae: -120.5, ce: 9.5, le: NaN }), at).xml.includes('hae="-120.5" ce="9.5" le="9999999.0"'), 'below sea level is a height');
 

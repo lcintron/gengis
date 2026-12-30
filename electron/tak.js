@@ -233,9 +233,12 @@ function hold(id, kind, buf) {
   setTimeout(() => { const p = pending.get(id); if (p && now() - p.at >= HOLD_MS - 1) pending.delete(id); }, HOLD_MS).unref();
 }
 
-async function useFile(kind, buf, password) {
+// Reading a file takes a while (the password derivations), and the user may press Forget while it runs: then
+// what was asked for is no longer wanted, and nothing is stored. `era` is the count taken before the wait.
+async function useFile(kind, buf, password, era) {
   const r = await readCertFile(buf, password);
   if (r.error) return r;
+  if (era !== undefined && era !== forgotten) return { canceled: true };
   if (kind === 'client') return keepClient(r.certs, r.key);
   return keepCa(r.certs);
 }
@@ -329,7 +332,7 @@ async function readTried(buf, named) {
 }
 
 // config.pref plus the two .p12 files it names. Stream 0 only: the others are another server's.
-async function readPackage(buf) {
+async function readPackage(buf, era) {
   if (buf.length > PKG_TOTAL) return { error: 'too_large' };
   const entries = zipEntries(buf);
   if (!entries) return { error: 'bad_file' };
@@ -359,6 +362,7 @@ async function readPackage(buf) {
   if (!caBuf || !clientBuf) return { error: 'bad_file' };
   // Both files are read and checked before either is kept: a package with a good truststore and a client
   // certificate that has expired (or whose password is wrong) leaves what was there untouched.
+  const was = era === undefined ? forgotten : era;
   const caRead = await readTried(caBuf, value('caPassword0'));
   if (caRead.error) return { error: caRead.error };
   const clientRead = await readTried(clientBuf, value('clientPassword0'));
@@ -367,6 +371,7 @@ async function readPackage(buf) {
   if (ca.error) return { error: ca.error };
   const client = readyClient(clientRead.certs, clientRead.key);
   if (client.error) return { error: client.error };
+  if (was !== forgotten) return { canceled: true }; // Forget, while the package was being read
   keep({ ca: ca.ca, client: client.client });
   return { ok: true, host, port, name: (value('description0') || host).slice(0, 64), state: state() };
 }
@@ -530,7 +535,7 @@ function deliver(link, bytes) {
  * XML declaration, or an <event> tag that carries a uid. While it is waiting it enters nothing: a comment or a
  * CDATA section cannot start there, because the bytes that opened one may well be part of what was dropped.
  * That is what keeps a stream of rubbish from silencing the link for good: whatever came before, events arrive
- * again within MAX_EVENT bytes plus one event.
+ * again within MAX_EVENT bytes, plus one read and one event.
  *
  * A declaration inside an unfinished event is a point to trust by itself: the server has started a new document,
  * so what was being collected is gone. When a long event is dropped, an event nested inside what is left of it
@@ -543,7 +548,7 @@ const PI_END = Buffer.from('?>'), DECL_OPEN = Buffer.from('<?xml');
 const AFTER_TAG = new Set([0x20, 0x09, 0x0d, 0x0a, 0x3e, 0x2f]); // space, tab, CR, LF, '>', '/'
 const isWs = c => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
 const same = (buf, at, tag) => at + tag.length <= buf.length && buf.compare(tag, 0, tag.length, at, at + tag.length) === 0;
-const START_ROOM = 8192;
+const START_ROOM = 8192, READ_MAX = 65536; // what the reader starts with, and the most it looks at in one go
 
 // The reader's state, which has to survive between reads. `buf` is a buffer that grows: reads are appended to it
 // rather than a new buffer being made for each, which matters when they arrive a few bytes at a time.
@@ -559,7 +564,16 @@ function append(link, chunk) {
   link.len += chunk.length;
 }
 
+// A read of any size, taken in pieces of at most READ_MAX: the caps are then checked at least that often,
+// whatever the socket hands over at once.
 function frame(link, chunk) {
+  if (chunk.length > READ_MAX) {
+    for (let at = 0; at < chunk.length; at += READ_MAX) frameOne(link, chunk.subarray(at, at + READ_MAX));
+    return;
+  }
+  frameOne(link, chunk);
+}
+function frameOne(link, chunk) {
   append(link, chunk);
   const b = link.buf.subarray(0, link.len); // (a view: nothing is copied, and the length does not change below)
   for (;;) {
@@ -707,7 +721,7 @@ function trim(link, upto) {
   if (link.start >= 0) link.start = Math.max(0, link.start - upto);
   if (link.tagAt >= 0) link.tagAt = Math.max(0, link.tagAt - upto);
   // After a long event the room it needed is given back.
-  if (link.buf.length > (1 << 20) && link.len < START_ROOM) {
+  if (link.buf.length > READ_MAX && link.len < START_ROOM) {
     const small = Buffer.alloc(START_ROOM);
     link.buf.copy(small, 0, 0, link.len);
     link.buf = small;
@@ -724,6 +738,7 @@ const esc = s => clean(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/
   .replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
 const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 const unknownOver = v => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= UNKNOWN ? v : UNKNOWN);
+const error = v => { const n = unknownOver(v); return n < 0 ? UNKNOWN : n; }; // an error cannot be less than none
 const stamp = t => new Date(t).toISOString();
 
 // The detail the page hands over, written node by node. Anything that does not keep to the rules is refused, not
@@ -745,9 +760,9 @@ function detailXml(nodes) {
     let out = '<' + name;
     for (const k of Object.keys(attrs)) {
       const v = attrs[k];
-      if (v == null) continue; // a value the page does not have is no attribute at all
       if (!NAME_OK.test(k) || /^xmlns(:|$)/i.test(k)) { bad = 'bad_event'; return ''; }
-      const value = typeof v === 'string' ? v : JSON.stringify(v); // a number, a flag, a list: as JSON
+      // A value the page has not got is written as an empty one, as the Android side writes it.
+      const value = v == null ? '' : (typeof v === 'string' ? v : JSON.stringify(v)); // a number, a flag, a list: as JSON
       if (value === undefined) continue;
       if (value.length > MAX_VALUE) { bad = 'bad_event'; return ''; }
       out += ' ' + k + '="' + esc(value) + '"';
@@ -770,10 +785,10 @@ function detailXml(nodes) {
 // A Wire from the page (js/cot.js) checked value by value, then written here: the page never hands over XML.
 function eventXml(w, at) {
   if (!w || typeof w !== 'object') return { error: 'bad_event' };
-  // The uid is checked after the characters XML cannot carry are dropped: what is left has to be a uid, so a
-  // string of nothing but those characters is refused rather than sent as uid="".
-  const uid = clean(typeof w.uid === 'string' ? w.uid : '');
-  if (!uid || uid.length > 128 || /[\0-\x1F\x7F]/.test(uid)) return { error: 'bad_event' };
+  // A uid goes out as the page gave it or not at all: one holding a control character, a lone surrogate or
+  // anything else XML cannot carry is refused, never quietly changed into another uid.
+  const uid = typeof w.uid === 'string' ? w.uid : '';
+  if (!uid || uid.length > 128 || /[\0-\x1F\x7F]/.test(uid) || clean(uid) !== uid) return { error: 'bad_event' };
   const type = typeof w.type === 'string' ? w.type : '';
   if (!type || type.length > 64 || !TYPE_OK.some(re => re.test(type))) return { error: 'bad_event' };
   // No `how` at all is the usual case (the page does not always know); one that is not a how is refused.
@@ -785,7 +800,7 @@ function eventXml(w, at) {
   if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return { error: 'bad_event' };
   // A height or an error that is missing, is not a number, or is past what CoT can say, is unknown - which CoT
   // writes as 9999999. Those are not a reason to refuse an event.
-  const hae = unknownOver(w.hae), ce = Math.max(0, unknownOver(w.ce)), le = Math.max(0, unknownOver(w.le));
+  const hae = unknownOver(w.hae), ce = error(w.ce), le = error(w.le);
   const detail = detailXml(w.detail);
   if (detail.error) return { error: detail.error };
   const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -866,21 +881,24 @@ function readSmall(file, max) {
 }
 
 async function importPackage(win, id) {
+  const era = forgotten; // (the dialog is a wait too: a Forget while it is open counts)
   const hook = hidden('GENGIS_TAK_TEST_PACKAGE');
   const file = hook || await oneAtATime(id, () => openFile(win, [{ name: 'Connection package', extensions: ['zip'] }]));
   if (!file || typeof file !== 'string') return { canceled: true };
   const got = readSmall(file, PKG_TOTAL);
   if (got.error) return { error: got.error };
-  return readPackage(got.buf);
+  return readPackage(got.buf, era);
 }
 
 async function pickCert(win, id, kind) {
+  const era = forgotten; // (the dialog is a wait too: a Forget while it is open counts)
   const file = await oneAtATime(id, () => openFile(win, [{ name: 'Certificate', extensions: ['p12', 'pfx', 'pem', 'crt', 'cer'] }]));
   if (!file || typeof file !== 'string') return { canceled: true };
   const got = readSmall(file, MAX_CERT_FILE);
   if (got.error) return { error: got.error };
   for (const pw of TRY_PASSWORDS) {
-    const r = await useFile(kind, got.buf, pw);
+    const r = await useFile(kind, got.buf, pw, era);
+    if (r.canceled) return { canceled: true }; // Forget, while this was being read
     if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
     if (r.error !== 'bad_password') return { error: r.error };
   }
@@ -898,11 +916,15 @@ async function unlockCert(id, kind, password) {
   if (held.busy) return { error: 'busy' };
   if (++held.tries > MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
   held.busy = true;
+  const era = forgotten;
   let r;
-  try { r = await useFile(kind, held.buf, password); } finally { held.busy = false; }
-  if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
+  try { r = await useFile(kind, held.buf, password, era); } finally { held.busy = false; }
+  // Only this file is let go: by now the window may be holding another one, picked while this was being read.
+  const drop = () => { if (pending.get(id) === held) pending.delete(id); };
+  if (r.canceled) { drop(); return { canceled: true }; }
+  if (r.ok) { drop(); return { ok: true, state: state() }; }
   // Guessing is not what this is for: after a few wrong passwords the file is let go and has to be picked again.
-  if (r.error === 'bad_password' && held.tries >= MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
+  if (r.error === 'bad_password' && held.tries >= MAX_TRIES) { drop(); return { error: 'gone' }; }
   return { error: r.error };
 }
 
@@ -940,10 +962,12 @@ async function confirmPin(win, id, host, port) {
 
 /* ---------- the page's door ---------- */
 // A page that is gone (reloaded, navigated away, closed) leaves nothing of its own behind.
-function forgetWindow(wc) {
+function forgetWindow(wc, gone) {
   pending.delete(wc.id);
   attempts.delete(wc.id);
-  asking.delete(wc.id);
+  // The dialog this window has open belongs to the window, not to the page: a page that reloads itself must not
+  // be able to put a second one in front of the user. It is let go when the dialog closes, or with the window.
+  if (gone) asking.delete(wc.id);
   close(wc.id);
 }
 function validate(o) {
@@ -966,7 +990,7 @@ function register() {
     if (!watched.has(wc)) {
       watched.add(wc);
       wc.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) forgetWindow(wc); }); // a reload too
-      wc.once('destroyed', () => forgetWindow(wc));
+      wc.once('destroyed', () => forgetWindow(wc, true));
     }
     try { return await fn(wc, ...args); } catch (err) { return { error: 'failed' }; } // no message ever crosses
   });
