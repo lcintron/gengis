@@ -288,7 +288,9 @@ public class TakPlugin extends Plugin {
         work(call, () -> {
             ensureLoaded();
             // "gone": the file the password is for is no longer held — it was never picked, or the five minutes or
-            // the five tries ran out, or it was forgotten. ("expired" says that a certificate has expired, nothing else.)
+            // the five tries ran out, or it was forgotten. ("expired" says that a certificate has expired, nothing
+            // else.) Every call runs on the one io thread, so however many the page makes at once, each sees what the
+            // one before it left: the fifth wrong password drops the file and the rest are told it is gone.
             Held h = held;
             if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; throw new Refused("gone"); }
             try {
@@ -1132,6 +1134,9 @@ public class TakPlugin extends Plugin {
                     if (first == '?') {
                         if (f.depth > 0) { dropped(l, 1); f.reset(true); }   // a declaration inside an event
                         f.state = Frames.PI; f.match = 0; f.head = 0; f.xml = true;
+                    } else if (f.resync && first != 'e') {
+                        f.reset(true);   // starting again: only a declaration or an <event counts, and nothing is
+                                         // entered that would be read to an end of its own (a comment, CDATA, a tag)
                     } else if (first == '!') {
                         if (f.tokLen >= 3 && f.tok[1] == '-' && f.tok[2] == '-') { f.state = Frames.COMMENT; f.match = 0; }
                         else if (is(f.tok, "![CDATA[") && f.tokLen >= 8) { f.state = Frames.CDATA; f.match = 0; }
@@ -1140,7 +1145,7 @@ public class TakPlugin extends Plugin {
                         if (!starts(f.tok, f.tokLen, "/event")) { f.tag(false); tagByte(l, f, b); }
                         else if (f.tokLen == 6) { f.state = Frames.CLOSE; }
                     } else if (!starts(f.tok, f.tokLen, "event")) {
-                        f.tag(false); tagByte(l, f, b);
+                        if (f.resync) f.reset(true); else { f.tag(false); tagByte(l, f, b); }
                     } else if (f.tokLen == 5) {
                         f.tag(true);
                     }
