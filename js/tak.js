@@ -81,8 +81,9 @@ window.MB = window.MB || {};
     BACKGROUND: () => 'Paused while the app was in the background.',
     FAILED: () => 'Connection failed. Retrying.'
   };
-  // What a request the bridge refused outright says: nothing will ask again, so the line must not promise a retry.
-  const STOPPED = 'Connection failed. Not connected.';
+  // What a request the bridge refused outright says: the address is not one the link can use at all (the page keeps
+  // to the same grammar, so this is the last net under it). Nothing will ask again, so no retry is promised.
+  const STOPPED = at => `Cannot connect to ${at}. Check the address.`;
   // Nothing is gained by asking again after these: the user has something to do first.
   const NO_RETRY = ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED', 'CLIENT_REJECTED', 'NOT_TLS'];
   const CHECK_CODES = ['NAME_MISMATCH', 'PIN_CHANGED']; // the fingerprint can be confirmed for these
@@ -182,12 +183,41 @@ window.MB = window.MB || {};
   }
   const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 
+  /* What an address may be, letter for letter the grammar the native links take (electron/tak.js: validate, and
+   * TakPlugin.java). The page holds to the same rule so that a name they would refuse is seen here, where the
+   * panel can ask for an address, instead of becoming a connection nobody can explain. */
+  const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+  // An address in brackets is an IPv6 one or nothing: groups of up to four hex digits, "::" once, and the last
+  // group may be written as IPv4 ("::ffff:192.168.0.1"). No zone id: what it means depends on the system.
+  function isIPv6(s) {
+    if (!s || s.length > 45 || /[^0-9a-f:.]/i.test(s)) return false;
+    const halves = s.split('::');
+    if (halves.length > 2) return false;
+    let groups = 0;
+    for (let i = 0; i < halves.length; i++) {
+      const bits = halves[i] ? halves[i].split(':') : [];
+      for (let k = 0; k < bits.length; k++) {
+        const b = bits[k];
+        if (i === halves.length - 1 && k === bits.length - 1 && b.includes('.')) { // the IPv4 tail: two groups
+          const n = b.split('.');
+          if (n.length !== 4 || !n.every(v => /^\d{1,3}$/.test(v) && +v <= 255 && (v === '0' || v[0] !== '0'))) return false;
+          groups += 2;
+          continue;
+        }
+        if (!/^[0-9a-f]{1,4}$/i.test(b)) return false;
+        groups++;
+      }
+    }
+    return halves.length === 2 ? groups <= 7 : groups === 8; // "::" stands for a group at least
+  }
   // "192.168.1.20:8089", "takserver.example", "[::1]:8089" -> { host, port }; null when it is not an address.
   function parseAddr(input, dfltPort) {
     const s = String(input == null ? '' : input).trim().replace(/^ssl:\/*/i, '').replace(/\/+$/, '');
     if (!s) return null;
-    const m = s.match(/^\[([0-9a-f:.]+)\](?::(\d+))?$/i) || s.match(/^([a-z0-9.-]+)(?::(\d+))?$/i);
+    const six = s.match(/^\[([0-9a-f:.]+)\](?::(\d+))?$/i);
+    const m = six || s.match(/^([a-z0-9.-]+)(?::(\d+))?$/i);
     if (!m) return null;
+    if (!(six ? isIPv6(m[1]) : HOSTNAME.test(m[1]))) return null;
     const port = m[2] ? +m[2] : (dfltPort || 8089);
     if (!(port >= 1 && port <= 65535)) return null;
     return { host: m[1], port };
@@ -208,7 +238,7 @@ window.MB = window.MB || {};
     items: new Map(),   // uid -> { item, seen, marker, shape, box, ... }
     selected: null, popup: null, dirty: false, capped: 0,
     drawn: { symbols: 0, shapes: 0, contacts: 0 },
-    cert: null,         // what native code holds: { client, ca, kept, canEncrypt }
+    cert: null,         // what native code holds: { client, ca, kept } - no call of it touches the secret store
     busy: false,        // a native call is running: its buttons are not pressed again meanwhile
     rt: {
       on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0, stopped: false,
@@ -366,10 +396,13 @@ window.MB = window.MB || {};
       this.hangUp();
       const t = parseAddr(cf.host, cf.port);
       rt.waitVisible = false; rt.waitOnline = false; // whatever it was waiting for, it is trying now
+      // What the last attempt said is over, even where there is nothing to try: an address taken out of the box
+      // must not leave the red of the one before it.
+      rt.code = null; rt.stopped = false;
       if (!b || !t || !rt.on) return;
       if (this.offline(t.host)) { rt.waitOnline = true; this.tickStatus(); return; }
       const token = rt.token = ++rt.seq;
-      rt.at = where(t); rt.link = 'connecting'; rt.code = null; rt.stopped = false; rt.peer = null; rt.openAt = 0; rt.heard = false;
+      rt.at = where(t); rt.link = 'connecting'; rt.peer = null; rt.openAt = 0; rt.heard = false;
       // Usually the call answers { ok: true } and the outcome comes as a status event; an { error } is the call
       // itself refusing, and a refused request would be refused again just the same.
       b.connect(token, t.host, t.port).then(res => {
@@ -639,7 +672,8 @@ window.MB = window.MB || {};
         const size = dot ? DOT : SIZE;
         // The frame and the label stay upright to the screen; only the course arrow lies on the ground, so it keeps
         // its direction while the map is turned (css .mb-ground-angle).
-        const html = dot ? '<i class="mb-tak-dot"></i>'
+        // (the inner element is the dot itself; the marker around it carries mb-tak-dot as its kind, and draws nothing)
+        const html = dot ? '<i class="mb-tak-pip"></i>'
           // (the arrow starts hidden: a contact whose course nobody knows must not show one pointing north)
           : `<i class="mb-tak-dir mb-ground-angle" hidden><svg viewBox="0 0 32 32" aria-hidden="true">${ARROW}</svg></i>` +
             `<i class="mb-tak-sym"><svg viewBox="0 0 32 32" aria-hidden="true">${FRAMES[aff]}</svg></i><span class="mb-tak-label"></span>`;
@@ -1110,7 +1144,7 @@ window.MB = window.MB || {};
       if (this.cert && this.cert.client && this.cert.kept === false) tail.push('This device cannot encrypt the certificate, so it is kept until the app closes');
       const end = t => t + (tail.length ? ' · ' + tail.join(' · ') : '');
       if (rt.link === 'closed' && rt.code) {
-        if (rt.stopped) return STOPPED; // the bridge refused the request itself: nothing is waiting to be tried again
+        if (rt.stopped) return STOPPED(rt.at || where(at)); // the bridge refused the request itself: nothing is waiting
         // With TLS 1.3 a server that will not have this client often says nothing at all and closes: three links
         // that opened and went in a breath say so, rather than "reconnecting" over and over.
         if (rt.quick >= 3 && (rt.code === 'CLOSED' || rt.code === 'RESET')) return 'The server closes the connection right away. It may not accept your certificate.';

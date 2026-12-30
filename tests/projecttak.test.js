@@ -124,7 +124,10 @@ test('whatever a stored project holds under an object\'s tak, a file is written 
     features: [
       { id: 'f1', type: 'marker', latlng: [1, 2], style: {}, tak: { uid: 'ATAK-9', type: 'b-m-p-s-m', host: '10.9.8.7:8089', callsign: 'RANGER-7', sent: true } },
       { id: 'f2', type: 'marker', latlng: [1, 2], style: {}, tak: 'ATAK-8' },
-      { id: 'f3', type: 'marker', latlng: [1, 2], style: {} }
+      { id: 'f3', type: 'marker', latlng: [1, 2], style: {} },
+      { id: 'f4', type: 'marker', latlng: [1, 2], style: {}, tak: { uid: 'u'.repeat(200), type: 'b-m-p-s-m' } },
+      { id: 'f5', type: 'marker', latlng: [1, 2], style: {}, tak: { uid: 7, type: 9 } },
+      { id: 'f6', type: 'marker', latlng: [1, 2], style: {}, tak: { uid: 'ATAK-7' } }
     ]
   };
   const before = plain(stored);
@@ -132,6 +135,10 @@ test('whatever a stored project holds under an object\'s tak, a file is written 
   assert.deepEqual(out.features[0].tak, { uid: 'ATAK-9', type: 'b-m-p-s-m' });
   assert.equal(out.features[1].tak, undefined, 'a tak that is no reference at all is none');
   assert.equal('tak' in out.features[2], false);
+  // the same check MB.addFeature makes when one is opened: two strings, each within the lengths MB.cot allows
+  assert.equal('tak' in out.features[3], false, 'a uid past the limit is no reference');
+  assert.equal('tak' in out.features[4], false, 'nor are numbers');
+  assert.equal('tak' in out.features[5], false, 'nor half of one');
   for (const secret of SECRETS) assert.ok(!JSON.stringify(out).includes(secret), 'and nothing of it reaches the file: ' + secret);
   assert.deepEqual(stored, before, 'the stored copy is left as it was');
   // (and an object opened on this device keeps those two fields only: tests/cot.test.js, through MB.addFeature)

@@ -390,7 +390,7 @@ public class TakPlugin extends Plugin {
         String host = call.getString("host", "");
         Integer port = call.getInt("port");
         if (host == null || host.isEmpty() || port == null || port < 1 || port > 65535) { fail(call, "bad_request"); return; }
-        final String at = host + ":" + port;
+        final String at = pinKey(host, port);
         final JSObject peer;
         synchronized (refused) { peer = refused.get(at); }
         if (peer == null) { fail(call, "nothing_to_confirm"); return; }
@@ -876,6 +876,12 @@ public class TakPlugin extends Plugin {
         writeStore();
     }
 
+    // Which server a fingerprint belongs to: 'host:port', the host in lower case, so that a name typed "TakServer"
+    // and one typed "takserver" are the same server (electron/tak.js keys them the same way).
+    private static String pinKey(String host, int port) {
+        return (host == null ? "" : host.toLowerCase(java.util.Locale.ROOT)) + ":" + port;
+    }
+
     private void savePins() {
         JSONObject o = new JSONObject();
         synchronized (pins) {
@@ -887,10 +893,15 @@ public class TakPlugin extends Plugin {
         writeStore();
     }
 
-    private static SecretKey key() throws GeneralSecurityException, IOException {
+    /* The key the client's file is kept under. It is made where something is really being stored (make: true) and
+     * nowhere else: a device that has no TAK certificate - which is most of them - never gets a key in its keystore
+     * for an app it only ever drew maps with, and after Forget nothing puts one back until a certificate is
+     * imported again. Reading answers null where there is none: whatever was kept under it cannot be read anyway. */
+    private static SecretKey key(boolean make) throws GeneralSecurityException, IOException {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+        if (!make) return null;
         KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         g.init(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -902,7 +913,7 @@ public class TakPlugin extends Plugin {
 
     private static String encrypt(String s) throws GeneralSecurityException, IOException {
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, key());
+        c.init(Cipher.ENCRYPT_MODE, key(true));
         byte[] iv = c.getIV(), ct = c.doFinal(s.getBytes(StandardCharsets.UTF_8));
         byte[] out = new byte[1 + iv.length + ct.length];
         out[0] = (byte) iv.length;
@@ -914,28 +925,27 @@ public class TakPlugin extends Plugin {
     // null when it cannot be read (a backup restored on another device, a key gone): the certificate is picked again.
     private static String decrypt(String b) {
         try {
+            SecretKey k = key(false);
+            if (k == null) return null;   // no key: what was kept under it could not be read either way
             byte[] all = Base64.decode(b, Base64.NO_WRAP);
             int n = all[0];
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, all, 1, n));
+            c.init(Cipher.DECRYPT_MODE, k, new GCMParameterSpec(128, all, 1, n));
             return new String(c.doFinal(all, 1 + n, all.length - 1 - n), StandardCharsets.UTF_8);
         } catch (Exception e) {
             return null;
         }
     }
 
-    private static boolean canEncrypt() {
-        try { return key() != null; } catch (Exception e) { return false; }
-    }
-
+    // What the page is told; the one call it makes at every start. It reads what is stored and nothing else: no
+    // keystore key is made or asked for here (electron/tak.js keeps to the same rule with safeStorage).
     private JSObject stateObject() {
         JSObject o = new JSObject();
         o.put("client", clientSummary == null ? JSONObject.NULL : clientSummary);   // null, not a missing key
         JSArray ca = new JSArray();
         for (X509Certificate c : caCerts) ca.put(summary(c));
         o.put("ca", ca);
-        o.put("kept", clientOnDisk);
-        o.put("canEncrypt", canEncrypt());
+        o.put("kept", clientOnDisk);   // false while it is held for this session only, and while there is none
         return o;
     }
 
@@ -997,7 +1007,7 @@ public class TakPlugin extends Plugin {
             if (chain.length == 0 || !(chain[0] instanceof X509Certificate)) { close(l, "FAILED", null); return; }
             X509Certificate peer = (X509Certificate) chain[0];
             String fp = fingerprint(peer);
-            String at = l.host + ":" + l.port;
+            String at = pinKey(l.host, l.port);
             String pin;
             synchronized (pins) { pin = pins.get(at); }
             // The socket checks no name by itself. Android's own verifier wants a matching subjectAltName (on older
@@ -1032,7 +1042,7 @@ public class TakPlugin extends Plugin {
             // the server's certificate was seen and refused on its own account: what was kept for confirmPin is
             // about this handshake, not the last one (a network failure leaves it as it was)
             if ("UNTRUSTED".equals(why) || "SERVER_CERT_EXPIRED".equals(why)) {
-                synchronized (refused) { refused.remove(l.host + ":" + l.port); }
+                synchronized (refused) { refused.remove(pinKey(l.host, l.port)); }
             }
             close(l, why, null);
         }

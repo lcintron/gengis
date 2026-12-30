@@ -86,6 +86,7 @@ const memory = { client: null }; // { certPem, keyPem } where the system offers 
 const storeFile = () => env.file || path.join(app.getPath('userData'), 'tak.json');
 // Whether the system really encrypts. On Linux without a keyring, Electron falls back to "basic_text", which is
 // a fixed key in the source of Chromium: that is not encryption, and the certificate stays in memory instead.
+// Asked only where something is about to be stored: the question itself can open the system's keyring.
 function canEncrypt() {
   const store = env.encryption || safeStorage;
   try {
@@ -121,6 +122,10 @@ function summary(der) {
   return { subject: cnOf(x.subject), issuer: cnOf(x.issuer), validTo: Date.parse(x.validTo) || 0, fingerprint: x.fingerprint256 };
 }
 
+/* What the page is told, and the one call it makes at every start: it must cost nothing on a device that has no
+ * TAK certificate at all. Nothing of the system's secret store is touched unless something is really stored -
+ * asking it whether it can encrypt is enough to bring up a keyring or Keychain prompt on Linux and macOS, and a
+ * user who never set up TAK must never see one. */
 function state() {
   const st = readStore();
   // A stored certificate that cannot be decrypted any more (the system's key is gone, another account, another
@@ -129,8 +134,8 @@ function state() {
   return {
     client: (usable && usable.summary) || null,
     ca: (st.ca && Array.isArray(st.ca.summaries) ? st.ca.summaries : []).slice(0, 16),
-    kept: !!(usable && !memory.client),
-    canEncrypt: canEncrypt()
+    // false while the certificate is in memory for this session only (the page says so), and while there is none
+    kept: !!(usable && !memory.client)
   };
 }
 const readable = text => { try { return !!JSON.parse(dec(text)).keyPem; } catch (e) { return false; } };

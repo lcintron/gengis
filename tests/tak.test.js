@@ -13,7 +13,7 @@ const path = require('path');
 const TMP = fs.mkdtempSync(path.join(__dirname, '.tmp-tak-')); // (a folder of this run's own; removed afterwards)
 const handlers = {};
 let encryption = true, packaged = false, backend = 'kwallet5';
-const dialogCalls = [];
+const dialogCalls = [], secret = []; // (secret: every call made to the system's secret store)
 let openAnswer = () => ({ canceled: true }), messageAnswer = () => ({ response: 1 });
 const electron = {
   app: { getPath: () => TMP, get isPackaged() { return packaged; } },
@@ -22,11 +22,13 @@ const electron = {
     showOpenDialog: async (win, o) => { dialogCalls.push({ kind: 'open', o }); return openAnswer(o); },
     showMessageBox: async (win, o) => { dialogCalls.push({ kind: 'message', o }); return messageAnswer(o); }
   },
+  // every call of it is written down: on Linux and macOS asking the system's secret store anything at all can put
+  // a keyring or Keychain prompt in front of the user, so a device with no TAK certificate must ask it nothing
   safeStorage: {
-    isEncryptionAvailable: () => encryption,
-    getSelectedStorageBackend: () => backend,
-    encryptString: s => Buffer.from('ENC(' + Buffer.from(s).toString('hex') + ')'),
-    decryptString: b => Buffer.from(/^ENC\((.*)\)$/.exec(b.toString())[1], 'hex').toString()
+    isEncryptionAvailable: () => { secret.push('isEncryptionAvailable'); return encryption; },
+    getSelectedStorageBackend: () => { secret.push('getSelectedStorageBackend'); return backend; },
+    encryptString: s => { secret.push('encryptString'); return Buffer.from('ENC(' + Buffer.from(s).toString('hex') + ')'); },
+    decryptString: b => { secret.push('decryptString'); return Buffer.from(/^ENC\((.*)\)$/.exec(b.toString())[1], 'hex').toString(); }
   },
   BrowserWindow: { fromWebContents: () => null },
   shell: {}, net: {}
@@ -145,7 +147,36 @@ test('only the app\'s own page in the main frame may ask, and every argument is 
   assert.equal((await call('tak:unlock-cert', wc, { kind: 'client', password: 'x'.repeat(257) })).error, 'bad_request');
   assert.equal((await call('tak:ping', wc, { token: 1, on: 'yes' })).error, 'bad_request');
   assert.equal((await call('tak:send', wc, { wire: {} })).error, 'bad_request');
-  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false, canEncrypt: true });
+  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false });
+});
+
+test('a device with no TAK certificate never touches the system\'s secret store', async () => {
+  // The page asks for the state at every start, TAK user or not. On Linux and macOS a question to the secret
+  // store can bring up a keyring or Keychain prompt, so nothing here may ask it anything until something is
+  // really stored - and after Forget, nothing may ask again.
+  freshStore('untouched');
+  const wc = fakeWc();
+  secret.length = 0;
+  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false }, 'nothing is stored');
+  assert.deepEqual(secret, [], 'and the secret store was not asked anything');
+  // the rest of a start with nothing set up: the switch is on from an earlier session, and the link says what is missing
+  await call('tak:connect', wc, { token: 1, host: '127.0.0.1', port: 8089 });
+  assert.equal((await statusOf(wc, 1)).code, 'NO_CERT');
+  assert.deepEqual(secret, [], 'a connection with no certificate asks it nothing either');
+  // a certificate is imported: now it is used, and only now
+  const pki = certs.pki({ san: [] });
+  const file = await packageFile(pki);
+  openAnswer = () => ({ canceled: false, filePaths: [file] });
+  assert.equal((await ask('tak:import', wc)).ok, true);
+  assert.ok(secret.length > 0, 'storing one goes through the system: ' + secret.join(', '));
+  secret.length = 0;
+  assert.equal((await call('tak:state', wc)).kept, true, 'and it is read back to say so');
+  assert.deepEqual(secret, ['decryptString'], 'by reading the one record, nothing more');
+  // Forget, and the store is left alone again
+  await ask('tak:forget', wc);
+  secret.length = 0;
+  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false });
+  assert.deepEqual(secret, [], 'after Forget nothing asks it anything again');
 });
 
 /* ---------- the connection package ---------- */
@@ -165,7 +196,6 @@ test('a connection package: the certificates stay here, the page gets summaries 
   assert.equal(r.state.ca.length, 1);
   assert.equal(r.state.ca[0].subject, 'GenGIS Test Root CA');
   assert.equal(r.state.kept, true);
-  assert.equal(r.state.canEncrypt, true);
   assert.deepEqual(Object.keys(r.state.client).sort(), ['fingerprint', 'issuer', 'subject', 'validTo']);
   // the link can be made with what was imported
   assert.ok(T.credentials().certPem.startsWith('-----BEGIN CERTIFICATE'));
@@ -178,7 +208,7 @@ test('a connection package: the certificates stay here, the page gets summaries 
   assert.ok(Buffer.from(saved.client.enc, 'base64').toString('latin1').startsWith('ENC('), 'the client went through the system\'s encryption');
   assert.ok(onDisk().includes('BEGIN CERTIFICATE'), 'the CA is public and kept as it is');
   assert.deepEqual(await ask('tak:forget', wc), { ok: true });
-  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false, canEncrypt: true });
+  assert.deepEqual(await call('tak:state', wc), { client: null, ca: [], kept: false });
 
   // a canceled dialog, a package that is not TLS, and one that is not a package at all
   openAnswer = () => ({ canceled: true });
@@ -282,7 +312,7 @@ test('Forget while a file is being read wins: nothing is stored behind it', asyn
   const locked = await certs.p12({ certs: [pki.client.certDer], key: pki.client.keyDer, password: 'other-one', legacy: true });
   const lockedFile = path.join(TMP, 'race.p12');
   fs.writeFileSync(lockedFile, locked);
-  const after = () => ({ client: null, ca: [], kept: false, canEncrypt: true });
+  const after = () => ({ client: null, ca: [], kept: false });
 
   // importPackage
   openAnswer = () => { const r = { canceled: false, filePaths: [file] }; call('tak:forget', wc); return r; };
@@ -400,7 +430,6 @@ test('what the system calls encryption but is not, and a certificate that cannot
   const pki = certs.pki({ san: [] });
   // Linux without a keyring: Electron says encryption is available and then uses a key out of Chromium's source
   backend = 'basic_text';
-  assert.equal((await call('tak:state', wc)).canEncrypt, false);
   keep(pki);
   assert.equal((await call('tak:state', wc)).kept, false, 'nothing of the client goes on disk');
   assert.ok(!onDisk().includes('"client"'));
@@ -1415,7 +1444,6 @@ test('without the system\'s encryption the client is kept in memory only', async
   const r = await ask('tak:import', wc);
   assert.equal(r.ok, true);
   assert.equal(r.state.kept, false);
-  assert.equal(r.state.canEncrypt, false);
   assert.equal(r.state.client.subject, 'user1');
   assert.ok(!onDisk().includes('PRIVATE KEY'), 'no key on disk');
   assert.ok(!/"client"/.test(onDisk()), 'no client record at all');

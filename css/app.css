@@ -1818,9 +1818,9 @@ html[data-titlebar] #topbar .cloud-status { -webkit-app-region: no-drag; }
 .mb-tak > i { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: block; }
 .mb-tak svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .mb-tak svg :is(path, circle) { fill: currentColor; stroke: #0b1118; stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke; }
-.mb-tak-dot { background: currentColor; border: 1.5px solid #0b1118; border-radius: 50%; box-sizing: border-box; }
+.mb-tak-pip { background: currentColor; border: 1.5px solid #0b1118; border-radius: 50%; box-sizing: border-box; } /* the dot itself, inside the marker */
 .mb-tak.stale { opacity: .45; }
-.mb-tak.sel :is(.mb-tak-sym, .mb-tak-dot) { filter: drop-shadow(0 0 3px #ffd166) drop-shadow(0 0 2px #ffd166); }
+.mb-tak.sel :is(.mb-tak-sym, .mb-tak-pip) { filter: drop-shadow(0 0 3px #ffd166) drop-shadow(0 0 2px #ffd166); }
 .mb-tak-label {
   display: none; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 2px; white-space: nowrap; pointer-events: none;
   font-size: 10.5px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;

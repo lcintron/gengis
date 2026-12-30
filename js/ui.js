@@ -1864,9 +1864,14 @@ window.MB = window.MB || {};
     const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
     if (imports.length) MB.imports.openFiles(imports);
     if (maps.length) MB.mapSources.importFiles(maps);
-    if (cots.length && MB.cot && MB.cot.openFiles) MB.cot.openFiles(cots);
+    // The TAK files of a drop - events and data packages alike - go in together, as one import and one undo step
+    // (js/fileimports.js does the same with the ones it is handed). Which zips are packages is known a moment
+    // later, so events alone go at once and a drop with zips in it waits for the sorting.
+    const takReader = cots.length && MB.cot && MB.cot.openFiles;
+    if (takReader && !zips.length) MB.cot.openFiles(cots);
     if (zips.length) sortTakZips(zips).then(({ tak, rest }) => {
-      if (tak.length) MB.cot.openFiles(tak);
+      const mine = (takReader ? cots : []).concat(tak);
+      if (mine.length) MB.cot.openFiles(mine);
       if (!rest.length) return;
       return (MB.imports ? MB.imports.sortZips(rest) : Promise.resolve({ geo: [], other: rest })).then(({ geo, other }) => {
         if (geo.length) MB.imports.openFiles(geo);

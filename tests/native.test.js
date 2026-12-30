@@ -160,6 +160,25 @@ test('the TAK bridge passes the page\'s arguments to the plugin, in the order bo
   ]);
 });
 
+test('the Android link makes a keystore key only to store something, and never to answer the page', () => {
+  // The page asks for the state at every start, TAK user or not: that must not leave a key in Android's keystore
+  // for an app the user only ever drew maps with (electron/tak.js keeps to the same rule with safeStorage).
+  const java = fs.readFileSync(path.join(ROOT, 'android-src', 'TakPlugin.java'), 'utf8');
+  assert.match(java, /private static SecretKey key\(boolean make\)/, 'the key is made on demand only');
+  assert.match(java, /if \(!make\) return null;/);
+  assert.deepEqual(java.match(/key\(true\)/g), ['key(true)'], 'one place makes it');
+  assert.match(java, /Cipher\.ENCRYPT_MODE, key\(true\)/, 'and that is where something is being stored');
+  assert.match(java, /SecretKey k = key\(false\);\r?\n\s*if \(k == null\) return null;/, 'reading makes none');
+  assert.doesNotMatch(java, /canEncrypt/, 'and nothing asks the keystore whether it could encrypt');
+  const state = /private JSObject stateObject\(\) \{[\s\S]*?\n {4}\}/.exec(java)[0];
+  assert.doesNotMatch(state, /key\(|KeyStore|encrypt/, 'what the page is told is read from what is stored');
+  assert.deepEqual([...state.matchAll(/o\.put\("(\w+)"/g)].map(m => m[1]), ['client', 'ca', 'kept']);
+  assert.match(java, /if \(ks\.containsAlias\(KEY_ALIAS\)\) ks\.deleteEntry\(KEY_ALIAS\);/, 'Forget takes the key with it');
+  // and a fingerprint belongs to a server by its name in lower case, as on the desktop (pinKey there)
+  assert.match(java, /private static String pinKey\(String host, int port\)[\s\S]{0,160}toLowerCase\(java\.util\.Locale\.ROOT\)\) \+ ":" \+ port;/);
+  assert.doesNotMatch(java, /host \+ ":" \+ port|l\.host \+ ":" \+ l\.port/, 'and nothing builds that key by hand');
+});
+
 test('a TAK call that fails is an { error: "failed" } answer with no message from the plugin in it', async () => {
   const t = takPlugin();
   t.GenGISTak.connect = async () => { throw new Error('/data/user/0/app/files/client.p12 is not a PKCS12 file'); };

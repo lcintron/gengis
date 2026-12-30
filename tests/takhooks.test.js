@@ -91,6 +91,22 @@ test('a zip the TAK reader cannot sort still reaches the reader it reached befor
   assert.deepEqual(got.maps, ['sources.zip']);
 });
 
+test('events and packages dropped together are one import, not two', async () => {
+  // Both are TAK files: one call makes one layer and one step to undo, as js/fileimports.js does with the ones it
+  // hands over. Which zips are packages is only known a moment later, so the events wait for that answer.
+  const MB = load(), got = readers(MB, { sortPackages });
+  const calls = [];
+  MB.cot.openFiles = files => { calls.push(files.map(f => f.name)); return Promise.resolve(files.length); };
+  MB.ui.openDroppedFiles([file('event.cot'), file('mission-pkg.zip'), file('shapes-shape.zip'), file('second.cot')]);
+  await tick();
+  assert.deepEqual(calls, [['event.cot', 'second.cot', 'mission-pkg.zip']], 'one import of all of them');
+  assert.deepEqual(got.imports, ['shapes-shape.zip'], 'and the zipped shapefile still goes its own way');
+  // without a zip in the drop the events go at once, as they did
+  const MB2 = load(), got2 = readers(MB2, { sortPackages });
+  MB2.ui.openDroppedFiles([file('event.cot')]);
+  assert.deepEqual(got2.cot, ['event.cot'], 'nothing waits for a sorting there is nothing to sort');
+});
+
 test('a TAK reader that throws where it should answer loses no dropped file either', async () => {
   const MB = load(), got = readers(MB, { sortPackages: () => { throw new Error('unreadable'); } });
   MB.ui.openDroppedFiles([file('shapes-shape.zip'), file('sources.zip'), file('plan.kml')]);

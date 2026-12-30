@@ -129,7 +129,7 @@ function fakeKit(view) {
       if (this._el) return this._el;
       const e = this._el = el('div');
       const html = (this.options.icon && this.options.icon.html) || '';
-      const dot = /mb-tak-dot/.test(html);
+      const dot = /mb-tak-pip/.test(html);
       const kids = dot ? ['i'] : ['i', 'i', 'span'];
       kids.forEach(k => e.appendChild(el(k)));
       if (/mb-tak-dir[^>]*hidden/.test(html)) e.children[0].hidden = true; // as the page would read it
@@ -204,7 +204,7 @@ function fakeCot() {
 
 /* ---------------------------------------------------------------- the native bridge, as a stand-in */
 function fakeBridge(o) {
-  const st = () => ({ client: { subject: 'user1', issuer: 'Test CA', validTo: Date.UTC(2027, 11, 30), fingerprint: 'AA:BB:CC' }, ca: [], kept: true, canEncrypt: true });
+  const st = () => ({ client: { subject: 'user1', issuer: 'Test CA', validTo: Date.UTC(2027, 11, 30), fingerprint: 'AA:BB:CC' }, ca: [], kept: true });
   const b = Object.assign({
     available: true, calls: [], sent: [], pings: [], passwords: [], reply: null, state_: st(),
     state() { b.calls.push(['state']); return Promise.resolve(b.state_); },
@@ -216,7 +216,7 @@ function fakeBridge(o) {
     importPackage() { b.calls.push(['importPackage']); return Promise.resolve(b.pkg || { canceled: true }); },
     pickCert(kind) { b.calls.push(['pickCert', kind]); return Promise.resolve(b.pick || { ok: true, state: st() }); },
     unlockCert(kind, password) { b.passwords.push(password); return Promise.resolve(b.unlock || { ok: true, state: st() }); },
-    forget() { b.calls.push(['forget']); b.state_ = { client: null, ca: [], kept: false, canEncrypt: true }; return Promise.resolve({ ok: true }); },
+    forget() { b.calls.push(['forget']); b.state_ = { client: null, ca: [], kept: false }; return Promise.resolve({ ok: true }); },
     onEvents(fn) { b.events = fn; },
     onStatus(fn) { b.status = fn; }
   }, o || {});
@@ -316,6 +316,8 @@ test('TAK with a native link: the whole block, and both states of everything tha
   const a = load({ settings: { tak: { host: '10.0.0.5:8089' } } });
   a.T.init();
   await flush(); // the stored certificate is asked for
+  assert.deepEqual(a.bridge.calls.map(c => c[0]), ['state'],
+    'the one call a start makes is state(), which reads what is stored and touches no secret store of the system');
   let html = a.T.panelHtml('', 'all');
   assert.match(html, /Positions, markers and shapes from a TAK server\. Nothing is sent until you send it\./);
   assert.match(html, /data-act="tak-toggle"/);
@@ -333,7 +335,7 @@ test('TAK with a native link: the whole block, and both states of everything tha
   assert.match(html, /<div class="btn-row" hidden><button[^>]*data-act="tak-check"/, 'nothing to check while no certificate was refused');
   assert.ok(!/id="takSent"[^>]*>Sent/.test(html), 'and nothing was sent yet');
   // with no certificate stored, Forget is gone and the line says so
-  a.T.cert = { client: null, ca: [], kept: false, canEncrypt: true };
+  a.T.cert = { client: null, ca: [], kept: false };
   html = a.T.panelHtml('', 'all');
   assert.match(html, /No certificate yet/);
   assert.match(html, /data-act="tak-forget" hidden>/, 'and nothing to forget');
@@ -348,9 +350,9 @@ test('TAK with a native link: the whole block, and both states of everything tha
   // is patched and not built again under the keyboard (js/datalayers.js patches a panel of the same shape)
   // the shape js/datalayers.js compares: the elements in order, with the attributes it goes by (id, data-act, type)
   const shape = h => (h.match(/<[a-z0-9]+|\bid="[^"]*"|\bdata-act="[^"]*"|\btype="[^"]*"/g) || []).join('|');
-  a.T.cert = { client: { subject: 'user1', validTo: Date.UTC(2027, 11, 30) }, ca: [], kept: true, canEncrypt: true };
+  a.T.cert = { client: { subject: 'user1', validTo: Date.UTC(2027, 11, 30) }, ca: [], kept: true };
   const withCert = a.T.panelHtml('', 'all');
-  a.T.cert = { client: null, ca: [], kept: false, canEncrypt: true };
+  a.T.cert = { client: null, ca: [], kept: false };
   a.T.rt.code = 'PIN_CHANGED';
   a.T.conf().self = true;
   assert.equal(shape(a.T.panelHtml('', 'all')), shape(withCert));
@@ -418,6 +420,9 @@ test('contacts, markers and shapes are drawn in their own panes, and in nobody e
   assert.equal(recs('c1').marker.options.pane, 'mb-tak');
   assert.match(recs('c1').marker.options.icon.className, /mb-tak-h/, 'a hostile frame');
   assert.equal(recs('m1').marker.options.icon.className, 'mb-tak mb-tak-dot');
+  // the dot is drawn by the element inside the marker alone: the marker's own class says which kind it is and
+  // draws nothing, or the two circles would lie over each other and only half the color would show
+  assert.equal(recs('m1').marker.options.icon.html, '<i class="mb-tak-pip"></i>');
   assert.equal(recs('s1').shape.type, 'polygon');
   assert.equal(recs('s1').shape.options.pane, 'mb-tak-shape');
   assert.equal(recs('s2').shape.type, 'circle');
@@ -621,7 +626,7 @@ test('the status says what is on screen, and what is still waiting on the user',
   a.T.conf().self = false;
   assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live');
   // a certificate this device cannot encrypt says so
-  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false, canEncrypt: false };
+  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false };
   assert.match(a.T.statusText(), / · This device cannot encrypt the certificate, so it is kept until the app closes$/);
   // off, offline, and with no address
   a.T.rt.on = false;
@@ -733,8 +738,8 @@ test('a request the bridge refused outright leaves no link, and no promise of a 
   a.T.connect();
   await flush();
   assert.equal(a.T.rt.code, 'FAILED');
-  assert.equal(a.T.statusText(), 'Connection failed. Not connected.', 'nothing is being retried, so it says so');
-  same(a.T.dot(), ['off', 'Connection failed. Not connected.'], 'and the dot is not green');
+  assert.equal(a.T.statusText(), 'Cannot connect to 10.0.0.5:8089. Check the address.', 'it names the address, and promises no retry');
+  same(a.T.dot(), ['off', 'Cannot connect to 10.0.0.5:8089. Check the address.'], 'and the dot is not green');
   assert.equal(a.doc.ids.takStatus.classList.contains('err'), true, 'the status line reads as the error it is');
   assert.match(a.T.panelHtml('', 'all'), /class="dstatus err" id="takStatus"/);
   assert.equal(a.time.pending().filter(x => !x.repeat).length, 0, 'and nothing is waiting to be asked again');
@@ -996,7 +1001,7 @@ test('Forget asks first, closes the link and leaves nothing stored', async () =>
   assert.equal(a.T.conf().uid, '', 'and the device uid is gone: the next send makes a new one');
   // and a no leaves everything as it was
   a.MB.ask = () => Promise.resolve(false);
-  a.bridge.state_ = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: true, canEncrypt: true };
+  a.bridge.state_ = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: true };
   await a.T.refreshCert();
   await a.T.forget();
   assert.equal(a.bridge.calls.filter(c => c[0] === 'forget').length, 1);
@@ -1004,7 +1009,7 @@ test('Forget asks first, closes the link and leaves nothing stored', async () =>
 
 test('importing a connection package fills in the address and connects again', async () => {
   const a = connected();
-  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'user2', validTo: Date.UTC(2028, 0, 1) }, ca: [], kept: true, canEncrypt: true } };
+  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'user2', validTo: Date.UTC(2028, 0, 1) }, ca: [], kept: true } };
   const was = a.bridge.calls.filter(c => c[0] === 'connect').length;
   await a.T.importPackage();
   assert.equal(a.T.conf().host, '192.168.9.9:8090');
@@ -1097,6 +1102,46 @@ test('an address typed in the panel is kept, and a bad one is not connected to',
 });
 
 /* ================================================================ the picture's cost, and what it may cover */
+
+test('an address the link itself could not use is no address here either', () => {
+  // The native links take `net.isIP(host) || HOSTNAME.test(host)` and nothing else (electron/tak.js: validate,
+  // TakPlugin.java). The page holds to the same grammar, so what they would refuse is asked about here instead.
+  const a = load();
+  const p = v => a.T.parseAddr(v, 8089);
+  for (const good of ['192.168.1.20:8089', 'takserver', 'tak.example.com', 'TAK-Server.example.com:1', '10.0.0.5',
+    '[::1]:8089', '[::]', '[2001:db8::1]:8089', '[::ffff:192.168.0.1]', 'ssl://takserver:8089/']) {
+    assert.ok(p(good), JSON.stringify(good) + ' is an address');
+  }
+  for (const bad of ['', '   ', 'tak.example.com.', 'tak..example.com', '-tak.example.com', 'tak-.example.com:8089',
+    '1.2.3.4.', '[1:2]:8089', '[::1::2]', '[fe80::1%eth0]', 'tak server', 'tak.example.com:0', 'tak.example.com:70000',
+    'x'.repeat(254), 'tak.' + 'y'.repeat(64) + '.com']) {
+    assert.equal(p(bad), null, JSON.stringify(bad) + ' is no address');
+  }
+  // and the panel asks for one rather than letting a connection be refused for a reason nobody can see
+  const b = load({ settings: { tak: { host: 'tak..example.com', on: true } } });
+  b.T.init();
+  assert.equal(b.T.statusText(), 'Enter the server\'s address.');
+  assert.equal(b.bridge.calls.filter(c => c[0] === 'connect').length, 0, 'and nothing is asked of the link');
+});
+
+test('an address taken out of the box leaves no red from the one before it', async () => {
+  const a = load({ ids: ['takStatus', 'takCount'], settings: { tak: { host: '10.0.0.5:8089', on: true } } });
+  a.T.init();
+  a.bridge.reply = { error: 'bad_request' };
+  a.T.connect();
+  await flush();
+  assert.equal(a.T.halted(), true, 'the refusal stands while the address does');
+  assert.equal(a.T.statusText(), 'Cannot connect to 10.0.0.5:8089. Check the address.');
+  a.bridge.reply = null;
+  a.T.setHost(''); // the box is cleared
+  assert.equal(a.T.statusText(), 'Enter the server\'s address.');
+  assert.equal(a.T.halted(), false, 'and nothing of the refusal is left');
+  assert.equal(a.doc.ids.takStatus.classList.contains('err'), false);
+  // ...and a good address is simply tried
+  a.T.setHost('10.0.0.6:8089');
+  await flush();
+  assert.match(a.T.statusText(), /^Connecting to 10\.0\.0\.6:8089/);
+});
 
 test('a TAK shape is filled to look at, but only its outline is a click: the objects under it stay reachable', () => {
   const a = connected();
@@ -1565,7 +1610,7 @@ test('a refusal nobody will retry does not leave a connected-looking dot', () =>
 
 test('a refusal says only what it is: no note about sending or about the certificate\'s storage', () => {
   const a = connected({ conf: { self: true } });
-  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false, canEncrypt: false };
+  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false };
   assert.match(a.T.statusText(), /cannot encrypt the certificate/, 'while the link is up it says so');
   a.T.closed({ state: 'closed', code: 'UNTRUSTED' });
   assert.equal(a.T.statusText(), 'The server\'s certificate is not from your CA. Not connected.');
@@ -1620,7 +1665,7 @@ test('an imported package fills the address box that is on screen, not only the 
   box.value = '10.0.0.5:8089';
   a.doc.qsa['#takItem .tak-host'] = [box];
   a.doc.querySelector = sel => (sel === '#takItem .tak-host' ? box : null);
-  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'u', validTo: 0 }, ca: [], kept: true, canEncrypt: true } };
+  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'u', validTo: 0 }, ca: [], kept: true } };
   await a.T.importPackage();
   assert.equal(box.value, '192.168.9.9:8090', 'a box that was typed in no longer follows its value attribute');
 });
