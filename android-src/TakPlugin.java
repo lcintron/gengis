@@ -153,15 +153,18 @@ public class TakPlugin extends Plugin {
         Pattern.compile("^b-m-[pr](-[A-Za-z0-9]+){0,5}$"),
         Pattern.compile("^u-d-[a-z]+(-[a-z]+){0,2}$")
     };
-    /* What a failure says about itself, read from the messages of the whole chain with every _ taken for a space,
-     * so that OpenSSL's words and BoringSSL's own (WRONG_VERSION_NUMBER, SSLV3_ALERT_BAD_CERTIFICATE) are one list.
-     * Used to choose a code and nothing else: no message is ever logged or passed on. */
+    /* What a failure says about itself, read from the messages of the whole chain with _ and : taken for spaces, so
+     * that OpenSSL's words and BoringSSL's own (WRONG_VERSION_NUMBER, SSLV3_ALERT_BAD_CERTIFICATE, "Received fatal
+     * alert: bad_certificate") are one list. Used to choose a code and nothing else: no message is ever logged or
+     * passed on, and the kind of the failure is looked at first, since Android words an expired certificate
+     * "Certificate expired at ..." — which is not the server saying anything about ours. */
     private static final String[] NOT_TLS_SIGNS = { "unable to parse tls packet header", "wrong version number",
         "unknown protocol", "record layer failure", "packet length too long", "protocol version", "not an ssl",
         "http request", "https proxy request" };
-    // the TLS alerts a server sends about the client's own certificate
-    private static final String[] CLIENT_ALERTS = { "bad certificate", "unsupported certificate", "certificate revoked",
-        "certificate expired", "certificate unknown", "unknown ca", "certificate required", "access denied", "no certificate" };
+    // the TLS alerts a server sends about the client's own certificate: the word alert is part of each
+    private static final String[] CLIENT_ALERTS = { "alert bad certificate", "alert unsupported certificate",
+        "alert certificate revoked", "alert certificate expired", "alert certificate unknown", "alert unknown ca",
+        "alert certificate required", "alert access denied", "alert no certificate" };
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();   // picking, reading and keeping files
@@ -370,11 +373,12 @@ public class TakPlugin extends Plugin {
         }
     }
 
+    // The page's own token, or a newer one (a connect this refused left the page counting on past the open link).
     @PluginMethod
     public void disconnect(PluginCall call) {
         Double t = call.getDouble("token");
         Link l = link;
-        if (l != null && okToken(t) && l.token == (long) (double) t) close(l, "CLOSED", null);
+        if (l != null && okToken(t) && (long) (double) t >= l.token) close(l, "CLOSED", null);
         call.resolve();
     }
 
@@ -1327,24 +1331,25 @@ public class TakPlugin extends Plugin {
      * certificate the server did not accept is said so even after the link was open, since with TLS 1.3 the server's
      * alert about it arrives after the handshake; any other failure of an open link is the connection breaking. */
     private static String code(Throwable t, boolean opened) {
-        final String said = t instanceof SSLException ? messages(t) : "";
-        for (String a : CLIENT_ALERTS) if (said.contains(a)) return "CLIENT_REJECTED";
+        // what was thrown, before anything that was said: the whole chain, expiry first and then the chain itself
         boolean untrusted = false;
         Throwable c = t;
-        for (int hop = 0; c != null && hop < 8; hop++) {                       // the whole chain: expiry comes first
+        for (int hop = 0; c != null && hop < 8; hop++) {
             if (c instanceof CertificateExpiredException) return "SERVER_CERT_EXPIRED";
             if (c instanceof java.security.cert.CertPathValidatorException) {
                 untrusted = true;
                 if (((java.security.cert.CertPathValidatorException) c).getReason()
                     == java.security.cert.CertPathValidatorException.BasicReason.EXPIRED) return "SERVER_CERT_EXPIRED";
             } else if (c instanceof CertificateException) {
-                untrusted = true;
+                untrusted = true;                                              // not yet valid, a bad signature, ...
             }
             Throwable next = c.getCause();
             if (next == c) break;                                              // (a cause that leads back to itself)
             c = next;
         }
         if (untrusted) return "UNTRUSTED";
+        final String said = t instanceof SSLException ? messages(t) : "";
+        for (String a : CLIENT_ALERTS) if (said.contains(a)) return "CLIENT_REJECTED";
         if (t instanceof SSLException) {
             if (opened) return "RESET";                                        // a link that was working and broke
             for (String sign : NOT_TLS_SIGNS) if (said.contains(sign)) return "NOT_TLS";
@@ -1358,7 +1363,8 @@ public class TakPlugin extends Plugin {
         return "FAILED";
     }
 
-    // Everything the failure and its causes say, as one piece of lower-case text with _ read as a space.
+    /* Everything the failure and its causes say, as one piece of lower-case text in which _ and : are spaces and no
+     * two spaces follow one another, so that "alert: bad_certificate" and "SSLV3_ALERT_BAD_CERTIFICATE" read alike. */
     private static String messages(Throwable t) {
         StringBuilder b = new StringBuilder();
         Throwable c = t;
@@ -1368,7 +1374,14 @@ public class TakPlugin extends Plugin {
             if (next == c) break;
             c = next;
         }
-        return b.toString().toLowerCase(Locale.US).replace('_', ' ');
+        StringBuilder out = new StringBuilder(b.length());
+        for (int i = 0; i < b.length(); i++) {
+            char ch = Character.toLowerCase(b.charAt(i));
+            if (ch == '_' || ch == ':' || ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+            if (ch == ' ' && (out.length() == 0 || out.charAt(out.length() - 1) == ' ')) continue;
+            out.append(ch);
+        }
+        return out.toString();
     }
 
     private void remember(String at, X509Certificate cert) {
