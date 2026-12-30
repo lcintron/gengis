@@ -183,7 +183,9 @@ function fakeCot() {
     },
     teamColor: name => ({ Cyan: '#00ffff', Red: '#ff0000', Green: '#00ff00' }[name] || null),
     toXml: ev => '<event uid="' + ev.uid + '"/>',
-    wire: ev => ({ uid: ev.uid, type: ev.type, staleS: 300, lat: ev.lat || 0, lon: ev.lon || 0, detail: [] }),
+    // (the real one puts the callsign, the team, the course and the remarks into `detail`; here they stay where the
+    //  test can read them)
+    wire: ev => ({ uid: ev.uid, type: ev.type, staleS: 300, lat: ev.lat || 0, lon: ev.lon || 0, detail: [], remarks: ev.remarks, callsign: ev.callsign, course: ev.course }),
     position: o => Object.assign({ wire: 'position' }, o),
     deleteEvent: uid => ({ uid, type: 't-x-d-d' }),
     // As js/cot.js does it: an object that came from a contact (an a-* type) goes out under this device's own uid,
@@ -611,9 +613,10 @@ test('each close code gives its own fixed sentence, and none of them carries the
 
 test('the status says what is on screen, and what is still waiting on the user', () => {
   const a = connected({ conf: { self: true } });
-  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · sending your position · Turn on My location to send your position');
+  // the switch is on, but the location is off: the status says both what will happen and what to do
+  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · will send your position when connected · Turn on My location to send your position');
   a.feed([contact('c1'), { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1 } }]);
-  a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() };
+  a.MB.locate = { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() } };
   assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live · sending your position');
   a.T.conf().self = false;
   assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live');
@@ -759,7 +762,7 @@ test('a call that simply fails says one fixed sentence, and leaves nothing waiti
 
 test('with the send switches off, nothing at all is sent in a minute of running', () => {
   const a = connected({ mavlink: { vehicles: new Map([[1, { sysid: 1, lat: 1, lon: 2, gs: 5, alt: 100, seen: 0, gcs: false }]]), name: () => 'Drone 1', heading: () => 0, speed: ms => ms + ' m/s' },
-    locate: { fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: 0 }, heading: { deg: 42 } } });
+    locate: { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: 0 }, heading: { deg: 42 } } });
   a.feed([contact('c1')]);
   a.time.advance(60000);
   assert.deepEqual(a.bridge.sent, [], 'not one event');
@@ -770,7 +773,7 @@ test('with the send switches off, nothing at all is sent in a minute of running'
 test('own position goes out while its switch is on, and stops with it', () => {
   const start = Date.UTC(2026, 11, 30, 12, 0, 0);
   const a = connected({ conf: { self: true, selfEvery: 10, callsign: 'Rover' },
-    locate: { fix: { latlng: { lat: 1.5, lng: 2.5 }, accuracy: 7, at: start }, heading: { deg: 42 } } });
+    locate: { watchId: 1, fix: { latlng: { lat: 1.5, lng: 2.5 }, accuracy: 7, at: start }, heading: { deg: 42 } } });
   a.time.advance(31000);
   assert.equal(a.bridge.sent.length, 3, 'one every 10 s');
   const o = a.bridge.sent[0].wire;
@@ -1073,6 +1076,9 @@ test('a TAK shape is filled to look at, but only its outline is a click: the obj
   ]);
   assert.equal(a.T.items.get('s1').shape.options.hitStroke, true);
   assert.equal(a.T.items.get('s2').shape.options.hitStroke, true);
+  // a shape the event says is not filled keeps its empty fill (MB.cot gives fillOpacity 0 for it)
+  a.feed([{ uid: 's3', type: 'u-d-f', item: { kind: 'polygon', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.2], [0.2, 0.2]], fillOpacity: 0 } }]);
+  assert.equal(a.T.items.get('s3').shape.options.fillOpacity, 0);
   // and the kit knows the option: a filled shape made with it is hit on its ink only (tests/mapkitdraw.test.js)
   assert.match(read('js/mapkit/draw.js'), /const area = layer\.options\.fill && layer\.options\.hitStroke !== true;/);
 });
@@ -1110,12 +1116,14 @@ test('the store is bounded in bytes as well as in items: what is kept of an even
   for (let i = 0; i < 60; i++) attrs['field ' + i] = long;
   a.feed([contact('u0', { name: long, remarks: long, team: long, role: long, attrs, lat: 0.1, lon: 0.1 })]);
   const rec = a.T.items.get('u0').item;
-  assert.equal(rec.remarks.length, 500, 'the remarks are cut to what the popup shows');
-  assert.equal(Object.keys(rec.attrs).length, 20, 'at most twenty fields');
-  assert.equal(rec.attrs['field 0'].length, 200, 'each cut to 200 characters');
+  assert.equal(rec.remarks.length, 4096, 'the remarks are kept whole, so a copy into the project loses nothing');
+  assert.equal(Object.keys(rec.attrs).length, 40, 'at most forty fields');
+  assert.equal(rec.attrs['field 0'].length, 1000, 'each cut to 1,000 characters');
+  a.T.select('u0');
+  assert.ok(a.T.popup.getContent().querySelector('.mb-datatable').innerHTML.length < 3000, 'the popup shows the first 500');
   assert.equal(rec.name.length, 96);
   assert.deepEqual([rec.team.length, rec.role.length], [32, 32]);
-  assert.ok(rec.bytes > 0 && rec.bytes < 20000, 'and the record knows its own rough size: ' + rec.bytes);
+  assert.ok(rec.bytes > 0 && rec.bytes < 120000, 'and the record knows its own rough size: ' + rec.bytes);
   assert.equal(a.T.rt.bytes, rec.bytes);
   // what is kept is what a copy into the project gets, and nothing of the event's own text behind it
   a.T.copyToProject('u0');
@@ -1127,7 +1135,12 @@ test('the store is bounded in bytes as well as in items: what is kept of an even
   a.feed([contact('last', { name: 'Z', lat: 0.1, lon: 0.1 })]);
   assert.ok(a.T.items.size < 41, 'the oldest gave way: ' + a.T.items.size);
   assert.ok(a.T.items.has('last'));
+  // reports of uids that are already there fill the store as surely as new ones do
+  a.T.rt.bytes = 30 * 1024 * 1024;
+  a.feed([contact('last', { name: 'Z2', lat: 0.1, lon: 0.1 })]);
+  assert.ok(a.T.items.size <= 2, 'an update at the budget makes room too: ' + a.T.items.size);
   // and the bytes are given back as items go
+  a.feed([contact('last', { name: 'Z3', lat: 0.1, lon: 0.1 })]);
   const was = a.T.rt.bytes;
   a.T.remove('last');
   assert.ok(a.T.rt.bytes < was);
@@ -1230,24 +1243,49 @@ test('a sent uid is ours from the moment it is sent, and no longer when the serv
   assert.equal(a.T.rt.mine.has('GenGIS-P1-f1'), false, 'and nothing was sent after all, so the uid is not ours');
 });
 
-test('an old position fix is not sent as where this device is', () => {
+test('a device standing still keeps sending the fix it has, and says how old it is', () => {
   const start = Date.UTC(2026, 11, 30, 12, 0, 0);
-  const a = connected({ conf: { self: true, selfEvery: 10 }, locate: { fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: start - 120000 } } });
-  a.time.advance(31000);
-  assert.deepEqual(a.bridge.sent, [], 'two minutes old: not where it is now');
-  assert.match(a.T.statusText(), /Turn on My location to send your position/);
+  // the location is on and gave one fix two minutes ago: a device that does not move is given no other
+  const a = connected({ conf: { self: true, selfEvery: 10 }, locate: { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: start - 120000 } } });
+  a.time.advance(11000);
+  assert.equal(a.bridge.sent.length, 1, 'it still goes: the contact must not go stale on the server');
+  const remarks = a.bridge.sent[0].wire.remarks;
+  assert.match(remarks, /^Position 2 min old$/, 'with its real age: ' + remarks);
+  assert.match(a.T.statusText(), /sending your position/);
+  assert.ok(!a.T.statusText().includes('Turn on My location'), 'and no hint about a location that is on');
+  // a fix of this minute says nothing about its age
   a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() };
   a.time.advance(11000);
-  assert.equal(a.bridge.sent.length, 1, 'a fresh one goes');
+  assert.equal(a.bridge.sent[1].wire.remarks, '');
+  // a quarter of an hour without one: nothing is sent, and the status says what is going on
+  a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() - 16 * 60000 };
+  const had = a.bridge.sent.length;
+  a.time.advance(31000);
+  assert.equal(a.bridge.sent.length, had, 'that is no position any more');
+  assert.match(a.T.statusText(), / · waiting for a current position$/);
+  // and with the location switched off, it says what to do about it
+  a.MB.locate.watchId = null;
+  assert.match(a.T.statusText(), / · Turn on My location to send your position$/);
 });
 
 /* ================================================================ saying what is going on */
 
 test('what this device sends is plain in the note, the status and the dot, folded or not', () => {
-  const a = connected({ conf: { self: true, mav: true } });
+  const start = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const a = connected({ conf: { self: true, mav: true },
+    locate: { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: start } },
+    mavlink: { vehicles: new Map([[1, { sysid: 1, lat: 1, lon: 2, gs: 5, alt: 100, seen: start, gcs: false }]]), name: () => 'Drone 1', heading: () => 0, speed: ms => ms + ' m/s' } });
   assert.match(a.T.panelHtml('', 'all'), /This device is sending your position and publishing drones\./);
   assert.match(a.T.statusText(), / · sending your position and publishing drones/);
   assert.match(a.T.dot()[1], / · sending your position and publishing drones$/, 'the dot says it too, for a folded block');
+  // what is switched on but not going out says so, rather than claiming to be sending
+  a.T.closed({ state: 'closed', code: 'RESET' });
+  assert.match(a.T.panelHtml('', 'all'), /This device will send your position and publish drones when connected\./);
+  assert.match(a.T.dot()[1], /will send your position and publish drones when connected/);
+  a.T.connect();
+  a.bridge.status(a.T.rt.token, { state: 'open' });
+  a.MB.mavlink.vehicles.clear();
+  assert.match(a.T.panelHtml('', 'all'), /This device is sending your position, and will publish drones when connected\./);
   a.T.conf().mav = false;
   assert.match(a.T.panelHtml('', 'all'), /This device is sending your position\./);
   a.T.conf().self = false;
@@ -1304,6 +1342,104 @@ test('however a server behaves, the page never asks for ten connections in ten s
   a.time.set(a.time.get() + 61000);
   a.T.closed({ state: 'closed', code: 'CLOSED' });
   assert.equal(a.time.pending().filter(x => !x.repeat)[0].at - a.time.get(), 1000);
+});
+
+test('only a real item counts as a link doing its work, not the server saying hello', () => {
+  const a = connected();
+  const offer = { uid: 'SRV-1', type: 't-x-takp-v' }; // the protocol offer every TAK server sends, which we ignore
+  for (let i = 1; i <= 3; i++) {
+    a.T.connect();
+    a.T.linkStatus({ state: 'open' });
+    a.feed([offer]);
+    assert.equal(a.T.rt.heard, false, 'an ignored event is not work done');
+    a.time.set(a.time.get() + 500);
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+  }
+  assert.equal(a.T.rt.quick, 3);
+  assert.equal(a.T.statusText(), 'The server closes the connection right away. It may not accept your certificate.');
+  assert.ok(a.T.rt.fails >= 3, 'and it has been backing off all along: ' + a.T.rt.fails);
+  // an item really stored is work done
+  a.T.connect();
+  a.T.linkStatus({ state: 'open' });
+  a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]);
+  assert.equal(a.T.rt.heard, true);
+  a.time.set(a.time.get() + 500);
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  assert.equal(a.T.rt.quick, 0);
+  // three fast retries in a row do not wipe out what went wrong before: only a link that stood a minute does
+  const fails = a.T.rt.fails;
+  assert.ok(fails > 0);
+  a.T.connect();
+  a.T.linkStatus({ state: 'open' });
+  a.time.set(a.time.get() + 61000);
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  assert.equal(a.T.rt.fails, 0, 'a minute up, and what went wrong before is forgotten');
+  assert.equal(a.T.rt.fast, 1, 'this one being the first of the three that may come straight back');
+  assert.equal(a.time.pending().filter(x => !x.repeat)[0].at - a.time.get(), 1000);
+});
+
+test('a connection the user asked for starts the counts again', async () => {
+  const a = connected();
+  await flush();
+  const spoil = () => { Object.assign(a.T.rt, { fails: 4, quick: 3, fast: 3 }); };
+  const counts = () => [a.T.rt.fails, a.T.rt.quick, a.T.rt.fast];
+  spoil(); a.T.setHost('10.0.0.9:8089');
+  assert.deepEqual(counts(), [0, 0, 0], 'a new address');
+  spoil(); a.bridge.pkg = { ok: true, host: '10.0.0.8', port: 8089, state: a.bridge.state_ };
+  await a.T.importPackage();
+  assert.deepEqual(counts(), [0, 0, 0], 'an imported package');
+  spoil(); await a.T.pickCert('ca');
+  assert.deepEqual(counts(), [0, 0, 0], 'a certificate chosen');
+  spoil(); await a.T.checkCert();
+  assert.deepEqual(counts(), [0, 0, 0], 'a fingerprint confirmed');
+  spoil(); await a.T.forget();
+  await flush();
+  assert.deepEqual(counts(), [0, 0, 0], 'and a Forget');
+});
+
+test('a press that is ignored while a native call runs changes nothing at all', async () => {
+  const a = connected();
+  await flush();
+  a.T.certDialog();
+  const pw = a.T.password('client', true);
+  pw.value = 'atakatak';
+  a.T.busy = true; // a file dialog is open in front of the app
+  await a.T.unlockCert('client');
+  assert.deepEqual(a.bridge.passwords, [], 'no password is handed over');
+  assert.equal(pw.value, 'atakatak', 'and what was typed is still there to use');
+  const was = a.bridge.calls.length;
+  await a.T.forget();
+  assert.equal(a.bridge.calls.length, was, 'nothing is half-forgotten: no disconnect, no forget');
+  assert.equal(a.T.rt.token > 0, true, 'the link is still up');
+  await a.T.importPackage();
+  await a.T.pickCert('ca');
+  await a.T.checkCert();
+  assert.equal(a.bridge.calls.length, was);
+  a.T.busy = false;
+  await a.T.unlockCert('client');
+  assert.deepEqual(a.bridge.passwords, ['atakatak'], 'and once it is free, the same press works');
+});
+
+test('an object sent under the uid it came with is no longer somebody else\'s live item', async () => {
+  const a = connected();
+  a.feed([{ uid: 'ATAK-7', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1 } }]);
+  assert.ok(a.T.items.get('ATAK-7').marker, 'drawn while it is the server\'s');
+  await a.T.sendFeature({ mb: { id: 'f9', type: 'marker', tak: { uid: 'ATAK-7', type: 'b-m-p-s-m' } } });
+  assert.equal(a.bridge.sent[0].wire.uid, 'ATAK-7');
+  assert.ok(!a.T.items.has('ATAK-7'), 'and taken off the map at once: the project holds it now');
+  assert.equal(a.map.layers.size, 0);
+});
+
+test('a server named without a dot is on this network, so it is tried while the device says it is offline', () => {
+  const a = load({ online: false, settings: { tak: { host: 'takserver:8089', on: true } } });
+  a.T.init();
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 1);
+  assert.match(a.T.statusText(), /Connecting to takserver:8089/);
+  // and one out on the internet is not
+  const b = load({ online: false, settings: { tak: { host: 'tak.example.com:8089', on: true } } });
+  b.T.init();
+  assert.equal(b.bridge.calls.filter(c => c[0] === 'connect').length, 0);
+  assert.equal(b.T.statusText(), 'Offline');
 });
 
 test('a refusal says only what it is: no note about sending or about the certificate\'s storage', () => {
@@ -1426,8 +1562,11 @@ test('the privacy policy and the README say what live TAK sends, and what it is 
   assert.match(p, /apart from the <b>Keep-alive ping<\/b>/);
   assert.match(r, /apart from the \*Keep-alive ping\*/);
   // every message's contents, and the device id behind the ones that are sent by themselves
-  assert.match(p, /an id made of the project's id and the object's id/, 'what an object is sent as');
+  assert.match(p, /That id is made of the project's id and the object's id/, 'what an object is sent as');
   assert.match(p, /your callsign, your team and role, your position and its accuracy, your course[^<]*this app's name and version, and this device's id/, 'what a position holds');
+  assert.match(p, /the last one is sent on, with its age in the message, and after a quarter of an hour nothing is sent at all/, 'how old a position may be');
+  assert.match(p, /goes out under the id it came with/, 'an object that came from TAK keeps its id');
+  assert.match(p, /the desktop app keeps the certificate and its private key[^<]*and not the password; the Android app keeps the file itself and its password/, 'what each app keeps');
   assert.match(p, /the vehicle's name, its position, course, speed and altitude, the team and role you set above, this app's version, and an id made of this device's id and the vehicle's MAVLink system number/, 'what a drone holds');
   assert.match(p, /<h3>This device's id<\/h3>/);
   assert.match(p, /16 random characters/);
@@ -1436,4 +1575,5 @@ test('the privacy policy and the README say what live TAK sends, and what it is 
   assert.match(r, /## TAK/);
   assert.match(r, /npm run tak:fake/);
   assert.match(r, /16 random characters made at the first send/);
+  assert.match(r, /While \*Send my position\* or \*Publish drones\* is on, the block and its status line say so/, 'the README claims only what the panel does');
 });

@@ -19,9 +19,9 @@ window.MB = window.MB || {};
 
   const MAX_ITEMS = 5000;   // live items kept at most; at the cap the one that goes out of date first goes
   const MAX_BYTES = 30 * 1024 * 1024; // and what they may come to in all: a count alone is no bound on memory
-  const KEEP_REMARKS = 500; // of an item's remarks, which is what the popup shows
-  const KEEP_ATTRS = 20;    // fields of an item, each at most KEEP_ATTR characters
-  const KEEP_ATTR = 200;
+  const KEEP_REMARKS = 4096; // of an item's remarks (the popup shows the first 500): a copy into the project keeps them
+  const KEEP_ATTRS = 40;     // fields of an item, each at most KEEP_ATTR characters
+  const KEEP_ATTR = 1000;
   const MAX_SYMBOLS = 1500; // contacts and markers drawn at most
   const MAX_SHAPES = 500;   // lines, polygons and circles drawn at most
   const LABEL_ZOOM = 12;    // callsign labels from this zoom, whatever the count
@@ -32,7 +32,9 @@ window.MB = window.MB || {};
   const MAV_MAX = 20;       // vehicles published at most
   const MAV_FRESH = 5000;   // ms: a vehicle heard from longer ago than this is not published
   const MAV_STALE = 15;     // s: how long a published vehicle's position stands
-  const FIX_OLD = 60000;    // ms: a position fix older than this is not sent as where this device is
+  const FIX_OLD = 60000;    // ms: a fix older than this is sent with its age in the remarks (a device standing still
+                            // gets no new one, and its contact must not go stale on the server)
+  const FIX_MAX = 900000;   // ms: and older than this it is no position at all any more
   const FAST_TRIES = 3;     // links in a row that may come straight back (native allows ~10 connections in 10 s)
   const SELF_TYPE = 'a-f-G-U-C';   // this device as a friendly ground unit, as ATAK sends itself
   const MAV_TYPE = 'a-f-A-M-F-Q';  // a published drone: friendly air, unmanned
@@ -114,7 +116,8 @@ window.MB = window.MB || {};
   // This machine and this network: reachable while the browser says the device is offline (a TAK server on the same
   // network, or on this very computer, answers either way).
   const LOCAL = /^(localhost|127\.\d+\.\d+\.\d+|::1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$|\.local$/i;
-  const isLocal = host => LOCAL.test(String(host || ''));
+  // ...and a plain name with no dot in it ("takserver") is one this network resolves, never one out on the internet.
+  const isLocal = host => { const h = String(host || ''); return !!h && (LOCAL.test(h) || !/[.:]/.test(h)); };
 
   /* ---------- what is kept of an event ----------
    * An event is read into an item of A's shape and then into the record below, which holds only what the map, the
@@ -340,7 +343,7 @@ window.MB = window.MB || {};
       const cf = this.conf(), v = String(value || '').trim();
       const changed = cf.host !== v;
       if (changed) { cf.host = text(v, 256); this.save(); }
-      if (this.rt.on && changed) { this.hangUp(); this.connect(); }
+      if (this.rt.on && changed) { this.hangUp(); this.again(); }
       else if (!this.rt.on && connect) this.enable();
       this.tickStatus();
     },
@@ -371,6 +374,14 @@ window.MB = window.MB || {};
         this.closed({ code: pick(CALL_CODE, res.error, 'FAILED') }, res.error === 'bad_request');
       }, () => { if (token === rt.token) this.closed({ code: 'FAILED' }); });
       this.tickStatus();
+    },
+
+    // A connection the user asked for - a new address, a new certificate, a fingerprint confirmed: the counts of
+    // what went wrong before start again, because something has changed.
+    again() {
+      const rt = this.rt;
+      rt.fails = 0; rt.quick = 0; rt.fast = 0;
+      if (rt.on) this.connect();
     },
 
     // The device is offline and the server is not on this machine or this network: there is nothing to try.
@@ -405,7 +416,8 @@ window.MB = window.MB || {};
       const wasOpen = rt.link === 'open';
       const worked = wasOpen && (rt.heard || now() - rt.openAt >= 10000);
       if (wasOpen) rt.quick = worked ? 0 : rt.quick + 1;
-      if (wasOpen && now() - rt.openAt >= 60000) rt.fast = 0; // a link that stood a full minute starts the count again
+      // a link that stood a full minute starts every count again; a shorter one, however much it delivered, does not
+      if (wasOpen && now() - rt.openAt >= 60000) { rt.fast = 0; rt.fails = 0; }
       rt.link = 'closed'; rt.code = code; rt.token = 0; rt.openAt = 0;
       if (st && st.peer) rt.peer = st.peer;
       this.applySend();
@@ -428,7 +440,7 @@ window.MB = window.MB || {};
       // waits longer each time, within a fifth either way, so that a server coming up does not meet every device at
       // the same moment.
       const fast = worked && rt.fast < FAST_TRIES;
-      if (fast) { rt.fails = 0; rt.fast++; } else { rt.fails++; rt.fast = 0; }
+      if (fast) rt.fast++; else { rt.fails++; rt.fast = 0; }
       const wait = fast ? 1000 : Math.round(this.backoff(rt.fails) * (0.8 + Math.random() * 0.4));
       clearTimeout(rt.retry);
       rt.retry = setTimeout(() => { if (rt.on) this.connect(); }, wait);
@@ -444,7 +456,6 @@ window.MB = window.MB || {};
       for (let i = 0; i < events.length; i++) {
         if (i && ms() - t0 > BUDGET) { rt.dropped += events.length - i; break; }
         rt.got++;
-        rt.heard = true; // something came in: this link is doing its work
         try {
           const ev = cot.parseOne(events[i]);
           const r = ev ? cot.read(ev, at) : null;
@@ -475,11 +486,13 @@ window.MB = window.MB || {};
     put(item, at) {
       if (!item || !item.uid || this.mine(item.uid)) return;
       const k = keptItem(item, at), rec = this.items.get(k.uid);
+      this.rt.heard = true; // a real item, not the server's protocol offer: this link is doing its work
       if (rec) {
         const same = rec.item.kind === k.kind;
         this.rt.bytes += k.bytes - (rec.item.bytes || 0);
         rec.item = k; rec.seen = at; rec.box = null; rec.fresh = true;
         if (!same) this.drop(rec); // another kind of thing under the same uid: drawn anew
+        if (this.rt.bytes > MAX_BYTES) this.evict(); // reports of the same uids fill the store as surely as new ones
         return;
       }
       if (this.items.size >= MAX_ITEMS || this.rt.bytes + k.bytes > MAX_BYTES) this.evict();
@@ -781,8 +794,21 @@ window.MB = window.MB || {};
       return cf.uid;
     },
     callsign() { return this.conf().callsign || 'GenGIS'; },
-    // A position fix that is current enough to send as where this device is.
-    fixNow() { const f = MB.locate && MB.locate.fix; return !!(f && f.latlng && now() - (+f.at || 0) <= FIX_OLD); },
+    // The position to send, or null. It counts while the location watch runs - a device standing still is given no
+    // new fix for minutes at a time - and only up to FIX_MAX, after which it says nothing about where this is now.
+    fixNow() {
+      const loc = MB.locate;
+      if (!loc || loc.watchId == null || !loc.fix || !loc.fix.latlng) return null;
+      return now() - (+loc.fix.at || 0) <= FIX_MAX ? loc.fix : null;
+    },
+    // Is there a vehicle to publish right now?
+    vehicleNow() {
+      if (!MB.mavlink || !MB.mavlink.vehicles) return false;
+      const at = now();
+      let any = false;
+      MB.mavlink.vehicles.forEach(v => { if (!any && !v.gcs && v.lat != null && at - v.seen <= MAV_FRESH) any = true; });
+      return any;
+    },
     live() { return !!(this.rt.on && this.rt.link === 'open' && this.rt.token && this.bridge()); },
 
     // One event out. Answers the reply's error, or '' when it was taken.
@@ -830,6 +856,7 @@ window.MB = window.MB || {};
       const err = await this.send(ev);
       if (err) { if (!had) rt.mine.delete(ev.uid); MB.toast(this.notSent(err)); return false; }
       rt.sentAt.set(ev.uid, now());
+      this.remove(ev.uid); // it is this device's object now: the live item of that uid is not drawn twice
       MB.toast('Sent to TAK');
       this.markSent(layer);
       return true;
@@ -853,13 +880,16 @@ window.MB = window.MB || {};
     sendSelf() {
       const cf = this.conf(), cot = C();
       if (!cf.self || !this.live() || !cot || !cot.position) return;
-      if (!this.fixNow()) return; // no fix, or one too old to be where this device is now: nothing is sent
-      const fix = MB.locate.fix, h = MB.locate.heading;
+      const fix = this.fixNow();
+      if (!fix) return; // the location is off, or its last fix is too old to say anything: nothing is sent
+      const h = MB.locate.heading, age = Math.round((now() - (+fix.at || 0)) / 1000);
       this.send(cot.position({
         uid: this.deviceUid(), type: SELF_TYPE, callsign: this.callsign(),
         lat: fix.latlng.lat, lon: fix.latlng.lng, ce: fix.accuracy,
         course: h && h.deg != null ? h.deg : null, speed: null,
-        team: cf.team, role: cf.role, remarks: '',
+        team: cf.team, role: cf.role,
+        // honest about its age: a device that stands still keeps its contact alive with the fix it has
+        remarks: age > FIX_OLD / 1000 ? `Position ${age < 120 ? age + ' s' : Math.round(age / 60) + ' min'} old` : '',
         staleS: Math.max(15, cf.selfEvery * 3), how: 'm-g', now: now(),
         version: (MB.APP && MB.APP.version) || ''
       }));
@@ -959,7 +989,7 @@ window.MB = window.MB || {};
 
     async importPackage() {
       const b = this.bridge();
-      if (!b) return;
+      if (!b || this.busy) return;
       const res = await this.call(() => b.importPackage());
       if (!res || res.canceled) return;
       if (res.error) { MB.toast(why(res.error), 5000); return; }
@@ -973,13 +1003,14 @@ window.MB = window.MB || {};
       }
       MB.toast('Connection package imported');
       MB.emit('data');
-      if (this.rt.on) this.connect();
+      this.again();
     },
 
     async forget() {
       const b = this.bridge();
-      if (!b) return;
+      if (!b || this.busy) return;
       if (!(await MB.ask('Forget the certificate and this server\'s fingerprint?', 'Forget', 'Cancel', { danger: true, yesIcon: 'trash' }))) return;
+      if (this.busy) return; // (something else was started while the question stood: nothing is half done here)
       this.hangUp();
       await this.call(() => b.forget());
       // Nothing of the old identity is kept: the next send makes a new device uid, and what was sent under the old
@@ -988,35 +1019,53 @@ window.MB = window.MB || {};
       cf.uid = ''; this.save();
       this.rt.mine.clear(); this.rt.sentAt.clear();
       await this.refreshCert();
-      if (this.rt.on) this.connect(); // so the status says what is missing, instead of "Connecting" for ever
+      this.again(); // so the status says what is missing, instead of "Connecting" for ever
       this.tickStatus();
     },
 
     // The fingerprint is confirmed in a native dialog: a page cannot pin a certificate by itself.
     async checkCert() {
       const b = this.bridge(), cf = this.conf(), t = parseAddr(cf.host, cf.port);
-      if (!b || !t) return;
+      if (!b || !t || this.busy) return;
       const res = await this.call(() => b.confirmPin(t.host, t.port));
       if (!res || res.canceled) return;
       // The certificate to show is the one of the last refused handshake, which is held in memory only: after a
       // restart there is nothing to show, and the way to see it again is to connect once more.
       if (res.error && res.error !== 'nothing_to_confirm') { MB.toast(why(res.error), 5000); return; }
-      if (this.rt.on) this.connect();
+      this.again();
     },
 
     /* ----- the panel (drawn inside the Data tab by MB.data.renderPanel) ----- */
     // What this device is sending of its own accord, in words, for the status, the dot and the block's note: it is
-    // never a thing to find out by reading the switches.
+    // never a thing to find out by reading the switches. What is switched on but not going out yet says so too, so
+    // that the switch is plain either way.
     sending() {
-      const cf = this.conf();
-      const bits = [cf.self ? 'sending your position' : '', cf.mav ? 'publishing drones' : ''].filter(Boolean);
+      const cf = this.conf(), live = this.live();
+      const bits = [];
+      if (cf.self && live && this.fixNow()) bits.push('sending your position');
+      if (cf.mav && live && this.vehicleNow()) bits.push('publishing drones');
       return bits.join(' and ');
     },
+    pending() {
+      const cf = this.conf(), live = this.live();
+      const bits = [];
+      if (cf.self && !(live && this.fixNow())) bits.push('send your position');
+      if (cf.mav && !(live && this.vehicleNow())) bits.push('publish drones');
+      return bits.length ? 'will ' + bits.join(' and ') + ' when connected' : '';
+    },
+    // What the user can do about a position that is not going out: the location is off, or it is on and has not
+    // given a place yet (or not for a quarter of an hour).
+    fixHint() {
+      if (!this.conf().self || this.fixNow()) return '';
+      return MB.locate && MB.locate.watchId != null ? 'waiting for a current position' : 'Turn on My location to send your position';
+    },
 
-    // How the block's first note ends: what this device is sending, or that nothing goes out by itself.
+    // How the block's first note ends: what this device is sending, what it will send, or that nothing goes out by
+    // itself.
     noteEnd() {
-      const sending = this.sending();
-      if (sending) return 'This device is ' + sending + '.';
+      const sending = this.sending(), pending = this.pending();
+      if (sending) return 'This device is ' + sending + (pending ? ', and ' + pending : '') + '.';
+      if (pending) return 'This device ' + pending + '.';
       return this.conf().ping ? 'Nothing is sent until you send it, apart from the keep-alive ping.' : 'Nothing is sent until you send it.';
     },
 
@@ -1028,9 +1077,11 @@ window.MB = window.MB || {};
       // What is appended only belongs to a link that is up or coming up: on a refusal there is nothing being sent
       // and nothing to say about the certificate's storage.
       const tail = [];
-      const sending = this.sending();
+      const sending = this.sending(), pending = this.pending();
       if (sending) tail.push(sending);
-      if (cf.self && !this.fixNow()) tail.push('Turn on My location to send your position');
+      if (pending) tail.push(pending);
+      // (what the user has to do about it: the location watch off, or on and still without a position of this hour)
+      if (this.fixHint()) tail.push(this.fixHint());
       if (this.cert && this.cert.client && this.cert.kept === false) tail.push('This device cannot encrypt the certificate, so it is kept until the app closes');
       const end = t => t + (tail.length ? ' · ' + tail.join(' · ') : '');
       if (rt.link === 'closed' && rt.code) {
@@ -1054,8 +1105,8 @@ window.MB = window.MB || {};
     // folded block says it too.
     dot() {
       if (!this.rt.on) return ['off', 'Off'];
-      const sending = this.sending();
-      return ['on', 'On · ' + this.countText() + (sending ? ' · ' + sending : '')];
+      const words = [this.sending(), this.pending(), this.fixHint()].filter(Boolean);
+      return ['on', 'On · ' + this.countText() + (words.length ? ' · ' + words.join(' · ') : '')];
     },
     countText() {
       if (!this.rt.on) return 'off';
@@ -1270,7 +1321,7 @@ window.MB = window.MB || {};
     },
     async pickCert(kind) {
       const b = this.bridge();
-      if (!b) return;
+      if (!b || this.busy) return;
       const res = await this.call(() => b.pickCert(kind));
       if (!res || res.canceled) return;
       if (res.needPassword) { this.password(kind, true); return; }
@@ -1279,14 +1330,13 @@ window.MB = window.MB || {};
       this.cert = res.state && typeof res.state === 'object' ? res.state : this.cert;
       this.fillDialog();
       MB.emit('data');
-      if (this.rt.on) this.connect();
+      this.again();
     },
     async unlockCert(kind) {
       const b = this.bridge(), inp = this.password(kind, true);
-      if (!b || !inp || !inp.value) return;
-      const asked = b.unlockCert(kind, inp.value.slice(0, 256));
-      inp.value = ''; // used once, and kept nowhere on the page
-      const res = await this.call(() => asked);
+      if (!b || this.busy || !inp || !inp.value) return; // (a press that is ignored hands no password over)
+      // read and cleared inside the call, so it is used once and kept in nothing that outlives it
+      const res = await this.call(() => { const v = inp.value.slice(0, 256); inp.value = ''; return b.unlockCert(kind, v); });
       if (res && res.canceled) return; // (a dialog was open in front of it: nothing happened, and nothing is said)
       if (!res || res.error) {
         MB.toast(why(res && res.error), 5000);
@@ -1297,7 +1347,7 @@ window.MB = window.MB || {};
       this.cert = res.state && typeof res.state === 'object' ? res.state : this.cert;
       this.fillDialog();
       MB.emit('data');
-      if (this.rt.on) this.connect();
+      this.again();
     }
   };
 
