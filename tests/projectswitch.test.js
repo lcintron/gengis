@@ -98,6 +98,7 @@ function sandbox(opts) {
     on: (ev, fn) => { (events[ev] = events[ev] || []).push(fn); },
     emit: (ev, v) => { (events[ev] || []).forEach(fn => fn(v)); },
     serializeProject: () => ({ id: MB.state.projectId, name: MB.state.projectName, features: [], savedAt: 'now' }),
+    features: { leaveText() { MB.leftAt = flushes.length; } }, // the box being written in, left (js/features.js)
     flushEdits: () => { flushes.push(MB.state.projectId); return false; }, // typing in a text, committed before a save (js/features.js)
     isProject: () => true,
     // (opts.keepHistory: a step of undo or redo; anything else is a project opened, and says so)
@@ -211,6 +212,7 @@ test('replacing a project commits typing that is still waiting: the last charact
   await settle();
   assert.deepEqual([out.done, out.value], [true, true]);
   assert.deepEqual(s.flushes, ['A'], 'the text being typed in was committed before the project was saved');
+  assert.equal(s.MB.leftAt, 0, 'and its box left before that, so that what an emptied one means is saved too');
 });
 
 test('replacing a project that could not be saved here still asks first, stalled file or not', async () => {
@@ -894,7 +896,9 @@ test('source: a project opened from a file or from the cloud that fails while lo
   assert.equal((cs.match(guarded) || []).length, 2, 'the cloud open, and a cloud copy taken into the open project');
   // no other way in: every MB.loadProject outside project.js is guarded, or is undo and redo (store.js), which open
   // the project the map already holds
-  for (const f of fs.readdirSync(path.join(ROOT, 'js')).filter(x => x.endsWith('.js') && x !== 'project.js')) {
+  // every script the app has, the ones in folders of their own (js/mapkit) included
+  const scripts = fs.readdirSync(path.join(ROOT, 'js'), { recursive: true }).map(x => String(x).replace(/\\/g, '/'));
+  for (const f of scripts.filter(x => x.endsWith('.js') && x !== 'project.js')) {
     const calls = src(f).split('\n').filter(l => /MB\.loadProject\(/.test(l) && !/^\s*\/\//.test(l));
     calls.forEach(l => assert.ok(/try \{|keepHistory: true|^\s*MB\.loadProject\(rec\.data\);$|if \(rec && \(!mirrorOpened|^\s*MB\.loadProject\(p\);$/.test(l), f + ': ' + l.trim()));
   }
@@ -1015,6 +1019,49 @@ test('source: a project\'s extras (base map, opacity, live sources, view) cannot
     const at = tail.indexOf(call);
     assert.ok(at > 0 && at < tail.indexOf("MB.emit('units'"), call + ' is before the events');
   }
-  assert.match(tail, /Number\.isFinite\(v\.lat\) && Number\.isFinite\(v\.lng\) && Number\.isFinite\(v\.zoom\)\) MB\.map\.setView\(\[v\.lat, v\.lng\], v\.zoom\);/);
+  assert.match(tail, /Number\.isFinite\(v\.lat\) && Number\.isFinite\(v\.lng\) && Number\.isFinite\(v\.zoom\)\) \{\s*MB\.map\.setView\(\[v\.lat, v\.lng\], v\.zoom\);/);
+  // and the camera with it: a view that says nothing of it is a flat north-up one
+  assert.match(tail, /MB\.map\.setCamera\(\{ bearing: Number\.isFinite\(v\.bearing\) \? v\.bearing : 0, pitch: Number\.isFinite\(v\.pitch\) \? v\.pitch : 0 \}\);/);
   assert.match(tail, /MB\.emit\('units', MB\.state\.units\);\s*MB\.emit\('layers'\);\s*MB\.emit\('features'\);\s*MB\.emit\('project'\);\s*\/\/[^\n]*\n\s*if \(!opts\.keepHistory\) \{ MB\.resetHistory\(\); MB\.emit\('project-opened'\); \}\s*\}$/);
+});
+
+/* ---------- the projects on this device, with no map to open them on (js/app.js) ---------- */
+
+// Alpha as the database has it (saved at 1000) and as localStorage has it (saved at mirrorAt).
+function twoCopies(mirrorAt, mirrorId) {
+  const s = sandbox({ seed: { 'gengis-projects': { snapshots: [], projects: [
+    { id: 'A', name: 'Alpha', objects: 0, savedAt: 1000, data: { id: 'A', name: 'Alpha', from: 'database' } },
+    { id: 'B', name: 'Beta', objects: 0, savedAt: 5000, data: { id: 'B', name: 'Beta', from: 'database' } }] } } });
+  const kept = { id: mirrorId || 'A', name: 'Alpha', from: 'browser storage', savedAt: new Date(mirrorAt).toISOString() };
+  s.MB.storedItem = k => (k === 'gengis.project' ? JSON.stringify(kept) : k === 'gengis.currentProject' ? kept.id : null);
+  s.MB.projectForFile = p => Object.assign({ readyForFile: true }, p); // (js/project.js: tests/undosettings.test.js)
+  return s;
+}
+const opened = async s => { // which copy start-up itself goes by
+  let from = '';
+  const load = s.MB.loadProject;
+  s.MB.loadProject = p => { from = p.from; load(p); };
+  s.P.loadMirror();
+  s.P.start();
+  await settle();
+  await s.clock.advance(100);
+  return from;
+};
+
+test('of a project\'s two copies the newer one is listed, by the rule start-up itself goes by', async () => {
+  for (const [mirrorAt, want] of [[500, 'database'], [1000, 'browser storage'], [9000, 'browser storage']]) {
+    const s = twoCopies(mirrorAt), list = await s.P.listWithMirror();
+    assert.deepEqual([...list.map(r => r.id)].sort(), ['A', 'B'], 'each project once');
+    const row = list.find(r => r.id === 'A'), data = row.data || await s.P.dataOf('A');
+    assert.equal(data.from, want, 'localStorage\'s copy saved at ' + mirrorAt + ', the database\'s at 1000');
+    assert.equal(data.readyForFile, true, 'and it is made ready for a file, whichever it is');
+    assert.equal(await opened(twoCopies(mirrorAt)), want, 'which is the copy start-up opens');
+  }
+  assert.deepEqual([...(await twoCopies(9000).P.listWithMirror()).map(r => r.id)], ['A', 'B'], 'the newest first');
+});
+
+test('a project only localStorage holds is listed beside the database\'s', async () => {
+  const list = await twoCopies(9000, 'C').P.listWithMirror();
+  assert.deepEqual([...list.map(r => r.id)], ['C', 'B', 'A']);
+  assert.equal(list[0].data.from, 'browser storage');
 });

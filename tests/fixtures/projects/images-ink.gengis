@@ -1,0 +1,364 @@
+{
+  "format": "gengis-project",
+  "schema": 2,
+  "generator": {
+    "name": "GenGIS",
+    "version": "0.21.3"
+  },
+  "id": "fixture-images-ink",
+  "name": "Images and ink fixture",
+  "units": {
+    "system": "nautical",
+    "shortDistances": "m",
+    "coordinates": "dm"
+  },
+  "editing": {
+    "showMeasurements": false,
+    "continueDrawing": true,
+    "snapping": true
+  },
+  "layers": [
+    {
+      "id": "lay-pictures",
+      "name": "Pictures",
+      "visible": true,
+      "locked": false,
+      "grouped": false
+    },
+    {
+      "id": "lay-annotations",
+      "name": "Annotations",
+      "visible": true,
+      "locked": false,
+      "grouped": false
+    }
+  ],
+  "activeLayer": "lay-pictures",
+  "features": [
+    {
+      "id": "sv-pin",
+      "layerId": "lay-pictures",
+      "type": "svg",
+      "name": "Badge",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "label": {
+        "show": true,
+        "v": "top",
+        "h": "center",
+        "size": 12,
+        "color": "#ffffff",
+        "bg": true,
+        "scale": "screen"
+      },
+      "svg": {
+        "svgId": "img-badge",
+        "mode": "pin",
+        "rotation": 15,
+        "opacity": 0.9,
+        "width": 64
+      },
+      "latlng": [
+        40.754,
+        -73.993
+      ]
+    },
+    {
+      "id": "sv-ground",
+      "layerId": "lay-pictures",
+      "type": "svg",
+      "name": "Site plan \"north\" 🧭",
+      "style": {
+        "color": "#e4572e",
+        "weight": 3,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": true,
+        "fillColor": "#e4572e",
+        "fillOpacity": 0.25,
+        "fillPattern": "solid",
+        "textColor": "#ffffff",
+        "textSize": 14,
+        "textBg": "#1b1f27",
+        "textBgOn": true,
+        "textBgOpacity": 1,
+        "textFont": "default",
+        "textShadowOn": true,
+        "textShadowColor": "#000000",
+        "textShadowOpacity": 0.6,
+        "textShadowBlur": 2,
+        "textShadowOffset": 0,
+        "textBold": false,
+        "textItalic": false,
+        "textUnderline": false,
+        "textStrike": false,
+        "textAlign": "center",
+        "textHAnchor": "center",
+        "textVAnchor": "middle",
+        "textScale": "screen"
+      },
+      "showMeasures": [
+        "position"
+      ],
+      "svg": {
+        "svgId": "img-dot",
+        "mode": "ground",
+        "rotation": 20,
+        "opacity": 0.6,
+        "width": 300
+      },
+      "latlng": [
+        40.748,
+        -73.986
+      ]
+    },
+    {
+      "id": "nk-pen",
+      "layerId": "lay-annotations",
+      "type": "ink",
+      "name": "",
+      "style": {
+        "color": "#eb5757",
+        "weight": 2.5,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": false,
+        "ink": "pen"
+      },
+      "latlngs": [
+        [
+          40.752,
+          -73.996
+        ],
+        [
+          40.7524,
+          -73.9952
+        ],
+        [
+          40.7518,
+          -73.9944
+        ],
+        [
+          40.7526,
+          -73.9936
+        ]
+      ]
+    },
+    {
+      "id": "nk-high",
+      "layerId": "lay-annotations",
+      "type": "ink",
+      "name": "",
+      "style": {
+        "color": "#f2ff00",
+        "weight": 16,
+        "opacity": 0.45,
+        "dash": "solid",
+        "fill": false,
+        "ink": "highlighter"
+      },
+      "latlngs": [
+        [
+          40.75,
+          -73.996
+        ],
+        [
+          40.7506,
+          -73.994
+        ],
+        [
+          40.7498,
+          -73.992
+        ]
+      ]
+    },
+    {
+      "id": "nk-old",
+      "layerId": "lay-annotations",
+      "type": "ink",
+      "name": "",
+      "style": {
+        "color": "#2f80ed",
+        "weight": 4,
+        "opacity": 1,
+        "dash": "solid",
+        "fill": false
+      },
+      "latlngs": [
+        [
+          40.747,
+          -73.996
+        ],
+        [
+          40.7476,
+          -73.9946
+        ]
+      ]
+    }
+  ],
+  "svgLibrary": {
+    "img-badge": {
+      "id": "img-badge",
+      "name": "Badge.svg",
+      "dataUrl": "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2240%22%20height%3D%2220%22%20viewBox%3D%220%200%2040%2020%22%3E%3Crect%20width%3D%2240%22%20height%3D%2220%22%20rx%3D%223%22%20fill%3D%22%2344aaff%22%2F%3E%3Ccircle%20cx%3D%2210%22%20cy%3D%2210%22%20r%3D%226%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E",
+      "aspect": 2,
+      "width": 40,
+      "height": 20
+    },
+    "img-dot": {
+      "id": "img-dot",
+      "name": "Dot.png",
+      "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/wn4EIwDiqkL4KAV6+Ef0LTCGeAAAAAElFTkSuQmCC",
+      "aspect": 1,
+      "width": 2,
+      "height": 2,
+      "kind": "raster"
+    }
+  },
+  "dataSources": [],
+  "view": {
+    "lat": 40.75,
+    "lng": -73.99,
+    "zoom": 14
+  },
+  "basemap": {
+    "name": "Esri World Imagery",
+    "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "options": {
+      "cartoLabels": "all"
+    }
+  },
+  "tileProviders": [],
+  "customDataSources": [],
+  "dataOpacity": 1,
+  "liveTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 1
+      },
+      {
+        "uri": "https://adsb.lol",
+        "enabled": false,
+        "refreshSeconds": 10
+      },
+      {
+        "uri": "https://adsb.fi",
+        "enabled": false,
+        "refreshSeconds": 2
+      }
+    ],
+    "hiddenTypes": [],
+    "labels": true,
+    "ground": true
+  },
+  "vesselTraffic": {
+    "sources": [
+      {
+        "kind": "receiver",
+        "uri": "",
+        "enabled": false,
+        "refreshSeconds": 2
+      },
+      {
+        "uri": "https://aisstream.io",
+        "enabled": false
+      }
+    ],
+    "hiddenTypes": [],
+    "labels": true,
+    "stationary": true
+  },
+  "drones": {
+    "connection": "ws",
+    "uri": "",
+    "enabled": false,
+    "labels": true,
+    "trails": true
+  },
+  "placeLabels": {
+    "countries": true,
+    "cities": true,
+    "marine": true
+  },
+  "magneticDeclination": {
+    "enabled": false
+  },
+  "mgrsGrid": {
+    "enabled": false
+  },
+  "latlonGrid": {
+    "enabled": false
+  },
+  "gridLabels": "edges",
+  "autoColor": true,
+  "defaults": {
+    "shape": {
+      "color": "#e4572e",
+      "weight": 3,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#e4572e",
+      "fillOpacity": 0.25,
+      "fillPattern": "solid",
+      "textColor": "#ffffff",
+      "textSize": 14,
+      "textBg": "#1b1f27",
+      "textBgOn": true,
+      "textBgOpacity": 1,
+      "textFont": "default",
+      "textShadowOn": true,
+      "textShadowColor": "#000000",
+      "textShadowOpacity": 0.6,
+      "textShadowBlur": 2,
+      "textShadowOffset": 0,
+      "textBold": false,
+      "textItalic": false,
+      "textUnderline": false,
+      "textStrike": false,
+      "textAlign": "center",
+      "textHAnchor": "center",
+      "textVAnchor": "middle",
+      "textScale": "screen"
+    },
+    "measure": {
+      "color": "#ffd166",
+      "weight": 3,
+      "opacity": 1,
+      "dash": "solid",
+      "fill": true,
+      "fillColor": "#ffd166",
+      "fillOpacity": 0.18
+    }
+  }
+}

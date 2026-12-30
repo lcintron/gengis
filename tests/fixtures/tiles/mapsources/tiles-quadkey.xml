@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MOBAC tiles addressed by quadkey ({$q}), with a placeholder where the key goes: importing it asks for a key. -->
+<customMapSource>
+  <name>Fixture Aerial (quadkey)</name>
+  <minZoom>1</minZoom>
+  <maxZoom>19</maxZoom>
+  <tileType>png</tileType>
+  <url>https://ecn.t{$serverpart}.tiles.example.com/tiles/a{$q}.png?g=1&amp;key=API_KEY_HERE</url>
+  <serverParts>0 1 2 3</serverParts>
+</customMapSource>

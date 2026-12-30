@@ -44,7 +44,7 @@ window.MB = window.MB || {};
 
   MB.places = {
     kinds: KINDS,
-    markers: new Map(), // label id -> L.marker
+    markers: new Map(), // label id -> MB.kit.marker
     list: null,         // every name: { id, name, lat, lon, min, max, style }
 
     conf() {
@@ -87,8 +87,8 @@ window.MB = window.MB || {};
     // Place the names that belong at this zoom, most important first, skipping any that would overlap one placed.
     render() {
       if (!this.list || !MB.map) return;
-      const map = MB.map, cf = this.conf(), zoom = map.getZoom();
-      const size = map.getSize(), bounds = map.getBounds().pad(0.15);
+      const map = MB.map, cf = this.conf(), zoom = MB.chosenZoom();
+      const size = map.getSize(), bounds = map.viewBounds().pad(0.15);
       const cLng = map.getCenter().lng;
       const placed = [], keep = new Set();
       const CELL = 128, grid = new Map(); // placed boxes by screen cell, for the overlap test
@@ -114,11 +114,10 @@ window.MB = window.MB || {};
       placed.forEach(([p, lon]) => {
         let m = this.markers.get(p.id);
         if (m) { if (m._lon !== lon) { m.setLatLng([p.lat, lon]); m._lon = lon; } return; }
-        m = L.marker([p.lat, lon], {
-          pane: 'mb-places', interactive: false, keyboard: false, pmIgnore: true,
-          icon: L.divIcon({ className: 'mb-place mb-place-' + p.style, iconSize: null, html: `<span>${MB.escapeHtml(p.name)}</span>` })
+        m = MB.kit.marker([p.lat, lon], {
+          pane: 'mb-places', interactive: false, keyboard: false,
+          icon: MB.kit.divIcon({ className: 'mb-place mb-place-' + p.style, iconSize: null, html: `<span>${MB.escapeHtml(p.name)}</span>` })
         });
-        m.options.pmIgnore = true;
         m._lon = lon;
         m.addTo(map);
         this.markers.set(p.id, m);

@@ -509,7 +509,9 @@ window.MB = window.MB || {};
     const remoteHash = await hashOf(data);
     if (remoteHash === l.hash) { l.etag = remote.etag; l.remoteEtag = null; await saveLink(l); return; } // the same content
     const open = MB.state.projectId === l.projectId;
-    if (open) MB.flushEdits(); // typing in a text still waiting to be committed counts as this device's own change
+    // Typing in a text still waiting to be committed counts as this device's own change, and so does a text emptied
+    // and not left yet (a box being typed in right now is not taken from under the user's hands: see takeRemote).
+    if (open) { if (!MB.features.textFocused()) MB.features.leaveText(); MB.flushEdits(); }
     const rec = await MB.projects.get(l.projectId);
     if (!rec) { await store().del('links', l.projectId); delete C.links[l.projectId]; emit(); return; } // deleted here: nothing to sync to
     const localChanged = !rec || (await hashOf(rec.data)) !== l.hash || (open && MB.projects.dirty());
@@ -528,7 +530,7 @@ window.MB = window.MB || {};
     // started meanwhile must not be replaced under the user's hands, and nothing of this round may be left half done
     // (the copy saved over what is kept here, say) for a round that is not going through.
     if (open && opts && opts.notWhileTyping && MB.features.textFocused()) { const e = new Error('a text is being typed in'); e.code = 'typing'; throw e; }
-    if (open) MB.flushEdits(); // anything typed before that is this device's own change
+    if (open) { MB.features.leaveText(); MB.flushEdits(); } // anything typed before that is this device's own change
     data = Object.assign({}, data, { id: l.projectId }); // the file belongs to this project, whatever id it carries
     if (!(await MB.projects.putSaved(data, 'before a cloud copy replaced it'))) throw new Error('Could not save the cloud copy on this device');
     let hash = remoteHash || await hashOf(data), cleared = false;
@@ -559,7 +561,7 @@ window.MB = window.MB || {};
       emit();
       return;
     }
-    if (MB.state.projectId === projectId) await MB.projects.flush(); // the last moments' edits are in what is kept
+    if (MB.state.projectId === projectId) { MB.features.leaveText(); await MB.projects.flush(); } // the last moments' edits are in what is kept
     return env.lock(async () => {
       const l = await store().get('links', projectId), acc = l && await store().get('accounts', l.accountId);
       if (!l || !acc) return;

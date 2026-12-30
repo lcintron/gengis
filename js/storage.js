@@ -74,7 +74,8 @@ window.MB = window.MB || {};
           props.radius = l.getRadius();
           break;
         }
-        // A turned rectangle's corners are worked out from each other, so the 6 decimals Leaflet writes by default
+        // A turned rectangle's corners are worked out from each other, so the 6 decimals a coordinate is written
+        // with by default
         // leave it a hair off square: rectangles go out with the 7 a project file keeps, and come back as drawn.
         default: geometry = l.toGeoJSON(m.type === 'rectangle' ? 7 : undefined).geometry;
       }

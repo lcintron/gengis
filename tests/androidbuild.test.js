@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const { chooseJdk, gradleRunsOn, parseDevices, cmdQuote, javaHomePaths, emulatorStopped, emulatorFailure } = require(path.join(ROOT, 'scripts', 'android-build.js'));
@@ -282,4 +283,62 @@ test('arguments for cmd.exe are quoted when they need it', () => {
   assert.equal(cmdQuote('assembleDebug'), 'assembleDebug');
   assert.equal(cmdQuote('C:\\Program Files\\x\\gradlew.bat'), '"C:\\Program Files\\x\\gradlew.bat"');
   assert.equal(cmdQuote("C:\\it's & more\\"), '"C:\\it\'s & more\\\\"');
+});
+
+/* ---------------------------------------------------------------- what the two packages carry */
+
+// The files electron-builder takes by package.json's build.files, whose patterns are all of two kinds: a file, and
+// everything under a folder.
+function desktopFiles() {
+  const { build } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const all = [];
+  const walk = dir => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(dir + '/' + e.name); else all.push(dir + '/' + e.name);
+    }
+  };
+  for (const p of build.files) {
+    if (p.endsWith('/**')) walk(p.slice(0, -3)); else { assert.ok(!/[*{!]/.test(p), 'a pattern this reads: ' + p); all.push(p); }
+  }
+  return all;
+}
+
+// The libraries parts of the map code are adapted from: both licenses ask that their text, whole, goes with the code.
+const ADAPTED = {
+  leaflet: { sha1: '1b44d37275ae8f58211358cc8fab21fc6965e5db', holder: /Copyright \(c\) 2010-2023, Volodymyr Agafonkin/, name: 'Leaflet',
+    files: ['js/mapkit/class.js', 'js/mapkit/geo.js', 'js/mapkit/model.js', 'js/mapkit/control.js', 'js/mapkit/html.js',
+      'js/mapkit/draw.js', 'js/edit/core.js', 'js/tiles.js', 'js/scale.js', 'css/app.css'] },
+  geoman: { sha1: '72c64f07f74efabf24510100228b1e9226aec0fc', holder: /Copyright \(c\) 2017 Sumit Kumar/, name: 'Leaflet-Geoman',
+    files: ['js/mapkit/html.js', 'js/edit/core.js', 'js/edit/text.js'] }
+};
+
+test('both packages carry everything the app loads, and no library it does not', () => {
+  const { webFiles } = require(path.join(ROOT, 'scripts', 'build-web.js'));
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const shell = /const SHELL = \[([\s\S]*?)\n\];/.exec(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8'))[1];
+  const loaded = [...html.matchAll(/<script src="([^"]+)">/g), ...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g),
+    ...shell.matchAll(/'\.\/([^']+)'/g)].map(m => m[1]);
+  assert.ok(loaded.includes('vendor/maplibre/maplibre-gl-csp.js') && loaded.includes('vendor/maplibre/maplibre-gl-csp-worker.js'),
+    'the map engine and its worker are among what the app loads');
+  for (const [name, files] of [['desktop', desktopFiles()], ['Android', webFiles()]]) {
+    const has = new Set(files);
+    for (const f of loaded) assert.ok(has.has(f), 'the ' + name + ' package carries ' + f);
+    const libraries = [...new Set(files.filter(f => f.startsWith('vendor/')).map(f => f.split('/')[1]))].sort();
+    assert.deepEqual(libraries, ['html-to-image', 'maplibre', 'polygon-clipping'], 'the libraries in the ' + name + ' package');
+    // each library's own license travels with it
+    for (const l of libraries) assert.ok(files.some(f => f.startsWith('vendor/' + l + '/LICENSE')), l + "'s license is in the " + name + ' package');
+    // and so do those of the libraries the map code is adapted from
+    for (const l of Object.keys(ADAPTED)) assert.ok(has.has('js/mapkit/LICENSE-' + l), l + "'s license is in the " + name + ' package');
+  }
+});
+
+test('the code adapted from Leaflet and Leaflet-Geoman names them, and their licenses are whole', () => {
+  const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  for (const [l, { sha1, holder, name, files }] of Object.entries(ADAPTED)) {
+    const file = 'js/mapkit/LICENSE-' + l, text = fs.readFileSync(path.join(ROOT, file));
+    assert.match(String(text), holder);
+    assert.equal(crypto.createHash('sha1').update(text).digest('hex'), sha1, file + ' is the text as it was published');
+    for (const f of files) assert.ok(read(f).includes(file), f + ' names the license of what it holds');
+    for (const f of ['README.md', 'index.html']) assert.match(read(f), new RegExp('adapted from[^\\n]*' + name + '\\b(?!-)'), f + ' names ' + name);
+  }
 });

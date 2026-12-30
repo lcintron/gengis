@@ -300,8 +300,9 @@ function makeApp(o) {
     on: (e, fn) => { (events[e] = events[e] || []).push(fn); },
     emit: (e, d) => (events[e] || []).forEach(fn => fn(d)),
     toast: m => toasts.push(m),
-    // texts (js/features.js): whether one is being typed in, and the commit a text waiting to be saved takes first
-    features: { textFocused: () => !!app.typing },
+    // texts (js/features.js): whether one is being typed in, its box being left (app.onLeave: what that changes), and
+    // the commit a text waiting to be saved takes first
+    features: { textFocused: () => !!app.typing, leaveText: () => { app.left++; const f = app.onLeave; app.onLeave = null; if (f) f(); } },
     flushEdits: () => { app.flushed = (app.flushed || 0) + 1; return false; },
     ask: async (message, yes, no, opts) => { app.asked.push({ message, yes, no, opts }); return app.answer; }, // (MB.ask: app.answer is the reply)
     escapeHtml: s => String(s), withoutCredentials,
@@ -341,7 +342,7 @@ function makeApp(o) {
   Object.assign(C.env, { store: device.store, lock: device.lock, fetch: route, online: () => online, visible: () => true, go: url => { app.wentTo = url; }, pushDelay: o.pushDelay === 'default' ? C.env.pushDelay : (o.pushDelay == null ? 0 : o.pushDelay) });
   const app = {
     MB, C, P, device, server, toasts, loaded, tabId, events, listeners, wentTo: null, popups: [], asked: [], answer: true,
-    typing: false, flushed: 0, // a text box with the keyboard focus, and how often pending typing was committed
+    typing: false, left: 0, onLeave: null, flushed: 0, // a text box with the keyboard focus, and how often pending typing was committed
     setSearch: s => { search = s; },
     setOnline: v => { online = v; ctx.navigator.onLine = v; if (v) (listeners.online || []).forEach(fn => fn()); },
     open: id => { state.projectId = id; const r = projects.recs.get(id); state.projectName = r ? r.name : ''; state.current = r ? JSON.parse(JSON.stringify(r.data)) : null; device.locksHeld.set(id, tabId); },
@@ -378,7 +379,6 @@ function makeApp(o) {
   return app;
 }
 
-// A project file's content.
 // What the real js/project.js leaves out of a stored project on its way to the cloud.
 const { withoutCredentials } = (() => {
   const MB = { deepClone: v => JSON.parse(JSON.stringify(v)) }, ctx = { window: { MB }, MB };
@@ -386,6 +386,7 @@ const { withoutCredentials } = (() => {
   return MB;
 })();
 
+// A project file's content.
 function project(id, name, n, extra) {
   const features = [];
   for (let i = 0; i < (n || 1); i++) features.push({ id: id + '-f' + i, type: 'marker', latlng: [i * 0.001, i * 0.002], style: { color: '#e53935' }, name: 'F' + i });

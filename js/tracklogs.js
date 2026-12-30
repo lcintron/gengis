@@ -361,13 +361,13 @@ window.MB = window.MB || {};
 
     /* ----- drawing (only with a map) ----- */
     ensureMap() {
-      if (!MB.map || typeof L === 'undefined') return false;
+      if (!MB.map || !MB.kit) return false;
       if (this.ready) return true;
       const pane = MB.map.createPane('mb-trk');
       pane.style.zIndex = 620; // under live drones and their trails (mavlink.js), over the user's objects
       const crafts = MB.map.createPane('mb-trk-craft');
       crafts.style.zIndex = 626;
-      this.renderer = L.canvas({ pane: 'mb-trk', tolerance: 6 });
+      this.renderer = MB.kit.canvas({ pane: 'mb-trk', tolerance: 6 });
       MB.on('units', () => { this._legend = null; this.updateBar(); this.refreshLists(); });
       this.ready = true;
       return true;
@@ -395,13 +395,13 @@ window.MB = window.MB || {};
       const pts = v.pts, n = pts.length, step = Math.max(1, Math.ceil(n / MAX_DRAWN));
       const drawn = [];
       for (let i = 0; i < n; i++) if (i % step === 0 || i === n - 1 || (i > 0 && pts[i].mode !== pts[i - 1].mode)) drawn.push(pts[i]);
-      const group = L.layerGroup();
+      const group = MB.kit.layerGroup();
       const lls = drawn.map(p => [p.lat, p.lon]);
-      const casing = L.polyline(lls, { renderer: this.renderer, pane: 'mb-trk', color: '#0b1118', weight: 6, opacity: 0.55, interactive: true, bubblingMouseEvents: false, pmIgnore: true });
-      casing.on('click', e => { L.DomEvent.stopPropagation(e); this.openPoint(l, v, e.latlng); });
+      const casing = MB.kit.polyline(lls, { renderer: this.renderer, pane: 'mb-trk', color: '#0b1118', weight: 6, opacity: 0.55, interactive: true, bubblingMouseEvents: false });
+      casing.on('click', e => { MB.kit.DomEvent.stopPropagation(e); this.openPoint(l, v, e.latlng); });
       group.addLayer(casing);
       let run = [lls[0]], col = pointColor(drawn[0], l.colorBy, rg, v.color);
-      const flush = () => { if (run.length > 1) group.addLayer(L.polyline(run, { renderer: this.renderer, pane: 'mb-trk', color: col, weight: 3, opacity: 0.95, interactive: false, pmIgnore: true })); };
+      const flush = () => { if (run.length > 1) group.addLayer(MB.kit.polyline(run, { renderer: this.renderer, pane: 'mb-trk', color: col, weight: 3, opacity: 0.95, interactive: false })); };
       for (let i = 1; i < drawn.length; i++) {
         run.push(lls[i]);
         const c = pointColor(drawn[i], l.colorBy, rg, v.color);
@@ -419,10 +419,10 @@ window.MB = window.MB || {};
         let at = this.positionAt(l.id, v.key, t), out = false;
         if (!at) { const lt = t - this.offset(l.id), p = lt < v.pts[0].t ? v.pts[0] : v.pts[v.pts.length - 1]; at = { lat: p.lat, lon: p.lon, heading: num(p.heading) || 0, point: p }; out = true; }
         if (!v.craft) {
-          v.craft = L.marker([at.lat, at.lon], { pane: 'mb-trk-craft', keyboard: false, pmIgnore: true, bubblingMouseEvents: false,
-            icon: L.divIcon({ className: 'trk-craft', iconSize: [22, 22], iconAnchor: [11, 11],
-              html: `<div class="trk-craft-rot" style="color:${v.color}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l7 17-7-4-7 4z"/></svg></div>` }) });
-          v.craft.on('click', e => { L.DomEvent.stopPropagation(e); const p = this.positionAt(l.id, v.key, this.cur); this.openPoint(l, v, p ? L.latLng(p.lat, p.lon) : e.latlng, p && p.point); });
+          v.craft = MB.kit.marker([at.lat, at.lon], { pane: 'mb-trk-craft', keyboard: false, bubblingMouseEvents: false,
+            icon: MB.kit.divIcon({ className: 'trk-craft', iconSize: [22, 22], iconAnchor: [11, 11],
+              html: `<div class="trk-craft-rot mb-ground-angle" style="color:${v.color}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l7 17-7-4-7 4z"/></svg></div>` }) });
+          v.craft.on('click', e => { MB.kit.DomEvent.stopPropagation(e); const p = this.positionAt(l.id, v.key, this.cur); this.openPoint(l, v, p ? MB.kit.latLng(p.lat, p.lon) : e.latlng, p && p.point); });
           v.craft.addTo(MB.map);
           v._dir = v._out = null;
         } else v.craft.setLatLng([at.lat, at.lon]);
@@ -468,7 +468,7 @@ window.MB = window.MB || {};
         <table class="mb-datatable">${this.pointRows(l, p)}</table>
         <div class="mb-popup-actions"><button type="button" class="btn small" data-trk="seek">${TIME_ICON}Move the time bar here</button></div>`;
       node.querySelector('[data-trk="seek"]').addEventListener('click', () => this.seek(p.t + this.offset(l.id)));
-      L.popup({ className: 'mb-data-popup', maxWidth: 320, offset: [0, -4], autoPanPadding: [20, 20] }).setLatLng([p.lat, p.lon]).setContent(node).openOn(MB.map);
+      MB.kit.popup({ className: 'mb-data-popup', maxWidth: 320, offset: [0, -4], autoPanPadding: [20, 20] }).setLatLng([p.lat, p.lon]).setContent(node).openOn(MB.map);
     },
 
     /* ----- the time bar and its legend ----- */
@@ -488,8 +488,8 @@ window.MB = window.MB || {};
           <select class="trk-rate" title="Playback speed" aria-label="Playback speed">${RATES.map(r => `<option value="${r}"${r === this.rate ? ' selected' : ''}>${r}×</option>`).join('')}</select>
           <button type="button" class="trk-btn" data-trk="legend" title="Legend" aria-label="Legend" aria-pressed="true">${LEGEND_ICON}</button>
         </div>`;
-      L.DomEvent.disableClickPropagation(el);
-      L.DomEvent.disableScrollPropagation(el);
+      MB.kit.DomEvent.disableClickPropagation(el);
+      MB.kit.DomEvent.disableScrollPropagation(el);
       const seek = el.querySelector('.trk-seek');
       seek.addEventListener('input', () => { const tl = this.timeline(); if (tl) this.seek(tl.start + +seek.value); });
       el.querySelector('.trk-rate').addEventListener('change', e => { this.rate = +e.target.value || 1; });

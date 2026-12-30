@@ -11,10 +11,10 @@ const vm = require('vm');
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
-// js/util.js alone, with Leaflet's divIcon stubbed (as tests/markers.test.js) and a set of two icons.
+// js/util.js alone, with the kit's divIcon stubbed (as tests/markers.test.js) and a set of two icons.
 function loadUtil(withIcons) {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   const MB = ctx.window.MB;
@@ -27,16 +27,20 @@ const icon = st => MB.markerIcon(Object.assign({ markerShape: 'icon', markerIcon
 // js/util.js and js/scaletool.js together, with the map's pixel work stubbed: enough to scale a snapshot by hand
 // (container pixels in, container pixels out; a style patch lands on the layer).
 function loadScaler() {
-  const L = {
+  const kit = {
     divIcon: o => ({ options: o }), point: (x, y) => ({ x, y }),
     Circle: class {}, Marker: class {}, latLng: v => v, latLngBounds: () => ({}),
     DomEvent: { disableClickPropagation() {}, disableScrollPropagation() {} }, DomUtil: {}
   };
-  const ctx = { window: {}, L, console, Math, Date, setTimeout, document: { createElement: () => ({ style: {}, classList: { add() {}, toggle() {} }, querySelectorAll: () => [], querySelector: () => null, appendChild() {} }) } };
+  const ctx = { window: { MB: { kit } }, console, Math, Date, setTimeout, document: { createElement: () => ({ style: {}, classList: { add() {}, toggle() {} }, querySelectorAll: () => [], querySelector: () => null, appendChild() {} }) } };
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/scaletool.js']) vm.runInContext(read(f), ctx, { filename: f });
   const M = ctx.window.MB;
-  M.map = { containerPointToLatLng: p => ({ lat: p.y, lng: p.x }), hasLayer: () => false }; // nothing drawn: the box measures nothing
+  // Pixels in, pixels out (js/mapkit/map.js: a scaling works on the plane of the ground, which on a flat north-up
+  // map is the screen itself); nothing is drawn, so the box measures nothing
+  const flat = { toScreen: ll => ({ x: ll.lng, y: ll.lat }), fromScreen: p => ({ lat: p.y, lng: p.x }), hasLayer: () => false,
+    getBearing: () => 0, getPitch: () => 0 };
+  M.map = Object.assign(flat, { toPlane: flat.toScreen, fromPlane: flat.fromScreen, planeOf: p => p, screenOf: p => p });
   M.applyStyle = (layer, patch) => { Object.assign(layer.mb.style, patch); };
   M.updateTooltip = () => {};
   M.hasRotation = () => false;
@@ -53,7 +57,7 @@ function loadIcons() {
   const el = () => ({ value: '', checked: false, innerHTML: '', textContent: '', style: {}, focus() {} });
   const els = {};
   for (const id of ['#iconColor', '#iconSwatches', '#iconGrid', '#iconTitle', '#iconHalo', '#iconCount', '#iconSearch']) els[id] = el();
-  const ctx = { window: {}, L: { divIcon: o => ({ options: o }) }, console, Math, Date, setTimeout, matchMedia: () => ({ matches: true }) };
+  const ctx = { window: { MB: { kit: { divIcon: o => ({ options: o }) } } }, console, Math, Date, setTimeout, matchMedia: () => ({ matches: true }) };
   vm.createContext(ctx);
   for (const f of ['js/util.js', 'js/icons.js']) vm.runInContext(read(f), ctx, { filename: f });
   const M = ctx.window.MB;
@@ -87,8 +91,8 @@ const rowHtml = (shape, size) => vm.runInNewContext('`' + SIZE_ROW + '`', { shap
 const rowEnds = html => { const a = {}; html.replace(/(min|max|value)="([^"]*)"/g, (_, k, v) => { if (!(k in a)) a[k] = +v; return ''; }); return a; };
 
 function sizeRow(opts) {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date, setTimeout, clearTimeout, setInterval, clearInterval };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date, setTimeout, clearTimeout, setInterval, clearInterval };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   const M = ctx.window.MB, calls = [], dispatched = [];
@@ -224,7 +228,7 @@ test('a marker\'s color is a color or the default: a file\'s own value never wri
 test('a placed icon marker takes the automatic palette color, as every new object does: never the picker\'s', () => {
   const tools = read('js/tools.js'), icons = read('js/icons.js');
   const place = tools.match(/MB\.iconPlace = \{[\s\S]*?\n  \};/)[0];
-  // the marker tool's color, from Geoman's pm:create, and the icon tool's: the same call
+  // the marker tool's color (MB.tools.created), and the icon tool's: the same call
   assert.match(tools, /MB\.addFeature\(layer, \{ type, layerId: MB\.activeLayer\(\)\.id, style: MB\.newShapeStyle\(true\) \}\)/);
   assert.match(place, /const style = Object\.assign\(MB\.newShapeStyle\(true\), \{ markerShape: 'icon', markerIcon: icon\.name, markerHalo: icon\.halo !== false \}\)/);
   assert.doesNotMatch(place, /color:|MB\.icons/, 'no color of the picker\'s is put on the marker');

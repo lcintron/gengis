@@ -20,7 +20,7 @@ function page(providers, desktop) {
     deepClone: v => JSON.parse(JSON.stringify(v)), uid: () => 'u' + (++ids), unitSystems: { metric: {} },
     basemaps: { osm: { name: 'OSM', url: 'https://tile.example.org/{z}/{x}/{y}.png' } }, builtinKeyGroups: {}, dataCatalog: [],
     defaultStyle: {}, defaultMeasureStyle: {}, currentStyle: {}, measureStyle: {},
-    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {} },
+    map: { getCenter: () => ({ lat: 1, lng: 2 }), getZoom: () => 5, setView() {} }, chosenZoom: () => 5,
     features: { draft: () => null, rebuild: fn => fn() }, batch: fn => fn(), clearAll: () => { MB.state.layers = []; },
     createLayer: (name, o) => { MB.state.layers.push({ id: o && o.id, name }); }, getLayer: id => MB.state.layers.find(l => l.id === id),
     applyZOrder() {}, resetHistory() {}, on() {}, flushEdits() {}, toast: m => MB.toasts.push(m), toasts: [], storedItem: () => null, warned: [],
@@ -176,6 +176,14 @@ test('of sources that read the same, a project opens with the very address, then
   assert.equal(opens([one, two, three], as('elsewhere')).used.id, 'one', 'the first');
   assert.equal(opens([one, two], as('elsewhere')).count, 2, 'and none is added');
 
+  // a cleaned address reads like that of a source with its key in a field: there the id says which
+  const field = source('field', 'key={key}', { key: 'K1' }), inside = source('inside', 'key=K2');
+  for (const mine of [[field, inside], [inside, field]]) {
+    assert.equal(opens(mine, saved(source('inside', 'key={key}'))).used.id, 'inside');
+    assert.equal(opens(mine, saved(source('field', 'key={key}'))).used.id, 'field');
+    assert.equal(opens(mine, saved(source('field', 'key=K2'))).used.id, 'inside', 'an address that is whole goes before the id');
+  }
+
   // the same address, and only what it is asked with besides differs: the id again
   const roads = source('roads', 'a=1', { wmsParams: { MAP: 'roads' } }), rail = source('rail', 'a=1', { wmsParams: { MAP: 'rail' } });
   assert.equal(opens([roads, rail], saved(rail)).used.id, 'rail');
@@ -199,6 +207,19 @@ test('a source still waiting for its key never takes the place of one that has i
   // alone, it is the one there is
   assert.equal(opens([broken], saved(broken)).used.id, 'broken');
   assert.equal(opens([broken], saved(broken)).count, 1);
+});
+
+test('what is no layer of a blended map is dropped, with its opacity, wherever the map goes', () => {
+  const layer = at => ({ type: 'xyz', url: 'https://' + at + '.example.com/{z}/{x}/{y}' });
+  const odd = { id: 'm', name: 'm', type: 'multi', url: layer('a').url, alphas: [1, 0.2, 0.5, 0.3], sublayers: [layer('a'), null, layer('b'), 'x'] };
+  const right = Object.assign({}, odd, { alphas: [1, 0.5], sublayers: [layer('a'), layer('b')] });
+  const { MB, used } = opens([], saved(odd));
+  assert.deepEqual(plain(used), right, 'opened');
+  assert.deepEqual(plain(MB.serializeProject()).tileProviders, [right], 'and saved');
+  // one an earlier version left in this device's list, or in a stored project
+  assert.deepEqual(plain(page([odd]).serializeProject()).tileProviders, [right]);
+  assert.deepEqual(plain(MB.withoutCredentials(saved(odd))).tileProviders, [right]);
+  assert.deepEqual(plain(MB.projectForFile(saved(odd))).tileProviders, [right]);
 });
 
 test('an address wrapped over lines is the same one: on both devices, saved by either, and its credential is still seen', () => {
@@ -228,13 +249,14 @@ test('an address wrapped over lines is the same one: on both devices, saved by e
     assert.equal(again.basemap.tiles, clean);
     assert.deepEqual(again.tileProviders.map(d => d.url), [clean]);
   }
-  // the copy for the cloud, of a project that is not opened first
-  const out = plain(here.withoutCredentials(older));
-  assert.equal(out.basemap.tiles, clean);
-  assert.deepEqual(out.tileProviders.map(d => d.url), [clean]);
-  assert.ok(!/SEC|RET/.test(JSON.stringify(out)));
+  // the copy for the cloud, and the one written to a file without being opened
+  for (const out of [here.withoutCredentials(older), here.projectForFile(older)].map(plain)) {
+    assert.equal(out.basemap.tiles, clean);
+    assert.deepEqual(out.tileProviders.map(d => d.url), [clean]);
+    assert.ok(!/SEC|RET/.test(JSON.stringify(out)));
+  }
 
-  // a blended map's layers, and a data layer
+  // a blended map's layers, a data layer, and the {key} a source waits for
   const layer = at => ({ type: 'xyz', url: 'https://' + at + '.example.com/{z}/\n{x}/{y}?to\nken=SECRET' });
   const blended = { id: 'm', name: 'm', type: 'multi', url: layer('a').url, alphas: [1, 1], sublayers: [layer('a'), layer('b')] };
   const { MB, used } = opens([], saved(blended));
@@ -243,17 +265,21 @@ test('an address wrapped over lines is the same one: on both devices, saved by e
   const pads = Object.assign(saved(source('w', 'map=a')), { customDataSources: [{ id: 'c', name: 'Pads', url: 'https://d.example.com/\nFeatureServer/0?to\nken=SECRET' }] });
   assert.equal(opens([], pads).MB.settings.dataServices[0].url, 'https://d.example.com/FeatureServer/0?token=SECRET');
   assert.equal(plain(MB.withoutCredentials(pads)).customDataSources[0].url, 'https://d.example.com/FeatureServer/0?token={key}');
+  assert.equal(opens([source('waits', 'ticket={k\ney}'), source('whole', 'ticket=1')], saved(source('waits', 'ticket={key}'))).used.id, 'whole');
+
+  // any other control character: no address, as before
+  assert.equal(opens([], saved(source('w', 'map=\u0000a'))).count, 0);
 });
 
 test('a credential is seen with the indentation of a wrapped line around its name or in it, in every copy that is written', () => {
   for (const q of ['map=a&      token=SECRET', 'map=a&to\n    ken=SECRET', 'token   =SECRET', '%20token=SECRET', 'map=a&\n      api_\n      key=SECRET']) {
     const def = source('w', q, { wmsParams: { '  token': 'SECRET', 'to\n    ken': 'SECRET', MAP: 'a b' } });
     const MB = page([plain(def)]), p = plain(MB.serializeProject()), stored = Object.assign(plain(p), { basemap: Object.assign({}, p.basemap, { tiles: def.url }), tileProviders: [plain(def)] });
-    for (const out of [p, plain(MB.withoutCredentials(stored))]) {
+    for (const out of [p, plain(MB.withoutCredentials(stored)), plain(MB.projectForFile(stored))]) {
       assert.ok(!JSON.stringify(out).includes('SECRET'), JSON.stringify(q) + ' -> ' + JSON.stringify(out.tileProviders));
       assert.deepEqual(out.tileProviders[0].wmsParams, { MAP: 'a b' });
     }
-    // the source here is found again, by what was written and by what an earlier version stored, and keeps its key
+    // and the source here is found again, by what was written and by what an earlier version stored, key and all
     for (const file of [p, stored]) {
       MB.state.basemap = 'osm';
       MB.loadProject(plain(file));

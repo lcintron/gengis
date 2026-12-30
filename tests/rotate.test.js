@@ -11,8 +11,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -87,8 +87,13 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
   assert.match(features, /if \(m\.rotation\) d\.rotation = m\.rotation;/, 'and written out again (an untouched text keeps its file as it was)');
   const tt = features.match(/MB\.textTransform = function[\s\S]*?\n  \};/)[0];
   assert.match(tt, /MB\.normAngle\(layer\.mb\.rotation\)/, 'only a normalised angle reaches the transform');
-  assert.match(tt, /translate\(\$\{hx\}, \$\{vy\}\)` \+ \(a \? ` rotate\(\$\{a\}deg\)` : ''\) \+ \(s !== 1 \? ` scale\(\$\{s\}\)`/,
-    'turned between the anchoring and the scaling, about its anchor (the transform origin)');
+  // The box is moved onto its anchor by the `translate` property and turned and scaled by the transform, so that
+  // the map's own turn (the `rotate` property, .mb-ground-angle) lands between the two: the anchoring offset is
+  // never turned, and both angles are about the anchor (which the transform origin is).
+  assert.match(tt, /ta\.style\.translate = hx \+ ' ' \+ vy;/, 'anchored by the translate property');
+  assert.match(tt, /ta\.style\.transform = \(a \? `rotate\(\$\{a\}deg\)` : ''\) \+ \(s !== 1 \? ` scale\(\$\{s\}\)` : ''\);/,
+    'turned by its own angle and scaled, about its anchor (the transform origin)');
+  assert.match(tt, /ta\.classList\.add\('mb-ground-angle'\);/, 'and it lies on the ground: it turns back as the map turns');
   // the angle an object has of its own, and what can be turned at all
   assert.match(features, /MB\.getRotation = function/);
   assert.match(features, /MB\.setRotation = function/);
@@ -96,20 +101,20 @@ test('a text carries how far it is turned: normalised when it is made, saved onl
     'a circle is round already and a pin stands upright (an icon marker turns)');
   assert.match(features, /transform:rotate\(\$\{MB\.normAngle\(svg\.rotation\)\}deg\)/,
     'a pinned image: its angle through normAngle too (a crafted Infinity never reaches the CSS)');
+  assert.match(features, /html: `<img class="mb-ground-angle"/, 'and it lies on the ground, so it turns with the map');
 });
 
-test('a ground image can be turned: the rotation is appended to the transform Leaflet sets, and it is hit-tested as drawn', () => {
+test('a ground image can be turned: the angle is the object\'s, and the map lays it on turned corners', () => {
   const features = read('js/features.js');
-  const gi = features.match(/MB\.GroundImage = L\.ImageOverlay\.extend\(\{[\s\S]*?\n  \}\);/)[0];
-  assert.match(gi, /_reset\(\) \{ L\.ImageOverlay\.prototype\._reset\.call\(this\); this\._turn\(\); \}/, 'every pan, zoom and resize');
-  assert.match(gi, /_animateZoom\(e\) \{ L\.ImageOverlay\.prototype\._animateZoom\.call\(this, e\); this\._turn\(\); \}/, 'during a zoom animation too');
-  assert.match(gi, /MB\.normAngle\(this\.mb && this\.mb\.svg && this\.mb\.svg\.rotation\)/);
-  assert.match(gi, /transformOrigin = '0 0'/);
-  assert.match(gi, /translate\(\$\{w \/ 2\}px, \$\{h \/ 2\}px\) rotate\(\$\{a\}deg\) translate\(\$\{-w \/ 2\}px, \$\{-h \/ 2\}px\)/,
-    'about the middle of the box Leaflet just sized: the image keeps its place and only turns');
+  const gi = features.match(/MB\.GroundImage = MB\.kit\.ImageOverlay\.extend\(\{[\s\S]*?\n  \}\);/)[0];
+  // The map draws a picture between four corners of its own choosing (js/mapkit/draw.js), so the object only has to
+  // say how far it is turned; turning the corners and hit-testing the turned quad are the map's, and are proven in
+  // tests/mapkitdraw.test.js ("a picture on the ground is laid on its four corners" and "...is hit over the picture").
+  assert.match(gi, /drawAngle\(\) \{ return MB\.normAngle\(this\.mb && this\.mb\.svg && this\.mb\.svg\.rotation\); \}/,
+    'a crafted Infinity never reaches the corners either');
   assert.match(features, /return new MB\.GroundImage\(lib\.dataUrl, b, \{/, 'that is what a ground image is built as');
-  // a click on a turned image: its bounds are still upright, so what it covers on screen decides
-  assert.match(read('js/datalayers.js'), /const el = MB\.normAngle\(f\.mb\.svg && f\.mb\.svg\.rotation\) && f\.getElement && f\.getElement\(\);\s*\n\s*if \(el \? covers\(el\) : f\.getBounds\(\)\.contains\(latlng\)\) shapes\.push\(f\);/);
+  // and a click on one goes through the same test as everything else drawn
+  assert.match(read('js/datalayers.js'), /else if \(f\.getBounds\) \{ if \(MB\.kit\.hitTest\.at\(f, lp\)\) shapes\.push\(f\); \}/);
 });
 
 test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it back', () => {
@@ -120,11 +125,12 @@ test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it ba
   // the knob is hidden where there is nothing to turn, and hangs below the box when it would be off the top
   assert.match(scale, /classList\.toggle\('no-rotate', frame \|\| \(layers\.length === 1 && !MB\.canRotate\(layers\[0\]\)\)\)/);
   assert.match(scale, /classList\.toggle\('below', r\.y0 < 48\)/);
-  // the same guards as a resize: something selected, the left button, not the Move tool's frame, nothing locked
+  // the same guards as a resize: something selected, a press that may start an edit at all (js/edit/core.js: never
+  // Ctrl, Meta, the right button or a second finger), not the Move tool's frame, nothing locked
   const sr = scale.match(/startRotate\(e\) \{[\s\S]*?\n    \},/)[0];
-  assert.match(sr, /if \(!targets\.length \|\| e\.button !== 0 \|\| this\.frame\) return;/);
+  assert.match(sr, /if \(!targets\.length \|\| !MB\.edit\.canStart\(e\) \|\| this\.frame\) return;/);
   assert.match(sr, /MB\.isFeatureLocked/);
-  assert.match(sr, /pivot = L\.point\(\(r\.x0 \+ r\.x1\) \/ 2, \(r\.y0 \+ r\.y1\) \/ 2\)/, 'the turn is about the middle of the box');
+  assert.match(sr, /pivot = MB\.kit\.point\(\(r\.x0 \+ r\.x1\) \/ 2, \(r\.y0 \+ r\.y1\) \/ 2\)/, 'the turn is about the middle of the box');
   assert.match(sr, /base: targets\.length === 1 \? startAngle\(targets\[0\]\) : null/);
   assert.match(sr, /this\.listen\(e\)/, 'the pointer capture, the map handlers and the window listeners a drag shares');
   // Shift: whole 15° of the angle the one object ends up at, or of the turn itself for a group
@@ -139,11 +145,10 @@ test('the Scale box has a rotation knob: one drag, one undo step, Esc puts it ba
   assert.match(rot, /if \(sn\.rot != null\) MB\.setRotation\(sn\.layer, sn\.rot \+ deg\)/);
   assert.match(scale, /if \(MB\.hasRotation\(layer\)\) sn\.rot = MB\.getRotation\(layer\);/, 'snapshotted, for Esc to put back');
   assert.match(scale, /if \(sn\.rot != null\) MB\.setRotation\(layer, sn\.rot\);/, 'and put back');
-  // one commit per drag, labelled as a turn; a turned rectangle has Geoman work its angle out again
+  // one commit per drag, labelled as a turn. A turned rectangle keeps no angle of its own anywhere: the one its
+  // corner handle is dragged by is read off the corners at the grab (MB.ringAngle), so a turn leaves nothing stale.
   assert.match(scale, /MB\.commit\(\(d\.rot \? 'rotate' : 'scale'\) \+ \(this\.targets\.length > 1 \? ' group' : ''\)\)/);
-  assert.match(scale, /function reangle\(layer\) \{\s*\n\s*if \(layer\.mb && layer\.mb\.type === 'rectangle' && layer\.pm\) delete layer\.pm\._angle;/);
-  assert.match(scale.match(/\n    end\(\) \{[\s\S]*?\n    \},/)[0], /if \(d\.rot\) this\.targets\.forEach\(reangle\);/);
-  assert.match(scale.match(/\n    cancel\(\) \{[\s\S]*?\n    \},/)[0], /if \(rot\) this\.targets\.forEach\(reangle\);/);
+  assert.doesNotMatch(scale, /reangle|_angle/);
   // a rectangle snaps to its own edge, a line or a polygon has no angle to snap to
   const sa = scale.match(/function startAngle\(layer\) \{[\s\S]*?\n  \}/)[0];
   assert.match(sa, /if \(MB\.hasRotation\(layer\)\) return MB\.getRotation\(layer\);/);
@@ -190,7 +195,7 @@ test('Properties has an angle field for a text, an image and a rectangle', () =>
   assert.match(ui, /valEl\.textContent = k === 'rotation' \? rotVal\(svg\) \+ '°'/);
   assert.match(ui, /svg\[k\] = k === 'rotation' \? MB\.normAngle\(inp\.value\) : \+inp\.value;/);
   // one object turned from the field: the geometry only, the caller saves it
-  assert.match(read('js/scaletool.js'), /rotateBy\(layer, deg\) \{[\s\S]*?reangle\(layer\);/);
+  assert.match(read('js/scaletool.js'), /rotateBy\(layer, deg\) \{[\s\S]*?if \(sn\.rot != null\) MB\.setRotation\(layer, sn\.rot \+ a\);[\s\S]*?this\.follow\(layer\);/);
   // and the tool's hint says what the knob does
   assert.match(ui, /toolHints = \{[\s\S]*?scale: '[^']*drag the round handle to rotate \(Shift: 15° steps\)/);
 });
@@ -224,10 +229,9 @@ test('arrow-stepping the rectangle\'s angle keeps the keyboard: its corner handl
   assert.match(rect, /addEventListener\('change', \(\) => MB\.refreshEdit\(f\)\)/);
   assert.doesNotMatch(rect, /MB\.deselect\(\)/);
   assert.doesNotMatch(rect, /MB\.selectFeature\(/);
-  // the handles go out again with the very options the Select tool edits with
-  assert.match(features, /MB\.refreshEdit = function \(layer\) \{\s*\n\s*if \(!layer \|\| !layer\.pm \|\| !layer\.pm\.enabled \|\| !layer\.pm\.enabled\(\)\) return;\s*\n\s*try \{ layer\.pm\.disable\(\); layer\.pm\.enable\(editOpts\(layer\)\); \}/);
-  assert.match(features, /const editOpts = layer => \(\{ allowSelfIntersection: true, draggable: true, snappable: MB\.state\.snapping, snapDistance: 15, preventMarkerRemoval: !layer\.getLatLngs \}\);/);
-  assert.match(features, /else layer\.pm\.enable\(editOpts\(layer\)\);/, 'and that is what selecting an object uses');
+  // the handles go out again where its corners are now, by the one method that does that (js/edit/handles.js)
+  assert.match(features, /MB\.refreshEdit = function \(layer\) \{\s*\n\s*if \(layer && MB\.edit\.handles && MB\.edit\.handles\.refresh\) MB\.edit\.handles\.refresh\(layer\);/);
+  assert.match(features, /MB\.edit\.handles\.attach\(layer\)/, 'and that is what selecting an object puts them out with');
 });
 
 test('an image laid on the ground starts square with the map: a symbol\'s angle never bleeds into it', () => {

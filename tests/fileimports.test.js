@@ -7,14 +7,17 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { counting } = require('./counting');
 const zlib = require('zlib');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 
-function load(extra) {
+// (count: the page keeps count of the steps its code takes, tests/counting.js)
+function load(extra, count) {
   const MB = { escapeHtml: s => String(s), toast: () => {}, emit: () => {} };
   const ctx = Object.assign({ window: { MB }, TextDecoder, Blob, DecompressionStream, console, Date, Math, setTimeout, clearTimeout }, extra || {});
   vm.createContext(ctx);
+  if (count) MB.steps = counting(ctx);
   for (const f of ['js/util.js', 'js/fileimports.js']) vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f }); // (util.js: formatted text)
   return MB;
 }
@@ -389,7 +392,8 @@ test('wired in: the page loads it (offline too), the Data panel draws its block,
   assert.match(dl, /MB\.imports\.sets\(\)[\s\S]{0,400}hitTest\(ds, c, lp, cp\)[\s\S]{0,100}hitTest\(ds, l, lp, cp\)[\s\S]{0,200}return imported\.concat\(hits\);/);
   assert.match(dl, /'data-imp'/, 'a row\'s layer decides whether the panel is patched or rebuilt');
   const ui = read('js/ui.js');
-  assert.match(ui, /MB\.imports\.isImportFile\(f\)[\s\S]{0,200}MB\.imports\.openFiles\(imports\)/);
+  assert.match(ui, /MB\.imports\.isImportFile\(f\)/, 'the map takes dropped import files');
+  assert.match(ui, /imports\.length[^\n]*MB\.imports\.openFiles\(imports\)/, 'and opens them');
   assert.match(ui, /MB\.imports\.sortZips\(zips\)[\s\S]{0,300}MB\.mapSources\.importFiles\(other\)/, 'a zip of map sources still goes to the map sources');
 });
 
@@ -443,7 +447,7 @@ test('KML coordinates: tuples are split on every kind of space, not the ASCII on
   assert.deepEqual(plain(g.coordinates.slice(0, 3)), [[1, 2], [3, 4], [4, 5]]);
 });
 
-test('shapefile rings: the same nesting however they are wound, and thousands of separate outlines stay quick', () => {
+test('shapefile rings: the same nesting however they are wound, and thousands of separate outlines stay quick', async () => {
   const ccw = r => r.slice().reverse();
   const ringsOf = parts => {
     const g = R.shapefile({ shp: shp([{ type: 'polygon', parts }]) }).features[0].geometry;
@@ -464,13 +468,13 @@ test('shapefile rings: the same nesting however they are wound, and thousands of
     r.push(r[0]);
     many.push(r);
   }
-  const t0 = process.hrtime.bigint();
-  const [f] = R.shapefile({ shp: shp([{ type: 'polygon', parts: many }]) }).features;
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  const counted = load(null, true), file = shp([{ type: 'polygon', parts: many }]);
+  let f;
+  const walks = await counted.steps(() => { [f] = counted.imports.read.shapefile({ shp: file }).features; }, 'inRing');
   assert.equal(f.geometry.type, 'MultiPolygon');
   assert.equal(f.geometry.coordinates.length, 4000, 'every outline kept, none taken for a hole');
   assert.ok(f.geometry.coordinates.every(p => p.length === 1), 'and none given a hole');
-  assert.ok(ms < 2000, '4,000 rings read in ' + ms.toFixed(0) + ' ms');
+  assert.ok(walks < 4000, 'a ring is walked round only where its box holds the point: ' + walks + ' times for 4,000 rings');
   // a record of 100,000 polygons: pushed one by one (spreading them would overflow the argument limit, and the
   // record would be dropped without a word)
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'js/fileimports.js'), 'utf8'), /parts\.push\(\.\.\.polygonOf/);
@@ -501,13 +505,34 @@ test('crafted text is read in one pass: attribute names with no value, a run of 
   assert.match(fs.readFileSync(path.join(ROOT, 'js/fileimports.js'), 'utf8'), /const htmlText = s => \(!s \? '' : MB\.htmlText \? MB\.htmlText\(s\) : String\(s\)\.trim\(\)\);/);
 });
 
+/* How this one reads: by comparing measurements, never against a clock.
+ *
+ * What is being checked is the shape of the work - that a stray closing tag does not search the whole open stack -
+ * and a machine with other work on it can make any single measurement as slow as you like. So the same code is
+ * measured over two inputs that differ in one way only, turn about, so that a busy moment falls on both; the quickest
+ * run of each is kept (the one least disturbed by whatever else the machine is doing), and how the two compare is
+ * asserted. Where that is over the bound after three rounds it goes on for a few more: a disturbed run is made good
+ * by a later one, and work of the wrong shape is as slow every time. The bound is wide: the implementation this
+ * replaced was off by a factor of hundreds, not of two. */
+const took = fn => { const a = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - a) / 1e6; };
+const ratio = (slow, fast) => (fast > 0.05 ? slow / fast : 1);   // (too quick to measure: nothing to compare)
+function compared(slowOne, fastOne, bound, what) {
+  let slow = Infinity, fast = Infinity;
+  for (let round = 0; round < 10 && (round < 3 || ratio(slow, fast) >= bound); round++) {
+    fast = Math.min(fast, took(fastOne));
+    slow = Math.min(slow, took(slowOne));
+  }
+  assert.ok(ratio(slow, fast) < bound, `${what} (${slow.toFixed(1)} ms against ${fast.toFixed(1)} ms)`);
+}
+
 test('crafted markup is read in one pass too: stray closing tags are skipped at once', () => {
-  const ms = fn => { const t = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - t) / 1e6; };
-  // 999 tags left open and a million closing tags that match none of them: each used to be looked for down the whole
-  // stack (0.8 s here, 3.3 s for 40,000 of each in a KML file)
-  const stray = '<a>'.repeat(999) + '</b>'.repeat(1000000);
-  const t = ms(() => assert.equal(R.parseXml('<kml>' + stray + '</kml>').kids[0].kids[0].name, 'a'));
-  assert.ok(t < 200, 'stray closing tags took ' + t.toFixed(0) + ' ms');
+  // A million closing tags that match nothing, with a shallow open stack and with a deep one. Each used to be
+  // looked for down the whole stack, so the deep one cost hundreds of times the shallow one; now neither looks at
+  // the stack at all and the two take the same time.
+  const strays = depth => '<kml>' + '<a>'.repeat(depth) + '</b>'.repeat(300000) + '</kml>';
+  const reads = text => () => assert.equal(R.parseXml(text).kids[0].kids[0].name, 'a');
+  compared(reads(strays(3000)), reads(strays(5)), 3, 'a stray closing tag costs the same however deep the file is');
+
   // and the tags still close what they name: the one named, and whatever was left open inside it
   const doc = R.parseXml('<kml><Document><Folder><Placemark/></b></Folder></unopened><Placemark/></Document></kml>');
   const kml = doc.kids[0], folder = kml.kids[0].kids[0];
@@ -515,8 +540,7 @@ test('crafted markup is read in one pass too: stray closing tags are skipped at 
   assert.deepEqual(plain(kml.kids[0].kids.map(k => k.name)), ['Folder', 'Placemark'], 'and the Placemark after </Folder> is the Document\'s');
 });
 
-test('a deeply nested file is read, not refused: a description of raw <p> and <br> tags, and thousands of folders', () => {
-  const ms = fn => { const t = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - t) / 1e6; };
+test('a deeply nested file is read, not refused: a description of raw <p> and <br> tags, and thousands of folders', async () => {
   // a description written as markup without CDATA: every tag that never closes nests one deeper (600 of them here).
   // Its text is what the file has between the tags, as before.
   const desc = '<p>line<br>'.repeat(600);
@@ -531,54 +555,67 @@ test('a deeply nested file is read, not refused: a description of raw <p> and <b
   const nest = (i) => `<Folder><name>F${i}</name><Placemark><name>P${i}</name><Point><coordinates>${i % 100},1</coordinates></Point></Placemark>`;
   let body = '';
   for (let i = 0; i < n; i++) body += nest(i);
-  const t = ms(() => {
-    const res = R.kml('<kml><Document>' + body + '</Document></kml>'); // (the folders never close: the Document's end closes them)
-    assert.equal(res.features.length, n, 'a placemark from every folder');
-    assert.equal(res.features[0].properties.name, 'P0');
-    assert.equal(res.features[99].properties.folder.split(' / ').length, 100, 'up to 100 levels: every folder above it');
-    // deeper than that, the path keeps its outermost and innermost 50 levels (a path of every level of a crafted
-    // file 99,000 deep would be hundreds of thousands of characters, at every one of them)
-    const deepest = res.features[n - 1].properties.folder;
-    assert.equal(deepest.split(' / ').length, 101, 'the outermost 50 and the innermost 50, with one … between');
-    assert.ok(deepest.startsWith('F0 / F1 / '), deepest.slice(0, 40));
-    assert.ok(deepest.endsWith(' / F4998 / F4999'), deepest.slice(-40));
-    assert.equal(deepest.split(' / ')[50], '…');
-  });
-  assert.ok(t < 5000, '5,000 deep read in ' + t.toFixed(0) + ' ms');
+  const res = R.kml('<kml><Document>' + body + '</Document></kml>'); // (the folders never close: the Document's end closes them)
+  assert.equal(res.features.length, n, 'a placemark from every folder');
+  assert.equal(res.features[0].properties.name, 'P0');
+  assert.equal(res.features[99].properties.folder.split(' / ').length, 100, 'up to 100 levels: every folder above it');
+  // deeper than that, the path keeps its outermost and innermost 50 levels (a path of every level of a crafted
+  // file 99,000 deep would be hundreds of thousands of characters, at every one of them)
+  const deepest = res.features[n - 1].properties.folder;
+  assert.equal(deepest.split(' / ').length, 101, 'the outermost 50 and the innermost 50, with one … between');
+  assert.ok(deepest.startsWith('F0 / F1 / '), deepest.slice(0, 40));
+  assert.ok(deepest.endsWith(' / F4998 / F4999'), deepest.slice(-40));
+  assert.equal(deepest.split(' / ')[50], '…');
+
   // a MultiGeometry nested as deep still gives its parts
   const multi = '<MultiGeometry>'.repeat(3000) + '<Point><coordinates>3,4</coordinates></Point>';
   const [m] = R.kml('<kml><Placemark>' + multi + '</Placemark></kml>').features;
   assert.deepEqual(plain(m.geometry.coordinates), [3, 4]);
 
-  // 99,000 named folders around one placemark: a folder path costs nothing until a placemark asks for it (copying
-  // the path at every level took 34.5 s)
-  const deep = '<Folder><name>a</name>'.repeat(99000);
-  const one = ms(() => {
-    const [p] = R.kml('<kml>' + deep + '<Placemark><name>P</name><Point><coordinates>5,6</coordinates></Point></Placemark></kml>').features;
-    assert.equal(p.properties.name, 'P');
-    assert.equal(p.properties.folder.split(' / ').length, 101, 'its path kept to the outermost and innermost 50 levels');
-  });
-  assert.ok(one < 500, '99,000 folders around one placemark read in ' + one.toFixed(0) + ' ms');
-  // and a placemark at every one of 50,000 levels: each path is written out in full before it is cut to size, so
-  // this must stay a matter of the levels kept, not of the depth
-  const each = ms(() => {
+  /* Folders around one placemark. Four times the folders is four times the file, so it is about four times the
+   * work; copying the path at every level made it sixteen (34.5 s for 99,000 folders). */
+  const counted = load(null, true), RC = counted.imports.read; // (the steps the reader takes, not the time)
+  const within = async (more, less, bound, what) => {
+    const a = await counted.steps(more), b = await counted.steps(less);
+    assert.ok(a < b * bound, `${what} (${a} steps against ${b})`);
+  };
+  const around = levels => '<kml>' + '<Folder><name>a</name>'.repeat(levels) +
+    '<Placemark><name>P</name><Point><coordinates>5,6</coordinates></Point></Placemark></kml>';
+  const read = text => { const [p] = RC.kml(text).features; assert.equal(p.properties.name, 'P'); return p; };
+  const small = around(1250), large = around(5000);
+  assert.equal(read(large).properties.folder.split(' / ').length, 101, 'its path kept to the outermost and innermost 50 levels');
+  await within(() => read(large), () => read(small), 5, 'the cost follows the size of the file, not the square of its depth: 5,000 levels and 1,250');
+
+  // A placemark at every level: each path is written out in full before it is cut to size, so this too must stay a
+  // matter of the levels kept and not of the depth.
+  const everyLevel = levels => {
     let nested = '';
-    for (let i = 0; i < 50000; i++) nested += `<Folder><name>F${i}</name><Placemark><Point><coordinates>1,1</coordinates></Point></Placemark>`;
-    const res = R.kml('<kml>' + nested + '</kml>');
-    assert.equal(res.features.length, 50000);
-    assert.equal(res.features[49999].properties.folder.split(' / ').length, 101);
-  });
-  assert.ok(each < 2000, 'a placemark at every one of 50,000 levels read in ' + each.toFixed(0) + ' ms');
-  // many placemarks in one deep folder: its path is written out once, not once each
-  const many = ms(() => {
-    const res = R.kml('<kml>' + '<Folder><name>a</name>'.repeat(20000) + '<Placemark><Point><coordinates>7,8</coordinates></Point></Placemark>'.repeat(2000) + '</kml>');
-    assert.equal(res.features.length, 2000);
-    assert.equal(res.features[1999].properties.folder, res.features[0].properties.folder);
-  });
-  assert.ok(many < 500, '2,000 placemarks 20,000 folders deep read in ' + many.toFixed(0) + ' ms');
-  // only a crafted file of nothing but open tags is refused, at once and by name (100,000 deep: no real file is near)
-  const crafted = ms(() => assert.throws(() => R.kml('<kml>' + '<Folder>'.repeat(200000) + '</kml>'), /nested too deeply/));
-  assert.ok(crafted < 500, 'refused in ' + crafted.toFixed(0) + ' ms');
+    for (let i = 0; i < levels; i++) nested += `<Folder><name>F${i}</name><Placemark><Point><coordinates>1,1</coordinates></Point></Placemark>`;
+    return '<kml>' + nested + '</kml>';
+  };
+  const few = everyLevel(625), many = everyLevel(2500);
+  await within(() => {
+    const r = RC.kml(many);
+    assert.equal(r.features.length, 2500);
+    assert.equal(r.features[2499].properties.folder.split(' / ').length, 101);
+  }, () => assert.equal(RC.kml(few).features.length, 625), 5, 'four times the levels is about four times the work: 2,500 and 625');
+
+  // Many placemarks in one folder: the path is written out once, not once each - so ten times the placemarks in
+  // the same deep folder is nowhere near ten times the work (writing a 5,000-name path per placemark was).
+  const inFolder = marks => '<kml>' + '<Folder><name>a</name>'.repeat(5000) +
+    '<Placemark><Point><coordinates>7,8</coordinates></Point></Placemark>'.repeat(marks) + '</kml>';
+  const fewMarks = inFolder(50), manyMarks = inFolder(500);
+  await within(() => {
+    const r = RC.kml(manyMarks);
+    assert.equal(r.features.length, 500);
+    assert.equal(r.features[499].properties.folder, r.features[0].properties.folder, 'one path, shared');
+  }, () => assert.equal(RC.kml(fewMarks).features.length, 50), 3, 'the folder\'s path is written once for all of them: 500 placemarks and 50');
+
+  // Only a crafted file of nothing but open tags is refused, at once and by name: giving up must cost no more than
+  // reading a file of the same size that is fine.
+  const crafted = '<kml>' + '<Folder>'.repeat(120000) + '</kml>';
+  const fine = '<kml>' + '<Folder></Folder>'.repeat(60000) + '</kml>';
+  await within(() => assert.throws(() => RC.kml(crafted), /nested too deeply/), () => RC.kml(fine), 4, 'refused about as quickly as a file of that size is read');
 });
 
 // A stand-in IndexedDB: a request answers, and then the transaction either commits or, with abort, is rolled back

@@ -52,13 +52,14 @@ window.MB = window.MB || {};
     const out = [pts[0]];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i], n = Math.max(1, Math.ceil(a.distanceTo(b) / step));
-      for (let k = 1; k <= n; k++) out.push(L.point(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n));
+      for (let k = 1; k <= n; k++) out.push(MB.kit.point(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n));
     }
     return out;
   }
 
-  // What draws: a stylus, or the mouse (or touchpad) with Shift held.
-  const drawsWith = e => e.pointerType === 'pen' || (e.pointerType === 'mouse' && e.shiftKey);
+  // What draws: a stylus, or the mouse (or touchpad) with Shift held. Never with Ctrl or Meta held: that press turns
+  // the map, and no tool of ours may take it (the same rule as every other pointer path, MB.edit.canStart).
+  const drawsWith = e => !e.ctrlKey && !e.metaKey && (e.pointerType === 'pen' || (e.pointerType === 'mouse' && e.shiftKey));
 
   // The layer strokes go to: "Annotations", made (not activated) on the first stroke.
   const isInkLayer = l => l.name.trim().toLowerCase() === LAYER.toLowerCase();
@@ -68,14 +69,28 @@ window.MB = window.MB || {};
 
   MB.ink = {
     active: false, stroke: null,
+    zoomHeld: false, zoomTimer: 0, // the map's double-click zoom, held off around a mark (see holdZoom below)
+    waiting: null, // the pointer of a mark that is over for this tool but has not been let go yet (see waitRelease)
 
     init() {
       const wrap = document.getElementById('mapwrap');
-      // the capture phase on the map's parent: the pen's events never reach Leaflet (no pan, no click on an object)
+      // the capture phase on the map's parent: the pen's events never reach the map (no pan, no click on an object)
       wrap.addEventListener('pointerdown', e => this.down(e), true);
       wrap.addEventListener('pointermove', e => this.move(e), true);
       ['pointerup', 'pointercancel'].forEach(t => wrap.addEventListener(t, e => this.up(e, t === 'pointercancel'), true));
-      wrap.addEventListener('click', e => { if (this.swallow && Date.now() < this.swallow && this.onMap(e)) { e.stopPropagation(); e.preventDefault(); } }, true); // the stroke's own click
+      // A mark given up or refused is settled when its own pointer is let go, which can be long afterwards and
+      // anywhere at all - over the panel, outside the window - so this listens on the window and not on the map.
+      ['pointerup', 'pointercancel'].forEach(t => window.addEventListener(t, e => this.released(e), true));
+      window.addEventListener('blur', () => this.settle(false)); // the release will never arrive now
+      // The click a mark leaves behind is the mark's, and nobody else's: it is swallowed, once. Clearing the mark
+      // here is what makes it one click and not every click for the next moment - and if no click ever follows (a
+      // mark the pointer left the map in), the moment runs out and nothing is left armed.
+      wrap.addEventListener('click', e => {
+        if (!this.swallow || Date.now() >= this.swallow || !this.onMap(e)) return;
+        this.swallow = 0;
+        e.stopPropagation();
+        e.preventDefault();
+      }, true);
       MB.map.on('zoomstart', () => this.cancel()); // a pinch while drawing: the stroke would land elsewhere
       // the eraser's ring: gone once the pen leaves (lifted out of range, or onto the panel), or the page is hidden
       wrap.addEventListener('pointerleave', e => { if (!this.stroke && (e.pointerType === 'pen' || e.pointerType === 'mouse') && (e.target === wrap || e.target === MB.map.getContainer())) this.hideCursor(); }, true); // (not each tile it crosses)
@@ -87,8 +102,11 @@ window.MB = window.MB || {};
       MB.map.getContainer().classList.add('mb-ink-tool');
     },
     stop() {
+      const live = !!this.stroke; // a mark still being made: its release is still to come, and settles it
       this.cancel();
       this.hideCursor();
+      if (!live) this.settle(false); // nothing in hand: a mark still waiting for a release that never came is over
+      this.freeZoom(); // the tool is going: the map's double-click zoom is its own again, this instant
       this.active = false;
       MB.map.getContainer().classList.remove('mb-ink-tool');
     },
@@ -96,17 +114,28 @@ window.MB = window.MB || {};
     /* ---------- drawing ---------- */
     onMap(e) { // over the map itself, not a control, the toolbar, the hint or a tool's own box on the map
       const t = e.target;
-      return t && t.closest && t.closest('.leaflet-container') && !t.closest('.leaflet-control-container, .tool-hint, #toolbar, .mb-scale-box, .mb-dim');
+      return t && t.closest && t.closest('#map') && !t.closest('.mb-control-container, .tool-hint, #toolbar, .mb-scale-box, .mb-dim');
     },
     down(e) {
       if (this.stroke && e.pointerType !== this.stroke.type) { e.preventDefault(); e.stopPropagation(); return; } // a palm on the glass while writing: nothing
-      if (!this.active || !drawsWith(e) || this.stroke || !this.onMap(e)) return;
+      this.settle(false); // a press before the last mark was let go: that one is over, however it ended
+      if (!this.active || !drawsWith(e) || this.stroke || !this.onMap(e)) {
+        if (!this.stroke) this.freeZoom(); // a press of somebody else's: the map's double-click zoom is its own again
+        return;
+      }
       const end = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32)); // the stylus turned over: its eraser end
       if (e.button !== 0 && !end) return; // the barrel button (2): nothing
       e.preventDefault(); e.stopPropagation();
+      // Before the refusal below: a mark the layer refuses is still a mark this tool took, and two of them in one
+      // place are no more a double-click than two that wrote something.
+      this.holdZoom();
       const target = MB.state.layers.find(isInkLayer), erase = end || conf().tip === 'eraser';
       if (erase && target && !target.visible) MB.toast('The Annotations layer is hidden: show it to erase its strokes');
-      if (target && target.locked) { MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate')); return; }
+      if (target && target.locked) {
+        MB.toast('The Annotations layer is locked: unlock it to ' + (erase ? 'erase' : 'annotate'));
+        this.waitRelease(e.pointerId); // refused, but still this tool's mark until the button is let go
+        return;
+      }
       this.hold(true);
       try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* gone already */ }
       if (erase) {
@@ -116,11 +145,11 @@ window.MB = window.MB || {};
         this.eraseAlong(this.stroke);
         return;
       }
-      const style = strokeStyle(), ls = MB.toLeafletStyle(style);
+      const style = strokeStyle(), ls = MB.pathStyle(style);
       const p = this.point(e);
       this.stroke = {
         id: e.pointerId, type: e.pointerType, style, pts: [p],
-        preview: L.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false, className: 'mb-ink mb-ink-' + style.ink })).addTo(MB.map)
+        preview: MB.kit.polyline([MB.map.containerPointToLatLng(p), MB.map.containerPointToLatLng(p)], Object.assign(ls, { fill: false, interactive: false })).addTo(MB.map)
       };
     },
     move(e) {
@@ -152,6 +181,7 @@ window.MB = window.MB || {};
       if (!s || e.pointerId !== s.id) return;
       e.preventDefault(); e.stopPropagation();
       this.swallow = Date.now() + 400;
+      this.freeZoomSoon();
       if (s.erase) { this.endErase(s); return; }
       this.stroke = null;
       this.hold(false);
@@ -164,22 +194,77 @@ window.MB = window.MB || {};
       const s = this.stroke;
       this.hideCursor();
       if (!s) return;
+      // The button is still down - the tool was changed, or the map was pinched, in the middle of a mark - so the
+      // release is still to come, whenever that is, and the browser will send its click. That click belongs to the
+      // mark that was given up, never to the tool that has just come into hand (which would take it for its first
+      // point), so the mark is settled by that release and not by the clock.
+      this.waitRelease(s.id);
       if (s.erase) { this.endErase(s); return; } // what it wiped stays wiped (and is one undo step)
       this.stroke = null;
       this.hold(false);
       if (s.frame) cancelAnimationFrame(s.frame);
       MB.map.removeLayer(s.preview);
     },
-    // While a stroke is drawn the map stays put: its drag and pinch are off (what Leaflet might start from a touch
+    // While a stroke is drawn the map stays put: its drag and pinch are off (what the map might start from a touch
     // that got through before the pen), back as they were after.
     hold(on) {
       const m = MB.map;
+      if (m.holdGround) m.holdGround(on, 'ink'); // (nor do heights arrive: the stroke is points of the screen until it is done)
       if (on) { this.held = ['dragging', 'touchZoom'].filter(h => m[h] && m[h].enabled()); this.held.forEach(h => m[h].disable()); }
       else if (this.held) { this.held.forEach(h => m[h].enable()); this.held = null; }
     },
+
+    /* ---------- a mark that is over before its pointer is ----------
+     * A mark the layer refused, or one given up because the tool changed under it, is finished as far as this tool
+     * is concerned while its button is still down. Nothing of it is settled until that button is let go: the release
+     * is what sends the click nobody else may have, and what the window for the next mark is measured from. Both
+     * were measured from the moment the mark ended instead, which held for a quick release and for nothing slower.
+     * It is tied to that one pointer, so a second finger's release settles nothing of the first one's. */
+
+    waitRelease(id) { this.waiting = id; },
+    released(e) { if (this.waiting != null && e.pointerId === this.waiting) this.settle(true); },
+    // The mark is really over: its own click is swallowed (one, and only if one is still to come), and the hold on
+    // the map's double-click zoom runs out from here. Nothing is left waiting, armed or switched off.
+    settle(clickFollows) {
+      if (this.waiting == null) return;
+      this.waiting = null;
+      if (clickFollows) this.swallow = Date.now() + 400;
+      this.freeZoomSoon();
+    },
+
+    /* ---------- two marks in one place are not a double-click ----------
+     * A mark and the one after it reach the map as a double-click (and, where a stylus arrives as touches, as a
+     * double tap), and the map zooms on either. That zoom is the map's own handler and not one of the events this
+     * tool swallows, so it is held off instead: from the moment a mark begins until a moment after the last one
+     * ends. It is only ever put back if it was on when it was taken, it is always put back - the tool switched off,
+     * a stroke given up, a lost pointer - and the first press that is not this tool's gives it back at once, so a
+     * plain double-click still zooms. */
+    DBL_MS: 500, // a second mark this soon after one is still this tool's (longer than any double-click window)
+
+    holdZoom() {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = 0;
+      if (this.zoomHeld) return;
+      const h = MB.map.doubleClickZoom;
+      this.zoomHeld = !!(h && h.enabled());
+      if (this.zoomHeld) h.disable();
+    },
+    // The mark is over; the hold outlives it by the double-click window, which is where the trouble was.
+    freeZoomSoon() {
+      if (!this.zoomHeld) return;
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = setTimeout(() => this.freeZoom(), this.DBL_MS);
+    },
+    freeZoom() {
+      clearTimeout(this.zoomTimer);
+      this.zoomTimer = 0;
+      if (!this.zoomHeld) return;
+      this.zoomHeld = false;
+      if (MB.map.doubleClickZoom) MB.map.doubleClickZoom.enable();
+    },
     point(e) {
       const r = MB.map.getContainer().getBoundingClientRect();
-      return L.point(e.clientX - r.left, e.clientY - r.top);
+      return MB.kit.point(e.clientX - r.left, e.clientY - r.top);
     },
 
     /* ---------- erasing ---------- */
@@ -192,14 +277,18 @@ window.MB = window.MB || {};
       s.last = path[path.length - 1];
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       centers.forEach(c => { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y); });
-      const map = MB.map, hit = [];
+      const map = MB.map, hit = [], px = ll => map.latLngToContainerPoint(ll);
+      const turned = !!(map.getBearing() || map.getPitch());
       Object.values(MB.featureLayers).forEach(f => {
         const m = f.mb;
         if (m.type !== 'ink' || !map.hasLayer(f) || MB.isFeatureLocked(f)) return;
         const reach = r + (+m.style.weight || 2) / 2, b = f.getBounds();
-        const p0 = map.latLngToContainerPoint(b.getNorthWest()), p1 = map.latLngToContainerPoint(b.getSouthEast());
-        if (p1.x < x0 - reach || p0.x > x1 + reach || p1.y < y0 - reach || p0.y > y1 + reach) return; // nowhere near
-        const pts = densify(f.getLatLngs().map(ll => map.latLngToContainerPoint(ll)), step), r2 = reach * reach;
+        // The box it covers on screen: north-up two corners of its bounds say it, turned or tilted only its points do.
+        const box = turned ? f.getLatLngs().map(px) : [px(b.getNorthWest()), px(b.getSouthEast())];
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+        box.forEach(q => { bx0 = Math.min(bx0, q.x); by0 = Math.min(by0, q.y); bx1 = Math.max(bx1, q.x); by1 = Math.max(by1, q.y); });
+        if (bx1 < x0 - reach || bx0 > x1 + reach || by1 < y0 - reach || by0 > y1 + reach) return; // nowhere near
+        const pts = densify(turned ? box : f.getLatLngs().map(px), step), r2 = reach * reach;
         const gone = pts.map(q => centers.some(c => (c.x - q.x) * (c.x - q.x) + (c.y - q.y) * (c.y - q.y) <= r2));
         if (!gone.some(Boolean)) return;
         const runs = []; let run = [];
@@ -215,7 +304,7 @@ window.MB = window.MB || {};
           const d = MB.serializeFeature(f), id = f.mb.id;
           MB.removeFeature(id, { silent: true }); // (no history step of its own: the wipe is one, at the end)
           pieces[id] = runs.map(run => { // what is left of it: its own stroke, as it was drawn
-            const left = Object.assign({}, d, { id: undefined, latlngs: L.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
+            const left = Object.assign({}, d, { id: undefined, latlngs: MB.kit.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
             const l = MB.restoreFeature(left);
             return l && l.mb.id;
           }).filter(Boolean);
@@ -252,8 +341,8 @@ window.MB = window.MB || {};
 
     // The stroke as an object: its points thinned (what the eye cannot tell apart), a tap as a dot.
     add(s) {
-      let pts = s.pts.length > 2 ? L.LineUtil.simplify(s.pts, 0.6) : s.pts.slice();
-      if (pts.length === 1) pts = [pts[0], pts[0].add(L.point(0.5, 0))];
+      let pts = s.pts.length > 2 ? MB.kit.LineUtil.simplify(s.pts, 0.6) : s.pts.slice();
+      if (pts.length === 1) pts = [pts[0], pts[0].add(MB.kit.point(0.5, 0))];
       const layer = inkLayer();
       if (!layer.visible) { MB.setLayerVisible(layer.id, true); MB.toast('The Annotations layer was hidden: it is shown again'); }
       const f = MB.restoreFeature({ type: 'ink', layerId: layer.id, style: s.style, latlngs: pts.map(p => { const ll = MB.map.containerPointToLatLng(p); return [ll.lat, ll.lng]; }) });

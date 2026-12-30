@@ -10,10 +10,11 @@ const vm = require('vm');
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
-function load() {
+function load(prepare) {
   const MB = { escapeHtml: s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]) };
   const ctx = { window: { MB }, TextDecoder, Blob, console, Date, Math, setTimeout, clearTimeout };
   vm.createContext(ctx);
+  if (prepare) prepare(ctx); // (a test that counts what the modules do)
   for (const f of ['js/importstyle.js', 'js/attrtable.js', 'js/fileimports.js']) vm.runInContext(read(f), ctx, { filename: f });
   return MB;
 }
@@ -217,12 +218,23 @@ test('the attribute table sorts a large layer in a moment: one collator for the 
   const sortBy = MB.attrs.sortBy, ad = { get: (r, k) => r[k] };
   const rows = [];
   for (let i = 0; i < 100000; i++) rows.push({ v: 'Site ' + ((i * 7919) % 100000) }); // 100,000 names, shuffled
-  const t0 = process.hrtime.bigint();
   const out = sortBy(ad, rows, 'v', 1);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.deepEqual(plain(out.slice(0, 3).map(r => r.v)), ['Site 0', 'Site 1', 'Site 2'], '"Site 2" before "Site 10"');
   assert.equal(out.length, rows.length);
-  assert.ok(ms < 2000, '100,000 rows sorted in ' + ms.toFixed(0) + ' ms'); // (a collator built for each comparison: 6 s)
+  // counted in a page of its own: collators made (localeCompare makes its own), values read, and values made into the
+  // text they are shown as. (A collator for each comparison took 6 s over those 100,000 rows.)
+  const n = { made: 0, read: 0, shown: 0 };
+  const counted = load(ctx => {
+    ctx.count = what => { n[what]++; };
+    vm.runInContext(`(() => {
+      const Real = Intl.Collator, locale = String.prototype.localeCompare;
+      Intl.Collator = function (...a) { count('made'); return new Real(...a); };
+      String.prototype.localeCompare = function (...a) { count('made'); return locale.apply(this, a); };
+    })();`, ctx);
+  });
+  const some = rows.slice(0, 5000).map(r => ({ v: { toJSON: () => { n.shown++; return r.v; } } }));
+  counted.attrs.sortBy({ get: (r, k) => { n.read++; return r[k]; } }, some, 'v', 1);
+  assert.deepEqual(n, { made: 1, read: 5000, shown: 5000 }, 'one collator, each value read and shown once');
   // empty values last whichever way it is sorted, numbers as numbers, case and accents alike
   const mix = [{ v: 10 }, { v: null }, { v: 2 }, { v: '' }, { v: 'é' }, { v: 'E' }];
   assert.deepEqual(plain(sortBy(ad, mix, 'v', 1).map(r => r.v)), [2, 10, 'é', 'E', null, '']);

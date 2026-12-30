@@ -12,8 +12,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -47,7 +47,7 @@ const el = tag => { const e = fakeEl(tag); e.classList.el = e; return e; };
 function loadShapes() {
   const els = { mapwrap: el(), toolbar: el(), shapeBtn: el('button'), rectBtn: el('button') };
   const ctx = {
-    window: { addEventListener() {} }, L: {}, console, Math, Date, setTimeout,
+    window: { MB: { kit: {} }, addEventListener() {} }, console, Math, Date, setTimeout,
     document: { addEventListener() {}, getElementById: id => els[id] || null, createElement: tag => el(tag) }
   };
   vm.createContext(ctx);
@@ -58,7 +58,7 @@ function loadShapes() {
   M.tools = { current: 'select', set(n) { this.current = n; out.tools.push(n); }, startDraw() {} };
   M.emit = (...a) => out.events.push(a);
   M.on = () => {};
-  M.map = { getContainer: () => els.mapwrap, on() {}, pm: { disableDraw() {} } };
+  M.map = { getContainer: () => els.mapwrap, on() {} };
   M.shapes.init();
   return out;
 }
@@ -93,39 +93,58 @@ function circleBox(opts) {
   const made = [line, label]; // mount() makes the line first, then the label
   let n = 0;
   const ll = (lat, lng) => ({ lat, lng, distanceTo: b => Math.hypot(b.lat - lat, b.lng - lng) * DEG_PX });
+  // The circle mode of js/edit/draw.js, as far as the label reaches it: where the center is (if it has been
+  // placed), where the pointer is, and finishing - which is what Enter in the box asks for.
   const draw = {
-    options: {}, enabled: () => true, finishes: 0, _finishShape() { this.finishes++; },
-    _hintMarker: { ll: ll(0, 0), getLatLng() { return this.ll; }, fire() {} },
-    _centerMarker: null, _layerGroup: { hasLayer(m) { return !!m && m === draw._centerMarker; } }
+    pts: [], cursor: ll(0, 0), finishes: 0, refreshes: 0,
+    armed: () => true,
+    state() { return { shape: 'circle', pts: this.pts.slice(), cursor: this.cursor }; },
+    refresh() { this.refreshes++; },
+    finish() {
+      if (!this.pts.length) return false;
+      const r = ctx.window.MB.circleRadius.locked || this.pts[0].distanceTo(this.cursor);
+      if (!(r > 0)) return false;
+      this.finishes++;
+      this.pts = [];
+      return true;
+    }
   };
-  const L = {
+  const kit = {
     divIcon: i => ({ options: i }),
     latLng: (lat, lng) => ll(lat, lng),
     circle: (at, opt) => ({ options: opt, setStyle(s) { Object.assign(this.options, s); }, setLatLng(v) { this.at = v; }, setRadius(r) { this.options.radius = r; }, addTo() { return this; } }),
     DomEvent: { disableClickPropagation() {}, disableScrollPropagation() {}, on() {}, stopPropagation() {} }
   };
-  const ctx = { window: {}, L, console, Math, Date, Object, String, document: doc };
+  const ctx = { window: { MB: { kit } }, console, Math, Date, Object, String, document: doc };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'js/util.js' }); // the real parseDistance, inputUnit and units
   const M = ctx.window.MB;
   M.state = { units: 'metric' };
   M.tools = { current: 'circle' };
+  M.edit = { draw };
   M.on = () => {};
+  M.emit = () => {};
   M.newShapeStyle = () => ({ color: '#1db3a9' });
   const out = { MB: M, label, line, box, sel, clear, draw, doc, ll, hints: 0 };
   M.ui = { renderToolHint() { out.hints++; M.circleRadius.redock(); } }; // as js/ui.js does
+  // A flat north-up map: a pixel of the plane of the ground is a pixel of the screen, the same number
+  // (js/mapkit/map.js), which is what the circle's own line is measured in.
+  const toPx = p => Object.assign({ x: o.cx + p.lng * DEG_PX, y: o.cy - p.lat * DEG_PX },
+    { _round() { this.x = Math.round(this.x); this.y = Math.round(this.y); return this; },
+      distanceTo(q) { return Math.sqrt((q.x - this.x) ** 2 + (q.y - this.y) ** 2); } });
   M.map = {
     getContainer: () => wrap, getSize: () => ({ x: o.mapW, y: o.mapH }),
-    latLngToContainerPoint: p => ({ x: o.cx + p.lng * DEG_PX, y: o.cy - p.lat * DEG_PX }),
-    on() {}, hasLayer: () => true, removeLayer() {}, pm: { Draw: { Circle: draw } }
+    latLngToContainerPoint: toPx, toPlane: toPx,
+    getBearing: () => 0, getPitch: () => 0,
+    on() {}, hasLayer: () => true, removeLayer() {}
   };
   vm.runInContext('var MB = window.MB;' + /\n  MB\.circleRadius = \{[\s\S]*?\n  \};/.exec(read('js/tools.js'))[0], ctx, { filename: 'js/tools.js (MB.circleRadius)' });
   M.circleRadius.init();
   M.circleRadius.forTool('circle');
   out.at = () => [label.style.left, label.style.top];
   out.type = v => { box.value = v; box.fire('input'); };            // typed by hand
-  out.moveTo = (lat, lng) => { draw._hintMarker.ll = ll(lat, lng); }; // the pointer (Geoman's hint marker)
-  out.placeCenter = (lat, lng) => { draw._centerMarker = { getLatLng: () => ll(lat, lng) }; };
+  out.moveTo = (lat, lng) => { draw.cursor = ll(lat, lng); };      // where the pointer is, caught or not
+  out.placeCenter = (lat, lng) => { draw.pts = [ll(lat, lng)]; };  // the center clicked
   return out;
 }
 
@@ -135,37 +154,21 @@ function loadGeometry() {
   const src = read('js/geometry.js');
   const snap = /\n  MB\.snap = \{[\s\S]*?\n  \};/.exec(src)[0], geo = /\n  MB\.geometry = \{[\s\S]*?\n  \};/.exec(src)[0];
   const M = { SNAP_PX: 15, tools: {}, pxDist: (a, b) => Math.hypot(a.lat - b.lat, a.lng - b.lng) };
-  const L = {
+  M.kit = {
     Polyline: class {}, Polygon: class {},
     circleMarker: (ll, o) => ({ o, text: null, setLatLng() {}, setStyle(s) { Object.assign(this.o, s); }, setRadius(r) { this.o.radius = r; },
       bindTooltip(t) { this.text = t; }, setTooltipContent(t) { this.text = t; }, addTo() { return this; } })
   };
   const on = {};
+  const removed = [];
   M.map = {
-    createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer() {},
-    on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); },
-    pm: { Draw: {} }
+    createPane: () => ({ style: {} }), hasLayer: () => true, removeLayer(l) { removed.push(l); },
+    on(ev, fn) { ev.split(' ').forEach(t => (on[t] = on[t] || []).push(fn)); }
   };
-  const ctx = { MB: M, L, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
+  const ctx = { MB: M, console, Math, setTimeout, flattenAll: ll => (Array.isArray(ll) ? ll : [ll]) };
   vm.runInNewContext(snap + '\n' + geo, ctx, { filename: 'js/geometry.js (snap, geometry)' });
   M.geometry.init();
-  return { MB: M, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
-}
-
-// A shape being drawn, as Geoman's working layer: vertices pushed on, each one fired as pm:vertexadded.
-function drawing(g, shape) {
-  const wl = { lls: [], h: {}, on(t, fn) { (this.h[t] = this.h[t] || []).push(fn); }, getLatLngs() { return this.lls; } };
-  g.fire('pm:drawstart', { shape, workingLayer: wl });
-  return {
-    wl, markers: [],
-    add(lat, lng) {
-      wl.lls.push({ lat, lng });
-      const marker = { nth: wl.lls.length, on() {}, getLatLng: () => ({ lat, lng }) };
-      this.markers.push(marker);
-      (wl.h['pm:vertexadded'] || []).forEach(fn => fn({ marker }));
-      return marker;
-    }
-  };
+  return { MB: M, removed, fire: (t, e) => (on[t] || []).forEach(f => f(e)) };
 }
 
 const D2R = Math.PI / 180;
@@ -181,9 +184,9 @@ function turnedRect(lat, lng, deg, len, depth) {
 // A ring as a project file keeps it (features.js rounds every coordinate to 7 decimals on the way out).
 const lat = p => (p.lat != null ? p.lat : p[0]), lng = p => (p.lng != null ? p.lng : p[1]);
 const round7 = ring => ring.map(p => [+lat(p).toFixed(7), +lng(p).toFixed(7)]);
-// A ring as a GeoJSON file holds it: Leaflet writes 6 decimals unless told otherwise.
+// A ring as a GeoJSON file holds it: toGeoJSON writes 6 decimals unless told otherwise.
 const round6 = ring => ring.map(p => [+lat(p).toFixed(6), +lng(p).toFixed(6)]);
-// A drag, as Geoman does it: the same degrees added to every corner (which is not the same distance in the
+// A drag that adds the same degrees to every corner (which is not the same distance in the
 // projection, so the shape comes out slightly skewed).
 const dragNorth = (ring, deg) => ring.map(p => [lat(p) + deg, lng(p)]);
 
@@ -272,7 +275,7 @@ test('from the center, the corner clicked and its opposite are the same distance
   const xs = ring.map(p => p.x), ys = ring.map(p => p.y);
   assert.deepEqual([Math.min(...xs), Math.max(...xs)], [1, 9]);
   assert.deepEqual([Math.min(...ys), Math.max(...ys)], [4, 10]);
-  assert.deepEqual({ x: (ring[0].x + ring[2].x) / 2, y: (ring[0].y + ring[2].y) / 2 }, { x: 5, y: 7 }, '0 and 2 are opposite corners (what Geoman is handed)');
+  assert.deepEqual({ x: (ring[0].x + ring[2].x) / 2, y: (ring[0].y + ring[2].y) / 2 }, { x: 5, y: 7 }, '0 and 2 are opposite corners');
   ring.forEach(p => { assert.ok(p.x === 1 || p.x === 9); assert.ok(p.y === 4 || p.y === 10); });
 });
 
@@ -303,7 +306,7 @@ test('an upright rectangle is the one a bounding box can rebuild; a turned one c
   assert.equal(MB.isAxisRect(turnedRect(32.08, -81.09, 30, 0.002, 0.0008)), false);
   assert.equal(MB.isAxisRect([[10, 20], [11, 21], [11, 20]]), false);
 
-  // Geoman counts the angle from the first edge, clockwise from north (its pixels count y downwards)
+  // the angle is the first edge's, clockwise from north
   assert.equal(MB.ringAngle([[10, 20], [11, 20], [11, 21], [10, 21]]), 0, 'south-west to north-west: upright');
   assert.ok(Math.abs(MB.ringAngle([[10, 20], [10, 21], [11, 21], [11, 20]]) - 90) < 1e-6, 'first edge due east: 90');
   const ang = MB.ringAngle(turnedRect(32.08, -81.09, 30, 0.002, 0.0008));
@@ -324,7 +327,7 @@ test('a turned rectangle keeps its corners through a save, an undo, a copy and a
   const ring = round7(turnedRect(32.08, -81.09, 30, 0.002, 0.0008));
   assert.ok(far(restore(ring), ring) < 1e-9, 'saved and restored, corner for corner');
   assert.ok(far(boxOf(ring), ring) > 1e-4, 'and its bounding box is nowhere near them (what a straightening would give)');
-  // dragged north: Geoman moves every corner by the same degrees, which skews it in the projection. Past 20 km or
+  // dragged north by the same degrees at every corner, which skews it in the projection. Past 20 km or
   // so it is no longer a perfect rectangle, and it must still be kept as it is (its box would snap it upright).
   const dragged = round7(dragNorth(ring, 0.5));
   assert.equal(MB.isRectRing(dragged), false, 'the drag left it off square');
@@ -341,9 +344,8 @@ test('a turned rectangle keeps its corners through a save, an undo, a copy and a
   const rect = /case 'rectangle': \{([\s\S]*?)\n      \}/.exec(features);
   assert.ok(rect, 'js/features.js restores a rectangle in a case of its own');
   assert.match(rect[1], /const ring = MB\.rectRing\(all\)/, 'the corners to keep, or null for the box');
-  assert.match(rect[1], /layer\.setLatLngs\(ring\.map\(p => L\.latLng\(p\.lat, p\.lng\)\)\)/);
-  assert.match(rect[1], /layer\.pm\._setAngle\(MB\.ringAngle\(ring\)\)/, 'and its angle, so dragging a corner keeps it rectangular');
-  assert.match(rect[1], /L\.rectangle\(L\.latLngBounds\(all\), st\)/, 'an upright one is still built from its bounds');
+  assert.match(rect[1], /layer\.setLatLngs\(ring\.map\(p => MB\.kit\.latLng\(p\.lat, p\.lng\)\)\)/);
+  assert.match(rect[1], /MB\.kit\.rectangle\(MB\.kit\.latLngBounds\(all\), st\)/, 'an upright one is still built from its bounds');
   // the strict test is for an import only: a polygon tagged "rectangle" that is not one keeps its shape
   assert.match(read('js/storage.js'), /const rect = p\.type === 'rectangle' && MB\.isRectRing\(rings\[0\], true\);/);
 });
@@ -353,7 +355,7 @@ test('a drag does not skew a turned rectangle: it is squared up again when the d
   const same = MB.squareRect(ring);
   assert.ok(far(same, ring) < 1e-9, 'one that is already square comes back unchanged');
 
-  const dragged = dragNorth(ring, 0.5); // as Geoman drags it: the same degrees onto every corner
+  const dragged = dragNorth(ring, 0.5); // the same degrees onto every corner
   const sq = MB.squareRect(dragged);
   assert.equal(MB.isRectRing(sq), true, 'squared up: a rectangle again');
   assert.equal(MB.isAxisRect(sq), false, 'and still turned');
@@ -368,13 +370,19 @@ test('a drag does not skew a turned rectangle: it is squared up again when the d
   assert.equal(MB.squareRect([[10, 20], [11, 21], [11, 20]]), null, 'three corners: nothing to square');
 
   assert.equal(MB.squareRect([[0, 0], [1, 1], [1, 0], [0, 1]]), null, 'a ring that crosses itself has no width: left as it is, not flattened to a line');
-  assert.match(read('js/features.js'), /layer\.on\('pm:dragend', \(\) => \{ resquare\(layer\); changed\('move'\); \}\)/, 'squared when a drag ends (the Move tool: Geoman drags a whole layer there)');
+  assert.match(read('js/features.js'), /layer\.on\('dragend', \(\) => \{ resquare\(layer\); MB\.featureEdited\(layer, 'move'\); \}\)/,
+    'squared when a drag the map made itself ends');
   assert.match(read('js/features.js'), /function resquare\(layer\) \{[\s\S]*?MB\.squareRect\(ring\)/);
+  // The Move tool's own drag moves every corner by the same pixels instead of the same degrees, which keeps a
+  // rectangle a rectangle to begin with (js/scaletool.js, transform through MB.map.toScreen / fromScreen).
+  assert.match(read('js/scaletool.js'), /dr\.snaps\.forEach\(sn => transform\(sn, pt => pt\.add\(d\), 1\)\);/);
 });
 
 test('the Scale tool resizes a turned rectangle alike both ways (one axis would skew it)', () => {
   const scale = read('js/scaletool.js');
-  assert.match(scale, /const turnedRect = layer => layer\.mb\.type === 'rectangle' && layer\.getLatLngs && !MB\.isAxisRect\(/);
+  assert.match(scale, /const turnedRect = layer => layer\.mb\.type === 'rectangle' && layer\.getLatLngs && !uprightRect\(/);
+  // north-up that is upright against north; on a turned map, against the screen (tests/edit.test.js scales both)
+  assert.match(scale, /if \(!MB\.map\.getBearing\(\)\) return MB\.isAxisRect\(ring\);/);
   assert.match(scale, /const uniform = layer => \['circle', 'text', 'svg'\]\.includes\(layer\.mb\.type\) \|\| turnedRect\(layer\)/);
 });
 
@@ -389,7 +397,12 @@ test('the rectangle button opens a menu of its three modes, and the one chosen i
   assert.match(shapes, /MB\.settings\.rectMode = m;\s*\n\s*MB\.saveSettings\(\);/, 'the mode is kept on this device');
   assert.match(shapes, /role="menuitemradio" data-rect-mode="\$\{m\.id\}"/, 'a menu of radio choices');
   assert.match(shapes, /pal\.setAttribute\('aria-label', 'Rectangle mode'\)/);
-  assert.match(shapes, /if \(MB\.tools\.current === 'rectangle'\) \{ MB\.map\.pm\.disableDraw\(\); MB\.tools\.startDraw\('rectangle'\); \}/, 'a half-drawn rectangle goes when the mode changes');
+  assert.match(shapes, /if \(MB\.tools\.current === 'rectangle'\) MB\.tools\.startDraw\('rectangle'\);/, 'a half-drawn rectangle goes when the mode changes');
+  // and the corners each mode makes, which js/shapes.js no longer draws itself (js/edit/draw.js, rectRing)
+  const draw = read('js/edit/draw.js');
+  assert.match(draw, /if \(mode === 'center'\) return MB\.rectFromCenter\(px\(pts\[0\]\), px\(to\)\)\.map\(unpx\);/);
+  assert.match(draw, /const ring = MB\.rectFrom3\(px\(pts\[0\]\), px\(pts\[1\]\), px\(to\)\);/);
+  assert.match(draw, /const px = ll => MB\.map\.project\(ll, MB\.map\.getZoom\(\)\);/, 'in the map\'s own projection: a rectangle is a rectangle on the ground');
   // the button itself: its own id, the mode's icon and name on it, and the menu it opens
   assert.match(html, /<button data-tool="rectangle" id="rectBtn" class="has-menu" title="Rectangle: Diagonal \(R\)" aria-haspopup="menu" aria-expanded="false" aria-controls="rectPalette">/);
   assert.match(html, /<button data-tool="polygon" id="shapeBtn" class="has-menu"[^>]*aria-controls="shapePalette">/, 'and the presets moved under the Polygon button');
@@ -404,9 +417,6 @@ test('the rectangle button opens a menu of its three modes, and the one chosen i
   assert.match(ui, /center: 'Click the center, then a corner\.'/);
   assert.match(ui, /three: 'Click two points for one side, then a third for the depth\.'/);
   assert.match(ui, /if \(name === 'rectangle'\) text = rectHints\[MB\.rectDraw\.mode\] \|\| text;/);
-  // the three-point rectangle reaches the new object with its own corners
-  assert.match(read('js/tools.js'), /if \(type === 'rectangle' && MB\.rectDraw\.pending\)/);
-  assert.match(read('js/tools.js'), /layer\.pm\._setAngle\(MB\.ringAngle\(ring\)\)/);
   // the menu: a row of icon and name each, the one in use lighter, finger-sized on a phone and a touch screen
   assert.match(css, /\.mode-flyout \{ display: flex; flex-direction: column;/);
   assert.match(css, /\.mode-flyout svg \{ width: 20px; height: 20px;/);
@@ -486,12 +496,12 @@ test('the circle takes a typed radius, in a label on the map at the end of a dim
   assert.match(tools, /aria-label="Radius unit"/);
   assert.match(tools, /aria-label="Clear radius"/);
   assert.match(tools, /MB\.parseDistance\(text, sel\.value\)/);
-  assert.match(tools, /draw\.options\.minRadiusCircle = meters \|\| 0;/, 'Geoman keeps the radius while it is drawn');
-  assert.match(tools, /draw\.options\.maxRadiusCircle = meters \|\| 0;/);
-  assert.match(tools, /draw\._hintMarker\.fire\('move'\)/, 'the preview follows the moment it is typed');
-  assert.match(tools, /if \(MB\.circleRadius\.locked\) this\._finishShape\(\);/, 'with a radius typed, one click is the whole circle');
-  assert.match(tools, /setOptions\(\{ minRadiusCircle: 0, maxRadiusCircle: 0 \}\)/, 'and the circle made can still be resized');
-  assert.match(tools, /opts\.minRadiusCircle = r; opts\.maxRadiusCircle = r;/, 'the draw starts with it');
+  // the radius typed is read as it stands by the circle mode, and nothing of it is copied anywhere
+  assert.match(tools, /if \(MB\.edit\.draw\.armed\(\)\) \{ MB\.edit\.draw\.refresh\(\); MB\.emit\('drawmove', MB\.edit\.draw\.state\(\)\); \}/,
+    'the preview, the ghost and the readout follow the moment it is typed');
+  const circleMode = read('js/edit/draw.js');
+  assert.match(circleMode, /const typed = MB\.circleRadius && MB\.circleRadius\.locked;/);
+  assert.match(circleMode, /if \(MB\.circleRadius && MB\.circleRadius\.locked\) this\.finish\(false\);/, 'with a radius typed, one click is the whole circle');
   assert.match(tools, /if \(this\.current === 'circle' && name !== 'circle'\) MB\.circleRadius\.reset\(\)/, 'leaving the tool clears it');
   assert.match(tools, /e\.stopPropagation\(\); \/\/ the app's single-key shortcuts stay out of a typed value/);
   // the label lives in the map's container and is only ever moved (never re-parented: that would drop the caret and
@@ -501,9 +511,9 @@ test('the circle takes a typed radius, in a label on the map at the end of a dim
   assert.match(mount[0], /el\.className = 'mb-dim radius-row';/);
   assert.match(mount[0], /MB\.map\.getContainer\(\)\.appendChild\(el\)/);
   assert.match(mount[0], /line\.className = 'mb-dim-line';/, 'with the dimension line');
-  assert.match(mount[0], /L\.DomEvent\.disableClickPropagation\(el\)/);
-  assert.match(mount[0], /L\.DomEvent\.disableScrollPropagation\(el\)/);
-  assert.match(mount[0], /L\.DomEvent\.on\(el, 'mousemove', L\.DomEvent\.stopPropagation\)/, 'the pointer over the label does not drag the radius');
+  assert.match(mount[0], /MB\.kit\.DomEvent\.disableClickPropagation\(el\)/);
+  assert.match(mount[0], /MB\.kit\.DomEvent\.disableScrollPropagation\(el\)/);
+  assert.match(mount[0], /MB\.kit\.DomEvent\.on\(el, 'mousemove', MB\.kit\.DomEvent\.stopPropagation\)/, 'the pointer over the label does not drag the radius');
   assert.match(read('js/ink.js'), /#toolbar, \.mb-scale-box, \.mb-dim'\)/, 'a finger on the label draws nothing on the map either');
   // docked under the instructions until there is a circle, attached to it after; never taken off the page while
   // it is being typed in
@@ -513,15 +523,16 @@ test('the circle takes a typed radius, in a label on the map at the end of a dim
   assert.match(tools, /MB\.map\.on\('resize', \(\) => this\.redock\(\)\)/);
   assert.match(tools, /MB\.map\.on\('zoomstart', \(\) => this\.hide\(\)\)/);
   assert.match(tools, /if \(!was && !this\.dockDirty\) return;/, 'docked already and nothing changed: nothing is measured again');
-  assert.match(tools, /MB\.circleRadius\.place\(center\.getLatLng\(\), MB\.circleRadius\.locked \|\| r\);\s*\n\s*MB\.circleRadius\.showLive\(r\);/,
+  assert.match(tools, /MB\.circleRadius\.place\(center, MB\.circleRadius\.locked \|\| r\);\s*\n\s*MB\.circleRadius\.showLive\(r\);/,
     'a radius dragged out is shown on the line and read out in the label');
   assert.match(tools, /if \(!box \|\| this\.locked \|\| \(box\.value && !this\.live\)\) return;/, 'a value typed by hand is never written over');
   assert.match(tools, /box\.addEventListener\('input', \(\) => \{ this\.live = false; this\.read\(\); \}\)/);
   assert.match(tools, /if \(document\.activeElement === box\) box\.select\(\)/, 'the first digit typed replaces the readout');
-  // Enter with the center placed is the second click, even on a radius only read out (and never for no radius)
+  // Enter with the center placed is the second click, even on a radius only read out (and never for no radius):
+  // the mode is asked, which is what says whether there was a circle to make (tests/draw.test.js drives that)
   const finish = /finish\(\) \{[\s\S]*?\n    \},/.exec(tools);
-  assert.match(finish[0], /if \(!\(r > 0\)\) return false;/);
-  assert.match(finish[0], /draw\._finishShape\(\);\s*\n\s*return true;/);
+  assert.match(finish[0], /if \(s\.shape !== 'circle' \|\| !s\.pts\.length\) return false;/);
+  assert.match(finish[0], /return MB\.edit\.draw\.finish\(\);/);
   assert.match(tools, /if \(e\.key === 'Enter'\) \{ e\.preventDefault\(\); if \(!this\.finish\(\)\) t\.blur\(\); \}/);
   // a digit typed with the circle tool on starts a radius (the key itself must reach the box)
   const keys = /if \(MB\.tools\.current === 'circle'[\s\S]*?\n      \}/.exec(ui);
@@ -650,12 +661,14 @@ test('a radius only read out does not sit in the label looking typed once the ci
   c.MB.circleRadius.endDraw();
   assert.equal(c.box.value, '250');
   assert.equal(c.MB.circleRadius.locked, 250, 'and the next circle still gets it');
-  assert.match(read('js/tools.js'), /MB\.map\.on\('pm:drawend', \(\) => \{ hide\(\); MB\.circleRadius\.endDraw\(\); \}\)/);
+  const tools = read('js/tools.js');
+  assert.match(tools, /MB\.on\('drawend', \(\) => \{ hide\(\); MB\.circleRadius\.endDraw\(\); \}\)/, 'the tool going ends it');
+  assert.match(tools, /if \(type === 'circle'\) MB\.circleRadius\.endDraw\(\);/, 'and so does every circle made');
 });
 
-test("another tool's draw ending leaves the radius label off the map", () => {
-  // pm:drawend is the map's, not the circle tool's: a line, polygon or rectangle finished with Continue drawing on,
-  // R cycling the rectangle's mode (disableDraw, then startDraw) and a finger drag given up on all reach it
+test("another tool's drawing ending leaves the radius label off the map", () => {
+  // The end of a drawing is the map's news, not the circle tool's: a line, polygon or rectangle finished with
+  // Continue drawing on, R cycling the rectangle's mode and a finger's drag given up on all reach it
   const c = circleBox();
   c.placeCenter(0, 0);
   c.moveTo(0, 400 / DEG_PX);
@@ -746,40 +759,49 @@ test('a finger or stylus can drag a rectangle or a circle out, while the mouse w
   const drag = /MB\.drawDrag = \{[\s\S]*?\n  \};/.exec(tools);
   assert.ok(drag, 'js/tools.js has MB.drawDrag');
   const d = drag[0];
-  assert.match(d, /addEventListener\('pointerdown', e => this\.down\(e\), true\)/, 'the capture phase: Leaflet never pans');
-  assert.match(d, /if \(e\.pointerType === 'mouse' \|\| !e\.isPrimary \|\| e\.button !== 0 \|\| !MB\.ink\.onMap\(e\)\) return;/);
+  assert.match(d, /addEventListener\('pointerdown', e => this\.down\(e\), true\)/, 'the capture phase: the map never pans');
+  // and a press the map itself turns from - Ctrl or Meta held - is never a drawing of ours
+  assert.match(d, /if \(e\.pointerType === 'mouse' \|\| !e\.isPrimary \|\| e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| !MB\.ink\.onMap\(e\)\) return;/);
   assert.match(d, /this\.fire\('click', g\.p0, e\)/, 'the first point where the finger went down');
-  assert.match(d, /this\.fire\('mousemove', p, e\)/, 'then the moves Geoman previews from');
-  assert.match(d, /if \(!g\.placed\) \{ this\.fire\('mousemove', p, e\); return; \}/, "a tap is left alone (Geoman snaps the point, then takes the browser's own click)");
+  assert.match(d, /this\.fire\('mousemove', p, e\)/, 'then the moves the tool previews from');
+  assert.match(d, /if \(!g\.placed\) \{ this\.fire\('mousemove', p, e\); return; \}/, "a tap is left alone (the tool snaps the point, then takes the browser's own click)");
   assert.match(d, /second: this\.started\(\)/, 'a drag with a point already down sets the next one at the lift');
   assert.match(d, /if \(this\.ended != null && this\.ended === e\.pointerId\)/, "a gesture that made its shape at once still swallows its lift's click");
   assert.match(d, /this\.swallow = Date\.now\(\) \+ 400/, "the gesture's own click is swallowed");
   assert.match(d, /\['dragging', 'touchZoom'\]/, 'the map stays put while a shape is dragged out');
   assert.match(d, /MB\.map\.on\('zoomstart', \(\) => this\.cancel\(\)\)/);
-  assert.match(d, /MB\.map\.on\('pm:create', \(\) => \{ if \(this\.g\) this\.g\.created = true; \}\)/, 'a shape made mid-gesture (a typed radius) ends it');
+  assert.match(tools, /if \(MB\.drawDrag\.g\) MB\.drawDrag\.g\.created = true;/, 'a shape made mid-gesture (a typed radius) ends it');
   assert.match(d, /classList\.add\('mb-shape-draw'\)/);
+  // the ground is held by each tool in its own name: letting go of it, one leaves the others theirs (js/mapkit/terrain.js)
+  const names = ['tools', 'ink', 'shapes', 'scaletool', 'edit/core'].map(f => [...read('js/' + f + '.js').matchAll(/\.holdGround\((\w+)(?:, '(\w+)')?\)/g)].map(m => m[2]));
+  assert.deepEqual(names.map(n => [...new Set(n)]), [['draw'], ['ink'], ['shape'], ['scale'], ['edit']]);
   assert.match(tools, /if \(name === 'rectangle' \|\| name === 'circle'\) MB\.drawDrag\.start\(\)/);
   assert.match(tools, /MB\.drawDrag\.stop\(\);/);
-  assert.match(read('css/app.css'), /\.leaflet-container\.mb-shape-draw \{ touch-action: none; \}/);
+  assert.match(read('css/app.css'), /#map\.mb-shape-draw, #map\.mb-move \{ touch-action: none; \}/);
 });
 
-test('the vendored Geoman still has every private name the rectangle and circle tools build on', () => {
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  for (const name of ['_syncRectangleSize', '_finishShape', '_placeStartingMarkers', '_placeCenterMarker', '_styleMarkers',
-    '_centerMarker', '_hintMarker', '_startMarker', '_layerGroup', '_snapped', 'minRadiusCircle', 'maxRadiusCircle', '_setAngle',
-    '_otherSnapLayers', '_cleanupSnapping']) {
-    assert.ok(geoman.includes(name), 'vendor/geoman: ' + name + ' (used by js/shapes.js, js/tools.js and js/geometry.js)');
-  }
-  // the line's magnet is the polygon's own: its first vertex marker goes into the snap list, and the list is rebuilt
-  assert.match(geoman, /this\._otherSnapLayers\.push\(t\)-1,this\.options\.snappable&&this\._cleanupSnapping\(\)/,
-    'vendor/geoman: that is what the polygon does with its first vertex (js/geometry.js does it for the line)');
-  assert.match(geoman, /else if\(this\._otherSnapLayers&&this\._otherSnapLayers\.length>0\)/,
-    'vendor/geoman: and they pull the pointer in even with snapping off');
-  // the names are wrapped where they are, so an update that renames one is caught here too
-  assert.match(read('js/shapes.js'), /L\.PM\.Draw\.Rectangle && L\.PM\.Draw\.Rectangle\.prototype/);
-  assert.match(read('js/shapes.js'), /!P\.enable \|\| !P\._syncRectangleSize \|\| !P\._finishShape/, 'a Geoman without them is left alone');
-  assert.match(read('js/tools.js'), /L\.PM\.Draw\.Circle && L\.PM\.Draw\.Circle\.prototype/);
-  assert.match(read('js/tools.js'), /if \(Circle && Circle\._placeCenterMarker && !Circle\._mbRadiusBox\)/);
+test('a press or a click with Ctrl or Meta held is the map\'s own, whatever tool is in hand', () => {
+  // The camera is turned with Ctrl (or Meta) held, in every tool. So no tool of ours takes such a press - it must
+  // reach the map neither prevented nor stopped - and no click carrying one places a point or an object. The
+  // editor's own presses say the same thing in one place (MB.edit.canStart); these are the tools beside it.
+  const tools = read('js/tools.js');
+  const helper = /\n  const placingClick = .*;\n/.exec(tools);
+  assert.ok(helper, 'js/tools.js says which clicks of the map\'s may place something');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext('var ' + helper[0].trim().replace(/^const /, ''), ctx, { filename: 'js/tools.js (placingClick)' });
+  assert.equal(ctx.placingClick({ originalEvent: { shiftKey: true } }), true, 'an ordinary click places');
+  assert.equal(ctx.placingClick({ originalEvent: { ctrlKey: true } }), false, 'with Ctrl held it does not');
+  assert.equal(ctx.placingClick({ originalEvent: { metaKey: true } }), false, 'nor with Meta (the Command key)');
+  assert.equal(ctx.placingClick({}), true, 'a click the app fires itself carries no press and is not refused');
+  // every tool that places something on a click of the map's asks first
+  assert.equal((tools.match(/placingClick\(e\)/g) || []).length, 3,
+    'the measuring tools, the image placement and the icon placement each ask');
+  // and the presses: the annotation tool, a finger dragging a shape out (above) and a preset shape dragged out
+  assert.match(read('js/ink.js'), /const drawsWith = e => !e\.ctrlKey && !e\.metaKey &&/);
+  assert.match(read('js/shapes.js'), /if \(!this\.active\(\) \|\| !MB\.edit\.canStart\(e\) \|\|/);
+  // the drawing modes ask it of every click that would place a point or an object
+  assert.match(read('js/edit/draw.js'), /if \(!MB\.tools\.placingClick\(e\)\) return;/);
 });
 
 test('the arrow keys move along a group of radio buttons that is itself the root given', () => {
@@ -833,7 +855,7 @@ const importRect = ring => {
 };
 
 test("the app's own GeoJSON brings a small turned rectangle back as a rectangle, not a polygon", () => {
-  // About 20 x 8 m, turned: the 6 decimals Leaflet writes by default are 0.11 m, which leaves a shape this small a
+  // About 20 x 8 m, turned: the 6 decimals written by default are 0.11 m, which leaves a shape this small a
   // hair off square, and the strict test called it a polygon. Rectangles now go out with 7 decimals, and whatever
   // decimals a file holds, a near-rectangle is snapped back to exact on the way in.
   const small = [10, 30, 45, 70, 115, 200, 300].map(deg => turnedRect(32.08, -81.09, deg, 3.7e-6, 1.5e-6));
@@ -866,63 +888,20 @@ test("the app's own GeoJSON brings a small turned rectangle back as a rectangle,
   assert.match(refresh[0], /MB\.circleRadius\.color = null;/, 'the radius ghost takes the new color too');
 });
 
-test("the line tool's first vertex pulls the pointer in from the third vertex on, like the polygon's", () => {
+test('the snap indicator says what was caught, and the ones a click acts on wear the bigger ring', () => {
+  // What was caught is decided where it is searched for (js/edit/core.js) and, for the first point of the outline
+  // being drawn, by the mode drawing it (js/edit/draw.js: "close"). This is the indicator itself: the words and the
+  // ring it shows for each kind. That a closed outline is really saved as a polygon is tests/draw.test.js.
   const g = loadGeometry();
-  const line = { options: { snappable: true }, _otherSnapLayers: [], cleanups: 0, _cleanupSnapping() { this.cleanups++; }, _finishShape() {} };
-  g.MB.map.pm.Draw.Line = line;
-  const d = drawing(g, 'Line');
-  d.add(0, 0);
-  assert.deepEqual(line._otherSnapLayers, [], 'one point: there is nothing to close yet');
-  d.add(0, 100);
-  assert.deepEqual(line._otherSnapLayers, [], 'two: closing them would make no shape');
-  d.add(100, 100);
-  assert.deepEqual(line._otherSnapLayers, [d.markers[0]], 'three: the first vertex goes to the magnet');
-  assert.equal(line.cleanups, 1, 'and the snap list is rebuilt with it');
-  assert.equal(g.MB.snap.first, d.markers[0], 'and the ring there says what a click would do');
-  d.add(100, 0);
-  assert.equal(line._otherSnapLayers.length, 1, 'handed over once only, however long the line gets');
-  assert.equal(line.cleanups, 1);
-  // the polygon's magnet is the drawing library's own: nothing is added for it here
-  line._otherSnapLayers = []; line.cleanups = 0;
-  const p = drawing(g, 'Polygon');
-  p.add(0, 0); p.add(0, 100); p.add(100, 100);
-  assert.deepEqual(line._otherSnapLayers, [], 'the polygon looks after itself');
-  assert.equal(line.cleanups, 0);
-  assert.equal(g.MB.snap.first, p.markers[0], 'but its first vertex is named all the same');
-  g.fire('pm:drawend', {});
-  assert.equal(g.MB.snap.first, null, 'and forgotten when the drawing ends');
-  // closing by a click on the first vertex: either the marker's own press or the pointer pulled onto it
-  const tools = read('js/tools.js');
-  assert.match(tools, /const atFirst = !!hintLL && MB\.isLatLng\(lls\[0\]\) && MB\.pxDist\(lls\[0\], hintLL\) <= 1\.5;/);
-  assert.match(tools, /const byClick = \(this\._closeLine \|\| atFirst\) && lls\.length >= 3 && MB\.isLatLng\(lls\[0\]\);/);
-  assert.match(tools, /const pts = \(byProximity \? lls\.slice\(0, -1\) : lls\)/, 'a vertex dropped on the first one is not kept twice');
-  assert.match(tools, /MB\.restoreFeature\(\{ type: 'polygon', latlngs: \[pts\], layerId: MB\.activeLayer\(\)\.id, style: MB\.newShapeStyle\(true\) \}\)/);
-  assert.match(tools, /MB\.toast\('Closed outline: saved as a polygon \(/);
-});
-
-test('the snap ring on the first vertex of the shape being drawn says "close"', () => {
-  const g = loadGeometry();
-  const marker = { getLatLng: () => ({ lat: 1, lng: 2 }) }; // a vertex marker: no latlngs of its own
-  const ev = { snapLatLng: { lat: 1, lng: 2 }, layerInteractedWith: marker };
-  g.MB.snap.first = marker;
-  g.MB.snap.show(ev);
-  assert.equal(g.MB.snap.marker.text, 'close', 'back on the first vertex: the click closes the shape');
-  assert.equal(g.MB.snap.marker.o.radius, 11, 'and the ring is the bigger one');
-  g.MB.snap.first = { getLatLng: () => ({ lat: 9, lng: 9 }) }; // another shape's first vertex
-  g.MB.snap.show(ev);
-  assert.equal(g.MB.snap.marker.text, 'point', 'any other point is a point');
-  assert.equal(g.MB.snap.marker.o.radius, 8);
-});
-
-test('the "close" ring waits until there is a shape to close: three vertices', () => {
-  const g = loadGeometry();
-  g.MB.map.pm.Draw.Polygon = {}; // (the polygon's magnet is the drawing library's own)
-  const p = drawing(g, 'Polygon');
-  const first = p.add(0, 0);
-  const ring = () => { g.MB.snap.show({ snapLatLng: first.getLatLng(), layerInteractedWith: first }); return g.MB.snap.marker.text; };
-  assert.equal(ring(), 'point', 'one vertex: the first one is just a point to snap to');
-  p.add(0, 100);
-  assert.equal(ring(), 'point', 'two: there is no shape to close yet');
-  p.add(100, 100);
-  assert.equal(ring(), 'close', 'three: a click there closes the polygon');
+  const ll = { lat: 1, lng: 2 };
+  const ring = kind => { g.MB.snap.show({ snapLatLng: ll, kind }); return [g.MB.snap.marker.text, g.MB.snap.marker.o.radius]; };
+  assert.deepEqual(ring('close'), ['close', 11], 'back on the first point: the click closes the shape');
+  assert.deepEqual(ring('endpoint'), ['line end', 11], 'the end of a line: what a line is joined to');
+  assert.deepEqual(ring('vertex'), ['vertex', 8]);
+  assert.deepEqual(ring('point'), ['point', 8]);
+  assert.deepEqual(ring('edge'), ['on edge', 8]);
+  // and a catch that comes without a kind is still named, from the object it was on (js/features.js, a drag)
+  const marker = { getLatLng: () => ll }; // a point object: no latlngs of its own
+  g.MB.snap.show({ snapLatLng: ll, layerInteractedWith: marker });
+  assert.equal(g.MB.snap.marker.text, 'point');
 });

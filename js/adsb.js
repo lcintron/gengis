@@ -4,6 +4,7 @@
  *   open community networks that publish the same JSON, about once a second
  * - one marker per aircraft, merged across sources by address: the freshest position wins (by the age of the data, not
  *   the order the sources answer in), and every other field comes from the freshest report that carries it
+ * - an aircraft is drawn where that position is, and stays there until a newer one: never where it might be by now
  * - icon by aircraft type, color by altitude
  * - click an aircraft for live details; "Look up" adds registration, type, owner and route from adsbdb.com / hexdb.io
  * Nothing is stored: positions live in memory only. Source choices and the receiver address are device settings.
@@ -13,6 +14,7 @@ window.MB = window.MB || {};
   'use strict';
 
   const esc = MB.escapeHtml;
+  const setHtml = (el, html) => { if (el && el.innerHTML !== html) el.innerHTML = html; };
   const MAX_AGE = 60;     // s: an aircraft whose last position is older than this is removed
   const DIM_AGE = 20;     // s: and faded after this
   const TIMEOUT = 8000;   // ms per request
@@ -119,16 +121,6 @@ window.MB = window.MB || {};
   const legendPos = ft => ft <= 10000 ? ft / 10000 * 50 : 50 + Math.min(1, (ft - 10000) / 30000) * 50;
   const legendAlt = pct => pct <= 50 ? pct / 50 * 10000 : 10000 + (pct - 50) / 50 * 30000;
 
-  // An aircraft's position at time t (ms), carried on from its report along its track at its ground speed (dead
-  // reckoning), or null when the report does not say how it moves (or near a pole: it stays at its report there).
-  const KT = 0.514444; // m/s
-  function ahead(a, t) {
-    if (a.gs == null || a.gs < 1 || a.track == null || Math.abs(a.lat) > 85) return null;
-    const d = a.gs * KT * Math.max(0, (t - a.posTime) / 1000), tr = a.track * Math.PI / 180;
-    const lon = a.lon + d * Math.sin(tr) / (111320 * Math.cos(a.lat * Math.PI / 180));
-    return [a.lat + d * Math.cos(tr) / 111320, ((lon + 540) % 360) - 180]; // (across the antimeridian: back to -180..180)
-  }
-
   // "Zoom in" on the map while a network source of live traffic waits for zoom NET_ZOOM: aircraft here, vessels (ais.js).
   MB.LIVE_ZOOM = NET_ZOOM;
   const waitingFor = new Set();
@@ -145,7 +137,7 @@ window.MB = window.MB || {};
       if (!waitingFor.size) return;
       zoomHint = document.createElement('div');
       zoomHint.className = 'mb-zoom-hint';
-      const Hint = L.Control.extend({ onAdd: () => zoomHint });
+      const Hint = MB.kit.Control.extend({ onAdd: () => zoomHint });
       MB.liveZoomHintCtl = new Hint({ position: dockPos() }).addTo(MB.map); // stacked above the altitude legend
     }
     zoomHint.textContent = 'Zoom in to see live ' + [...waitingFor].sort().join(' and ');
@@ -229,7 +221,11 @@ window.MB = window.MB || {};
     let u = String(input || '').trim();
     if (!u) return [];
     if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
-    u = u.replace(/[?#].*$/, '');
+    // the query and the fragment cut off by index: `/[?#].*$/` is retried from every one of them in an address that
+    // has a line break after one - a project file can carry such a thing - and each try reads to the end before it
+    // fails, which costs seconds on a few tens of thousands of them
+    const mark = u.search(/[?#]/);
+    if (mark >= 0) u = u.slice(0, mark);
     if (/\.json$/i.test(u)) return [u];
     u = u.replace(/\/(index\.html?)?$/i, '').replace(/\/+$/, '');
     let path = '';
@@ -268,6 +264,25 @@ window.MB = window.MB || {};
     return (err && err.message) || 'Request failed';
   }
 
+  /* The circle a community network is asked for: around `at`, `need` NM out to the farthest corner of the screen.
+   * North-up and flat it is the map center and the distance to a corner of the view. Tilted, the far edge of the
+   * screen is several times as far from the center as the near one, and a point farther up the screen (`ahead`) has
+   * all of the view in a smaller circle: the point as far from the near corners as from the far ones. It never goes
+   * so far up that the near corners fall outside what a request covers (MAX_NM): what is left out is the far edge. */
+  function areaAsked() {
+    const map = MB.map, c = map.getCenter().wrap(), nm = m => Math.ceil(m / 1852);
+    if (!map.getBearing() && !map.getPitch()) return { at: c, need: nm(c.distanceTo(map.viewBounds().getNorthEast())), ahead: false };
+    const s = map.getSize(), ground = (x, y) => map.containerPointToLatLng([x, y]);
+    const corners = [[0, 0], [s.x, 0], [0, s.y], [s.x, s.y]].map(([x, y]) => ground(x, y));
+    const reach = (p, from) => Math.max(p.distanceTo(corners[from]), p.distanceTo(corners[from + 1])); // 0: the far edge, 2: the near one
+    let at = c, up = 0, down = s.y / 2;
+    for (let i = 0; map.getPitch() && i < 12; i++) { // up the middle of the screen, halving
+      const y = (up + down) / 2, p = ground(s.x / 2, y), near = reach(p, 2);
+      if (near <= Math.min(reach(p, 0), MAX_NM * 1852)) { at = p; down = y; } else up = y;
+    }
+    return { at: at.wrap(), need: nm(Math.max(reach(at, 0), reach(at, 2))), ahead: at !== c };
+  }
+
   /* ---------- module ---------- */
   MB.adsb = {
     sources: SOURCES, types: TYPES, altColor, parseFeed, receiverUrls: receiverCandidates,
@@ -300,9 +315,7 @@ window.MB = window.MB || {};
       pane.style.zIndex = 625;
       SOURCES.forEach(s => { this.rt[s.id] = { on: false, timer: null, gen: 0, busy: false, error: null, fails: 0, total: 0, withPos: 0, lastOk: 0, resolved: null, note: '', clock: { now: null, at: 0 } }; });
       this.buildLegend();
-      // A zoom re-places every icon at once, from where it is now: no glide until the zoom is over
-      MB.map.on('zoomstart', () => { this.zooming = true; pane.classList.remove('smooth'); this.place(Date.now(), true); });
-      MB.map.on('zoomend', () => { this.zooming = false; this.applyPaneState(); this.netZoom(); this.place(Date.now(), true); });
+      MB.map.on('zoomend', () => { this.applyPaneState(); this.netZoom(); });
       MB.map.on('moveend', () => { if (this.anyOn()) this.render(); }); // aircraft are only drawn in and near the view
       MB.on('units', () => this.updatePopup());
       document.addEventListener('visibilitychange', () => { if (!document.hidden) SOURCES.forEach(s => { if (this.rt[s.id].on) this.schedule(s, 0); }); });
@@ -381,7 +394,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       return this.minZoomFor(id);
     },
-    zoomedOut(src) { return MB.map.getZoom() < this.minZoomFor(src.id); },
+    zoomedOut(src) { return MB.chosenZoom() < this.minZoomFor(src.id); },
     // A network source below NET_ZOOM: no requests, its aircraft off the map, until the map is zoomed in again.
     wait(src) {
       const rt = this.rt[src.id];
@@ -437,11 +450,10 @@ window.MB = window.MB || {};
           }
           if (!list) { failedUrl = bestUrl; throw best || new Error('No receiver address'); }
         } else {
-          const c = MB.map.getCenter().wrap(), b = MB.map.getBounds();
-          const need = Math.ceil(c.distanceTo(b.getNorthEast()) / 1852);
+          const { at, need, ahead } = areaAsked();
           const nm = Math.max(5, Math.min(MAX_NM, need));
-          rt.note = need > MAX_NM ? MAX_NM + ' NM around the map center' : '';
-          failedUrl = src.query(c.lat.toFixed(4), c.lng.toFixed(4), nm);
+          rt.note = need > MAX_NM ? MAX_NM + ' NM around the ' + (ahead ? 'near part of the view' : 'map center') : '';
+          failedUrl = src.query(at.lat.toFixed(4), at.lng.toFixed(4), nm);
           list = parseFeed(await getJson(failedUrl), rt.clock);
         }
         if (gen !== rt.gen) return;
@@ -517,7 +529,7 @@ window.MB = window.MB || {};
 
     render() {
       const now = Date.now();
-      const bounds = MB.map.getBounds().pad(0.25);
+      const bounds = MB.map.viewBounds().pad(0.25);
       this.aircraft.forEach((e, id) => {
         const cur = this.pick(e, now);
         if (!cur) { this.drop(e); this.aircraft.delete(id); return; }
@@ -528,7 +540,6 @@ window.MB = window.MB || {};
         if (!show) { this.drop(e); return; }
         this.draw(e, now);
       });
-      this.place(now);
       this.updatePopup();
     },
 
@@ -553,31 +564,24 @@ window.MB = window.MB || {};
       const a = e.info;
       const color = altColor(a.alt), track = a.track == null ? 0 : Math.round(a.track);
       const label = this.label(a), dim = (now - a.posTime) / 1000 > DIM_AGE;
-      // A new report: from now on the icon is carried on along the aircraft's track until the next report is due, from
-      // the fastest source reporting it (see place). Gliding to the report instead would trail the aircraft by a refresh.
-      if (e.from !== a.posTime) {
-        e.from = a.posTime;
-        e.until = now + 1000 * Math.min(...(e.srcs && e.srcs.length ? e.srcs : [a.src]).map(id => this.srcConf(id).interval));
-      }
-      const ll = this.at(e, now);
+      const ll = [a.lat, a.lon]; // as reported
       if (!e.marker || e.kind !== a.kind) {
         this.drop(e);
         const size = TYPES[a.kind].size;
-        e.marker = L.marker(ll, {
-          pane: 'mb-adsb', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
-          icon: L.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-            html: `<div class="mb-ac-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
+        e.marker = MB.kit.marker(ll, {
+          pane: 'mb-adsb', keyboard: false, bubblingMouseEvents: true,
+          icon: MB.kit.divIcon({ className: 'mb-ac mb-ac-' + a.kind, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+            html: `<div class="mb-ac-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${TYPES[a.kind].svg}</svg></div><span class="mb-ac-label"></span>` })
         });
-        e.marker.options.pmIgnore = true;
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
-          L.DomEvent.stopPropagation(ev);
+          MB.kit.DomEvent.stopPropagation(ev);
           this.select(e.id);
         });
         e.marker.addTo(MB.map);
-        e.kind = a.kind; e.color = e.label = e.track = e.dim = e.sel = e.placed = null;
-      }
+        e.kind = a.kind; e.color = e.label = e.track = e.dim = e.sel = null;
+      } else e.marker.setLatLng(ll);
       const el = e.marker.getElement();
       if (!el) return;
       const rot = el.firstChild;
@@ -589,44 +593,17 @@ window.MB = window.MB || {};
       if (e.sel !== sel) { el.classList.toggle('sel', sel); e.sel = sel; }
     },
 
-    // Where an aircraft's icon goes at time t: carried on from its report, never past when its next report is due.
-    at(e, t) { const a = e.info || e.cur; return ahead(a, Math.min(t, e.until || 0)) || [a.lat, a.lon]; },
-
-    // Each icon with a new report (all of them after a zoom) where its aircraft is now, then gliding on to where it will
-    // be when its next report is due; the others glide on undisturbed. The first move is made with the icon's glide off
-    // and applied (a style read) before its glide is switched on for the second. The glide is the pane's "smooth" rule
-    // for icons marked "glide", its length a variable: not the icon's own transition, which would glide on every move,
-    // a zoom's re-placing included.
-    place(now, all) {
-      const pane = MB.map.getPane('mb-adsb'), todo = [];
-      this.aircraft.forEach(e => { if (e.marker && e.info && (all || e.placed !== e.until)) todo.push(e); });
-      if (!todo.length) return;
-      todo.forEach(e => { const el = e.marker.getElement(); if (el) el.classList.remove('glide'); e.marker.setLatLng(this.at(e, now)); });
-      if (this.zooming) return;
-      void pane.offsetWidth;
-      pane.classList.add('smooth');
-      todo.forEach(e => {
-        e.placed = e.until;
-        const el = e.marker.getElement();
-        if (!el || e.until <= now || !ahead(e.info, now)) return;
-        el.style.setProperty('--glide', ((e.until - now) / 1000).toFixed(2) + 's');
-        el.classList.add('glide');
-        e.marker.setLatLng(this.at(e, e.until));
-      });
-    },
-
     drop(e) {
       if (e.marker) { MB.map.removeLayer(e.marker); e.marker = null; }
       e.kind = null;
     },
 
-    // Pane classes: labels by zoom and setting. (Gliding between position reports is switched on by each report.)
+    // Pane classes: labels by zoom and setting.
     applyPaneState() {
       const pane = MB.map.getPane('mb-adsb');
       if (!pane) return;
       const cf = this.conf();
-      pane.classList.toggle('labels', !!cf.labels && MB.map.getZoom() >= LABEL_ZOOM);
-      if (!this.anyOn()) pane.classList.remove('smooth');
+      pane.classList.toggle('labels', !!cf.labels && MB.chosenZoom() >= LABEL_ZOOM);
       if (this.legend) this.legend.classList.toggle('hidden', !this.anyOn());
     },
 
@@ -647,7 +624,7 @@ window.MB = window.MB || {};
         <div class="scale"><span class="gnd" style="background:${GROUND_COLOR}" title="On the ground"></span><span class="bar" style="background:linear-gradient(90deg,${stops.join(',')})"></span></div>
         <div class="ticks"><span class="gnd">GND</span><span class="axis">${LEGEND_TICKS.map(t => `<i style="left:${legendPos(t)}%">${t >= 40000 ? '40k+' : (t ? t / 1000 + 'k' : '0')}</i>`).join('')}</span></div>`;
       // a map control in the corner with the scale bar: the column there stacks it above (css), so they never overlap
-      const Legend = L.Control.extend({ onAdd: () => el });
+      const Legend = MB.kit.Control.extend({ onAdd: () => el });
       this.legendCtl = new Legend({ position: dockPos() }).addTo(MB.map);
       this.legend = el;
     },
@@ -673,7 +650,7 @@ window.MB = window.MB || {};
       const node = document.createElement('div');
       node.className = 'mb-popup mb-ac-info';
       node.innerHTML = '<div class="mb-popup-title"></div><table class="mb-datatable"></table><div class="mb-ac-look"></div><div class="mb-ac-links"></div>';
-      const popup = L.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng(this.at(e, Date.now())).setContent(node);
+      const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
       popup.on('remove', () => {
         if (this.popup !== popup) return;
         this.popup = null; this.selected = null;
@@ -687,6 +664,8 @@ window.MB = window.MB || {};
       this.renderLookup();
     },
 
+    // Written only where it has really changed: the details are drawn again with every report, and rewriting a part
+    // that says the same thing would take the keyboard out of a link the reader had reached and drop a selection.
     updatePopup() {
       const popup = this.popup;
       if (!popup) return;
@@ -714,14 +693,14 @@ window.MB = window.MB || {};
       row('Position', esc(MB.formatLatLng({ lat: a.lat, lng: a.lon })));
       const age = Math.max(0, Math.round((Date.now() - a.posTime) / 1000));
       row('Seen', `${age < 2 ? 'now' : age + ' s ago'} · ${esc(a.via)} · ${esc(e.srcs.map(id => id === 'dump1090' ? 'dump1090' : SOURCES.find(s => s.id === id).name).join(', '))}`);
-      node.querySelector('.mb-popup-title').innerHTML = `${esc(this.label(a))} <span class="dim">· ${esc(TYPES[a.kind].one)}${a.mil && a.kind !== 'mil' ? ', military' : ''}</span>`;
-      node.querySelector('.mb-datatable').innerHTML = rows.join('');
+      setHtml(node.querySelector('.mb-popup-title'), `${esc(this.label(a))} <span class="dim">· ${esc(TYPES[a.kind].one)}${a.mil && a.kind !== 'mil' ? ', military' : ''}</span>`);
+      setHtml(node.querySelector('.mb-datatable'), rows.join(''));
       const hexU = a.hex.toUpperCase();
       const links = [];
       if (a.flight) links.push(`<a href="https://www.flightaware.com/live/flight/${encodeURIComponent(a.flight)}" target="_blank" rel="noopener">FlightAware</a>`);
       if (!a.nonIcao) links.push(`<a href="https://globe.adsbexchange.com/?icao=${a.hex}" target="_blank" rel="noopener">ADS-B Exchange</a>`, `<a href="https://www.planespotters.net/hex/${hexU}" target="_blank" rel="noopener">Photos</a>`);
-      node.querySelector('.mb-ac-links').innerHTML = links.join(' · ');
-      popup.setLatLng(this.at(e, Date.now())); // at the icon (it moves on with each render, the icon in between)
+      setHtml(node.querySelector('.mb-ac-links'), links.join(' · '));
+      popup.setLatLng([a.lat, a.lon]);
     },
 
     /* ----- look-up: registration, type, owner and route from open aircraft databases ----- */
@@ -791,8 +770,9 @@ window.MB = window.MB || {};
       };
       if (this.lookups.has(key)) { show(); return; }
       box.innerHTML = `<button type="button" class="btn small with-icon">${MB.ICON.search}Look up aircraft details</button>`;
-      // stop the click here: the button is replaced below, and Leaflet takes a click from a detached element for a map click (which closes the popup)
-      box.querySelector('button').addEventListener('click', ev => { L.DomEvent.stop(ev); show(); });
+      // stop the click here: the button is replaced below, and a click from an element that is no longer in the
+      // page reaches the map, which closes the popup
+      box.querySelector('button').addEventListener('click', ev => { MB.kit.DomEvent.stop(ev); show(); });
     },
 
     // "Find aircraft": a tracked callsign, registration or address is selected on the map; otherwise an
@@ -812,7 +792,7 @@ window.MB = window.MB || {};
       if (!hit) this.aircraft.forEach(e => { if (!hit && e.info && (e.info.flight.toUpperCase().startsWith(q) || (e.info.r || '').toUpperCase().startsWith(q))) hit = e; });
       if (hit) {
         say(`<div class="note">${esc(this.label(hit.info))} is on the map.</div>`);
-        MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.map.getZoom(), 9));
+        MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.chosenZoom(), 9));
         this.select(hit.id);
         return;
       }

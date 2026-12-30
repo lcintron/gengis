@@ -1,7 +1,10 @@
 name: Tests
 
-# The automated tests (tests/*.test.js: cloud sync's sign-in, OneDrive adapter, sync engine, load, stress, chaos and
-# performance) on every pull request and on main. No dependencies to install: Node's own test runner.
+# The automated tests on every pull request and on main:
+# - test: tests/*.test.js (cloud sync's sign-in, OneDrive adapter, sync engine, load, stress, chaos and performance)
+#   on Node's own test runner, with nothing to install.
+# - e2e: the app in a real browser (tests/e2e), which needs the dependencies and a browser. It does not block a merge
+#   yet (continue-on-error), so a flake in the browser never holds a pull request up.
 on:
   pull_request:
   push:
@@ -21,3 +24,28 @@ jobs:
           node-version: 22
           package-manager-cache: false   # no lock file to key a cache on
       - run: npm test
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true   # not a gate until it has been green for 20 runs on main
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false   # no lock file to key a cache on
+      - name: Install
+        run: npm install --no-audit --no-fund --ignore-scripts   # --ignore-scripts: no Electron binary to download here
+      - name: Browser
+        run: npx playwright install --with-deps chromium
+      - run: npx playwright test --grep-invert @sw
+        if: github.event_name == 'pull_request'
+      - run: npx playwright test
+        if: github.event_name == 'push'
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-traces
+          path: test-results/
+          if-no-files-found: ignore

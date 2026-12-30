@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A MOBAC multi-layer source: tile layers drawn over one another, each at its own opacity, blended per tile. -->
+<customMultiLayerMapSource>
+  <name>Fixture Blend</name>
+  <tileType>png</tileType>
+  <layersAlpha>1.0 0.5</layersAlpha>
+  <layers>
+    <customMapSource>
+      <name>Fixture Blend base</name>
+      <minZoom>2</minZoom>
+      <maxZoom>18</maxZoom>
+      <tileType>jpg</tileType>
+      <url>https://tiles.example.com/blendbase/{$z}/{$x}/{$y}.jpg</url>
+    </customMapSource>
+    <customMapSource>
+      <name>Fixture Blend roads</name>
+      <minZoom>9</minZoom>
+      <maxZoom>17</maxZoom>
+      <tileType>png</tileType>
+      <url>https://{$serverpart}.tiles.example.com/blendroads/{$z}/{$x}/{$y}.png</url>
+      <serverParts>r1,r2</serverParts>
+      <invertYCoordinate>true</invertYCoordinate>
+    </customMapSource>
+  </layers>
+</customMultiLayerMapSource>

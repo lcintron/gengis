@@ -187,3 +187,19 @@ test('outside the app every picker keeps its accept list (the browser and the de
   assert.equal(inp.accept, '.gengis,.json');
   assert.deepEqual(inp.clicks, ['.gengis,.json']);
 });
+
+/* ---------- the back button ---------- */
+test('back closes the long-press menu, then an open flyout, and only then puts the app away', () => {
+  let back = null, away = 0;
+  const App = { addListener: (name, fn) => { if (name === 'backButton') back = fn; }, minimizeApp: () => { away++; } };
+  const MB = load({ App });
+  let menu = true, flyout = true;
+  MB.contextMenu = { isOpen: () => menu, hide: () => { menu = false; } };
+  MB.closeFlyout = () => { const was = flyout; flyout = false; return was; };
+  back();
+  assert.deepEqual([menu, flyout, away], [false, true, 0], 'the menu lies on top');
+  back();
+  assert.deepEqual([menu, flyout, away], [false, false, 0], 'the terrain or shapes menu');
+  back();
+  assert.equal(away, 1, 'nothing left to close');
+});

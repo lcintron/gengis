@@ -112,7 +112,7 @@ window.MB = window.MB || {};
 
   MB.dataCatalog = [
     // Both boundary layers draw borders only: the edges two neighbours share. A coastline is never traced (the base
-    // map draws its own, and a boundary dataset's coast is tens to hundreds of metres off it, up to kilometres for
+    // map draws its own, and a boundary dataset's coast is tens to hundreds of meters off it, up to kilometers for
     // the simplified world countries). With the coast gone, the simplified world countries are good enough at every
     // zoom: their land borders are as close as the detailed data's, and their polygons take in lakes, so borders
     // across lakes (US-Canada) are kept. The state outlines stop at the shore: borders across water are not there.
@@ -234,6 +234,146 @@ window.MB = window.MB || {};
     async clear(store) { const db = await this.open(); if (!db) { this.mem[store].clear(); return; } return this.req(store, 'readwrite', s => s.clear()); }
   };
 
+  /* ---------- credits ----------
+   * A dataset puts its credit on the map when it is switched on and takes that very text back when it is switched
+   * off, so the credits name only what is drawn. The map's credits control counts each text, so a credit several
+   * datasets share (the FAA layers, the two border overlays) stays up until the last of them is off.
+   * A service the user added is credited with what the service itself declares (copyrightText in its layer
+   * metadata), or, until that arrives or when it declares nothing, with the name the user gave it (or the host it
+   * came from, for one a project file brought in unnamed): never with the FAA's. That text comes from a remote
+   * server or from a project file, so it goes on the map as its words alone and never as markup. */
+  const CREDIT = {
+    faa: '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>',
+    esri: 'Boundaries &copy; Esri'
+  };
+  // Characters that are not words: the C0 and C1 controls, the zero-width ones, and the direction embeddings,
+  // overrides and isolates - with those a remote text could reorder the whole one-line credits strip, the base map's
+  // own required credit included. The plain left-to-right and right-to-left marks are not among them: they belong in
+  // a right-to-left name, and the <bdi> below already keeps the text's direction to itself.
+  const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b\u202a-\u202e\u2060\u2066-\u2069]/g;
+  // Whitespace as a word break, the next line (U+0085) with it: it is a C1 control, so the clean-up below would
+  // otherwise drop it and join the words it separates.
+  const SPACES = /[\s\u0085]+/g;
+  // Characters with no glyph of their own that the clean-up leaves in place: the direction marks, the joiners, the
+  // format, filler and variation characters and the blanks that are not whitespace - inside text that does have
+  // something to show they stay where they are (a direction mark belongs in a right-to-left name, a joiner inside
+  // an emoji), but text made of nothing else shows a reader nothing, and a run of them at either end would crowd
+  // the words out of the 60 characters below. This is Unicode's own Default_Ignorable_Code_Point set written out,
+  // with whitespace, the braille blank and the object replacement character: asking for the property by name
+  // (\p{...}) is read only by engines from 2018 on, and an unknown property escape is a syntax error - which would
+  // take this whole file down on an older browser rather than show one credit differently.
+  const UNSEEN = /[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufffc\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
+  // The run of them a text begins with, matched from the start alone: a greedy run with nothing after it is read
+  // once and never retried. There is deliberately no pattern for the run a text *ends* with - one anchored at the
+  // end over a class like this is tried again from every position inside a long run of these characters, each try
+  // scanning to the end before it fails, so a remote service's 30 kB of joiners took seconds of the page's time.
+  // The end is walked back over its own run instead (trimEnds below).
+  const UNSEEN_FRONT = new RegExp('^(?:' + UNSEEN.source + ')+', 'u');
+  // The plain direction marks. They say which way the neutral characters beside them run, so one of them at the
+  // edge of a credit is doing a job that the <bdi> around it cannot do for it: the <bdi> keeps the credit's
+  // direction from reaching the rest of the strip, but inside the credit a mark at the edge is what decides whether
+  // the words either side of it change places. One at each end is kept where the text had one there; the rest of
+  // the run goes, so no run of them can crowd the words out of what is shown.
+  // Which one of a run is kept is the one the Unicode bidirectional algorithm reads: at the front the FIRST of the
+  // run, because a mark is a strong character and the first strong character of an isolate sets its direction (P2,
+  // P3) - a run of left-to-right marks before a right-to-left one still reads left to right; at the end the first
+  // of that run as well, because it is the strong character the neutrals before it are weighed against (N1, N2),
+  // and the marks beyond it govern nothing.
+  const MARKS = '\u200e\u200f';
+  // The first direction mark of a run (-1 for none).
+  const firstMark = run => { const a = run.indexOf(MARKS[0]), b = run.indexOf(MARKS[1]); return a < 0 ? b : b < 0 ? a : Math.min(a, b); };
+  const SHOWN = 60;   // characters of such a credit on the map: the base map's own has to stay in view beside it
+  // The first n characters of a text, counted in characters and not in code units, so a pair is never cut in half -
+  // and read no further than it has to be, however long the text is.
+  const cut = (s, n) => {
+    const some = [];
+    for (const ch of s) { some.push(ch); if (some.length > n) break; }
+    return some.length > n ? some.slice(0, n - 1).join('') + '…' : s;
+  };
+  const urlHost = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  // The /query an ArcGIS layer's address may end with, cut off by index: `/\/query.*$/` is retried from every
+  // /query in an address that has a line break after one - a project file can carry such a thing - and each try
+  // reads to the end before it fails, which costs seconds on a text of a few tens of thousands of them. The search
+  // below cannot be retried that way (a literal and a one-character look-ahead), and it reads the address as it is
+  // written: lower-casing it first moves the letters of an address that holds a capital dotted I (U+0130 becomes
+  // two code units), and the cut would land inside a word.
+  // What is cut is a query endpoint, and only that. Two ways of knowing one, in this order:
+  //  - after a layer: an ArcGIS address names its service kind and then the layer ("/FeatureServer/0", "/MapServer/3"),
+  //    and everything past that layer is an endpoint of it, so a segment there that begins with "query" takes the
+  //    rest with it - "/query", "/query/x", "/queryRelatedRecords", "/queryAttachments", whatever follows;
+  //  - with no layer named (a service address, or one from somewhere else altogether): a last segment that is the
+  //    word itself, with nothing after it but a query string, a fragment or one slash.
+  // A name before the service kind is a name and never an endpoint: "Query_Results/FeatureServer/0",
+  // "Hosted/Query/FeatureServer/0", "query_points/MapServer/3" are addresses as they stand, and cutting there - as
+  // one pattern over the whole address used to - left nothing of the service to fetch.
+  // (js/project.js cuts both the same way for the addresses it compares.)
+  const LAYER_QUERY = /\/(?:feature|map)server\/\d+\/query/i; // the layer id, then an endpoint whose name begins with it
+  const cutQuery = s => {
+    const after = LAYER_QUERY.exec(s);
+    if (after) return s.slice(0, after.index + after[0].length - 6); // back to the slash before "query"
+    const at = s.search(/\/query(?=[?#]|\/?$)/i);
+    return at < 0 ? s : s.slice(0, at);
+  };
+  // Remote or project-file words as a credit: cleaned, cut and escaped, inside one element of the app's own. The
+  // <bdi> keeps the text's writing direction to itself, and it keeps the credits control - which counts its texts
+  // as the keys of a plain object - from losing a credit that happens to read "constructor" or "__proto__".
+  // (whitespace becomes a space before the rest is dropped: a tab or a newline inside a name is a word break, not
+  // a character to delete)
+  // Both ends of a text cut back to the first and last thing a reader can see, with one direction mark kept at an
+  // end that had one. Every step is read through once: the front by one anchored match, the end by walking back
+  // over the run itself, code point by code point (several of these characters are a surrogate pair).
+  const trimEnds = s => {
+    let lead = '';
+    const front = UNSEEN_FRONT.exec(s);
+    if (front) {
+      const at = firstMark(front[0]);
+      if (at >= 0) lead = front[0][at]; // the first strong character of the credit, which sets its direction
+      s = s.slice(front[0].length);
+    }
+    let end = s.length, tail = '';
+    while (end > 0) {
+      let from = end - 1;
+      const low = s.charCodeAt(from);
+      if (low >= 0xdc00 && low <= 0xdfff && from > 0) {
+        const high = s.charCodeAt(from - 1);
+        if (high >= 0xd800 && high <= 0xdbff) from -= 1; // one character written as two code units
+      }
+      const ch = s.slice(from, end);
+      if (!UNSEEN.test(ch)) break;
+      if (MARKS.includes(ch)) tail = ch; // walking backwards, the last one seen is the first of the run: the one the neutrals before it are weighed against
+      end = from;
+    }
+    if (!end) return ''; // nothing a reader would see: not even the marks are a credit
+    return lead + (end === s.length ? s : s.slice(0, end)) + tail;
+  };
+  const cleanCredit = s => trimEnds(String(s == null ? '' : s).replace(SPACES, ' ').replace(INVISIBLE, '').replace(SPACES, ' '));
+  const plainCredit = s => {
+    s = cleanCredit(s);
+    if (!s) return ''; // nothing a reader would see is no credit: what comes next is still there to use
+    return '<bdi>' + esc(cut(s, SHOWN)) + '</bdi>';
+  };
+  function creditOf(ds) {
+    const d = ds.def;
+    // A service of the user's own: what it declares about itself, else the name it was added under, else at least
+    // the host it comes from (a project file can carry a service with no name at all). Each is cleaned before it is
+    // taken: a declaration of nothing but invisible characters is no credit, and the name is still there to use.
+    // (a name of 0 or false, which a project file can hold, is no name: the host is used, as it was before any of
+    // this looked at the name at all)
+    if (d.custom) return plainCredit(ds.meta && ds.meta.copyright) || plainCredit(d.name || '') || plainCredit(urlHost(d.url));
+    if (d.group === 'Boundaries') return CREDIT.esri;
+    return d.source === 'faa' ? CREDIT.faa : '';
+  }
+  // The credit a dataset has on the map now ('' for none). Add and remove stay balanced however often this is
+  // called, so a text that is already up is left alone and a renamed service exchanges one text for the other.
+  function setCredit(ds, text) {
+    const ctl = MB.map && MB.map.attributionControl;
+    text = text || '';
+    if (!ctl || (ds.credit || '') === text) return;
+    if (ds.credit) ctl.removeAttribution(ds.credit);
+    if (text) ctl.addAttribution(text);
+    ds.credit = text;
+  }
+
   /* ---------- core ---------- */
   MB.data = {
     sets: {},          // id -> runtime state
@@ -258,7 +398,7 @@ window.MB = window.MB || {};
 
     buildSets() {
       const custom = ((MB.settings && MB.settings.dataServices) || []).map(c => ({
-        id: 'custom:' + c.id, group: 'ArcGIS layers', source: 'custom', name: c.name, url: c.url.replace(/\/query.*$/, '').replace(/\/$/, ''), minZoom: +c.minZoom || 8,
+        id: 'custom:' + c.id, group: 'ArcGIS layers', source: 'custom', name: c.name, url: cutQuery(String(c.url)).replace(/\/$/, ''), minZoom: +c.minZoom || 8,
         point: !!c.point, custom: true, style: () => ({ color: c.color || '#4f8cff', weight: 2, opacity: .9, fillColor: c.color || '#4f8cff', fillOpacity: .15, radius: 6 }),
         label: p => firstText(p), fields: null, legend: [[c.name, c.color || '#4f8cff']]
       }));
@@ -272,6 +412,7 @@ window.MB = window.MB || {};
       this.sets = keep;
       Object.keys(this.sets).forEach(id => { if (!this.sets[id].off) this.sets[id].off = new Set(); });
       Object.keys(this.sets).forEach(id => { if (!this.sets[id].failed) this.sets[id].failed = new Set(); });
+      Object.keys(this.sets).forEach(id => { const ds = this.sets[id]; if (ds.enabled) setCredit(ds, creditOf(ds)); }); // a service renamed while it is on
       MB.emit('data');
     },
 
@@ -314,7 +455,7 @@ window.MB = window.MB || {};
       const ds = this.sets[id];
       if (!ds || ds.enabled) return;
       ds.enabled = true;
-      if (!ds.group) ds.group = L.featureGroup([], { pmIgnore: true });
+      if (!ds.group) ds.group = MB.kit.featureGroup([]);
       ds.group.addTo(MB.map);
       const st = this.stateFor(id);
       st.on = true;
@@ -324,7 +465,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       MB.autosave();
       if (ds.def.onEnable) { try { ds.def.onEnable(ds); } catch (e) { /* ignore */ } }
-      if (MB.map.attributionControl) MB.map.attributionControl.addAttribution(ds.def.group === 'Boundaries' ? 'Boundaries &copy; Esri' : '<a href="https://udds-faa.opendata.arcgis.com/" target="_blank" rel="noopener">FAA UDDS</a>');
+      setCredit(ds, creditOf(ds)); // a custom service: its name for now, the text it declares once the metadata is in
       await this.checkUpdates(ds, false);
       this.refresh();
     },
@@ -334,6 +475,7 @@ window.MB = window.MB || {};
       if (ds && this.picked && this.picked.ds === ds) this.pick(null);
       if (!ds || !ds.enabled) return;
       ds.enabled = false;
+      setCredit(ds, '');
       if (ds.group) { MB.map.removeLayer(ds.group); ds.group.clearLayers(); }
       ds.bordersDirty = true; // its border lines were cleared with the rest
       ds.cells.forEach(c => { c.shown = false; });
@@ -359,8 +501,15 @@ window.MB = window.MB || {};
       MB.emit('data');
     },
 
+    // How see-through the data layers are drawn. The map draws them itself now, so this is not the opacity of the
+    // pane's element any more - an element's opacity means nothing to what the engine draws - but the map's own,
+    // over whatever each object asks for (js/mapkit/draw.js).
     applyOpacity() {
-      ['mb-data', 'mb-data-markers'].forEach(name => { const pane = MB.map.getPane(name); if (pane) pane.style.opacity = this.settings.opacity; });
+      ['mb-data', 'mb-data-markers'].forEach(name => {
+        if (MB.map.setPaneOpacity) MB.map.setPaneOpacity(name, this.settings.opacity);
+        const pane = MB.map.getPane(name);
+        if (pane) pane.style.opacity = this.settings.opacity; // (whatever is still drawn as an element of the page)
+      });
     },
 
     saveSettings() {
@@ -378,13 +527,18 @@ window.MB = window.MB || {};
 
     async checkUpdates(ds, force) {
       ds.checking = true;
-      try { return await this._checkUpdates(ds, force); } finally { ds.checking = false; }
+      // The credit follows what the metadata says about the service; a layer switched off while the fetch was in
+      // flight gets nothing back.
+      try { return await this._checkUpdates(ds, force); } finally { ds.checking = false; if (ds.enabled) setCredit(ds, creditOf(ds)); }
     },
 
     async _checkUpdates(ds, force) {
       const meta = await this.loadMeta(ds);
       const interval = this.settings.checkHours * 3600 * 1000;
-      if (!force && meta.checkedAt && Date.now() - meta.checkedAt < interval && meta.lastEdit) { ds.status = ''; return false; }
+      // A custom service whose stored metadata predates the credit (no copyright field at all) is read once more
+      // for it, so its credit is the service's own text and not only the name it was added under.
+      const needCredit = !!ds.def.custom && !('copyright' in meta);
+      if (!force && !needCredit && meta.checkedAt && Date.now() - meta.checkedAt < interval && meta.lastEdit) { ds.status = ''; return false; }
       try {
         const info = await fetch(ds.def.url + '?f=json').then(r => r.json());
         const lastEdit = (info.editingInfo && (info.editingInfo.dataLastEditDate || info.editingInfo.lastEditDate)) || null;
@@ -395,7 +549,11 @@ window.MB = window.MB || {};
           await this.purge(ds);
           ds.status = 'Service data changed: reloading';
         }
-        ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name };
+        // copyrightText: what the service declares as its credit (the ArcGIS layer resource's own field; often empty)
+        ds.meta = { lastEdit: lastEdit || meta.lastEdit || Date.now(), checkedAt: Date.now(), serviceName: info.name,
+          // cleaned before it is cut, so what is kept is 300 characters of the credit itself and not of characters
+          // that are dropped on the way to the map (see plainCredit)
+          copyright: typeof info.copyrightText === 'string' ? cut(cleanCredit(info.copyrightText), 300) : '' };
         await DB.set('meta', ds.def.id, ds.meta);
         if (!changed) ds.status = '';
         ds.error = null;
@@ -452,7 +610,7 @@ window.MB = window.MB || {};
     },
 
     refresh() {
-      const zoom = MB.map.getZoom(), bounds = MB.map.getBounds();
+      const zoom = MB.chosenZoom();
       this.catalog().forEach(ds => {
         if (!ds.enabled || ds.checking) return; // wait until the update stamp is known before caching anything
         const from = this.minZoomOf(ds.def);
@@ -463,8 +621,9 @@ window.MB = window.MB || {};
         }
         const level = this.levelFor(ds.def, zoom);
         const max = ds.def.maxCells || MAX_CELLS;
-        const cells = level.whole ? [{ key: 'all', bounds: L.latLngBounds([-90, -180], [90, 180]) }] : cellsFor(bounds, level.cellSize, max);
-        if (cells.length > max) { ds.status = 'View too large: zoom in'; return; }
+        const cells = level.whole ? [{ key: 'all', bounds: MB.kit.latLngBounds([-90, -180], [90, 180]) }] : cellsInView(level.cellSize, max);
+        if (!cells) { ds.status = 'View too large: zoom in'; return; }
+        ds.farCut = !!cells.farCut;
         const prefix = 'L' + level.idx + ':';
         cells.forEach(cell => {
           const c = ds.cells.get(prefix + cell.key);
@@ -487,12 +646,12 @@ window.MB = window.MB || {};
     // are exchanged in one step, so the layer is neither blank nor drawn (and identified) twice in between.
     settle(ds) {
       if (!ds.enabled || !ds.group) return;
-      const zoom = MB.map.getZoom(), view = MB.map.getBounds();
+      const zoom = MB.chosenZoom(), view = MB.map.viewBounds();
       if (zoom < this.minZoomOf(ds.def) || zoom > (ds.def.maxZoom == null ? Infinity : ds.def.maxZoom)) { ds.cells.forEach(c => hideCell(ds, c)); return; }
       const level = this.levelFor(ds.def, zoom), prefix = 'L' + level.idx + ':';
       const max = ds.def.maxCells || MAX_CELLS;
-      const cells = level.whole ? [{ key: 'all' }] : cellsFor(view, level.cellSize, max);
-      if (cells.length > max) return; // view too large for this dataset: leave what is shown
+      const cells = level.whole ? [{ key: 'all' }] : cellsInView(level.cellSize, max);
+      if (!cells) return; // view too large for this dataset: leave what is shown
       const need = cells.map(c => prefix + c.key), needed = new Set(need);
       // out of view: this level's cells at once, another level's as soon as they no longer touch the view
       ds.cells.forEach((c, key) => { if (c.shown && !needed.has(key) && (key.startsWith(prefix) || !view.intersects(c.bounds))) hideCell(ds, c); });
@@ -508,7 +667,7 @@ window.MB = window.MB || {};
     },
 
     async loadCell(ds, cell, level) {
-      level = level || this.levelFor(ds.def, MB.map.getZoom());
+      level = level || this.levelFor(ds.def, MB.chosenZoom());
       const memKey = 'L' + level.idx + ':' + cell.key;
       const key = ds.def.id + '|r' + CACHE_REV + '|' + memKey;
       if (ds.loading.has(key)) return;
@@ -561,10 +720,14 @@ window.MB = window.MB || {};
       return keys.length;
     },
 
+    // How much of a layer is shown, and that the farthest ground of a steeply tilted view is without it.
+    shownText(ds, count) { return count + (ds.farCut ? ' (not at the far edge: zoom in or tilt less)' : ''); },
+
     featureCount(ds) { let n = 0; if (ds.group) ds.feats.forEach(e => { if (e.refs > 0 && (ds.def.borders || ds.group.hasLayer(e.layer))) n++; }); return n; }
   };
   MB.data.refreshSoon = MB.debounce(() => MB.data.refresh(), 350);
   MB.data.cellsFor = cellsFor;
+  MB.data.cellsInView = cellsInView;
   MB.data.db = DB;
 
   // Re-style every loaded feature of a dataset (used when derived info such as frequencies arrives later).
@@ -578,6 +741,37 @@ window.MB = window.MB || {};
     });
   };
 
+  // Whether two convex outlines (points, in order) share any ground: they do unless a side of one has the whole of
+  // the other beyond it.
+  function overlap(a, b) {
+    const apart = (p, q) => p.some((u, i) => {
+      const v = p[(i + 1) % p.length], nx = v.y - u.y, ny = u.x - v.x;
+      const of = r => r.map(t => t.x * nx + t.y * ny), P = of(p), Q = of(q);
+      return Math.max(...P) <= Math.min(...Q) || Math.max(...Q) <= Math.min(...P);
+    });
+    return !apart(a, b) && !apart(b, a);
+  }
+
+  // The cells this view needs, or null when it is too large for the dataset: more than `max` of them.
+  // North-up and flat that is every cell of the view's box. Turned or tilted the screen is only part of the box
+  // around it, and only the cells on the screen are asked for. Whether the view is too large is asked of the same
+  // place and zoom flat and north-up, so turning or tilting the map never takes a layer away; what the turn adds is
+  // loaded whole, and what a steep tilt adds beyond twice the limit is left out from the far edge down.
+  function cellsInView(size, max) {
+    const map = MB.map, within = cells => (cells.length > max ? null : cells);
+    if (!map.getBearing() && !map.getPitch()) return within(cellsFor(map.viewBounds(), size, max));
+    if (!within(cellsFor(map.flatBounds(), size, max))) return null;
+    // on the plane of the ground, where the screen is a trapezoid with its near edge down (js/mapkit/map.js, toPlane)
+    const screen = map.viewCorners().map(ll => map.toPlane(ll));
+    const seen = cellsFor(map.viewBounds(), size, Infinity).map(cell => {
+      const b = cell.bounds, pts = [b.getSouthWest(), b.getSouthEast(), b.getNorthEast(), b.getNorthWest()].map(ll => map.toPlane(ll));
+      return overlap(screen, pts) ? { cell, near: Math.max(...pts.map(p => p.y)) } : null;
+    }).filter(Boolean);
+    const asked = seen.sort((a, b) => b.near - a.near).slice(0, 2 * max).map(c => c.cell);
+    asked.farCut = seen.length > asked.length; // (said beside the layer: MB.data.shownText)
+    return asked;
+  }
+
   function cellsFor(bounds, size, max) {
     size = size || CELL; max = max || MAX_CELLS;
     const out = [];
@@ -586,7 +780,7 @@ window.MB = window.MB || {};
     for (let lat = s; lat < n; lat += size) {
       for (let lng = w; lng < e; lng += size) {
         const la = +lat.toFixed(2), lo = +lng.toFixed(2);
-        out.push({ key: la + '_' + lo, bounds: L.latLngBounds([la, lo], [la + size, lo + size]) });
+        out.push({ key: la + '_' + lo, bounds: MB.kit.latLngBounds([la, lo], [la + size, lo + size]) });
         if (out.length > max + 1) return out;
       }
     }
@@ -750,8 +944,8 @@ window.MB = window.MB || {};
     if (fresh.length) {
       const built = buildGeoJson(ds, { type: 'FeatureCollection', features: fresh });
       const layers = built.getLayers();
-      // Detach them from the group they were built in: Leaflet links each layer back to its group (event parent)
-      // and the group to all of its layers, so one surviving feature would keep its evicted siblings in memory.
+      // Detach them from the group they were built in: a group holds all of its layers and each layer holds its
+      // group back (its event parent), so one surviving feature would keep its evicted siblings in memory.
       built.clearLayers();
       layers.forEach(l => {
         const k = keyOf.get(l.feature);
@@ -759,7 +953,7 @@ window.MB = window.MB || {};
       });
       if (ds.def.borders) ds.bordersDirty = true;
     }
-    return Array.from(keys).filter(k => ds.feats.has(k)); // a geometry Leaflet could not build has no entry
+    return Array.from(keys).filter(k => ds.feats.has(k)); // a geometry that could not be built has no entry
   }
 
   function sync(ds, e) {
@@ -767,8 +961,11 @@ window.MB = window.MB || {};
     if (ds.def.borders) { scheduleBorders(ds); return; } // drawn as shared edges, not as the polygons themselves
     const on = ds.group.hasLayer(e.layer);
     const want = e.refs > 0 && !(ds.def.subsets && ds.off.has(MB.data.subsetKey(ds, e.layer.feature && e.layer.feature.properties)));
-    if (want && !on) ds.group.addLayer(e.layer);
-    else if (!want && on) ds.group.removeLayer(e.layer);
+    const bands = e.layer._mbBands;
+    // The band symbol goes on before the area it belongs to, so the area's own outline is drawn over it, and off
+    // with it, so nothing of an area that is no longer shown is left behind.
+    if (want && !on) { if (bands) bands.forEach(b => ds.group.addLayer(b)); ds.group.addLayer(e.layer); }
+    else if (!want && on) { ds.group.removeLayer(e.layer); if (bands) bands.forEach(b => ds.group.removeLayer(b)); }
   }
   function showCell(ds, c) {
     if (c.shown) return;
@@ -924,8 +1121,8 @@ window.MB = window.MB || {};
     const lines = [];
     pairs.forEach(p => {
       // the casing first (drawn under the line), solid, not clickable
-      if (casing) lines.push(L.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: false })));
-      const line = L.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), pmIgnore: true, interactive: true }));
+      if (casing) lines.push(MB.kit.polyline(p.lines, Object.assign({ fill: false, lineJoin: 'round' }, casing, { pane: 'mb-data', renderer: dataRenderer(), interactive: false })));
+      const line = MB.kit.polyline(p.lines, Object.assign({}, style, { pane: 'mb-data', renderer: dataRenderer(), interactive: true }));
       const names = [p.a.label, p.b.label].filter(Boolean);
       if (names.length) line.bindTooltip(esc(names.join(' / ')), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
       lines.push(line);
@@ -956,53 +1153,105 @@ window.MB = window.MB || {};
   let regIds = new WeakMap(), regNext = 0;
   MB.data.registryId = e => { let id = regIds.get(e); if (id == null) regIds.set(e, id = ++regNext); return id; };
 
-  // A Canvas renderer that also draws the two chart symbols Leaflet has no style for, inside a polygon's outline only
-  // (clipped to it, so they never spill onto the neighbouring area): band: 'vignette', a band fading inward from the
-  // outline, and band: 'comb', ticks along the inner side of the outline. Both in the style's color.
-  const ChartCanvas = L.Canvas.extend({
-    _fillStroke(ctx, layer) {
-      const o = layer.options;
-      L.Canvas.prototype._fillStroke.call(this, ctx, layer);
-      if (o.band && layer instanceof L.Polygon) {
-        ctx.save();
-        ctx.clip(o.fillRule || 'evenodd'); // the outline is still the current path: filling and stroking keep it
-        ctx.strokeStyle = o.color;
-        ctx.setLineDash([]);
-        if (o.band === 'comb') { // a tick every 8 px across the outline, 7 px each way: the half outside is clipped away
-          ctx.beginPath();
-          for (const part of layer._parts) {
-            if (part.length < 2) continue;
-            let distance = 0, nextTick = 4;
-            for (let i = 0; i < part.length; i++) {
-              const a = part[i], b = part[(i + 1) % part.length];
-              const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
-              while (length > 0 && nextTick < distance + length) {
-                const along = nextTick - distance, x = a.x + dx * along / length, y = a.y + dy * along / length;
-                const nx = -dy * 7 / length, ny = dx * 7 / length;
-                ctx.moveTo(x - nx, y - ny);
-                ctx.lineTo(x + nx, y + ny);
-                nextTick += 8;
-              }
-              distance += length;
-            }
-          }
-          ctx.lineCap = 'butt'; ctx.lineWidth = o.weight; ctx.globalAlpha = o.opacity; ctx.stroke();
-        } else {                 // the outline three widths over each other: darkest at the outline
-          ctx.lineJoin = 'round';
-          for (const [w, a] of [[26, .1], [16, .13], [7, .17]]) { ctx.lineWidth = w; ctx.globalAlpha = a; ctx.stroke(); }
-        }
-        ctx.restore();
+  /* ----- the two chart band symbols -----
+   * A chart draws Class E airspace with a floor above the surface as a vignette (a band fading inward from the
+   * outline) and special use airspace with a comb (ticks along the inside of the outline). The engine has no style
+   * for either, so each is drawn as lines of its own along the area's outline, in the area's color, and carried
+   * with the area (sync below adds and removes them together). None of them takes a pointer, so a click still
+   * finds the area under it, and none of them is a feature, so identify and restyle never see one.
+   *
+   * What is not the same as the drawing this replaces: that one clipped both symbols to the inside of the outline.
+   * These straddle it, so a band reaches about half its width outside the area and a comb's ticks stick out by
+   * half their length. Keeping them inside would mean offsetting each ring inward, which is a piece of geometry of
+   * its own; the look at chart scale is close, and where two areas meet the band is a little wider. */
+  const VIGNETTE = [[13, .1], [8, .13], [3.5, .17]];  // three widths over each other: darkest at the outline
+  const COMB_WEIGHT = 7;                             // a tick 7 px long, reaching in from the outline...
+  const COMB_DASH = '1.5,6.5';                       // ...1.5 px wide, every 8 px along it
+
+  // Every ring of a shape, closed, with whether it is a hole: the first ring of each part is its outline and the
+  // rest are the holes in it (which is how a shape holds its points, however deeply its parts are nested).
+  function closedRings(latlngs, out, inPart) {
+    out = out || [];
+    if (!latlngs || !latlngs.length) return out;
+    if (MB.isLatLng(latlngs[0])) {
+      if (latlngs.length > 2) out.push({ ring: latlngs.concat([latlngs[0]]), hole: !!inPart });
+      return out;
+    }
+    latlngs.forEach((part, i) => closedRings(part, out, inPart || (MB.isLatLng(part[0]) && i > 0)));
+    return out;
+  }
+
+  /* Which side of a ring the area it bounds is on, as the engine measures an offset: +1 for the right of the way
+   * the ring runs on screen, -1 for the left.
+   *
+   * The ring's own winding says it. A ring that runs counterclockwise over the ground - with north up - has the
+   * ground it bounds on its left, and the screen keeps that side: an edge running east is drawn running right, and
+   * what is north of it is drawn above it, which is the left of the way it runs. The engine offsets to the right,
+   * so for such a ring the inside is a negative offset. A hole runs the other way round the ground it leaves out,
+   * so for a hole the area of the shape is on the other side again.
+   *
+   * Longitudes are unwrapped as the ring is walked, so a ring drawn across the date line (where a longitude jumps
+   * by 360) is measured as the ring it is and not as one wrapped the long way round the world. */
+  function inwardSign(ring, hole) {
+    let twice = 0, lon = ring[0].lng;
+    for (let i = 0; i < ring.length - 1; i++) {
+      const a = unwrap(ring[i].lng, lon), b = unwrap(ring[i + 1].lng, a);
+      twice += (b - a) * (ring[i].lat + ring[i + 1].lat);
+      lon = b;
+    }
+    // (twice is -2x the signed area with north up: a ring that runs counterclockwise there makes it negative)
+    const ccw = twice < 0;
+    return (ccw ? -1 : 1) * (hole ? -1 : 1);
+  }
+  const unwrap = (lng, from) => lng - 360 * Math.round((lng - from) / 360);
+
+  // The same ring, begun and ended halfway along its first side instead of at a corner: where a line closes its
+  // two ends meet, and a corner is the one place where that join shows.
+  function seamOffCorner(ring) {
+    if (ring.length < 4) return ring;
+    const a = ring[0], b = ring[1];
+    const mid = MB.kit.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+    return [mid].concat(ring.slice(1), [mid]);
+  }
+
+  // The lines that draw an area's band symbol, or null when its style asks for none. Each is offset inward by half
+  // its own width, so the whole of it lies inside the outline and two areas that touch never run into each other.
+  function bandLayers(layer) {
+    const o = layer.options;
+    if (!o || !o.band || !layer.getLatLngs) return null;
+    const rings = closedRings(layer.getLatLngs());
+    if (!rings.length) return null;
+    const base = {
+      // A mitered join fills the outside of a turn, which an offset line would otherwise leave open as a wedge at
+      // every corner, and square ends meet flush where the ring closes instead of piling up into a blob.
+      pane: 'mb-data', renderer: dataRenderer(), interactive: false,
+      fill: false, lineJoin: 'miter', lineCap: 'butt', color: o.color
+    };
+    const widths = o.band === 'comb'
+      ? [[COMB_WEIGHT, o.opacity == null ? .9 : o.opacity, { dashArray: COMB_DASH, lineCap: 'butt' }]]
+      : VIGNETTE.map(([weight, opacity]) => [weight, opacity, null]);
+    const out = [];
+    // One line per ring, because which way is inward is the ring's own answer.
+    for (const { ring, hole } of rings) {
+      const inward = inwardSign(ring, hole);
+      const line = seamOffCorner(ring);
+      for (const [weight, opacity, extra] of widths) {
+        out.push(MB.kit.polyline([line], Object.assign({}, base, extra, { weight, opacity, lineOffset: inward * weight / 2 })));
       }
     }
-  });
+    return out.length ? out : null;
+  }
 
-  // One shared Canvas renderer for every data layer: thousands of features become a single bitmap instead of
-  // thousands of SVG nodes, which roughly halves paint and zoom cost and keeps the DOM small.
+  // What every data layer is drawn with. The map draws these itself now (js/mapkit/draw.js: one source and a handful
+  // of layers for the whole dataset), so this is no longer a renderer of anything - only the tolerance is still
+  // read, by the hit test, which is why it is still handed to every object.
   function dataRenderer() {
-    if (!MB.data.renderer) MB.data.renderer = new ChartCanvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
+    if (!MB.data.renderer) MB.data.renderer = MB.kit.canvas({ pane: 'mb-data', padding: 0.5, tolerance: 3 });
     return MB.data.renderer;
   }
   MB.data.dataRenderer = dataRenderer;
+  // The band symbols, for the tests and for whoever reads them (tests/datalayers.test.js).
+  MB.data.bands = { rings: closedRings, of: bandLayers, inward: inwardSign };
 
   /* ----- chart-style icons for point datasets ----- */
   function airportIcon(p) {
@@ -1024,27 +1273,27 @@ window.MB = window.MB || {};
   }
   function makeIcon(def, p) {
     const s = def.iconSize || 22;
-    return L.divIcon({ className: 'mb-data-icon', html: def.icon(p || {}), iconSize: [s, s], iconAnchor: [s / 2, s / 2] });
+    return MB.kit.divIcon({ className: 'mb-data-icon', html: def.icon(p || {}), iconSize: [s, s], iconAnchor: [s / 2, s / 2] });
   }
 
   function buildGeoJson(ds, geojson) {
     const def = ds.def;
     const renderer = dataRenderer();
-    return L.geoJSON(geojson, {
-      pane: 'mb-data', pmIgnore: true, renderer,
+    return MB.kit.geoJSON(geojson, {
+      pane: 'mb-data', renderer,
       style: f => def.style(f.properties || {}),
       pointToLayer: (f, ll) => def.icon
-        ? L.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', pmIgnore: true, keyboard: false })
-        : L.circleMarker(ll, Object.assign({ pane: 'mb-data', pmIgnore: true, renderer }, def.style(f.properties || {}))),
+        ? MB.kit.marker(ll, { icon: makeIcon(def, f.properties), pane: 'mb-data-markers', keyboard: false })
+        : MB.kit.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, def.style(f.properties || {}))),
       onEachFeature: (f, layer) => {
         const p = f.properties || {};
-        layer.options.pmIgnore = true;
+        layer._mbBands = bandLayers(layer); // a vignette or a comb, drawn under the area and carried with it
         const lbl = def.label ? def.label(p) : firstText(p);
         if (lbl) layer.bindTooltip(esc(String(lbl)), { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: .95 });
         layer.on('click', e => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return;
-          L.DomEvent.stopPropagation(e);
+          MB.kit.DomEvent.stopPropagation(e);
           MB.data.identify(e.latlng, e.containerPoint, layer);
         });
       }
@@ -1053,25 +1302,15 @@ window.MB = window.MB || {};
 
   /* ---------- identify: everything under a click in one popup ---------- */
 
-  // Is a layer point inside a polygon's filled area (not merely within the click tolerance of its outline)?
-  function inside(l, p) {
-    if (!l._parts || !l._rawPxBounds || !l._rawPxBounds.contains(p)) return false;
-    let into = false;
-    for (const part of l._parts) {
-      for (let j = 0, k = part.length - 1; j < part.length; k = j++) {
-        const a = part[j], b = part[k];
-        if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) into = !into;
-      }
-    }
-    return into;
-  }
   // Does a click at this point concern the layer? Points within a few pixels; lines and outlines within the click
   // tolerance; for a tiled dataset, only the square the point is in (a tap near an edge is not also its neighbour).
+  // The test against what is drawn is the map kit's, done against the very geometry the engine was given
+  // (js/mapkit/draw.js, MB.kit.hitTest).
   function hitTest(ds, l, lp, cp) {
     try {
       if (l.getLatLng) return MB.map.latLngToContainerPoint(l.getLatLng()).distanceTo(cp) <= 14;
-      if (ds.def.tiled && l instanceof L.Polygon) return inside(l, lp);
-      return !!(l._containsPoint && l._pxBounds && l._pxBounds.contains(lp) && l._containsPoint(lp));
+      if (ds.def.tiled && l instanceof MB.kit.Polygon) return MB.kit.hitTest.inside(l, lp);
+      return MB.kit.hitTest.at(l, lp);
     } catch (err) { return false; }
   }
 
@@ -1108,17 +1347,25 @@ window.MB = window.MB || {};
     const map = MB.map;
     const lp = map.latLngToLayerPoint(latlng);
     const cp = containerPoint || map.latLngToContainerPoint(latlng);
-    // Does an element, as drawn, cover the point? The point is turned back by the element's rotation (about its
-    // centre, which the rotation keeps in place) and tested against the element's own, unrotated size.
+    /* Does an element, as drawn, cover the point? The point is turned back by the element's rotation (about its
+     * center, which the rotation keeps in place) and tested against the element's own, unrotated size.
+     *
+     * Something that lies on the ground - a text, a pinned image, an icon marker - is turned twice: by its own
+     * angle, which is in its transform, and by the map's own turn, which is the `rotate` property the stylesheet
+     * gives it (.mb-ground-angle) and which no computed transform holds. So the map's angle is put back here. */
     const box = map.getContainer().getBoundingClientRect(), px = box.left + cp.x, py = box.top + cp.y;
     const covers = el => {
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) return false;
       let dx = px - (r.left + r.width / 2), dy = py - (r.top + r.height / 2);
-      const t = getComputedStyle(el).transform;
-      if (t && t !== 'none') {
-        const m = new DOMMatrix(t);
+      const style = getComputedStyle(el);
+      const t = style.transform;
+      // The map's own turn, as the stylesheet really gave it to this element (a box being written in holds still).
+      const ground = style.rotate && style.rotate !== 'none' ? parseFloat(style.rotate) || 0 : 0;
+      if ((t && t !== 'none') || ground) {
+        let m = t && t !== 'none' ? new DOMMatrix(t) : new DOMMatrix();
         m.e = 0; m.f = 0; // a translation (text anchoring) is already in the rectangle's position
+        if (ground) m = new DOMMatrix().rotate(ground).multiply(m); // the map's turn is laid on first
         const q = m.inverse().transformPoint(new DOMPoint(dx, dy));
         dx = q.x; dy = q.y;
       }
@@ -1132,21 +1379,19 @@ window.MB = window.MB || {};
       (byLayer[l.id] || []).slice().reverse().forEach(f => {
         if (!map.hasLayer(f)) return;
         try {
-          if (f instanceof L.Path) { if (f._pxBounds && f._pxBounds.contains(lp) && f._containsPoint(lp)) shapes.push(f); }
+          if (f instanceof MB.kit.Path) { if (MB.kit.hitTest.at(f, lp)) shapes.push(f); }
           else if (f.getLatLng) {
             // what is drawn: the (rotated) image of a pinned SVG or the text box, not the icon's unrotated wrapper
             const el = f.getElement && f.getElement(), shown = el ? Array.from(el.querySelectorAll('img, svg, textarea')) : [];
             if (el && (shown.length ? shown.some(covers) : covers(el))) marks.push(f);
           }
-          else if (f.getBounds) { // ground images: a turned one by what it covers on screen, its bounds being upright
-            const el = MB.normAngle(f.mb.svg && f.mb.svg.rotation) && f.getElement && f.getElement();
-            if (el ? covers(el) : f.getBounds().contains(latlng)) shapes.push(f);
-          }
+          // ground images: by the four corners they are drawn between, which is what a turned one really covers
+          else if (f.getBounds) { if (MB.kit.hitTest.at(f, lp)) shapes.push(f); }
         } catch (e) { /* ignore */ }
       });
     });
-    // Markers are in the marker pane, above every shape and image, stacked by Leaflet's z-index and, at the same
-    // z-index, by their order in the pane (the later one on top).
+    // Markers are in the marker pane, above every shape and image, stacked by the z-index each was given and, at
+    // the same z-index, by their order in the pane (the later one on top).
     marks.sort((a, b) => ((b._zIndex || 0) - (a._zIndex || 0)) ||
       (a.getElement().compareDocumentPosition(b.getElement()) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1));
     return marks.concat(shapes);
@@ -1167,9 +1412,10 @@ window.MB = window.MB || {};
   }
   function clearHighlight() {
     if (!highlighted) return;
-    if (highlighted.own) { // the user's object: a class, so its own style is never touched
-      const el = highlighted.layer.getElement ? highlighted.layer.getElement() : highlighted.layer._path;
-      if (el) L.DomUtil.removeClass(el, 'mb-ident-hl');
+    if (highlighted.own) { // the user's object: drawn over it, so its own style is never touched
+      if (highlighted.layer.setHighlight) highlighted.layer.setHighlight(false);
+      const el = highlighted.layer.getElement && highlighted.layer.getElement();
+      if (el) MB.kit.DomUtil.removeClass(el, 'mb-ident-hl');
       highlighted = null;
       return;
     }
@@ -1177,7 +1423,7 @@ window.MB = window.MB || {};
     (highlighted.layers || [highlighted.layer]).forEach(layer => {
       try {
         if (layer.setStyle && layer.feature) layer.setStyle(ds.def.style(layer.feature.properties || {}));
-        else if (layer.getElement && layer.getElement()) L.DomUtil.removeClass(layer.getElement(), 'mb-data-hl');
+        else if (layer.toggleClass) layer.toggleClass('mb-data-hl', false); // an icon: the map draws it again without it
       } catch (e) { /* ignore */ }
     });
     highlighted = null;
@@ -1185,8 +1431,9 @@ window.MB = window.MB || {};
   function highlight(h) {
     clearHighlight();
     if (h.own) {
-      const el = h.layer.getElement ? h.layer.getElement() : h.layer._path;
-      if (el) L.DomUtil.addClass(el, 'mb-ident-hl');
+      if (h.layer.setHighlight) h.layer.setHighlight(true);
+      const el = h.layer.getElement && h.layer.getElement();
+      if (el) MB.kit.DomUtil.addClass(el, 'mb-ident-hl');
       highlighted = h;
       return;
     }
@@ -1194,7 +1441,7 @@ window.MB = window.MB || {};
     (h.layers || [h.layer]).forEach(layer => {
       try {
         if (layer.setStyle && layer.feature) { layer.setStyle({ weight: 4, color: '#ffd166', opacity: 1, fillOpacity: Math.min(0.5, (ds.def.style(layer.feature.properties || {}).fillOpacity || 0) + 0.25) }); if (layer.bringToFront) layer.bringToFront(); }
-        else if (layer.getElement && layer.getElement()) L.DomUtil.addClass(layer.getElement(), 'mb-data-hl');
+        else if (layer.toggleClass) layer.toggleClass('mb-data-hl', true);
       } catch (e) { /* ignore */ }
     });
     highlighted = h;
@@ -1259,10 +1506,10 @@ window.MB = window.MB || {};
     const more = total > hits.length ? `<div class="mb-ident-more dim">Showing ${hits.length} of ${total}</div>` : '';
     const html = `<div class="mb-popup mb-identify">${sections}${more}${hits.length && !opts.declination ? point : point.replace('<details ', '<details open ')}</div>`;
     if (identifyPopup && identifyPopup.isOpen()) MB.map.closePopup(identifyPopup);
-    // Hand Leaflet a DOM node, not the HTML string: popup.update() (called when frequencies arrive) re-renders
-    // string content from scratch, which would wipe the loaded frequencies, the listeners and the expanded state.
+    // Hand the popup a DOM node, not the HTML string: popup.update() (called when frequencies arrive) builds
+    // string content afresh, which would wipe the loaded frequencies, the listeners and the expanded state.
     const content = document.createElement('div'); content.innerHTML = html;
-    const popup = identifyPopup = L.popup({ minWidth: Math.max(160, Math.min(280, MB.map.getSize().x - 72)), maxWidth: Math.max(200, Math.min(400, MB.map.getSize().x - 72)), maxHeight: Math.round(MB.map.getSize().y * 0.6), className: 'mb-data-popup', autoPanPadding: [12, 12] }).setLatLng(latlng).setContent(content.firstElementChild).openOn(MB.map);
+    const popup = identifyPopup = MB.kit.popup({ minWidth: Math.max(160, Math.min(280, MB.map.getSize().x - 72)), maxWidth: Math.max(200, Math.min(400, MB.map.getSize().x - 72)), maxHeight: Math.round(MB.map.getSize().y * 0.6), className: 'mb-data-popup', autoPanPadding: [12, 12] }).setLatLng(latlng).setContent(content.firstElementChild).openOn(MB.map);
     let pinned = hits.length === 1 ? hits[0] : null; // the expanded entry stays highlighted when the pointer leaves the list
     popup.on('remove', () => { pinned = null; clearHighlight(); });
     popup._mbHits = hits;
@@ -1349,18 +1596,18 @@ window.MB = window.MB || {};
     let measures = '', where = '';
     try {
       const l = h.layer;
-      if (l instanceof L.Polygon) {
+      if (l instanceof MB.kit.Polygon) {
         const ll = l.getLatLngs(), outer = ll.map(x => MB.isLatLng(x[0]) ? x : x[0]); // each part's outer ring
         measures = row('Area', MB.formatArea(MB.polygonArea(ll))) + row('Perimeter', MB.formatDistance(MB.pathLength(MB.isLatLng(ll[0]) ? ll : outer, true)));
-      } else if (l instanceof L.Polyline) measures = row('Length', MB.formatDistance(MB.pathLength(l.getLatLngs())));
+      } else if (l instanceof MB.kit.Polyline) measures = row('Length', MB.formatDistance(MB.pathLength(l.getLatLngs())));
       if (l.getBounds) {
         const b = l.getBounds(), c = b.getCenter();
         where = row('Center', MB.formatLatLng(c)) +
           row('Extent', `N ${b.getNorth().toFixed(4)}, S ${b.getSouth().toFixed(4)}, E ${b.getEast().toFixed(4)}, W ${b.getWest().toFixed(4)}`, 'Bounding box, degrees') +
-          row('Size', `${MB.formatDistance(L.latLng(c.lat, b.getWest()).distanceTo(L.latLng(c.lat, b.getEast())))} × ${MB.formatDistance(L.latLng(b.getSouth(), c.lng).distanceTo(L.latLng(b.getNorth(), c.lng)))}`, 'Bounding box, east-west × north-south');
+          row('Size', `${MB.formatDistance(MB.kit.latLng(c.lat, b.getWest()).distanceTo(MB.kit.latLng(c.lat, b.getEast())))} × ${MB.formatDistance(MB.kit.latLng(b.getSouth(), c.lng).distanceTo(MB.kit.latLng(b.getNorth(), c.lng)))}`, 'Bounding box, east-west × north-south');
       } else if (l.getLatLng) where = row('Position', MB.formatLatLng(l.getLatLng()));
     } catch (e) { /* ignore */ }
-    const level = MB.data.levelFor(def, MB.map.getZoom());
+    const level = MB.data.levelFor(def, MB.chosenZoom());
     const generalized = level && level.offset > 0;
     const geom = row('Geometry', kinds[geo.type] || geo.type) + (parts > 1 ? row('Parts', parts) : '') + row('Vertices', vertices ? vertices.toLocaleString() : '') + measures + where;
 
@@ -1477,7 +1724,7 @@ window.MB = window.MB || {};
       const src = ds.def.source || 'custom';
       (bySource[src] = bySource[src] || []).push(ds);
     });
-    const zoom = MB.map.getZoom();
+    const zoom = MB.chosenZoom();
     const enabledCount = this.catalog().filter(ds => ds.enabled && ds.def.group !== 'Boundaries').length + (MB.adsb ? MB.adsb.enabledCount() : 0) + (MB.ais ? MB.ais.enabledCount() : 0) + (MB.mavlink ? MB.mavlink.enabledCount() : 0) + (MB.declination ? MB.declination.enabledCount() : 0) + (MB.imports ? MB.imports.enabledCount() : 0);
     let html = `<div class="panel-head"><h3>Data sources</h3><span class="badge">${enabledCount} on · ${MB.zoomIcon}${MB.formatZoom(zoom)}</span></div>
       <div class="row ds-tools"><input type="text" inputmode="search" enterkeyhint="search" id="dsSearch" placeholder="Search datasets" value="${esc(ui.q)}" spellcheck="false"><select id="dsFilter"><option value="all"${ui.filter === 'all' ? ' selected' : ''}>All</option><option value="on"${ui.filter === 'on' ? ' selected' : ''}>Enabled</option><option value="off"${ui.filter === 'off' ? ' selected' : ''}>Disabled</option></select>${MB.iconBtn('refresh', 'Refresh', 'data-act="check"', '', 'Refresh: check the data services for updates')}${MB.iconBtn('sweep', 'Clear cache', 'data-act="clear"')}</div>
@@ -1505,7 +1752,7 @@ window.MB = window.MB || {};
         if (ds.loading.size) bits.push('loading ' + ds.loading.size + '…');
         if (ds.loading.size && this.pausedFor(ds)) bits.push('the service is over its shared request quota, retrying in ' + this.pausedFor(ds) + ' s');
         if (ds.status) bits.push(ds.status);
-        if (!ds.loading.size && !ds.status) bits.push(shown + ' features in view');
+        if (!ds.loading.size && !ds.status) bits.push(this.shownText(ds, shown + ' features in view'));
         if (ds.meta && ds.meta.lastEdit && ds.meta.lastEdit !== 'offline') bits.push('source updated ' + new Date(ds.meta.lastEdit).toLocaleDateString());
         if (ds.meta && ds.meta.checkedAt) bits.push('checked ' + ago(ds.meta.checkedAt));
         statusLine = MB.zoomText(bits.join(' · '));
@@ -1644,7 +1891,7 @@ window.MB = window.MB || {};
       if (ds.enabled) {
         if (ds.error) status = ds.error;
         else if (ds.loading.size) status = 'loading…';
-        else status = ds.status || (this.featureCount(ds) + ' in view');
+        else status = ds.status || this.shownText(ds, this.featureCount(ds) + ' in view');
       }
       return `<div class="overlay-item"><label class="check" style="margin:0"><input type="checkbox" data-id="${d.id}"${ds.enabled ? ' checked' : ''}> <span>${esc(d.name)}</span></label>
         <div class="note" style="margin-left:23px">${esc(d.desc || '')}${status ? ' <span class="dim">· ' + esc(status) + '</span>' : ''}</div></div>`;

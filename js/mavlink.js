@@ -635,16 +635,15 @@ window.MB = window.MB || {};
       if (!v.marker || v.shape !== shape) {
         if (v.marker) { MB.map.removeLayer(v.marker); v.marker = null; }
         const size = SIZE[shape];
-        v.marker = L.marker(ll, {
-          pane: 'mb-uav', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
-          icon: L.divIcon({ className: 'mb-uav mb-uav-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-            html: `<div class="mb-uav-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-uav-label"></span>` })
+        v.marker = MB.kit.marker(ll, {
+          pane: 'mb-uav', keyboard: false, bubblingMouseEvents: true,
+          icon: MB.kit.divIcon({ className: 'mb-uav mb-uav-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+            html: `<div class="mb-uav-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-uav-label"></span>` })
         });
-        v.marker.options.pmIgnore = true;
         v.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
-          L.DomEvent.stopPropagation(ev);
+          MB.kit.DomEvent.stopPropagation(ev);
           this.select(v.sysid);
         });
         v.marker.addTo(MB.map);
@@ -652,13 +651,13 @@ window.MB = window.MB || {};
       } else v.marker.setLatLng(ll);
       // the trail and home, in the vehicle's color (a ground station has neither)
       if (cf.trails && !v.gcs && v.trail.length > 1) {
-        if (!v.line) { v.line = L.polyline(v.trail, { pane: 'mb-uav-trail', interactive: false, weight: 2.5, opacity: 0.85, color }).addTo(MB.map); v.trailDirty = false; }
+        if (!v.line) { v.line = MB.kit.polyline(v.trail, { pane: 'mb-uav-trail', interactive: false, weight: 2.5, opacity: 0.85, color }).addTo(MB.map); v.trailDirty = false; }
         else if (v.trailDirty) { v.line.setLatLngs(v.trail); v.trailDirty = false; }
         if (v.line.options.color !== color) v.line.setStyle({ color });
       } else if (v.line) { MB.map.removeLayer(v.line); v.line = null; }
       if (cf.trails && !v.gcs && v.home) {
-        if (!v.homeMarker) v.homeMarker = L.marker([v.home.lat, v.home.lon], { pane: 'mb-uav-trail', interactive: false, keyboard: false, pmIgnore: true,
-          icon: L.divIcon({ className: 'mb-uav-home', iconSize: [16, 16], iconAnchor: [8, 8], html: 'H' }) }).addTo(MB.map);
+        if (!v.homeMarker) v.homeMarker = MB.kit.marker([v.home.lat, v.home.lon], { pane: 'mb-uav-trail', interactive: false, keyboard: false,
+          icon: MB.kit.divIcon({ className: 'mb-uav-home', iconSize: [16, 16], iconAnchor: [8, 8], html: 'H' }) }).addTo(MB.map);
         else v.homeMarker.setLatLng([v.home.lat, v.home.lon]);
       } else if (v.homeMarker) { MB.map.removeLayer(v.homeMarker); v.homeMarker = null; }
       const el = v.marker.getElement();
@@ -700,7 +699,7 @@ window.MB = window.MB || {};
         if (!b || this.selected == null) return;
         this.setPin(this.selected, b.dataset.pin, !this.pinned(this.selected, b.dataset.pin));
       });
-      const popup = L.popup({ className: 'mb-data-popup', maxWidth: 340, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng([v.lat, v.lon]).setContent(node);
+      const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 340, offset: [0, -8], autoPanPadding: [20, 20] }).setLatLng([v.lat, v.lon]).setContent(node);
       popup.on('remove', () => {
         if (this.popup !== popup) return;
         this.popup = null; this.selected = null;
@@ -893,7 +892,7 @@ window.MB = window.MB || {};
         if (!b) return;
         const v = this.vehicles.get(+b.dataset.sys);
         if (!v || v.lat == null) return;
-        MB.map.setView([v.lat, v.lon], Math.max(MB.map.getZoom(), 16));
+        MB.map.setView([v.lat, v.lon], Math.max(MB.chosenZoom(), 16));
         this.select(v.sysid);
       });
       const l = panel.querySelector('#mavLabels'), t = panel.querySelector('#mavTrails');

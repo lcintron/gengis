@@ -76,8 +76,16 @@ window.MB = window.MB || {};
   }
 
   const WMS_OWN = ['SERVICE', 'REQUEST', 'LAYERS', 'VERSION', 'FORMAT', 'STYLES', 'TRANSPARENT', 'SRS', 'CRS', 'BBOX', 'WIDTH', 'HEIGHT'];
-  let optionNames = null; // Leaflet's tile layer options (attribution, crs, tileSize, crossOrigin…), lower-cased
-  const isOption = k => { if (!optionNames) { optionNames = new Set(); for (const o in L.TileLayer.WMS.prototype.options) optionNames.add(o.toLowerCase()); } return optionNames.has(k.toLowerCase()); };
+  // The names a tile layer takes as options of its own rather than as WMS request parameters: all 27 of them
+  // (attribution, crs, tileSize, crossOrigin…), written out here so that telling the two apart needs no map library
+  // at all. Copied from the map library the app drew with before MapLibre (Leaflet 1.9.4: the options of the layer, the grid layer, the
+  // tile layer and the WMS layer together) and held to it by tests/parity.test.js.
+  const LIB_OPTIONS = ['pane', 'attribution', 'bubblingMouseEvents', 'tileSize', 'opacity', 'updateWhenIdle',
+    'updateWhenZooming', 'updateInterval', 'zIndex', 'bounds', 'minZoom', 'maxZoom', 'maxNativeZoom', 'minNativeZoom',
+    'noWrap', 'className', 'keepBuffer', 'subdomains', 'errorTileUrl', 'zoomOffset', 'tms', 'zoomReverse',
+    'detectRetina', 'crossOrigin', 'referrerPolicy', 'crs', 'uppercase'];
+  const optionNames = new Set(LIB_OPTIONS.map(o => o.toLowerCase()));
+  const isOption = k => optionNames.has(String(k).toLowerCase());
   // Extra WMS parameters as they may be sent: a name that is a request parameter of WMS itself or an option of the
   // layer (which would change the layer, or its credits shown as HTML) is dropped, wherever the parameters came from.
   function safeWmsParams(obj) {
@@ -86,7 +94,7 @@ window.MB = window.MB || {};
     Object.keys(obj).forEach(k => { if (/^[A-Za-z0-9_.:-]{1,64}$/.test(k) && !WMS_OWN.includes(k.toUpperCase()) && !isOption(k)) out[k] = String(obj[k]).slice(0, 500); });
     return Object.keys(out).length ? out : null;
   }
-  // A WMS address without the request parameters Leaflet adds itself (SERVICE=WMS&…), nor a trailing ? or &.
+  // A WMS address without the request parameters the app adds itself (SERVICE=WMS&…), nor a trailing ? or &.
   function wmsBase(url) {
     const q = url.indexOf('?');
     if (q < 0) return url;
@@ -195,50 +203,6 @@ window.MB = window.MB || {};
     }
   }
 
-  /* ---------- tile layers for the new kinds ---------- */
-  // A tile layer whose address has Bing's {q} (the quadkey) besides the usual placeholders.
-  MB.QuadKeyTileLayer = L.TileLayer.extend({
-    getTileUrl(coords) {
-      const z = this._getZoomForUrl();
-      const data = { r: L.Browser.retina ? '@2x' : '', s: this._getSubdomain(coords), x: coords.x, y: coords.y, z, q: quadkey(coords.x, coords.y, z) };
-      return L.Util.template(this._url, L.extend(data, this.options));
-    }
-  });
-  // Layers drawn over one another in every tile, each at its own opacity (as ATAK blends a multi-layer source).
-  MB.BlendedTileLayer = L.TileLayer.extend({
-    initialize(subs, alphas, options) {
-      this._subs = subs; this._alphas = alphas;
-      L.TileLayer.prototype.initialize.call(this, subs[0].url, options); // the first layer's address: offline areas take it
-    },
-    subUrl(s, x, y, z) {
-      const parts = Array.isArray(s.subdomains) ? s.subdomains : String(s.subdomains || 'abc').split(/\s+/).length > 1 ? String(s.subdomains).split(/\s+/) : String(s.subdomains || 'abc').split('');
-      const yy = s.tms ? (1 << z) - 1 - y : y;
-      return L.Util.template(s.url, { x, y: yy, z, s: parts[Math.abs(x + y) % parts.length], q: quadkey(x, y, z), r: '', key: this.options.key || '' });
-    },
-    createTile(coords, done) {
-      const size = this.getTileSize(), c = document.createElement('canvas');
-      c.width = size.x; c.height = size.y;
-      const z = this._getZoomForUrl(), subs = this._subs;
-      const imgs = subs.map(() => null);
-      let left = subs.length, ok = 0;
-      const finish = () => {
-        if (--left) return;
-        const ctx = c.getContext('2d');
-        imgs.forEach((img, i) => { if (img) { ctx.globalAlpha = this._alphas[i]; ctx.drawImage(img, 0, 0, size.x, size.y); } }); // in order, bottom first
-        done(ok ? null : new Error('no layer of this tile loaded'), c);
-      };
-      subs.forEach((s, i) => {
-        if (z < s.minZoom || z > s.maxZoom) { finish(); return; }
-        const img = new Image();
-        img.crossOrigin = 'anonymous'; // a server without CORS leaves its layer out rather than taint the export
-        img.onload = () => { imgs[i] = img; ok++; finish(); };
-        img.onerror = () => finish();
-        img.src = this.subUrl(s, coords.x, coords.y, z);
-      });
-      return c;
-    }
-  });
-
   /* ---------- importing ---------- */
   // (one an earlier version imported may still have its address wrapped, or only the indentation left of that, and a
   // WMS one its own parameters in it as well)
@@ -247,6 +211,9 @@ window.MB = window.MB || {};
 
   MB.mapSources = {
     quadkey, parseSource, unzip, safeWmsParams,
+    // Whether a name is an option of the tile layer: asked here of an imported file's parameters, and by
+    // js/tiles.js of a base map's own options, which is how a WMS request is told from the layer it draws with.
+    isLibOption: isOption,
 
     pick() {
       let input = document.getElementById('mapSourceFile');

@@ -930,7 +930,7 @@ window.MB = window.MB || {};
   };
 
   /* ---------- on the map ---------- */
-  // A feature's Leaflet style: its symbol's color (the file's own colors where it has them, in "file" mode), the
+  // A feature's style as the map takes it: its symbol's color (the file's own colors where it has them, in "file" mode), the
   // layer's line width, fill and point size.
   function styleFor(color, kind, own, opts) {
     own = own || {};
@@ -963,7 +963,7 @@ window.MB = window.MB || {};
   function iconFor(rec, sym) {
     const size = rec.meta.look.symbol.size || 24, color = (sym.own && sym.own.marker) || sym.color;
     const svg = sym.icon && MB.icons ? MB.icons.svg(sym.icon, color, true) : '';
-    return svg ? L.divIcon({ className: 'mb-imp-icon', html: svg.replace('width="26" height="26"', `width="${size}" height="${size}"`), iconSize: [size, size], iconAnchor: [size / 2, size / 2] }) : null;
+    return svg ? MB.kit.divIcon({ className: 'mb-imp-icon', html: svg.replace('width="26" height="26"', `width="${size}" height="${size}"`), iconSize: [size, size], iconAnchor: [size / 2, size / 2] }) : null;
   }
 
   /* ---------- writing a layer out ---------- */
@@ -1124,7 +1124,7 @@ window.MB = window.MB || {};
     // The layer on the map (built the first time it shows; once, however often it is asked for meanwhile). Nothing is
     // drawn for a layer hidden or removed while it was being built.
     async draw(rec) {
-      if (typeof L === 'undefined' || !MB.map) return;
+      if (!MB.kit || !MB.map) return;
       if (!rec.group) {
         rec.building = rec.building || this.build(rec);
         try { await rec.building; } finally { rec.building = null; }
@@ -1139,22 +1139,21 @@ window.MB = window.MB || {};
       if (usesIcons(look) && MB.icons) await MB.icons.load().catch(() => {});
       const styles = rec.styles = new WeakMap(), renderer = MB.data && MB.data.dataRenderer ? MB.data.dataRenderer() : undefined;
       const style = f => { styles.set(f.properties, f); return paint(rec, f).style; };
-      rec.group = L.geoJSON(fc, {
-        pane: 'mb-data', pmIgnore: true, renderer,
+      rec.group = MB.kit.geoJSON(fc, {
+        pane: 'mb-data', renderer,
         style,
         pointToLayer: (f, ll) => {
           const p = paint(rec, f), icon = p.sym.icon && iconFor(rec, p.sym);
           styles.set(f.properties, f);
-          return icon ? L.marker(ll, { icon, pane: 'mb-data-markers', pmIgnore: true, keyboard: false })
-            : L.circleMarker(ll, Object.assign({ pane: 'mb-data', pmIgnore: true, renderer }, p.style));
+          return icon ? MB.kit.marker(ll, { icon, pane: 'mb-data-markers', keyboard: false })
+            : MB.kit.circleMarker(ll, Object.assign({ pane: 'mb-data', renderer }, p.style));
         },
         onEachFeature: (f, layer) => {
-          layer.options.pmIgnore = true;
           this.tip(rec, layer);
           layer.on('click', e => {
             const t = MB.tools && MB.tools.current;
             if (t && t !== 'select' && t !== 'move' && t !== 'present') return;
-            L.DomEvent.stopPropagation(e);
+            MB.kit.DomEvent.stopPropagation(e);
             if (MB.data && MB.data.identify) MB.data.identify(e.latlng, e.containerPoint, layer);
           });
         }
@@ -1170,7 +1169,7 @@ window.MB = window.MB || {};
     // A feature's name on hover: its title, unless its label shows it already.
     tip(rec, layer) {
       const look = rec.meta.look, title = look.label.show ? '' : S().titleOf(look, layer.feature.properties);
-      const t = title && esc(title); // (text: Leaflet sets a tooltip's string as HTML)
+      const t = title && esc(title); // (escaped: a tooltip's string is set as HTML)
       if (t) { if (layer.getTooltip()) layer.setTooltipContent(t); else layer.bindTooltip(t, { sticky: true, className: 'mb-name-tip', direction: 'top', opacity: 0.95 }); }
       else if (layer.getTooltip()) layer.unbindTooltip();
     },
@@ -1343,8 +1342,8 @@ window.MB = window.MB || {};
     async zoomToFeature(rec, f) {
       if (!rec.meta.visible) await this.setVisible(rec.meta.id, true);
       else await this.draw(rec);
-      const b = L.geoJSON(f.geometry).getBounds();
-      if (b.isValid()) { if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.map.getZoom(), 17)); else MB.map.fitBounds(b.pad(0.2), { maxZoom: 18 }); }
+      const b = MB.kit.geoJSON(f.geometry).getBounds();
+      if (b.isValid()) { if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.chosenZoom(), 17)); else MB.map.fitBounds(b.pad(0.2), { maxZoom: 18 }); }
       let layer = null;
       if (rec.group) rec.group.eachLayer(l => { if (l.feature === f) layer = l; });
       if (layer && MB.data && MB.data.pick) MB.data.pick({ ds: rec.ds, layer, props: f.properties || {} });
@@ -1409,11 +1408,11 @@ window.MB = window.MB || {};
     },
     // Fit the map to one layer, or to several (ids).
     zoomTo(id, ids) {
-      if (typeof L === 'undefined' || !MB.map) return;
+      if (!MB.kit || !MB.map) return;
       let b = null;
-      (ids || [id]).forEach(i => { const r = layers.get(i); if (r && r.meta.bounds) { const x = L.latLngBounds(r.meta.bounds); b = b ? b.extend(x) : x; } });
+      (ids || [id]).forEach(i => { const r = layers.get(i); if (r && r.meta.bounds) { const x = MB.kit.latLngBounds(r.meta.bounds); b = b ? b.extend(x) : x; } });
       if (!b || !b.isValid()) return;
-      if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.map.getZoom(), 16));
+      if (b.getNorth() - b.getSouth() < 1e-6 && b.getEast() - b.getWest() < 1e-6) MB.map.setView(b.getCenter(), Math.max(MB.chosenZoom(), 16));
       else MB.map.fitBounds(b.pad(0.1), { maxZoom: 18 });
     },
     async remove(id) {

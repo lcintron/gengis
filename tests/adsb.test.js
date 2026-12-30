@@ -7,11 +7,13 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { counting } = require('./counting');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..'); // (GENGIS_ROOT: run the tests against another copy of the code)
 const T0 = Date.UTC(2026, 9, 28, 12, 0, 0);
 
-function makeAdsb() {
+// (count: the page keeps count of the steps its code takes, tests/counting.js)
+function makeAdsb(count) {
   const clock = { t: T0 };
   class FakeDate extends Date {
     constructor(...a) { super(...(a.length ? a : [clock.t])); }
@@ -25,13 +27,14 @@ function makeAdsb() {
   const layers = new Set();
   const wrap = { classList: classes() }; // the map's wrapper: "narrow" says which corner the overlays dock in (ui.js fitDock)
   const map = {
-    createPane: () => node(), getPane: () => node(), on() {}, getZoom: () => 9,
+    createPane: () => node(), getPane: () => node(), on() {}, getZoom: () => 9, getBearing: () => 0, getPitch: () => 0,
     getCenter: () => ({ wrap: () => ({ lat: 40.64, lng: -73.78, distanceTo: () => 30000 }) }),
     getBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }),
-    removeLayer: m => { layers.delete(m); }, closePopup() {},
+    viewBounds: () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => ({}) }), // flat, the view itself
+    removeLayer: m => { layers.delete(m); }, closePopup() {}, setView(ll, zoom) { map.view = [ll[0], ll[1], zoom]; },
     attributionControl: { addAttribution() {}, removeAttribution() {} }
   };
-  const L = {
+  const kit = {
     marker(ll, opts) {
       const el = node();
       el.firstChild = node(); el.lastChild = node();
@@ -39,8 +42,12 @@ function makeAdsb() {
       return m;
     },
     divIcon: o => o,
+    popup() {
+      const p = { options: {}, setLatLng(x) { p.ll = x; return p; }, setContent(n) { p.node = n; return p; }, getContent: () => p.node, on() { return p; }, openOn() { return p; } };
+      return p;
+    },
     // a map control: it keeps the element its onAdd returns, and setPosition re-adds that same element in the other
-    // corner, as Leaflet's does (`adds`: how many times it was added, so a needless move shows)
+    // corner, as the kit's does (`adds`: how many times it was added, so a needless move shows)
     Control: {
       extend: proto => function (options) {
         this.options = Object.assign({}, options);
@@ -65,24 +72,25 @@ function makeAdsb() {
     native: { app: false, platform: 'web' }, // (js/native.js, outside the Android app: MB.getText is fetch)
     getText: async (url, timeout) => { const r = await fetch(url, { cache: 'no-store' }); return { ok: r.ok, status: r.status, text: await r.text() }; },
     escapeHtml: s => String(s), zoomText: t => String(t), setZoomText() {}, settings: {}, saveSettings() {}, autosave: null, toast() {}, on() {}, emit() {},
-    map, tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
+    map, kit, chosenZoom: () => map.getZoom(), tools: { current: 'select' }, state: { units: 'nautical' }, formatLatLng: p => p.lat + ', ' + p.lng,
     ICON: { search: '' }, data: { sourceOpen: () => false, infoIcon: () => '', dotHtml: id => '<span id="' + id + '"></span>', setDot: () => {} }
   };
   const ctx = {
     window: { MB, gengisDesktop: {} }, MB, // (the desktop app: the community networks are offered there only)
-    L, Date: FakeDate, fetch, AbortController, URL, console,
+    Date: FakeDate, fetch, AbortController, URL, console,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0,
     document: { hidden: false, addEventListener() {}, createElement: node, getElementById: id => (id === 'mapwrap' ? wrap : null), querySelector: () => null },
     navigator: { onLine: true }, location: { protocol: 'http:' }
   };
   vm.createContext(ctx);
+  const steps = count ? counting(ctx) : null;
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/adsb.js'), 'utf8'), ctx, { filename: 'js/adsb.js' });
   const A = MB.adsb;
   A.srcConf('dump1090').url = 'http://rx.test:8080';
   A.init();
 
   const app = {
-    A, MB, feeds, layers, clock, wrap,
+    A, MB, feeds, layers, clock, wrap, steps,
     advance: ms => { clock.t += ms; },
     on: (...ids) => ids.forEach(id => { A.enable(id, true); assert.ok(A.rt[id].on, id + ' is on'); }),
     poll: async id => { await A.poll(A.sources.find(s => s.id === id)); },
@@ -159,10 +167,41 @@ test('ADS-B: the position shown is the freshest by the data\'s own age, not the 
   app.rx([ac('a00001', 40.2, -73, { seen_pos: 6, seen: 0.2 })]); // the receiver last heard a position 6 s ago
   await app.poll('adsbfi'); await app.poll('adsblol'); await app.poll('dump1090');
   assert.equal(app.one('a00001').info.lat, 40.3);
-  const [[lat, lon], ...more] = app.markersAt();
-  assert.equal(more.length, 0);
-  assert.equal(lat, 40.3, 'at the freshest report (heading east: carried on along its track, js/adsb.js place)');
-  assert.ok(Math.abs(lon + 73) < 0.01);
+  assert.deepEqual(app.markersAt(), [[40.3, -73]], 'one icon, at the freshest report exactly');
+});
+
+test('ADS-B: a fast aircraft stands where it was reported until a newer report, then is there at once, its details too', async () => {
+  const app = makeAdsb();
+  app.on('dump1090');
+  const report = lon => app.rx([ac('a00009', 40.3, lon, { gs: 450, flight: 'FAST1   ' })]);
+  report(-73);
+  await app.poll('dump1090');
+  const e = app.one('a00009');
+  app.A.renderLookup = () => {}; // (the look-up box is filled in the page only)
+  app.A.select(e.id);
+  const at = (lon, when) => {
+    assert.deepEqual(app.markersAt(), [[40.3, lon]], 'the icon ' + when);
+    assert.deepEqual([...app.A.popup.ll], [40.3, lon], 'the details ' + when);
+  };
+  at(-73, 'as first reported');
+  // the same position again and again, and the map drawn in between (a pan does that)
+  for (let ms = 250; ms <= 2500; ms += 250) {
+    app.advance(250);
+    if (ms % 1000 === 0) { report(-73); await app.poll('dump1090'); } else app.A.render();
+    at(-73, ms + ' ms on');
+  }
+  const icon = e.marker, put = [];
+  const setLatLng = icon.setLatLng;
+  icon.setLatLng = ll => { put.push([ll[0], ll[1]]); return setLatLng(ll); };
+  report(-72.99);
+  await app.poll('dump1090');
+  at(-72.99, 'on the new report');
+  assert.equal(e.marker, icon, 'the same icon');
+  assert.deepEqual(put, [[40.3, -72.99]], 'put there in one step');
+  app.advance(700);
+  await app.A.find('FAST1');
+  assert.deepEqual(app.MB.map.view, [40.3, -72.99, 9], '"Find aircraft" goes to the reported position');
+  at(-72.99, 'once found');
 });
 
 test('ADS-B: a receiver that gives no position age (the original dump1090) does not pass an old position off as new', async () => {
@@ -345,20 +384,115 @@ test('ADS-B: a narrow map docks the altitude legend and the zoom hint in the bot
 /* ---------------------------------------------------------------- cost */
 
 test('ADS-B: merging hundreds of aircraft from three sources each second stays cheap', async () => {
-  const app = makeAdsb();
-  app.on('dump1090', 'adsbfi', 'adsblol');
   const list = (from, n, salt) => Array.from({ length: n }, (_, i) => ac((from + i).toString(16).padStart(6, '0'), 40 + i / 1000, -73 + salt / 1000, { seen_pos: (i % 7) / 2, seen: (i % 5) / 2, flight: 'F' + i }));
-  const cycle = async k => {
-    app.rx(list(0xa00000, 600, k)); app.fi(list(0xa00100, 600, k)); app.lol(list(0xa00200, 600, k));
-    await app.poll('dump1090'); await app.poll('adsbfi'); await app.poll('adsblol');
-    app.advance(1000);
+  // n aircraft from each source, part of them the others' as well; what a second's three polls cost once all are known
+  const traffic = async (n, shift) => {
+    const app = makeAdsb(true);
+    app.on('dump1090', 'adsbfi', 'adsblol');
+    let cost = 0;
+    for (let k = 0; k < 3; k++) {
+      app.rx(list(0xa00000, n, k)); app.fi(list(0xa00000 + shift, n, k)); app.lol(list(0xa00000 + 2 * shift, n, k));
+      cost = await app.steps(async () => { await app.poll('dump1090'); await app.poll('adsbfi'); await app.poll('adsblol'); });
+      app.advance(1000);
+    }
+    return { app, cost };
   };
-  await cycle(0);
-  const t = process.hrtime.bigint(), n = 20;
-  for (let k = 1; k <= n; k++) await cycle(k);
-  const ms = Number(process.hrtime.bigint() - t) / 1e6 / n;
+  const { app, cost } = await traffic(600, 256), few = await traffic(75, 32);
   assert.equal(app.A.aircraft.size, 1112, 'one entry per address');
   assert.equal(app.layers.size, 1112);
   app.checkMarkers();
-  assert.ok(ms < 150, `a cycle of three polls took ${ms.toFixed(1)} ms`);
+  assert.ok(cost < few.cost * 10, `eight times the aircraft, eight times the work: ${cost} steps, and ${few.cost}`);
+});
+
+test('a receiver address with a long run of ? in it is read through once, for air traffic and for vessels', () => {
+  // `/[?#].*$/` is retried from every one of them when the address has a line break after one - a project file can
+  // carry such an address, and it reaches this on every connection attempt - and each try reads to the end before
+  // it fails: 60,000 of them took two seconds of the page's time, 320,000 held it for two.
+  const air = makeAdsb().A;
+  // js/ais.js needs nothing of the page to be read, so it is run here beside it rather than in a harness of its own
+  const sea = (() => {
+    const ctx = { window: { MB: { kit: {} } }, console: { warn() {}, log() {}, error() {} }, Math, Date, JSON, URL, setTimeout, clearTimeout,
+      setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ style: {}, appendChild() {} }), getElementById: () => null },
+      fetch: async () => ({}), navigator: {}, performance: { now: () => 0 } };
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/ais.js'), 'utf8'), ctx, { filename: 'js/ais.js' });
+    return ctx.window.MB.ais;
+  })();
+
+  for (const [what, mod] of [['air traffic', air], ['vessels', sea]]) {
+    const nasty = 'rx.test:8080/' + '?'.repeat(60000) + '\nx';
+    const t0 = Date.now();
+    const urls = mod.receiverUrls(nasty);
+    const took = Date.now() - t0;
+    assert.ok(took < 500, what + ': the address is read without the page being held up (' + took + ' ms)');
+    assert.ok(urls.length > 0 && urls.every(u => !u.includes('?')), what + ': and the query is cut off it: ' + urls[0]);
+
+    // and the addresses a receiver is really tried at are unchanged
+    // (the modules run in sandboxes of their own, so what they answer is compared as plain text)
+    const list = u => Array.from(mod.receiverUrls(u));
+    assert.deepEqual(list('rx.test:8080/?a=1#b'), list('rx.test:8080'), what + ': the query and the fragment are cut, as they always were');
+    assert.deepEqual(list('http://rx.test:8080/data/aircraft.json?x=1'), ['http://rx.test:8080/data/aircraft.json'], what + ': a file is asked for as it is');
+    assert.deepEqual(list(''), [], what + ': and nothing at all is no address');
+  }
+});
+
+/* ---------------------------------------------------------------- what a community network is asked for */
+
+// The ground in NM east and north of the map center, on a screen of 1000 x 800: tilted, its edge at the top is `far`
+// NM away and as much wider, the one at the bottom `near` NM; flat it is a rectangle of 100 x 80.
+function ground(app, { bearing = 0, pitch = 0, near = 40, far = 40 }) {
+  const at = (x, y) => ({ x, y, lat: 40 + y / 60, lng: -100 + x / 60, wrap() { return this; }, distanceTo: o => Math.hypot(o.x - x, o.y - y) * 1852 });
+  const r = bearing * Math.PI / 180, turn = (x, y) => at(x * Math.cos(r) + y * Math.sin(r), y * Math.cos(r) - x * Math.sin(r));
+  Object.assign(app.MB.map, {
+    getBearing: () => bearing, getPitch: () => pitch, getSize: () => ({ x: 1000, y: 800 }), getCenter: () => at(0, 0),
+    containerPointToLatLng: ([x, y]) => { // seen in perspective: `far` at the top, `near` at the bottom, 0 in the middle
+      const v = 1 - y / 400, k = (far - near) / (far + near), d = v * far * (1 - k) / (1 - v * k);
+      return turn((x / 500 - 1) * 50 * (1 + d / 80), d);
+    }
+  });
+  app.MB.map.viewBounds = () => ({ pad: () => ({ contains: () => true }), getNorthEast: () => at(50, 40) });
+  const corners = [[0, 0], [1000, 0], [0, 800], [1000, 800]].map(p => app.MB.map.containerPointToLatLng(p));
+  return { corners, at: q => at((q.lng + 100) * 60, (q.lat - 40) * 60) };
+}
+async function asks(app) {
+  let url = '';
+  app.feeds.adsbfi = u => { url = u; return { now: app.clock.t / 1000, aircraft: [] }; };
+  if (!app.A.rt.adsbfi.on) app.on('adsbfi');
+  await app.poll('adsbfi');
+  const m = /\/lat\/([-\d.]+)\/lon\/([-\d.]+)\/dist\/(\d+)$/.exec(url);
+  return { url, lat: +m[1], lng: +m[2], nm: +m[3], note: app.A.rt.adsbfi.note };
+}
+
+test('ADS-B: flat and north-up, a network is asked around the map center out to the corner of the view', async () => {
+  const app = makeAdsb();
+  ground(app, {});
+  const q = await asks(app);
+  assert.equal(q.url, 'https://opendata.adsb.fi/api/v2/lat/40.0000/lon/-100.0000/dist/65');
+  assert.equal(q.note, '');
+});
+
+test('ADS-B: turned and tilted, the circle asked for holds all four corners of the screen, and is the smaller one', async () => {
+  for (const bearing of [0, 90, 180, -90]) {
+    const app = makeAdsb(), g = ground(app, { bearing, pitch: 60, near: 40, far: 150 }), q = await asks(app);
+    const reach = p => Math.max(...g.corners.map(c => p.distanceTo(c))) / 1852;
+    assert.ok(reach(g.at(q)) <= q.nm + 0.05, `bearing ${bearing}: ${q.nm} NM reaches the farthest corner, ${reach(g.at(q)).toFixed(1)}`);
+    assert.ok(q.nm < reach(g.at({ lat: 40, lng: -100 })) - 10, `bearing ${bearing}: less than around the map center`);
+    assert.equal(q.note, '');
+  }
+});
+
+test('ADS-B: a view larger than a network answers for keeps its near corners and says what is asked for', async () => {
+  const app = makeAdsb(), g = ground(app, { pitch: 60, near: 100, far: 900 }), q = await asks(app);
+  assert.equal(q.nm, 250);
+  g.corners.slice(2).forEach(c => assert.ok(g.at(q).distanceTo(c) / 1852 <= 250.05, 'a near corner is inside'));
+  assert.equal(q.note, '250 NM around the near part of the view');
+});
+
+test('ADS-B: a network is asked from the zoom that is shown, a hill in the middle of a 3D map notwithstanding', () => {
+  const { MB } = makeAdsb(), src = { id: 'adsbfi' }, from = MB.adsb.minZoomFor(src.id);
+  MB.map.getZoom = () => from - 0.004;
+  MB.chosenZoom = () => from;
+  assert.equal(MB.adsb.zoomedOut(src), false);
+  MB.chosenZoom = () => from - 0.25;
+  assert.equal(MB.adsb.zoomedOut(src), true);
 });

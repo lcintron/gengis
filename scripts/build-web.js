@@ -7,22 +7,31 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'www');
-// what the app needs at run time (as in package.json build.files, without the desktop app's own code)
+// What the app needs at run time (as in package.json build.files, without the desktop app's own code).
 const FILES = ['index.html', 'sw.js', 'manifest.webmanifest', 'LICENSE'];
 const DIRS = ['css', 'js', 'vendor', 'data', 'icons']; // (the splash images go in as Android resources: android-prepare.js)
 
-function copyDir(from, to) {
-  fs.mkdirSync(to, { recursive: true });
-  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
-    const a = path.join(from, e.name), b = path.join(to, e.name);
-    if (e.isDirectory()) copyDir(a, b); else fs.copyFileSync(a, b);
-  }
+// Every file that goes in, by its path from the root.
+function webFiles() {
+  const out = FILES.slice();
+  const walk = dir => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(dir + '/' + e.name); else out.push(dir + '/' + e.name);
+    }
+  };
+  DIRS.forEach(walk);
+  return out;
 }
 
-fs.rmSync(OUT, { recursive: true, force: true });
-fs.mkdirSync(OUT, { recursive: true });
-FILES.forEach(f => fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f)));
-DIRS.forEach(d => copyDir(path.join(ROOT, d), path.join(OUT, d)));
-let n = 0;
-(function count(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) count(path.join(d, e.name)); else n++; } })(OUT);
-console.log('www/: ' + n + ' files');
+function main() {
+  const files = webFiles();
+  fs.rmSync(OUT, { recursive: true, force: true });
+  for (const f of files) {
+    fs.mkdirSync(path.dirname(path.join(OUT, f)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
+  }
+  console.log('www/: ' + files.length + ' files');
+}
+
+if (require.main === module) main();
+module.exports = { webFiles };

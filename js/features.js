@@ -80,7 +80,8 @@ window.MB = window.MB || {};
     }
   };
 
-  MB.toLeafletStyle = function (style) {
+  // An object's style as the line or shape the map draws takes it.
+  MB.pathStyle = function (style) {
     const s = Object.assign({}, MB.defaultStyle, style || {});
     const capRound = s.dash !== 'dashed' && s.dash !== 'longdash';
     return {
@@ -102,16 +103,16 @@ window.MB = window.MB || {};
   MB.flushEdits = function () { return MB.commitDebounced.flush ? MB.commitDebounced.flush() : false; };
 
   /* ---------- what a text says ----------
-   * A text's content lives in a textarea of Geoman's that only exists on the map: Geoman fills it from the layer's
-   * options when the layer is first added, so a text on a hidden layer (or one a zoom rule hides) has a box that was
-   * never filled, and reading it would give an empty text. layer.mb.text is the model and is always right; the box is
-   * only read while the text is really on the map, and the model is never overwritten from a box that is not.
+   * A text's content lives in a box that is made as the text reaches the map (js/mapkit/html.js), filled from the
+   * layer's options: a text on a hidden layer (or one a zoom rule hides) has none, or an old one, and reading that
+   * would give an empty text. layer.mb.text is the model and is always right; the box is only read while the text is
+   * really on the map, and the model is never overwritten from a box that is not.
    * A box that is being typed in and holds nothing is not what the text says either: the user is in the middle of
    * rewriting it, and a save landing in that moment would write the text blank. Until the box loses the keyboard the
    * model keeps the words; blur decides (emptied on purpose: the text goes; empty all along: it stays empty). */
-  const textLive = layer => !!(layer && layer.pm && layer.pm.textArea && MB.map && MB.map.hasLayer(layer) && layer.getElement && layer.getElement());
-  const boxFocused = layer => !!(textLive(layer) && typeof document !== 'undefined' && document.activeElement === layer.pm.textArea);
-  const shownText = layer => (textLive(layer) ? layer.pm.getText() : ((layer.mb && layer.mb.text) || '')); // what its box says, as it stands
+  const textLive = layer => !!(layer && layer.textBox && layer.textBox.area && MB.map && MB.map.hasLayer(layer) && layer.getElement && layer.getElement());
+  const boxFocused = layer => !!(textLive(layer) && typeof document !== 'undefined' && document.activeElement === layer.textBox.area);
+  const shownText = layer => (textLive(layer) ? layer.textBox.getText() : ((layer.mb && layer.mb.text) || '')); // what its box says, as it stands
   MB.features = {
     // What a text holds: the box on the map while it is there and says something, the model otherwise.
     textOf(layer) {
@@ -128,16 +129,16 @@ window.MB = window.MB || {};
       if (typeof document === 'undefined') return false;
       if (document.hasFocus && !document.hasFocus()) return false;
       const el = document.activeElement;
-      return !!(el && el.tagName === 'TEXTAREA' && el.classList && el.classList.contains('pm-textarea') && !el.readOnly);
+      return !!(el && el.tagName === 'TEXTAREA' && el.classList && el.classList.contains('mb-text-box') && !el.readOnly);
     },
     // What a text says, set from somewhere other than its own box (the Text field in Properties): the model, what
-    // Geoman fills the box with, and the box itself while it is on the map. The caller saves.
+    // the box is filled with when it reaches the map, and the box itself while it is there. The caller saves.
     setText(layer, text) {
       if (!layer || !layer.mb) return;
       const v = text == null ? '' : String(text);
       layer.mb.text = v;
       layer.options.text = v;
-      if (textLive(layer) && layer.pm.getText() !== v) { try { layer.pm.setText(v); } catch (e) { /* no box yet */ } }
+      if (textLive(layer) && layer.textBox.getText() !== v) { try { layer.textBox.setText(v); } catch (e) { /* no box yet */ } }
     }
   };
 
@@ -145,10 +146,10 @@ window.MB = window.MB || {};
   // and shown again, keeps what it says.
   function fillTextArea(layer) {
     const want = (layer.mb && layer.mb.text) || '';
-    layer.options.text = want; // what Geoman fills the box with when it first gets there
+    layer.options.text = want; // what the box is filled with when it gets there
     // (a box that already says it is left alone: a text box just placed holds nothing, and nothing is what it says)
-    if (!textLive(layer) || layer.pm.getText() === want) return;
-    try { layer.pm.setText(want); } catch (e) { /* no box yet */ }
+    if (!textLive(layer) || layer.textBox.getText() === want) return;
+    try { layer.textBox.setText(want); } catch (e) { /* no box yet */ }
   }
 
   /* ---------- a text being written ----------
@@ -194,16 +195,36 @@ window.MB = window.MB || {};
     MB.emit('features');
     return true;
   };
+  /* The box the keyboard is in, left before its text goes from the map: a layer or an object hidden, a layer deleted,
+   * an undo, another project opened. The browser blurs a box as it goes from the page, and by then it is too late for
+   * the rules of a box that is left (textWentOut below): an empty one is removed in the middle of being removed, which
+   * the page answers with an error and the rest of the change is never done, and the words typed are committed in the
+   * same step as what took them away. So it is left first, as a click anywhere else leaves it.
+   * going(layer): whether that text is one of those that go (left out: whichever it is). */
+  MB.features.leaveText = function (going) {
+    // (asked of the box the keyboard is in, never of the objects: this runs for each of them after every zoom)
+    const box = typeof document !== 'undefined' && document.activeElement, l = box && box._mbText;
+    if (!l || !l.mb || MB.featureLayers[l.mb.id] !== l || !boxFocused(l) || (going && !going(l)) || !l.textBox.disable) return;
+    l.textBox.disable();
+    // With another window in front the browser says nothing of a box that is left, so the rules are asked here (after
+    // a blur that was heard there is nothing left for them to do).
+    textWentOut(l);
+  };
+
   /* ---------- the project being rebuilt ----------
    * Opening a project, an undo and a redo take every object off the map and build it again. A text box taken off the
-   * map is blurred by the browser as it goes, and Geoman announces a blur of its own when the text leaves edit mode:
-   * neither is the user leaving a box, and acting on one in the middle of a rebuild (a commit, a removal) would
-   * corrupt what is being rebuilt. Nothing is decided while this is on (js/project.js). */
+   * map is blurred by the browser as it goes: that is not the user leaving a box, and acting on it in the middle of a
+   * rebuild (a commit, a removal) would corrupt what is being rebuilt. Nothing is decided while this is on
+   * (js/project.js). */
   let rebuilding = 0;
   MB.features.rebuild = function (fn) {
     rebuilding++;
     try { return fn(); } finally { rebuilding--; }
   };
+  // The one object being taken away right now: its box is blurred as its element leaves the page, and that blur is
+  // the removal's doing and not the user leaving the box. (It happens while the object is still in the project, so
+  // the rules below would take the blur for the user's and save, or delete, a text that is already on its way out.)
+  let removing = null;
 
   /* ---------- add / remove ---------- */
 
@@ -223,8 +244,12 @@ window.MB = window.MB || {};
     if (layer.mb.type === 'text') {
       layer.mb.rotation = MB.normAngle(meta.rotation); // how far the text is turned (its box is rotated in CSS)
       layer.mb.text = typeof meta.text === 'string' ? meta.text : '';
-      fillTextArea(layer); // what Geoman fills its box with when it reaches the map
-      layer.on('add', () => fillTextArea(layer)); // and its box says what it holds whenever it gets there
+      fillTextArea(layer); // what its box is filled with when it reaches the map
+      // Whenever it gets there its box says what it holds and looks as the project says. A text that was hidden when
+      // the project was opened has no box at all until its layer is shown (the box is the element's, and there is no
+      // element until the map draws one), so the styling it was given then reached nothing: without this it comes
+      // back in the app's default face, and without the mark that says which text's box it is.
+      layer.on('add', () => { fillTextArea(layer); MB.applyTextStyle(layer); });
     }
     if (meta.attrs && typeof meta.attrs === 'object' && Object.keys(meta.attrs).length) layer.mb.attrs = MB.deepClone(meta.attrs); // its fields' values (attrtable.js)
     // measurements ticked to show on the map (only those the type has: a converted object may have carried others)
@@ -261,7 +286,7 @@ window.MB = window.MB || {};
   MB.zoomAllows = function (layer, zoom) {
     const z = layer.mb && layer.mb.zoom;
     if (!z || !z.on || z.level == null || !isFinite(+z.level) || !MB.map) return true;
-    const at = zoom == null ? MB.map.getZoom() : zoom;
+    const at = zoom == null ? MB.chosenZoom() : zoom;
     return z.op === '<' ? at < +z.level : at > +z.level;
   };
   // On the map: its own eye on and the zoom allowing it (the layer's eye is its group's business). The selected
@@ -277,6 +302,8 @@ window.MB = window.MB || {};
     if (show && !g.hasLayer(l)) {
       g.addLayer(l); updateSegLabels(l); MB.updateLabel(l); MB.applyFeatureOrder(l.mb.layerId);
     } else if (!show) {
+      MB.features.leaveText(f => f === l);
+      if (MB.featureLayers[l.mb.id] !== l) return; // (it held nothing, and went with its box)
       removeSegLabels(l); if (g.hasLayer(l)) g.removeLayer(l); MB.updateLabel(l);
     }
   };
@@ -304,8 +331,9 @@ window.MB = window.MB || {};
   };
 
   MB.setFeatureVisible = function (id, visible) {
+    if (!visible) MB.features.leaveText(f => f.mb.id === id);
     const l = MB.featureLayers[id];
-    if (!l) return;
+    if (!l) return; // (an empty text goes with its box)
     l.mb.visible = !!visible;
     const g = MB.groups[l.mb.layerId];
     if (visible) {
@@ -379,13 +407,18 @@ window.MB = window.MB || {};
     if (MB.multi && MB.multi.has(l)) MB.multi.delete(l);
     removeSegLabels(l);
     const g = MB.groups[l.mb.layerId];
-    if (g) g.removeLayer(l);
-    if (MB.map.hasLayer(l)) MB.map.removeLayer(l);
+    const was = removing;
+    removing = l; // (what its box says as it goes is nobody's doing: see `removing` above)
+    try {
+      if (g) g.removeLayer(l);
+      if (MB.map.hasLayer(l)) MB.map.removeLayer(l);
+    } finally { removing = was; }
     delete MB.featureLayers[id];
     if (!opts || !opts.silent) { MB.emit('features'); MB.commit('delete'); }
   };
 
   MB.moveFeatureToLayer = function (id, layerId) {
+    MB.features.leaveText(f => f.mb.id === id);
     const l = MB.featureLayers[id];
     if (!l || !MB.groups[layerId] || l.mb.layerId === layerId) return;
     const wasSelected = MB.selected === l;
@@ -450,18 +483,33 @@ window.MB = window.MB || {};
     return { latlng: e.latlng, cp, x: r.left + cp.x, y: r.top + cp.y };
   }
 
-  // A turned rectangle just dragged with the Move tool: Geoman moves every corner by the same degrees, which is not
-  // the same distance in the projection, so the shape comes out slightly skewed. It is squared up again here (same
-  // center, turn and size), so a hundred drags do not pile the skew up into a parallelogram.
+  // A turned rectangle moved by a drag that moved every corner by the same degrees, which is not the same distance
+  // in the projection: the shape comes out slightly skewed. It is squared up again here (same center, turn and
+  // size), so a hundred drags do not pile the skew up into a parallelogram. (The Move tool's own drag moves every
+  // corner by the same pixels instead, which keeps a rectangle a rectangle - js/scaletool.js.)
   function resquare(layer) {
     if (!layer.mb || layer.mb.type !== 'rectangle' || !layer.getLatLngs) return;
     const ring = (layer.getLatLngs() || [])[0] || [];
     if (!MB.rectRing(ring)) return; // upright (or no longer four corners): nothing to square
     const sq = MB.squareRect(ring);
     if (!sq) return;
-    layer.setLatLngs(sq.map(p => L.latLng(p.lat, p.lng)));
-    if (layer.pm) layer.pm._setAngle(MB.ringAngle(sq)); // (a drag is the Move tool's: no edit handles out to re-place)
+    layer.setLatLngs(sq.map(p => MB.kit.latLng(p.lat, p.lng)));
   }
+  MB.resquare = resquare; // (the Move tool's drag squares up what it let go of: js/scaletool.js)
+
+  // What a finished change to an object's geometry means for the rest of the app: its labels, the panels, and one
+  // undo step for the whole gesture that made it (never one per move). The label is what the step is called:
+  // 'edit' for a point moved or taken away, 'move' for a whole object. js/edit/ and the drags call these.
+  MB.featureEdited = function (layer, label) {
+    MB.updateTooltip(layer);
+    MB.emit('featurechange', layer);
+    MB.commitDebounced(label || 'edit');
+  };
+  // And while it is still being moved: its labels and the box around it follow, and nothing is saved.
+  MB.featureMoving = function (layer) {
+    MB.updateTooltip(layer);
+    MB.scaler.follow(layer);
+  };
 
   function bindFeatureEvents(layer) {
     if (layer._mbBound) return;
@@ -471,7 +519,7 @@ window.MB = window.MB || {};
       if (!MB.tools.picks(t) && t !== 'present') return;
       const shift = e.originalEvent && e.originalEvent.shiftKey;
       if (t !== 'present') { // locked objects too: selected, but not editable (selectFeature)
-        L.DomEvent.stopPropagation(e);
+        MB.kit.DomEvent.stopPropagation(e);
         if (shift) MB.toggleMulti(layer); else MB.selectFeature(layer);
         if (MB.ui && MB.ui.revealFeature) MB.ui.revealFeature(layer);
         if (shift) return;
@@ -481,21 +529,28 @@ window.MB = window.MB || {};
       // and expanded). Nothing opens where there is no data and no object with attributes, nor with the Move tool (a
       // click there ends a drag).
       if (shift || t === 'move' || t === 'scale' || !MB.data || !MB.data.identify) return;
-      if (layer.pm && layer.pm.dragging && layer.pm.dragging()) return; // the click that ends a drag (Geoman's drag ends 10 ms after it)
+      // The click that ends a drag belongs to the drag and to nothing else: it must not open what is under the
+      // object it just dropped. The drag is over by the time that click arrives, so the mark it left is what says
+      // so (js/tools.js reads the same one for a click on the map, and the next press clears it).
+      if (MB.edit.busy() || MB.tools.afterDrag) return;
       const oe = e.originalEvent, { latlng, cp } = pointerAt(e);
       const own = MB.data.objectsAt(latlng, cp);
       const at = own.indexOf(layer); if (at > 0) own.splice(at, 1); if (at !== 0) own.unshift(layer); // the clicked one first (it is the one in front), wherever on it the click was
       MB.data.identify(latlng, cp, null, { own, open: layer });
       if (oe) oe._mbIdentified = true; // presenting, the click goes on to the map: its popup is already open
     });
-    layer.on('pm:snap', ev => MB.snap.show(ev));
-    layer.on('pm:unsnap pm:markerdragend pm:dragend', () => MB.snap.hide());
+    // The browser sends the click that follows a drag to the map rather than to what the drag began on: the handle
+    // or the object has moved away from under the pointer, the further the more the drag ended on a catch. Read as
+    // a click on the map, it would drop the selection the user is still working with, or pick up whatever happens to
+    // lie where the pointer came to rest (js/tools.js: the first click after a drag is not one). A drag that is
+    // MB.edit.gesture says this itself when it ends; a marker the map drags by itself says it here.
+    layer.on('dragstart', () => { MB.tools.afterDrag = true; });
     layer.on('contextmenu', e => {
       if (MB.presenter && MB.presenter.active) return;
       if (!MB.tools.picks(MB.tools.current)) return;
       const tgt = e.originalEvent && e.originalEvent.target;
       if (tgt && tgt.tagName === 'TEXTAREA' && !tgt.readOnly && document.activeElement === tgt) return; // native menu while typing
-      L.DomEvent.stop(e);
+      MB.kit.DomEvent.stop(e);
       const { latlng, x, y } = pointerAt(e); // the menu's place, its coordinates and Other info: the pointer's
       if (MB.multi.size > 1 && MB.multi.has(layer)) {
         MB.emit('multi-contextmenu', { layer, latlng, x, y });
@@ -505,46 +560,42 @@ window.MB = window.MB || {};
       const info = { layer, latlng, x, y };
       MB.emit(MB.multi.size > 1 && MB.multi.has(layer) ? 'multi-contextmenu' : 'feature-contextmenu', info); // a group's object: the group's menu
     });
-    const changed = label => {
-      MB.updateTooltip(layer);
-      MB.emit('featurechange', layer);
-      MB.commitDebounced(label);
-    };
-    layer.on('pm:edit', () => changed('edit'));
-    layer.on('pm:dragend', () => { resquare(layer); changed('move'); });
-    layer.on('dragend', () => { resquare(layer); changed('move'); });
-    layer.on('drag pm:drag', () => { MB.updateTooltip(layer); MB.scaler.follow(layer); }); // its labels and box follow the drag
-    layer.on('pm:textchange', e => {
-      // Only a box on the map says what a text holds: off the map Geoman's resize reports an empty box (it was never
-      // filled), which must never wipe the text.
+    layer.on('dragend', () => { resquare(layer); MB.featureEdited(layer, 'move'); });
+    layer.on('drag', () => MB.featureMoving(layer));
+    layer.on('textchange', e => {
+      // Only a box on the map says what a text holds: an empty one off it must never wipe the text.
       if (!textLive(layer)) return;
       // Nothing in the box: that is not yet what the text says (see "what a text says" above), so the model keeps
       // its words and the commit the words just deleted armed is dropped - blur decides what the emptying means.
       if (!e.text.trim()) { dropPendingTextCommit(); return; }
       const same = e.text === layer.mb.text;
       layer.mb.text = e.text;
-      // Geoman focuses a box it has just drawn before it tells the app the text exists (pm:create), so the first
-      // focus of a new text is never seen: with none seen, the first words typed stand for what the box held when
-      // the user went into it, so blur can tell a text the user emptied from one that was empty all along.
+      // A box just placed remembers nothing (textWentIn below): the first words typed then stand for what it held
+      // when the user went into it, so blur can tell a text the user emptied from one that was empty all along.
       if (layer._mbTextHad == null) layer._mbTextHad = e.text;
       // Typing is always saved, even when it brings the box back to the words the text already held (emptying it in
       // between dropped the commit that was waiting). A box filled from the model as the layer reaches the map is
       // nobody's edit: nothing to save there.
       if (!same || boxFocused(layer)) MB.commitDebounced('text');
     });
-    layer.on('pm:textfocus', () => textWentIn(layer));
-    layer.on('pm:textblur', () => textWentOut(layer));
+    layer.on('textfocus', () => textWentIn(layer));
+    layer.on('textblur', () => textWentOut(layer));
   }
 
   /* ---------- the keyboard going into a text box and out of it again ---------- */
 
   // Nothing is decided for a text that is no longer in the project, or while the project is being rebuilt: taking a
   // box off the map blurs it, and a blur from that is the rebuild's doing, not the user's.
-  const decides = layer => !!layer.mb && MB.featureLayers[layer.mb.id] === layer && !rebuilding;
+  const decides = layer => !!layer.mb && MB.featureLayers[layer.mb.id] === layer && !rebuilding && removing !== layer;
 
   function textWentIn(layer) {
     if (!decides(layer)) return;
-    layer._mbTextHad = MB.features.textOf(layer); // what it said when the user went into it
+    const had = MB.features.textOf(layer); // what it said when the user went into it
+    // A box just placed holds nothing and remembers nothing: the first character typed is then what it held when the
+    // user went into it (see textchange above), which is what lets blur tell a text the user emptied from one that
+    // was empty all along. An empty text that is no draft - one a project holds - remembers its empty words, and is
+    // left alone when it is left.
+    layer._mbTextHad = MB.features.isDraft(layer) && !had.trim() ? null : had;
   }
 
   // What the box says is what the text says from now on. Nothing in it: a text just placed and never written in goes
@@ -554,6 +605,9 @@ window.MB = window.MB || {};
     if (!decides(layer)) return;
     const txt = shownText(layer), had = layer._mbTextHad;
     if (txt.trim()) { layer.mb.text = txt; layer._mbTextHad = txt; MB.commit('text'); return; }
+    // Only another window in front (to copy the words that belong here, say): the box is still what the page's
+    // keyboard is in, and an empty one waits for its words. What it means is decided when it is really left.
+    if (boxFocused(layer)) return;
     layer._mbTextHad = null;
     if (MB.features.isDraft(layer)) { MB.features.dropDraft(layer); return; }
     if (had && had.trim()) {
@@ -572,8 +626,8 @@ window.MB = window.MB || {};
     const t = layer.mb.type;
     if (t === 'text' && patch) textSizing(layer.mb.style, patch = Object.assign({}, patch));
     const st = Object.assign(layer.mb.style, patch || {});
-    if (layer instanceof L.Path) {
-      const ls = MB.toLeafletStyle(st);
+    if (layer instanceof MB.kit.Path) {
+      const ls = MB.pathStyle(st);
       if (t === 'line' || t === 'measure-line' || t === 'ink') ls.fill = false; // open lines are never filled
       layer.setStyle(ls);
       if (MB.fillPattern) MB.fillPattern.apply(layer, ls.fill ? st : null); // a hatch/dot/grid fill over the flat one
@@ -583,8 +637,8 @@ window.MB = window.MB || {};
       layer.setIcon(MB.markerIcon(st));
       if (MB.markerShape(st) === 'icon' && !MB.iconData && MB.icons) MB.icons.need(); // drawn as a dot until the icon set is there
       const el = layer.getElement && layer.getElement();
-      if (el && (MB.selected === layer || (MB.multi && MB.multi.has(layer)))) L.DomUtil.addClass(el, 'mb-selected');
-      if (el && layer.pm && layer.pm.layerDragEnabled && layer.pm.layerDragEnabled()) L.DomUtil.addClass(el, 'leaflet-pm-draggable'); // (a new icon element: its classes again, the move cursor too)
+      if (el && (MB.selected === layer || (MB.multi && MB.multi.has(layer)))) MB.kit.DomUtil.addClass(el, 'mb-selected');
+      // (the move cursor is the tool's own, on the map itself: css/app.css, #map.mb-move)
       if (patch && ('markerShape' in patch || 'markerSize' in patch)) { // its name label and measurements sit around the new shape
         if (MB.ui && MB.ui.bindNameTip) MB.ui.bindNameTip(layer); else { MB.updateLabel(layer); MB.updateTooltip(layer); }
       }
@@ -627,13 +681,21 @@ window.MB = window.MB || {};
   const ANCHOR_X = { left: ['0', '0%'], center: ['-50%', '50%'], right: ['-100%', '100%'] };
   const ANCHOR_Y = { top: ['0', '0%'], middle: ['-50%', '50%'], bottom: ['-100%', '100%'] };
   MB.textTransform = function (layer) {
-    const st = layer.mb.style, ta = layer.pm && layer.pm.textArea;
+    const st = layer.mb.style, ta = layer.textBox && layer.textBox.area;
     if (!ta) return;
     const [hx, ox] = ANCHOR_X[st.textHAnchor || 'center'], [vy, oy] = ANCHOR_Y[st.textVAnchor || 'middle'];
     const px = shown(st), s = px / (+st.textSize || 14), a = MB.normAngle(layer.mb.rotation);
     ta.style.transformOrigin = ox + ' ' + oy;
-    // turned about its anchor (the transform origin already is it), between the anchoring and the scaling
-    ta.style.transform = `translate(${hx}, ${vy})` + (a ? ` rotate(${a}deg)` : '') + (s !== 1 ? ` scale(${s})` : '');
+    /* The box is anchored, turned and scaled about its anchor, and a text lies on the ground: it turns back as the
+     * map turns (.mb-ground-angle, css/app.css).
+     *
+     * The anchoring is the `translate` property rather than part of the transform, because the browser applies
+     * translate, then rotate, then transform: the box is moved onto its anchor first, the map's turn and the
+     * text's own angle follow about that anchor, and the offset itself is never turned. North-up the box is drawn
+     * exactly where it always was. */
+    ta.classList.add('mb-ground-angle');
+    ta.style.translate = hx + ' ' + vy;
+    ta.style.transform = (a ? `rotate(${a}deg)` : '') + (s !== 1 ? ` scale(${s})` : '');
     ta.style.visibility = px < 3 ? 'hidden' : '';
   };
   let zoomHooked = false;
@@ -646,8 +708,9 @@ window.MB = window.MB || {};
 
   MB.applyTextStyle = function (layer) {
     const st = layer.mb.style;
-    const ta = layer.pm && layer.pm.textArea;
+    const ta = layer.textBox && layer.textBox.area;
     if (!ta) return;
+    if (ta.setAttribute) ta.setAttribute('data-mb-text', layer.mb.id); // which text's box this is (tests/e2e; js/testhooks.js)
     const v = k => (st[k] == null ? MB.defaultStyle[k] : st[k]); // texts made before a setting existed get its default
     if (st.textScale === 'map' && st.textRefZoom == null) st.textRefZoom = zoomNow(); // placed while scaling with the map
     if (!zoomHooked && MB.map) { MB.map.on('zoom zoomend', rescaleTexts); zoomHooked = true; }
@@ -665,26 +728,10 @@ window.MB = window.MB || {};
     ta.style.textDecoration = [st.textUnderline && 'underline', st.textStrike && 'line-through'].filter(Boolean).join(' ') || 'none';
     ta.style.textAlign = st.textAlign || 'center';
     MB.textTransform(layer);
-    // The box is sized to the style it has now by Geoman's own resize. Only while it is on the map: off it there is
-    // no box to size, and Geoman would take the empty box for the text and leave the object blank.
-    if (textLive(layer)) { try { layer.pm.setText(layer.pm.getText()); } catch (e) { /* no box yet */ } }
+    // The box is sized to the style it has now (setText sizes it). Only while it is on the map: off it there is
+    // nothing to measure.
+    if (textLive(layer)) { try { layer.textBox.setText(layer.textBox.getText()); } catch (e) { /* no box yet */ } }
   };
-
-  // Geoman sizes a text box to its scrollHeight/scrollWidth, and then the padding is added again around that
-  // (content-box): an empty strip at the bottom of a text with a background. scrollHeight holds both vertical
-  // paddings; a text area's scrollWidth holds only the left one (and rounds down: one pixel more, or the text spills
-  // into the right padding). Size the content to the text alone.
-  if (L.PM && L.PM.Edit && L.PM.Edit.Text && L.PM.Edit.Text.prototype._autoResize) {
-    const autoResize = L.PM.Edit.Text.prototype._autoResize;
-    L.PM.Edit.Text.prototype._autoResize = function () {
-      autoResize.call(this);
-      const ta = this.textArea, cs = getComputedStyle(ta);
-      if (cs.boxSizing !== 'content-box') return;
-      const px = v => parseFloat(v) || 0;
-      ta.style.height = Math.max(1, px(ta.style.height) - px(cs.paddingTop) - px(cs.paddingBottom)) + 'px';
-      ta.style.width = Math.max(1, px(ta.style.width) - px(cs.paddingLeft) + 1) + 'px';
-    };
-  }
 
   /* ---------- rotation ---------- */
   // A text, an image and an icon marker carry how far they are turned (their drawing is rotated in CSS, about its
@@ -723,39 +770,33 @@ window.MB = window.MB || {};
 
   MB.svgPinIcon = function (lib, svg) {
     const w = Math.max(4, +svg.width || 48), h = w / (lib.aspect || 1);
-    return L.divIcon({
+    return MB.kit.divIcon({
       className: 'mb-svg-pin',
-      html: `<img src="${lib.dataUrl}" draggable="false" style="width:${w}px;height:${h}px;transform:rotate(${MB.normAngle(svg.rotation)}deg);opacity:${svg.opacity == null ? 1 : svg.opacity}">`,
+      // The drawing lies on the ground: its own angle is against north, so it turns back as the map turns
+      // (.mb-ground-angle, css/app.css). Its box is centered on the point, so both turns are about that point.
+      html: `<img class="mb-ground-angle" src="${lib.dataUrl}" draggable="false" style="width:${w}px;height:${h}px;transform:rotate(${MB.normAngle(svg.rotation)}deg);opacity:${svg.opacity == null ? 1 : svg.opacity}">`,
       iconSize: [w, h], iconAnchor: [w / 2, h / 2]
     });
   };
 
-  // An image lying on the ground, which can be turned. Leaflet places the <img> on the (upright) bounds with a
-  // transform of its own, every pan, zoom and resize: the rotation is appended to whatever it just set, about the
-  // middle of that box (so the image keeps its place and only turns).
-  MB.GroundImage = L.ImageOverlay.extend({
-    _turn() {
-      const img = this._image, a = MB.normAngle(this.mb && this.mb.svg && this.mb.svg.rotation);
-      if (!img || !a) return;
-      const w = parseFloat(img.style.width) || 0, h = parseFloat(img.style.height) || 0;
-      img.style.transformOrigin = '0 0';
-      img.style.transform = (img.style.transform || '') + ` translate(${w / 2}px, ${h / 2}px) rotate(${a}deg) translate(${-w / 2}px, ${-h / 2}px)`;
-    },
-    _reset() { L.ImageOverlay.prototype._reset.call(this); this._turn(); },
-    _animateZoom(e) { L.ImageOverlay.prototype._animateZoom.call(this, e); this._turn(); }
+  // An image lying on the ground, which can be turned. The map lays a picture on its four corners, so the angle the
+  // object holds is all it has to say: the corners of its (upright) box are turned about the middle by that angle
+  // and the picture is drawn between them (js/mapkit/draw.js).
+  MB.GroundImage = MB.kit.ImageOverlay.extend({
+    drawAngle() { return MB.normAngle(this.mb && this.mb.svg && this.mb.svg.rotation); }
   });
 
   MB.buildSvgLayer = function (latlng, svg) {
     const lib = MB.state.svgLibrary[svg.svgId];
     if (!lib) return null;
-    latlng = L.latLng(latlng);
+    latlng = MB.kit.latLng(latlng);
     if (svg.mode === 'ground') {
       const b = MB.boundsAround(latlng, svg.width, svg.width / (lib.aspect || 1));
       return new MB.GroundImage(lib.dataUrl, b, {
-        interactive: true, opacity: svg.opacity == null ? 1 : svg.opacity, pmIgnore: true, className: 'mb-svg-ground'
+        interactive: true, opacity: svg.opacity == null ? 1 : svg.opacity
       });
     }
-    return L.marker(latlng, { icon: MB.svgPinIcon(lib, svg), pmIgnore: true, draggable: false });
+    return MB.kit.marker(latlng, { icon: MB.svgPinIcon(lib, svg), draggable: false });
   };
 
   MB.svgCenter = function (layer) {
@@ -771,7 +812,7 @@ window.MB = window.MB || {};
       layer.setOpacity(svg.opacity == null ? 1 : svg.opacity);
     } else if (layer.setIcon) {
       layer.setIcon(MB.svgPinIcon(lib, svg));
-      if (MB.selected === layer && layer.getElement()) L.DomUtil.addClass(layer.getElement(), 'mb-selected');
+      if (MB.selected === layer && layer.getElement()) MB.kit.DomUtil.addClass(layer.getElement(), 'mb-selected');
     }
     MB.updateTooltip(layer); // the name label and a position label sit around the (resized) image
   };
@@ -792,7 +833,7 @@ window.MB = window.MB || {};
     if (!lib) return null;
     const d = MB.svgDefaults;
     // a picture scales with the map (its real-world size), placed about a quarter of the view wide
-    const raster = lib.kind === 'raster', ll = L.latLng(latlng);
+    const raster = lib.kind === 'raster', ll = MB.kit.latLng(latlng);
     const mpp = 156543.03392 * Math.cos(ll.lat * Math.PI / 180) / Math.pow(2, MB.map.getZoom());
     const mode = raster ? 'ground' : d.mode;
     const width = raster ? Math.min(320, MB.map.getSize().x / 4) * mpp : (d.mode === 'ground' ? d.widthM : d.widthPx);
@@ -804,20 +845,44 @@ window.MB = window.MB || {};
     return MB.addFeature(layer, { type: 'svg', svg, name: lib.name.replace(/\.(svg|png|jpe?g|webp|gif)$/i, ''), style: MB.deepClone(MB.currentStyle) });
   };
 
+  // A picture on the ground is drawn by the map itself, with no element of its own to grab, so it is moved by a
+  // handle: a small knob at its middle, dragged with MB.edit.gesture (Escape, a lost pointer and an undo mid-drag
+  // all end it there).
   function addGroundHandle(layer) {
     removeGroundHandle(layer);
-    const c = layer.getBounds().getCenter();
-    const h = L.marker(c, {
-      draggable: true, pmIgnore: true, zIndexOffset: 2000,
-      icon: L.divIcon({ className: 'mb-handle', iconSize: [16, 16], iconAnchor: [8, 8], html: '<span></span>' })
+    const h = MB.kit.marker(layer.getBounds().getCenter(), {
+      draggable: false, zIndexOffset: 2000,
+      icon: MB.kit.divIcon({ className: 'mb-handle', iconSize: [16, 16], iconAnchor: [8, 8], html: '<span></span>' })
     }).addTo(MB.map);
-    h.on('drag', () => {
-      const svg = layer.mb.svg, lib = MB.state.svgLibrary[svg.svgId];
-      layer.setBounds(MB.boundsAround(h.getLatLng(), svg.width, svg.width / (lib.aspect || 1)));
-      MB.updateLabel(layer);
-      MB.scaler.follow(layer);
-    });
-    h.on('dragend', () => { MB.emit('featurechange', layer); MB.commit('move'); });
+    const el = h.getElement();
+    if (el) {
+      el.addEventListener('pointerdown', e => {
+        if (MB.isFeatureLocked(layer)) return;
+        // where on the knob it was grabbed, so the picture follows the pointer and does not jump to it
+        const grab = MB.map.mouseEventToContainerPoint(e).subtract(MB.map.toScreen(h.getLatLng()));
+        let was = null;
+        MB.edit.gesture(e, {
+          holds: () => [layer],
+          start() { const b = layer.getBounds(); was = MB.kit.latLngBounds(b.getSouthWest(), b.getNorthEast()); },
+          move(p) {
+            const svg = layer.mb.svg, lib = MB.state.svgLibrary[svg.svgId] || { aspect: 1 };
+            const c = MB.map.fromScreen(p.subtract(grab));
+            layer.setBounds(MB.boundsAround(c, svg.width, svg.width / (lib.aspect || 1)));
+            h.setLatLng(c);
+            MB.updateLabel(layer);
+            MB.scaler.follow(layer);
+          },
+          end() { MB.emit('featurechange', layer); MB.commit('move'); },
+          cancel(why) {
+            if (why === 'history' || !was) return; // the objects were rebuilt: this picture is not the one on the map
+            layer.setBounds(was);
+            h.setLatLng(layer.getBounds().getCenter());
+            MB.updateLabel(layer);
+            MB.scaler.follow(layer);
+          }
+        });
+      });
+    }
     layer._mbHandle = h;
   }
   function removeGroundHandle(layer) {
@@ -826,20 +891,11 @@ window.MB = window.MB || {};
 
   /* ---------- selection ---------- */
 
-  // How Geoman edits an object: the options vertex editing is turned on with.
-  // preventMarkerRemoval: it keeps Geoman from taking a marker, text or circle off the map on a right-click while it
-  // is edited (behind the project's back: it stays in the project, unseen); the right-click is the object's menu. A
-  // line's or shape's vertex still goes on a right-click on it.
-  // The removal that slips past the option is marker-specific in this Geoman version, so a marker is held on the map
-  // by two more things (js/tools.js): markerEditable: false, so a draw tool never puts markers into edit mode, and
-  // Geoman's own removal handler neutralized - the option alone is not enough, because Geoman can re-register the
-  // handler on a layer it has just disabled.
-  const editOpts = layer => ({ allowSelfIntersection: true, draggable: true, snappable: MB.state.snapping, snapDistance: 15, preventMarkerRemoval: !layer.getLatLngs });
-  // Its edit handles put out again, where its points are now: for a change made behind Geoman's back (the rotation
-  // field in Properties). Nothing is selected afresh, so the panel and the keyboard focus stay as they are.
+  // Its handles put out again, where its points are now: for a change made behind their back (the rotation field in
+  // Properties, the snapping setting). Nothing is selected afresh, so the panel and the keyboard focus stay as they
+  // are - a text being written in keeps the caret.
   MB.refreshEdit = function (layer) {
-    if (!layer || !layer.pm || !layer.pm.enabled || !layer.pm.enabled()) return;
-    try { layer.pm.disable(); layer.pm.enable(editOpts(layer)); } catch (e) { console.warn(e); }
+    if (layer && MB.edit.handles && MB.edit.handles.refresh) MB.edit.handles.refresh(layer);
   };
 
   MB.selectFeature = function (layer) {
@@ -856,20 +912,16 @@ window.MB = window.MB || {};
       if (MB.tools.current === 'scale' && MB.isFeatureLocked(layer)) MB.toast('Object is locked: unlock it to resize');
     }
     else if (MB.tools.current === 'scale') MB.scaler.attach(layer); // a box with handles, no vertex editing or dragging
-    else if (t === 'svg') {
-      if (layer.dragging) layer.dragging.enable();
-      if (layer.setBounds) addGroundHandle(layer);
-    } else if (t === 'ink') {
-      try { if (moveOnly && layer.pm) layer.pm.enableLayerDrag(); } catch (e) { console.warn(e); } // a stroke: moved whole, never edited point by point
-    } else if (layer.pm) {
-      try {
-        if (moveOnly) layer.pm.enableLayerDrag();
-        else layer.pm.enable(editOpts(layer));
-      } catch (e) { console.warn(e); }
-    }
+    // A picture on the ground has no element to grab: its own handle moves it (above). Everything else is dragged
+    // whole by the Move tool's drag (js/scaletool.js), which needs nothing per object.
+    else if (t === 'svg') { if (layer.setBounds) addGroundHandle(layer); }
+    // Select: the handles its points are edited by, or the box a text is written in (js/edit/). A stroke of ink has
+    // none - it is moved whole and never edited point by point.
+    else if (!moveOnly && t !== 'ink' && MB.edit.handles && MB.edit.handles.attach) MB.edit.handles.attach(layer);
     if (editable && moveOnly) MB.scaler.attach(layer, { frame: true }); // what is being moved: its box, as the Scale tool's without handles
-    const el = layer.getElement ? layer.getElement() : layer._path;
-    if (el) L.DomUtil.addClass(el, 'mb-selected');
+    if (layer.setSelected) layer.setSelected(true); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
+    const el = layer.getElement && layer.getElement();
+    if (el) MB.kit.DomUtil.addClass(el, 'mb-selected');
     MB.emit('selection', layer);
   };
 
@@ -881,14 +933,11 @@ window.MB = window.MB || {};
     const l = MB.selected;
     if (!l) { if (hadMulti) MB.emit('selection', null); return; }
     MB.selected = null;
-    try { if (l.pm && l.pm.enabled && l.pm.enabled()) l.pm.disable(); } catch (e) { /* ignore */ }
-    try { if (l.pm && l.pm.layerDragEnabled && l.pm.layerDragEnabled()) l.pm.disableLayerDrag(); } catch (e) { /* ignore */ }
-    if (l.mb && l.mb.type === 'svg') {
-      if (l.dragging) l.dragging.disable();
-      removeGroundHandle(l);
-    }
-    const el = l.getElement ? l.getElement() : l._path;
-    if (el) L.DomUtil.removeClass(el, 'mb-selected');
+    if (MB.edit.handles && MB.edit.handles.detach) MB.edit.handles.detach();
+    if (l.mb && l.mb.type === 'svg') removeGroundHandle(l);
+    if (l.setSelected) l.setSelected(false);
+    const el = l.getElement && l.getElement();
+    if (el) MB.kit.DomUtil.removeClass(el, 'mb-selected');
     MB.emit('selection', null);
   };
 
@@ -896,7 +945,7 @@ window.MB = window.MB || {};
     if (layer.getBounds) {
       const b = layer.getBounds();
       if (b.isValid()) MB.map.fitBounds(b.pad(0.3), { maxZoom: 18 });
-    } else if (layer.getLatLng) MB.map.setView(layer.getLatLng(), Math.max(MB.map.getZoom(), 16));
+    } else if (layer.getLatLng) MB.map.setView(layer.getLatLng(), Math.max(MB.chosenZoom(), 16));
   };
 
   /* ---------- style clipboard ---------- */
@@ -1008,7 +1057,7 @@ window.MB = window.MB || {};
   // The label text: the ticked measurements one per line, or the global summary for a shape with none ticked.
   MB.measureLabelText = function (layer) {
     const keys = MB.shownMeasures(layer);
-    if (!keys.length) return layer instanceof L.Path && MB.state.showMeasurements ? MB.measureText(layer) : '';
+    if (!keys.length) return layer instanceof MB.kit.Path && MB.state.showMeasurements ? MB.measureText(layer) : '';
     const m = MB.featureMeasure(layer);
     return keys.map(k => {
       const v = k === 'area' ? MB.formatArea(m.area) : k === 'position' ? MB.formatLatLng(MB.featureCenter(layer)) : MB.formatDistance(m[k]);
@@ -1085,10 +1134,10 @@ window.MB = window.MB || {};
     const color = layer.mb.style.color;
     for (let i = 0; i < needed; i++) {
       const a = pts[i], b = pts[i + 1];
-      const mid = L.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
-      const icon = L.divIcon({ className: 'mb-seg-label', html: `<span style="color:${color}">${MB.formatDistance(a.distanceTo(b))}</span>`, iconSize: null });
+      const mid = MB.kit.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+      const icon = MB.kit.divIcon({ className: 'mb-seg-label', html: `<span style="color:${color}">${MB.formatDistance(a.distanceTo(b))}</span>`, iconSize: null });
       if (!layer._mbSeg[i]) {
-        const mk = L.marker(mid, { icon, interactive: false, pmIgnore: true, keyboard: false });
+        const mk = MB.kit.marker(mid, { icon, interactive: false, keyboard: false });
         layer._mbSeg[i] = mk;
         g.addLayer(mk);
       } else { layer._mbSeg[i].setLatLng(mid); layer._mbSeg[i].setIcon(icon); }
@@ -1178,7 +1227,7 @@ window.MB = window.MB || {};
     else bounds = layer.getBounds();
     if (bounds) {
       const c = bounds.getCenter();
-      latlng = L.latLng(lb.v === 'top' ? bounds.getNorth() : lb.v === 'bottom' ? bounds.getSouth() : c.lat,
+      latlng = MB.kit.latLng(lb.v === 'top' ? bounds.getNorth() : lb.v === 'bottom' ? bounds.getSouth() : c.lat,
         lb.h === 'left' ? bounds.getWest() : lb.h === 'right' ? bounds.getEast() : c.lng);
     } else {
       latlng = layer.getLatLng();
@@ -1198,13 +1247,13 @@ window.MB = window.MB || {};
       `font-size:${size}px;color:${color};` + (px < 3 ? 'visibility:hidden;' : '') +
       (lb.bg ? '' : 'background:transparent;border-color:transparent;text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;');
     hookHeld();
-    const icon = L.divIcon({ className: labelClass(layer), html: `<span class="mb-name-label" style="${css}">${MB.escapeHtml(m.name)}</span>`, iconSize: [0, 0] });
+    const icon = MB.kit.divIcon({ className: labelClass(layer), html: `<span class="mb-name-label" style="${css}">${MB.escapeHtml(m.name)}</span>`, iconSize: [0, 0] });
     if (layer._mbLabel) {
       layer._mbLabel.setLatLng(latlng);
       layer._mbLabel.setIcon(icon);
       if (!g.hasLayer(layer._mbLabel)) g.addLayer(layer._mbLabel);
     } else {
-      layer._mbLabel = L.marker(latlng, { icon, keyboard: false, pmIgnore: true, zIndexOffset: 500, bubblingMouseEvents: true }); // (the map has its clicks too while drawing: a point can go there)
+      layer._mbLabel = MB.kit.marker(latlng, { icon, keyboard: false, zIndexOffset: 500, bubblingMouseEvents: true }); // (the map has its clicks too while drawing: a point can go there)
       layer._mbLabel.on('click contextmenu', e => layer.fire(e.type, e)); // the name is its object: a click on it is a click on the object
       g.addLayer(layer._mbLabel);
     }
@@ -1230,7 +1279,7 @@ window.MB = window.MB || {};
     return ll.map(toArr);
   }
   function fromArr(a) {
-    if (Array.isArray(a) && typeof a[0] === 'number') return L.latLng(a[0], a[1]);
+    if (Array.isArray(a) && typeof a[0] === 'number') return MB.kit.latLng(a[0], a[1]);
     return a.map(fromArr);
   }
   function flattenLatLngs(ll) {
@@ -1262,27 +1311,24 @@ window.MB = window.MB || {};
   };
 
   MB.restoreFeature = function (d) {
-    const st = MB.toLeafletStyle(d.style);
+    const st = MB.pathStyle(d.style);
     let layer = null;
     switch (d.type) {
-      case 'marker': layer = L.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;
-      case 'text': layer = L.marker(fromArr(d.latlng), { textMarker: true, text: d.text || '' }); break;
-      case 'line': case 'measure-line': layer = L.polyline(fromArr(d.latlngs), st); break;
-      case 'ink': layer = L.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false, className: 'mb-ink mb-ink-' + ((d.style && d.style.ink) || 'pen') })); break; // (ink.js)
-      case 'polygon': case 'measure-area': layer = L.polygon(fromArr(d.latlngs), st); break;
+      case 'marker': layer = MB.kit.marker(fromArr(d.latlng), { icon: MB.markerIcon(d.style) }); break;
+      case 'text': layer = MB.kit.marker(fromArr(d.latlng), { textMarker: true, text: d.text || '' }); break;
+      case 'line': case 'measure-line': layer = MB.kit.polyline(fromArr(d.latlngs), st); break;
+      case 'ink': layer = MB.kit.polyline(fromArr(d.latlngs), Object.assign(st, { fill: false })); break; // (ink.js)
+      case 'polygon': case 'measure-area': layer = MB.kit.polygon(fromArr(d.latlngs), st); break;
       case 'rectangle': {
         // A turned rectangle (the drawing tool's three-point mode) is kept corner by corner: its bounding box would
         // straighten it on every undo, reload, duplicate or import. An upright one takes the box, as it always has.
         const all = flattenLatLngs(fromArr(d.latlngs));
         const ring = MB.rectRing(all); // the corners to keep, or null for the box
-        layer = L.rectangle(L.latLngBounds(all), st);
-        if (ring) {
-          layer.setLatLngs(ring.map(p => L.latLng(p.lat, p.lng)));
-          if (layer.pm) layer.pm._setAngle(MB.ringAngle(ring)); // so dragging a corner keeps it rectangular
-        }
+        layer = MB.kit.rectangle(MB.kit.latLngBounds(all), st);
+        if (ring) layer.setLatLngs(ring.map(p => MB.kit.latLng(p.lat, p.lng)));
         break;
       }
-      case 'circle': layer = L.circle(fromArr(d.latlng), Object.assign({ radius: d.radius }, st)); break;
+      case 'circle': layer = MB.kit.circle(fromArr(d.latlng), Object.assign({ radius: d.radius }, st)); break;
       case 'svg': layer = MB.buildSvgLayer(fromArr(d.latlng), d.svg); break;
     }
     if (!layer) return null;

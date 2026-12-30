@@ -1,5 +1,5 @@
 'use strict';
-// Text objects keep what they say: the box they live in is Geoman's and only exists on the map, so a text on a
+// Text objects keep what they say: the box they live in only exists on the map, so a text on a
 // hidden layer is read from the model (js/features.js), a text box just placed is no part of the project until it
 // holds something, pending typing is committed before anything saves or closes, and an empty box is only deleted
 // when the user emptied it.
@@ -13,9 +13,9 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 /* ---------------------------------------------------------------- a map with the project modules on it
- * Leaflet and Geoman as much as texts need: a marker whose text lives in a textarea that Geoman fills from the
- * layer's options when the layer first reaches the map, and empties into the options on every resize (exactly what
- * vendor/geoman does, and what used to leave a hidden layer's texts blank). */
+ * The map as much as texts need: a marker whose text lives in a textarea, filled from the layer's options when the
+ * layer first reaches the map - so the box of a text on a hidden layer is there and blank, which is what must never be
+ * read as its words. */
 function classList(start) {
   const set = new Set(start || []);
   return { add: c => set.add(c), remove: c => set.delete(c), contains: c => set.has(c), toggle: () => {} };
@@ -50,72 +50,46 @@ function app() {
     closeTooltip() { return this; }
   }
   // A textarea, as much of one as the box needs: its value, and listeners that events can be sent to.
+  const caret = { box: null, answer: x => ({ startContainer: caret.box, startOffset: x }) }; // (in the last box made)
   function textAreaEl() {
-    const ta = {
-      value: '', readOnly: true, style: {}, tagName: 'TEXTAREA', classList: classList(['pm-textarea']),
+    const ta = caret.box = {
+      value: '', readOnly: true, style: {}, tagName: 'TEXTAREA', classList: classList(['mb-text-box']),
       handlers: {},
       addEventListener(t, fn) { (ta.handlers[t] = ta.handlers[t] || []).push(fn); },
       removeEventListener(t, fn) { ta.handlers[t] = (ta.handlers[t] || []).filter(f => f !== fn); },
-      dispatch(t) { (ta.handlers[t] || []).slice().forEach(fn => fn({ type: t, target: ta })); },
+      dispatch(t, extra) {
+        const e = Object.assign({ type: t, target: ta, button: 0, stopPropagation() {}, preventDefault() {} }, extra || {});
+        (ta.handlers[t] || []).slice().forEach(fn => fn(e));
+        return e;
+      },
       focus() { focusEl(ta); }, blur() { if (kbd.el === ta) focusEl(null); }, select() {},
+      setSelectionRange(a, b) { ta.selectionStart = a; ta.selectionEnd = b; },
+      contains: n => n === ta,
       selectionStart: 0, selectionEnd: 0
     };
     return ta;
   }
-  // Geoman's L.PM.Edit.Text, with its own focus bookkeeping: _focusChange only fires pm:textfocus/pm:textblur when
-  // what it believes changes, and enable() calls it with no event - so a text put back into edit mode while its box
-  // keeps the keyboard is announced as a blur, and the blur that really follows never comes (vendor/geoman).
-  class TextEdit {
-    constructor(layer) { this._layer = layer; this.textArea = null; this._enabled = false; this._hasFocus = false; }
+  // The box the map draws for a text (js/mapkit/html.js: a textarea, and the `textBox` that reads and writes it), with
+  // the real editor put on it - js/edit/text.js is loaded into this sandbox below and handed the box, so what these
+  // cases drive is the app's own writing and not a stand-in for it: enable, disable, focus, blur, and the three
+  // events the box tells the app about itself in.
+  class TextBox {
+    constructor(layer) { this._layer = layer; this.area = null; }
     _initTextMarker() {
-      this.textArea = textAreaEl();
-      this._onFocus = e => this._focusChange(e);
-      this._onBlur = e => this._focusChange(e);
-      this._layer.once('add', () => this._createTextMarker()); // only the first time it reaches the map
+      this.area = textAreaEl();
+      this._layer.once('add', () => this._createTextMarker()); // filled the first time it reaches the map
     }
-    _createTextMarker() { if (this._layer.options.text) this.setText(this._layer.options.text); this._autoResize(); }
-    getText() { return this.textArea.value; }
-    setText(v) { if (v !== undefined) this.textArea.value = v; this._autoResize(); }
-    _autoResize() { this._layer.options.text = this.getText(); this._layer.fire('pm:textchange', { text: this.getText() }); }
-    enabled() { return this._enabled; }
-    enable() {
-      if (this._enabled) this.disable();
-      this._focusChange();
-      this.textArea.readOnly = false;
-      this.textArea.addEventListener('focus', this._onFocus);
-      this.textArea.addEventListener('blur', this._onBlur);
-      this._enabled = true;
-    }
-    // Geoman's own: its listeners go first, then it asks its bookkeeping with no event (a blur, as far as it is
-    // concerned), and it ends by focusing the box and giving the keyboard back to whatever had it - a real focus and
-    // a real blur on the box, which nothing of Geoman's is listening for any more.
-    disable() {
-      if (!this._enabled) return;
-      this.textArea.removeEventListener('focus', this._onFocus);
-      this.textArea.removeEventListener('blur', this._onBlur);
-      this._focusChange();
-      this.textArea.readOnly = true;
-      const was = kbd.el || body;
-      this.textArea.focus();
-      this.textArea.selectionStart = this.textArea.selectionEnd = 0;
-      was.focus();
-      this._enabled = false;
-    }
-    _focusChange(e) {
-      const had = this._hasFocus;
-      this._hasFocus = !!(e && e.type === 'focus');
-      if (!had !== !this._hasFocus) this._layer.fire(this._hasFocus ? 'pm:textfocus' : 'pm:textblur');
-    }
-    // what the user does: typing in the box, and the keyboard going into it and out of it again
-    type(v) { this.textArea.value = v; this._autoResize(); }
-    focus() { this.textArea.focus(); }
-    blur() { this.textArea.blur(); }
+    _createTextMarker() { if (this._layer.options.text) this.setText(this._layer.options.text); }
+    getText() { return this.area.value; }
+    setText(v) { if (v !== undefined) this.area.value = v == null ? '' : String(v); return this; }
+    // what the user does with the keyboard in the box: typing in it (the browser's own input event)
+    type(v) { this.area.value = v; this.area.dispatch('input'); }
   }
   class Marker extends Evented {
     constructor(latlng, options) {
       super();
       this._latlng = latlng; this.options = Object.assign({}, options); this._icon = null; this._map = null;
-      if (this.options.textMarker) { this.pm = new TextEdit(this); this.pm._initTextMarker(); }
+      if (this.options.textMarker) { this.textBox = new TextBox(this); this.textBox._initTextMarker(); MB.edit.text.attach(this); }
     }
     getLatLng() { return this._latlng; }
     setLatLng(ll) { this._latlng = ll; return this; }
@@ -144,17 +118,18 @@ function app() {
       this._on.delete(l);
       if (l.onRemove) l.onRemove(this);
       l._map = null;
-      if (l.pm && l.pm.textArea && kbd.el === l.pm.textArea) focusEl(null); // its box leaves the page with it
+      if (l.textBox && l.textBox.area && kbd.el === l.textBox.area) focusEl(null); // its box leaves the page with it
       l.fire('remove');
       return this;
     }
     getZoom() { return 12; }
+    getSize() { return { x: 800, y: 600 }; }
     getCenter() { return { lat: 1, lng: 2 }; }
     setView() { return this; }
     getPane() { return { appendChild() {} }; }
     getContainer() { return { classList: classList(), appendChild() {} }; }
   }
-  const L = {
+  const kit = {
     marker: (ll, o) => new Marker(ll, o),
     featureGroup: () => new Group(),
     latLng: (a, b) => (b === undefined ? { lat: a.lat, lng: a.lng } : { lat: a, lng: b }),
@@ -168,22 +143,20 @@ function app() {
     DomEvent: { stop() {}, stopPropagation() {}, on: (el, type, fn) => el.addEventListener(type, fn), off: (el, type, fn) => el.removeEventListener(type, fn) },
     Marker, Util: { falseFn: () => false }
   };
+  const heard = {}; // what the page's own window listens for
   const ctx = {
-    window: {}, L, console: { warn() {}, log() {}, error() {} }, Math, Date,
+    window: { MB: { kit }, addEventListener(t, fn) { (heard[t] = heard[t] || []).push(fn); }, removeEventListener() {} }, console: { warn() {}, log() {}, error() {} }, Math, Date,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
     document: {
       get activeElement() { return kbd.el; },
       hasFocus: () => kbd.window,
-      createElement: () => ({ style: {}, classList: classList(), appendChild() {} })
+      createElement: () => ({ style: {}, classList: classList(), appendChild() {} }),
+      // where in the words a point on the page is, as the browser answers it (the x of the click here)
+      caretRangeFromPoint: x => caret.answer(x)
     }
   };
   vm.createContext(ctx);
-  for (const f of ['js/util.js', 'js/store.js', 'js/features.js', 'js/project.js']) vm.runInContext(read(f), ctx, { filename: f });
-  // js/tools.js's patch of Geoman's text editing, run against the mock class (L.PM is given after the modules are
-  // loaded: js/features.js has a box-sizing patch of its own that only the real Geoman and a real browser can take).
-  L.PM = { Edit: { Text: { prototype: TextEdit.prototype } } };
-  const textPatch = (read('js/tools.js').match(/const TextEdit = L\.PM[\s\S]*?\n      \}\n/) || [])[0];
-  if (textPatch) vm.runInContext('(function () {\n' + textPatch + '\n})();', ctx, { filename: 'tools.js TextEdit patch' });
+  for (const f of ['js/util.js', 'js/store.js', 'js/edit/core.js', 'js/edit/text.js', 'js/features.js', 'js/project.js']) vm.runInContext(read(f), ctx, { filename: f });
   const MB = ctx.window.MB;
   const saves = [], toasts = [];
   MB.APP = { name: 'GenGIS', version: 'test' };
@@ -195,16 +168,24 @@ function app() {
   MB.toast = msg => toasts.push(msg);
   MB.map = new Map();
   MB.multi = new Set();
-  // the Text tool as js/tools.js has it, with what its pm:create handler calls stubbed out
+  // the Text tool as js/tools.js has it, with what MB.tools.created calls stubbed out
   MB.tools = {
     current: 'text', picks: t => t === 'select', set() {}, refreshDraw() {},
     shapes: { marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle' }
   };
   MB.rectDraw = { pending: null };
+  MB.drawDrag = { g: null }; // (a finger's drag: nothing is being dragged out here)
   MB.noteAdded = () => false;
   MB.ui = {};
   MB.scaler = { follow() {}, place() {}, attach() {}, detach() {} };
   MB.snap = { show() {}, hide() {} };
+  // The rest of the editor (js/edit/text.js is already there, loaded with the modules): nothing is dragged here, and
+  // selecting a text is what opens its box for writing, which is what the handles do for one (js/edit/handles.js).
+  Object.assign(MB.edit, {
+    busy: () => false,
+    snap: { last: null },
+    handles: { attach: l => { if (l.textBox && l.textBox.enable) l.textBox.enable(); }, detach() {}, refresh() {} }
+  });
   MB.data = null;
   MB.groupOf = () => null;
   MB.dropFromSelection = () => {};
@@ -214,26 +195,27 @@ function app() {
   MB.createLayer('Layer 1');
   MB.resetHistory();
   saves.length = 0; // (the first step of history schedules a save of its own)
-  // js/tools.js's own pm:create handler, the branch that makes an object out of what a draw tool drew (its `this` is
-  // MB.tools, as it is in the app: the handler is an arrow function inside init()).
-  const onCreate = read('js/tools.js').match(/MB\.map\.on\('pm:create', e => \{[\s\S]*?\n      \}\);/)[0];
+  // js/tools.js's own MB.tools.created: what makes an object of the project out of what a drawing tool drew.
+  const created = read('js/tools.js').match(/\n    created\(type, layer, info\) \{[\s\S]*?\n    \},/)[0];
   ctx.MB = MB;
-  vm.runInContext('(function () {\n' + onCreate + '\n}).call(MB.tools);', ctx, { filename: 'tools.js pm:create' });
+  vm.runInContext('Object.assign(MB.tools, {' + created + '});', ctx, { filename: 'js/tools.js (created)' });
 
-  // The Text tool placing a box, in Geoman's own order: the marker goes into the layer group and its box is focused
-  // before Geoman says the text exists, so the app never hears that first focus (vendor/geoman: _createMarker calls
-  // _createTextMarker(focus) and only then _fireCreate).
+  // The Text tool placing a box, in the app's own order (js/edit/draw.js): the marker is handed over as the object
+  // it is, and the box it is drawn with is asked for the keyboard the moment it is there, so the app does hear that
+  // first focus of a new box (an empty box remembers nothing: js/features.js, textWentIn).
   const placeText = () => {
-    const layer = L.marker(L.latLng(1, 2), { textMarker: true, text: '' });
+    const layer = kit.marker(kit.latLng(1, 2), { textMarker: true, text: '' });
     MB.groups[MB.activeLayer().id].addLayer(layer);
-    layer.pm.enable();
-    layer.pm.focus();
-    MB.map.fire('pm:create', { shape: 'Text', layer });
+    MB.tools.created('text', layer);
+    layer.textBox.enable();
+    layer.textBox.focus();
     return layer;
   };
   return {
-    MB, L, saves, toasts, placeText,
+    MB, saves, toasts, placeText,
+    windowHears: (t, e) => (heard[t] || []).forEach(fn => fn(e)),
     windowFocused: v => { kbd.window = v; },
+    caretAnswers: fn => { caret.answer = fn; }, // what the browser says of a point on the page
     focusPanel: () => panelControl.focus(), // the keyboard moved to a Properties control
     labels: () => Array.from(MB.history.undo, h => h.label),
     history: () => Array.from(MB.history.undo, h => h.json), // every step as it was saved
@@ -248,7 +230,7 @@ test('a text is read from its box only while it is on the map, from the model ot
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Hello world', style: MB.deepClone(MB.currentStyle) });
   assert.equal(MB.features.textOf(text), 'Hello world');
-  assert.equal(text.pm.getText(), 'Hello world', 'on a shown layer Geoman filled the box');
+  assert.equal(text.textBox.getText(), 'Hello world', 'on a shown layer the box is filled');
 
   MB.setLayerVisible(MB.activeLayer().id, false);
   assert.equal(MB.map.hasLayer(text), false, 'a hidden layer\'s objects are off the map');
@@ -257,7 +239,7 @@ test('a text is read from its box only while it is on the map, from the model ot
 
   // the box is the answer while it is on the map: what the user has typed, before any commit
   MB.setLayerVisible(MB.activeLayer().id, true);
-  text.pm.type('Typed');
+  text.textBox.type('Typed');
   assert.equal(MB.features.textOf(text), 'Typed');
 });
 
@@ -284,9 +266,9 @@ test('a text on a hidden layer keeps its words through a save and a rebuild (and
 
   // and showing the layer puts the words back on the map
   const again = MB.featureLayers[Object.keys(MB.featureLayers)[0]];
-  assert.equal(again.pm.getText(), '', 'off the map, Geoman has not filled the box yet');
+  assert.equal(again.textBox.getText(), '', 'off the map, the box is not filled yet');
   MB.setLayerVisible(MB.activeLayer().id, true);
-  assert.equal(again.pm.getText(), 'Hello world', 'shown: the box says what the text holds');
+  assert.equal(again.textBox.getText(), 'Hello world', 'shown: the box says what the text holds');
   assert.equal(MB.features.textOf(again), 'Hello world');
 });
 
@@ -335,8 +317,8 @@ test('placing a text and writing in it is one undo step: one undo removes it, re
   const a = app();
   const { MB } = a;
   const text = a.placeText();
-  text.pm.type('H');
-  text.pm.type('Hi there');
+  text.textBox.type('H');
+  text.textBox.type('Hi there');
   MB.commitDebounced.flush(); // the trailing commit of the typing
   assert.deepEqual(a.labels().slice(-1), ['text']);
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['Hi there']);
@@ -349,6 +331,218 @@ test('placing a text and writing in it is one undo step: one undo removes it, re
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['Hi there'], 'and redo brings it back with its words');
 });
 
+test('the box of a text the Text tool placed is open and has the keyboard, and closes when the keyboard leaves it', () => {
+  const a = app();
+  const { MB } = a;
+  const text = a.placeText();
+  assert.equal(text.textBox.enabled(), true, 'the box can be written in the moment the text is there');
+  assert.equal(text.textBox.hasFocus(), true, 'and it has the keyboard, so what is typed next goes into it');
+  text.textBox.type('Here');
+  MB.commitDebounced.flush();
+
+  // Nobody picked it: the keyboard leaving the box leaves a plain box behind. (An open box takes every press that
+  // lands in it, so one left open would swallow the click that places the next text: tests/e2e/text.spec.js.)
+  text.textBox.blur();
+  assert.equal(text.textBox.enabled(), false, 'the box of a text nobody picked is closed again');
+
+  // and the box of the picked text stays open, so clicking back into it is writing in it again
+  MB.selected = text;
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.blur();
+  assert.equal(text.textBox.enabled(), true, 'the picked text keeps a box that can be written in');
+});
+
+test('another window in front leaves the box of a text just placed open for what is typed next', () => {
+  const a = app();
+  const text = a.placeText();
+  text.textBox.type('Hel');
+  // what a window losing the keyboard does: the box hears a blur, and is still the page's active element
+  text.textBox.area.dispatch('blur');
+  assert.equal(text.textBox.enabled(), true, 'the box is still open');
+  assert.equal(text.textBox.hasFocus(), true, 'and the keyboard is still its own when the window is back');
+  text.textBox.area.dispatch('focus');
+  text.textBox.type('Hello');
+  text.textBox.blur(); // left for good
+  assert.equal(text.textBox.enabled(), false);
+  assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Hello']);
+});
+
+test('the browser\'s menu is let through to the words being written, and to nothing else', () => {
+  const a = app();
+  const text = a.MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Copy me', style: a.MB.deepClone(a.MB.currentStyle) });
+  const ta = text.textBox.area;
+  const menuOn = target => { let kept = false; a.windowHears('contextmenu', { target, stopPropagation() { kept = true; } }); return kept; };
+  assert.equal(menuOn(ta), false, 'a box that is only read: the object\'s menu');
+  a.MB.selectFeature(text);
+  assert.equal(menuOn(ta), false, 'picked, and nobody writing in it: still the object\'s');
+  let prevented = false;
+  ta.dispatch('mousedown', { button: 2, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true, 'and the press puts no caret in on the way');
+  text.textBox.focus();
+  assert.equal(menuOn(ta), true, 'written in: the event never reaches the map, which would prevent it');
+  assert.equal(menuOn({ tagName: 'DIV' }), false);
+});
+
+test('an empty box waits while another window is in front, and is decided when it is really left', () => {
+  // a text just placed
+  let a = app(), text = a.placeText();
+  const away = t => t.textBox.area.dispatch('blur'), back = t => t.textBox.area.dispatch('focus');
+  away(text);
+  assert.equal(a.MB.featureLayers[text.mb.id], text, 'the box is still there');
+  assert.equal(a.MB.features.isDraft(text), true);
+  back(text);
+  text.textBox.type('Copied');
+  text.textBox.blur();
+  assert.deepEqual(a.textsOf(a.MB.serializeProject()), ['Copied'], 'and takes the words the user came back with');
+
+  a = app(); text = a.placeText();
+  away(text); back(text);
+  text.textBox.blur();
+  assert.equal(a.MB.featureLayers[text.mb.id], undefined, 'left empty, it goes without a trace as before');
+  assert.equal(a.labels().length, 1);
+
+  // a text emptied to be written anew
+  a = app(); text = a.placeText();
+  text.textBox.type('Old');
+  a.MB.commitDebounced.flush();
+  text.textBox.type('');
+  away(text);
+  assert.equal(a.MB.featureLayers[text.mb.id], text, 'an emptied one waits as well');
+  assert.deepEqual(a.toasts, []);
+  back(text);
+  text.textBox.blur();
+  assert.equal(a.MB.featureLayers[text.mb.id], undefined);
+  assert.match(a.toasts.join(' '), /Undo brings it back/, 'and is a deletion once it is left');
+});
+
+test('a layer hidden while another window is in front takes the empty box on it along', () => {
+  const a = app();
+  const { MB } = a;
+  const text = a.placeText(), ta = text.textBox.area;
+  ta.dispatch('blur');
+  ta.handlers.blur = []; // the browser announces no blur while the page has not got the keyboard
+  MB.setLayerVisible(MB.activeLayer().id, false);
+  assert.equal(MB.featureLayers[text.mb.id], undefined);
+  assert.equal(MB.features.draft(), null);
+});
+
+test('picking a text opens its box and leaves the keyboard where it was', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Hello', style: MB.deepClone(MB.currentStyle) });
+  MB.selectFeature(text); // the Layers list, a search, the attribute table, Ctrl+D: every one of them comes here
+  assert.equal(text.textBox.enabled(), true, 'its box can be written in');
+  assert.equal(text.textBox.hasFocus(), false, 'and Backspace is still the object\'s, and L the Line tool');
+  text.textBox.focus(); // "Edit text" and the Text tool ask for it by themselves
+  assert.equal(text.textBox.hasFocus(), true);
+});
+
+test('the caret goes into a box that is only being read at the release, and only from a plain click', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Pick a place', style: MB.deepClone(MB.currentStyle) });
+  const ta = text.textBox.area;
+  // A press and the click it ends with, as the page sends them: the press is what says the box owes a caret, because
+  // it is also what picks the text and opens its box (js/edit/text.js).
+  const click = extra => {
+    ta.dispatch('mousedown', Object.assign({ clientX: 5, clientY: 0 }, extra || {}));
+    return ta.dispatch('click', Object.assign({ clientX: 5, clientY: 0 }, extra || {}));
+  };
+
+  // Held keys and other buttons leave the keyboard where it was: a Shift-click or a Ctrl-click adds the text to the
+  // selection, and Delete then has to reach the objects and not the box.
+  click({ shiftKey: true });
+  assert.equal(text.textBox.hasFocus(), false, 'Shift and a click: the keyboard stays with the map');
+  click({ ctrlKey: true });
+  assert.equal(text.textBox.hasFocus(), false, 'and Ctrl and a click too');
+  click({ button: 2 });
+  assert.equal(text.textBox.hasFocus(), false, 'and another button is no click at all');
+
+  // Nor does the click a drag of the map leaves behind: the press that began on the text panned it.
+  MB.map.dragging = { moved: () => true };
+  click();
+  assert.equal(text.textBox.hasFocus(), false, 'the click a pan leaves behind puts no caret in');
+  MB.map.dragging = { moved: () => false };
+
+  // A plain click: the caret goes in, where it was clicked (the press itself was the object's - js/mapkit/html.js
+  // prevents it, so no selection is dragged through the words).
+  click({ clientX: 4 });
+  assert.equal(text.textBox.hasFocus(), true, 'the box has the keyboard');
+  assert.deepEqual([ta.selectionStart, ta.selectionEnd], [4, 4], 'and the caret is where the words were clicked');
+  assert.equal(ta.readOnly, true, 'the box itself is still only being read: picking the text is what opens it');
+
+  // and under Select the click picks the text, which opens its box and leaves the keyboard alone: the same click
+  // then puts the caret where the words were clicked, and writing starts there in one go
+  text.textBox.blur();
+  ta.dispatch('mousedown', { clientX: 3, clientY: 0 });
+  MB.edit.handles.attach(text); // (what picking it does: js/edit/handles.js opens the box)
+  assert.equal(text.textBox.enabled(), true);
+  assert.equal(text.textBox.hasFocus(), false);
+  ta.dispatch('click', { clientX: 3, clientY: 0 });
+  assert.equal(text.textBox.hasFocus(), true);
+  assert.deepEqual([ta.selectionStart, ta.selectionEnd], [3, 3], 'the caret is where the words were clicked');
+
+  // a click inside a box the press found open is the browser's own: it put the caret in, and nothing here moves it
+  ta.selectionStart = ta.selectionEnd = 2;
+  click({ clientX: 9 });
+  assert.deepEqual([ta.selectionStart, ta.selectionEnd], [2, 2], 'the caret is left where the browser put it');
+});
+
+test('a browser that names the element around the box says nothing about the caret: it stays where it was', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Pick a place', style: MB.deepClone(MB.currentStyle) });
+  const ta = text.textBox.area;
+  const click = () => {
+    ta.selectionStart = ta.selectionEnd = 12; // the end of the words, where the caret was last
+    ta.dispatch('mousedown', { clientX: 5, clientY: 0 });
+    ta.dispatch('click', { clientX: 5, clientY: 0 });
+    return ta.selectionStart;
+  };
+  a.caretAnswers(() => ({ startContainer: { tagName: 'DIV' }, startOffset: 0 }));
+  assert.equal(click(), 12, 'offset 0 of the element around it is not the start of the words');
+  assert.equal(text.textBox.hasFocus(), true, 'and the box has the keyboard all the same');
+  a.caretAnswers(() => null);
+  assert.equal(click(), 12, 'no answer at all is the same');
+  a.caretAnswers(x => ({ startContainer: ta, startOffset: x }));
+  assert.equal(click(), 5, 'an answer in the box is where the caret goes');
+});
+
+test('a text reaching the map is filled from the model and styled again', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Shown again', style: MB.deepClone(MB.currentStyle) });
+  const styled = [];
+  const was = MB.applyTextStyle;
+  MB.applyTextStyle = l => { styled.push(l); return was(l); };
+  // A text hidden when the project was opened has no box at all until its layer is shown - the box is the element's -
+  // so the styling it was given then reached nothing, and the box the map draws now has to be given it again.
+  MB.setLayerVisible(MB.activeLayer().id, false);
+  styled.length = 0;
+  MB.setLayerVisible(MB.activeLayer().id, true);
+  assert.deepEqual(styled, [text], 'the box it is drawn with now is styled');
+  assert.equal(text.textBox.getText(), 'Shown again', 'and says what the text says');
+});
+
+test('a text removed while its box has the keyboard says nothing on its way out', () => {
+  const a = app();
+  const { MB } = a;
+  const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Taken away', style: MB.deepClone(MB.currentStyle) });
+  MB.commit('add text');
+  const steps = a.labels().length;
+  text.textBox.enable();
+  text.textBox.focus();
+  // The box is blurred as its element leaves the page. That blur is the removal's doing, not the user leaving the
+  // box, so nothing is saved for it and nothing is said.
+  MB.removeFeature(text.mb.id);
+  assert.equal(MB.featureLayers[text.mb.id], undefined, 'gone');
+  assert.deepEqual(a.labels().slice(steps), ['delete'], 'one step, and it is the deletion');
+  assert.deepEqual(a.toasts, [], 'nothing said about an emptied text');
+  MB.undo();
+  assert.deepEqual(a.textsOf(MB.serializeProject()), ['Taken away'], 'and undo brings it back with its words');
+});
+
 /* ---------------------------------------------------------------- the empty-on-blur rule */
 
 test('a text box given up empty leaves no trace: no object, no undo step, nothing saved', () => {
@@ -356,7 +550,7 @@ test('a text box given up empty leaves no trace: no object, no undo step, nothin
   const { MB } = a;
   const steps = a.labels().length;
   const text = a.placeText();
-  text.pm.blur();
+  text.textBox.blur();
   assert.equal(Object.keys(MB.featureLayers).length, 0, 'the box is gone');
   assert.equal(MB.features.draft(), null);
   assert.equal(a.labels().length, steps, 'no undo step');
@@ -367,13 +561,13 @@ test('a text box given up empty leaves no trace: no object, no undo step, nothin
 test('a text placed, written in and then emptied is removed: never left behind, off the map and unseen', () => {
   const a = app();
   const { MB } = a;
-  const text = a.placeText(); // (Geoman focused the box before it told the app the text exists)
-  text.pm.type('a');
+  const text = a.placeText(); // (the keyboard goes into its box as it is placed)
+  text.textBox.type('a');
   MB.commitDebounced.flush(); // the commit a moment after the typing: the text is part of the project now
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['a']);
 
-  text.pm.type(''); // Backspace
-  text.pm.blur();   // and clicked away: the Select tool, the map or Escape - each takes the keyboard out of the box
+  text.textBox.type(''); // Backspace
+  text.textBox.blur();   // and clicked away: the Select tool, the map or Escape - each takes the keyboard out of the box
   MB.flushEdits();
   assert.equal(Object.keys(MB.featureLayers).length, 0, 'the emptied text is gone, not kept as an object off the map');
   assert.deepEqual(a.textsOf(MB.serializeProject()), [], 'and nothing of it is saved');
@@ -388,13 +582,13 @@ test('emptying a text saves no blank step in between: one undo brings its words 
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Wrong', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
   const steps = a.labels().length;
-  text.pm.enable(); // the text selected for editing
-  text.pm.focus();
-  ['Wron', 'Wro', 'Wr', 'W', ''].forEach(v => text.pm.type(v)); // Backspace held down
+  text.textBox.enable(); // the text selected for editing
+  text.textBox.focus();
+  ['Wron', 'Wro', 'Wr', 'W', ''].forEach(v => text.textBox.type(v)); // Backspace held down
   assert.equal(MB.commitDebounced.flush(), false, 'no commit waits for an empty box: blur decides what it means');
   assert.equal(a.labels().length, steps, 'and no step was taken for it');
 
-  text.pm.blur(); // more than a moment later
+  text.textBox.blur(); // more than a moment later
   assert.deepEqual(a.labels().slice(-2), ['add text', 'delete'], 'its words, then the deletion: no blank step between');
   assert.ok(!a.history().some(json => json.includes('"text":""')), 'no step ever held the text blank');
   MB.undo();
@@ -405,7 +599,7 @@ test('a save between a new text\'s first character and its commit does not put i
   const a = app();
   const { MB } = a;
   const text = a.placeText();
-  text.pm.type('x');
+  text.textBox.type('x');
   // a save falling in this moment (one that was due, or a pan): it serializes the project as it stands
   assert.deepEqual(a.textsOf(MB.serializeProject()), [], 'the box being written in is no part of what is saved yet');
   assert.equal(MB.features.isDraft(text), true, 'and it is still a draft: only a commit takes it in');
@@ -421,10 +615,10 @@ test('a box written in and given up again leaves nothing behind, whatever a save
   MB.commit('add text');
   const steps = a.labels().length;
   const text = a.placeText();
-  text.pm.type('x');
+  text.textBox.type('x');
   MB.serializeProject(); // the save that lands between the character and its commit
-  text.pm.type('');      // Backspace
-  text.pm.blur();        // and away (Escape, a tool, the map)
+  text.textBox.type('');      // Backspace
+  text.textBox.blur();        // and away (Escape, a tool, the map)
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['First'], 'only the text that was really there');
   assert.equal(Object.keys(MB.featureLayers).length, 1);
   assert.equal(a.labels().length, steps, 'nothing of the box reached history');
@@ -435,7 +629,7 @@ test('going on to another text box saves the words of the one before it, and dro
   const a = app();
   const { MB } = a;
   const first = a.placeText();
-  first.pm.type('one'); // written in, not committed yet
+  first.textBox.type('one'); // written in, not committed yet
   const second = a.placeText();
   assert.equal(MB.features.isDraft(first), false, 'the first one\'s words are in the project now');
   assert.equal(MB.features.isDraft(second), true);
@@ -450,9 +644,8 @@ test('the box before it being saved never takes the new empty box into the proje
   const a = app();
   const { MB } = a;
   const first = a.placeText();
-  first.pm.type('one');
-  first.pm._hasFocus = false; // Geoman loses track of the first box: no blur of its own ever comes for it
-  const second = a.placeText();
+  first.textBox.type('one');
+  const second = a.placeText(); // straight on to another box, without leaving the first one first
   assert.equal(MB.features.isDraft(second), true, 'the new box is the draft from the moment it is made');
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['one'], 'and nothing empty went into the project');
   const step = a.history()[a.history().length - 1];
@@ -460,7 +653,6 @@ test('the box before it being saved never takes the new empty box into the proje
   assert.ok(!step.includes('"text":""'), 'and not the new empty box');
 
   // and a previous box left empty the same way is removed, not saved
-  second.pm._hasFocus = false;
   const steps = a.labels().length;
   const third = a.placeText();
   assert.equal(MB.featureLayers[second.mb.id], undefined, 'the empty box left no trace');
@@ -492,19 +684,19 @@ test('a text that was already empty is left alone when the user clicks away from
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: '', style: MB.deepClone(MB.currentStyle) }); // an older project's empty text
   MB.resetHistory();
   const steps = a.labels().length;
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.blur();
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.blur();
   assert.equal(MB.featureLayers[text.mb.id], text, 'still there');
   assert.equal(a.labels().length, steps, 'no undo step');
   assert.deepEqual(a.toasts, []);
 
   // written in and cleared again in the same breath: it is as empty as the user found it, so it stays
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.type('x');
-  text.pm.type('');
-  text.pm.blur();
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.type('x');
+  text.textBox.type('');
+  text.textBox.blur();
   assert.equal(MB.featureLayers[text.mb.id], text, 'still there');
   assert.deepEqual(a.toasts, []);
 });
@@ -514,10 +706,10 @@ test('a text the user empties is removed, undoably, and said so', () => {
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Wrong', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
-  text.pm.enable(); // the text selected for editing
-  text.pm.focus();
-  text.pm.type('');
-  text.pm.blur();
+  text.textBox.enable(); // the text selected for editing
+  text.textBox.focus();
+  text.textBox.type('');
+  text.textBox.blur();
   assert.equal(MB.featureLayers[text.mb.id], undefined, 'gone from the project');
   assert.deepEqual(a.labels().slice(-1), ['delete'], 'one undo step for the deletion');
   assert.match(a.toasts.join(' '), /Undo brings it back/, 'the toast says it can be undone');
@@ -525,29 +717,97 @@ test('a text the user empties is removed, undoably, and said so', () => {
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['Wrong'], 'undo brings it back with its words');
 });
 
+test('a text being written in is left before anything takes it off the map: its words stay, an empty box goes whole', () => {
+  // The browser blurs a box as it goes from the page, in the middle of its removal: an empty one would be removed a
+  // second time there, which the page answers with an error (tests/e2e/text.spec.js), and the words of any other
+  // would be saved in the step of what took them away. So by the time anything leaves the map, the box has been left.
+  const routes = {
+    'its layer hidden': MB => { MB.setLayerVisible(MB.activeLayer().id, false); MB.commit('layer visibility'); },
+    'its layer deleted': MB => { MB.removeLayer(MB.activeLayer().id); MB.commit('delete layer'); },
+    'hidden by itself': (MB, id) => MB.setFeatureVisible(id, false),
+    'moved to a hidden layer': (MB, id) => MB.moveFeatureToLayer(id, MB.createLayer('Other', { visible: false, activate: false }).id)
+  };
+  for (const [route, go] of Object.entries(routes)) {
+    for (const words of ['Typed', '']) {
+      const a = app();
+      const { MB } = a;
+      const text = a.placeText();
+      if (words) text.textBox.type(words); // (and nothing saved of it yet)
+      const remove = MB.map.removeLayer, held = [];
+      MB.map.removeLayer = function (l) { held.push(text.textBox.hasFocus()); return remove.call(this, l); };
+      go(MB, text.mb.id);
+      const what = route + (words ? ', written in' : ', still empty');
+      assert.ok(held.length && !held.includes(true), what + ': the keyboard has left the box first');
+      assert.equal(MB.features.draft(), null, what + ': no draft is left behind');
+      if (!words) { assert.equal(Object.keys(MB.featureLayers).length, 0, what + ': it goes without a trace'); continue; }
+      assert.equal(a.labels()[1], 'text', what + ': the words are a step of their own');
+      MB.undo();
+      assert.deepEqual(a.textsOf(MB.serializeProject()), ['Typed'], what + ': undoing the rest brings the text back');
+    }
+  }
+});
+
+test('leaving the box being written in looks at that box alone, however many objects are hidden or moved', () => {
+  const a = app();
+  const { MB } = a;
+  const other = MB.createLayer('Other', { activate: false }), N = 200, ids = [];
+  for (let i = 0; i < N; i++) {
+    const l = MB.restoreFeature({ type: 'text', name: 'T' + i, latlng: [1, 2], text: 'Words', zoom: { on: true, op: '>', level: 20 } });
+    ids.push(l.mb.id);
+  }
+  const written = MB.restoreFeature({ type: 'text', name: 'W', latlng: [1, 2], text: 'Written in' });
+  // every object looked at, from here on
+  let visits = 0;
+  MB.featureLayers = new Proxy(MB.featureLayers, { get(t, k) { visits++; return t[k]; } });
+  const visitsOf = fn => { visits = 0; fn(); return visits; };
+  for (const writing of [false, true]) {
+    if (writing) { MB.selectFeature(written); written.textBox.focus(); }
+    const where = writing ? 'with a box being written in' : 'with the keyboard elsewhere';
+    assert.ok(visitsOf(() => ids.forEach(id => MB.features.leaveText(f => f.mb.id === id))) <= 2 * N, where + ': asked for each object');
+    const objects = ids.map(id => MB.featureLayers[id]);
+    assert.ok(visitsOf(() => objects.forEach(MB.applyZoomDisplay)) <= 10 * N, where + ': the zoom rules after a zoom');
+  }
+  assert.equal(written.textBox.area.readOnly, false, 'none of them was the one being written in: its box is still open');
+  MB.moveFeatureToLayer(written.mb.id, other.id);
+  assert.equal(written.mb.layerId, other.id);
+  assert.equal(written.mb.text, 'Written in');
+});
+
+test('an undo with a text emptied and not left yet takes the emptying back, not the text', () => {
+  const a = app();
+  const { MB } = a;
+  const text = a.placeText();
+  text.textBox.type('Hello');
+  MB.commitDebounced.flush();
+  text.textBox.type('');
+  MB.undo();
+  assert.deepEqual(a.textsOf(MB.serializeProject()), ['Hello']);
+});
+
 test('typing in a text saves what it says; a box off the map never writes what it holds into the model', () => {
   const a = app();
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Start', style: MB.deepClone(MB.currentStyle) });
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.type('Start and more');
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.type('Start and more');
   assert.equal(text.mb.text, 'Start and more');
-  text.pm.blur();
+  text.textBox.blur();
   assert.equal(MB.serializeFeature(text).text, 'Start and more');
 
   // Off the map the box is out of date: what the Text field in Properties sets does not reach it (there is nothing
-  // on the map to set), so Geoman resizing it must not write the stale words back over the model.
+  // on the map to set), so anything the box says about itself from there must not write its stale words back over
+  // the model.
   MB.setLayerVisible(MB.activeLayer().id, false);
   MB.features.setText(text, 'Set in Properties');
-  text.pm._autoResize();
+  text.textBox.area.dispatch('input');
   assert.equal(text.mb.text, 'Set in Properties');
   assert.equal(MB.serializeFeature(text).text, 'Set in Properties');
 
   // and a text restored while its layer is hidden has a box that was never filled at all
   const kept = MB.restoreFeature({ type: 'text', latlng: [3, 4], text: 'Kept', style: MB.deepClone(MB.currentStyle) });
-  assert.equal(kept.pm.getText(), '', 'Geoman has not filled it: it has never been on the map');
-  kept.pm._autoResize();
+  assert.equal(kept.textBox.getText(), '', 'nothing has filled it: it has never been on the map');
+  kept.textBox.area.dispatch('input');
   assert.equal(kept.mb.text, 'Kept');
   assert.equal(MB.serializeFeature(kept).text, 'Kept');
 });
@@ -557,15 +817,15 @@ test('a save while an emptied box still has the keyboard does not write the text
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'hello', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.type(''); // cleared, with the keyboard still in the box
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.type(''); // cleared, with the keyboard still in the box
   assert.equal(MB.features.textOf(text), 'hello', 'a box being written in that holds nothing is not blank yet');
   assert.equal(text.mb.text, 'hello', 'the model keeps the words until the user leaves the box');
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['hello'], 'so a save landing now keeps them');
   assert.equal(MB.flushEdits(), false, 'and nothing is waiting to save it blank');
   // leaving the box is what decides: emptied on purpose, so the text goes
-  text.pm.blur();
+  text.textBox.blur();
   assert.equal(Object.keys(MB.featureLayers).length, 0);
   assert.match(a.toasts.join(' '), /Undo brings it back/);
 });
@@ -575,13 +835,13 @@ test('an empty text written in and cleared again is saved as the empty text it i
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: '', style: MB.deepClone(MB.currentStyle) });
   MB.resetHistory();
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.type('abc');
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.type('abc');
   MB.commitDebounced.flush();
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['abc']);
-  text.pm.type('');
-  text.pm.blur();
+  text.textBox.type('');
+  text.textBox.blur();
   assert.equal(MB.featureLayers[text.mb.id], text, 'it was empty when the user went into it, so it stays');
   assert.equal(text.mb.text, '', 'and it is the empty text it is now');
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['']);
@@ -592,15 +852,23 @@ test('clicking inside a text just written in still leaves the blur rule to the a
   const a = app();
   const { MB } = a;
   const text = a.placeText();
-  text.pm.type('abc');
+  text.textBox.type('abc');
   MB.commitDebounced.flush();
-  // A click inside the box selects the text and puts it back into edit mode: Geoman announces a blur although the
+  // A click inside the box selects the text and puts it back into edit mode: a blur comes although the
   // box never lost the keyboard, and no blur of its own ever follows it.
-  text.pm.enable();
+  // (The click has to reach the text for that: a box that keeps its clicks is one js/mapkit/html.js asks nobody about.)
+  const ta = text.textBox.area;
+  assert.equal(MB.selected, null, 'written in, and not picked');
+  assert.equal(ta._mbDisableClick, false, 'so the click in the box is let through to the text');
+  MB.tools.current = 'select'; // "Keep drawing tool active" off: the Text tool has handed over
+  text.fire('click', { originalEvent: {} });
+  assert.equal(MB.selected, text, 'which picks it, with the first click');
+  assert.equal(ta._mbDisableClick, true, 'and from then on a click in the box is the caret\'s alone');
+  assert.equal(text.textBox.hasFocus(), true, 'the keyboard never left it');
   assert.equal(MB.featureLayers[text.mb.id], text, 'the text is still there, with its words');
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['abc']);
-  text.pm.type('');
-  text.pm.blur();
+  text.textBox.type('');
+  text.textBox.blur();
   assert.equal(Object.keys(MB.featureLayers).length, 0, 'emptied and left: gone, not kept blank in the project');
   assert.match(a.toasts.join(' '), /Undo brings it back/);
   MB.undo();
@@ -613,8 +881,8 @@ test('the Text field in Properties sets the model, the layer options and the box
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'One', style: MB.deepClone(MB.currentStyle) });
   MB.features.setText(text, 'Two');
   assert.equal(text.mb.text, 'Two');
-  assert.equal(text.pm.getText(), 'Two');
-  assert.equal(text.options.text, 'Two', 'what Geoman fills the box with when it reaches the map again');
+  assert.equal(text.textBox.getText(), 'Two');
+  assert.equal(text.options.text, 'Two', 'what the box is filled with when it reaches the map again');
   MB.setLayerVisible(MB.activeLayer().id, false);
   MB.features.setText(text, 'Three');
   assert.equal(MB.serializeFeature(text).text, 'Three', 'and off the map the model is set');
@@ -627,7 +895,7 @@ test('a text emptied in Properties while it is off the map stays empty when it i
   MB.setFeatureVisible(text.mb.id, false); // its own eye turned off: the box leaves the map with "abc" in it
   MB.features.setText(text, ''); // the Text field in Properties cleared
   MB.setFeatureVisible(text.mb.id, true);
-  assert.equal(text.pm.getText(), '', 'shown again, the box does not get the old words back');
+  assert.equal(text.textBox.getText(), '', 'shown again, the box does not get the old words back');
   assert.equal(MB.serializeFeature(text).text, '', 'and nothing puts them back into what is saved');
 });
 
@@ -636,16 +904,16 @@ test('a text box counts as being typed in only while the box is live and the win
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'abc', style: MB.deepClone(MB.currentStyle) });
   assert.equal(MB.features.textFocused(), false, 'nothing is being typed in');
-  text.pm.enable(); // the text selected for editing (Geoman lets the box be typed in)
-  text.pm.focus();
+  text.textBox.enable(); // the text selected for editing (its box can be typed in)
+  text.textBox.focus();
   assert.equal(MB.features.textFocused(), true);
   a.windowFocused(false);
   assert.equal(MB.features.textFocused(), false, 'the app in the background: the caret stays, the keyboard does not');
   a.windowFocused(true);
-  text.pm.textArea.readOnly = true; // a box that is not being edited (Geoman makes it read-only again)
+  text.textBox.area.readOnly = true; // a box that is not being edited (it is read-only again)
   assert.equal(MB.features.textFocused(), false);
-  text.pm.textArea.readOnly = false;
-  text.pm.blur();
+  text.textBox.area.readOnly = false;
+  text.textBox.blur();
   assert.equal(MB.features.textFocused(), false);
 });
 
@@ -658,11 +926,11 @@ test('undo and redo with a text selected leave history as they found it, keyboar
     MB.restoreFeature({ type: 'marker', latlng: [3, 4], style: MB.deepClone(MB.currentStyle) });
     MB.commit('add marker');
     MB.selectFeature(text); // its box can be typed in now
-    text.pm.focus();
+    text.textBox.focus();
     if (where === 'panel') a.focusPanel(); // on to a control of Properties (Bold, a field)
 
-    // The rebuild takes the box off the map and Geoman says the text has left edit mode: neither is the user
-    // leaving a box, and a commit from either in the middle of this would push the state back as a step of its own.
+    // The rebuild takes the box off the map, which blurs it: that is not the user leaving a box, and a
+    // commit from it in the middle of this would push the state back as a step of its own.
     MB.undo();
     assert.deepEqual(a.labels(), ['initial', 'add text'], `${where}: the step was taken back, and none added`);
     assert.equal(MB.canRedo(), true, `${where}: and it can be redone`);
@@ -680,9 +948,9 @@ test('an existing text emptied and left raises nothing and leaves one step: the 
   MB.commit('add text');
   const steps = a.labels().length;
   MB.selectFeature(text);
-  text.pm.focus();
-  text.pm.type('');
-  text.pm.blur(); // (the box is taken off the map in the middle of this, which blurs it again)
+  text.textBox.focus();
+  text.textBox.type('');
+  text.textBox.blur(); // (the box is taken off the map in the middle of this, which blurs it again)
   assert.equal(Object.keys(MB.featureLayers).length, 0);
   assert.equal(a.labels().length, steps + 1, 'one step, not a removal running into itself');
   assert.deepEqual(a.labels().slice(-1), ['delete']);
@@ -692,9 +960,9 @@ test('typing the words back after emptying a box is saved all the same', () => {
   const a = app();
   const { MB } = a;
   const text = a.placeText();
-  text.pm.type('a');
-  text.pm.type('');  // Backspace, before the commit of the first character came
-  text.pm.type('a'); // and typed again: the same words, and still unsaved
+  text.textBox.type('a');
+  text.textBox.type('');  // Backspace, before the commit of the first character came
+  text.textBox.type('a'); // and typed again: the same words, and still unsaved
   assert.equal(MB.commitDebounced.pending()[0], 'text', 'a commit is waiting for it');
   assert.equal(MB.flushEdits(), true);
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['a'], 'so closing the page now keeps the words');
@@ -703,9 +971,9 @@ test('typing the words back after emptying a box is saved all the same', () => {
   const other = MB.restoreFeature({ type: 'text', latlng: [3, 4], text: 'hello', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
   MB.selectFeature(other);
-  other.pm.focus();
-  other.pm.type('hell');
-  other.pm.type('hello');
+  other.textBox.focus();
+  other.textBox.type('hell');
+  other.textBox.type('hello');
   assert.equal(MB.commitDebounced.pending()[0], 'text', 'a commit is waiting for that too');
 });
 
@@ -713,12 +981,12 @@ test('a commit while a new box has been written in and emptied again takes nothi
   const a = app();
   const { MB } = a;
   const text = a.placeText();
-  text.pm.type('a');
-  text.pm.type(''); // emptied again: the model keeps the words only until the box is left
+  text.textBox.type('a');
+  text.textBox.type(''); // emptied again: the model keeps the words only until the box is left
   MB.commit('something else'); // a commit from elsewhere settles any draft that holds something
   assert.equal(MB.features.isDraft(text), true, 'the box holds nothing, so it is still a draft');
   assert.deepEqual(a.textsOf(MB.serializeProject()), [], 'and nothing of it is in the project');
-  text.pm.blur();
+  text.textBox.blur();
   assert.equal(Object.keys(MB.featureLayers).length, 0, 'given up empty: no trace');
 });
 
@@ -727,8 +995,9 @@ test('undo commits typing that is still waiting: it takes that typing back, not 
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'One', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
-  text.pm.focus();
-  text.pm.type('One two'); // the commit a moment later has not come yet
+  text.textBox.enable(); // selected, so its box is open for writing
+  text.textBox.focus();
+  text.textBox.type('One two'); // the commit a moment later has not come yet
   MB.undo();
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['One'], 'the typing is what the undo took back');
   MB.redo();
@@ -760,7 +1029,7 @@ test('the debounced commit can be flushed: the waiting call happens now, and onl
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'One', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
   const steps = a.labels().length;
-  text.pm.type('One more');
+  text.textBox.type('One more');
   assert.equal(a.labels().length, steps, 'the commit is still waiting');
   assert.equal(MB.flushEdits(), true);
   assert.deepEqual(a.labels().slice(-1), ['text']);
@@ -773,17 +1042,17 @@ test('emptying a box drops the commit its typing armed, and only that one', () =
   const { MB } = a;
   const text = MB.restoreFeature({ type: 'text', latlng: [1, 2], text: 'Wrong', style: MB.deepClone(MB.currentStyle) });
   MB.commit('add text');
-  text.pm.enable();
-  text.pm.focus();
-  text.pm.type('Wron');
+  text.textBox.enable();
+  text.textBox.focus();
+  text.textBox.type('Wron');
   assert.equal(MB.commitDebounced.pending()[0], 'text', 'the typing armed a commit');
-  text.pm.type('');
+  text.textBox.type('');
   assert.equal(MB.commitDebounced.pending(), null, 'the commit of the words just deleted is dropped');
 
   // a commit waiting for something else is left alone: the debounce is shared with styling, moving and labeling
   MB.applyStyle(text, { textColor: '#ff0000' });
   assert.equal(MB.commitDebounced.pending()[0], 'style');
-  text.pm.type('');
+  text.textBox.type('');
   assert.equal(MB.commitDebounced.pending()[0], 'style', 'the style commit still stands');
 });
 
@@ -797,9 +1066,9 @@ test('redo commits typing that is still waiting first: it is never thrown away b
   MB.undo();
   assert.equal(MB.canRedo(), true);
   const live = MB.featureLayers[Object.keys(MB.featureLayers)[0]];
-  live.pm.enable();
-  live.pm.focus();
-  live.pm.type('One two'); // typed, its commit still waiting
+  live.textBox.enable();
+  live.textBox.focus();
+  live.textBox.type('One two'); // typed, its commit still waiting
   MB.redo();
   assert.deepEqual(a.textsOf(MB.serializeProject()), ['One two'], 'the typing stands');
   assert.equal(MB.canRedo(), false, 'and what could be redone is gone, as after any other change');
@@ -815,7 +1084,7 @@ test('every path that saves, closes or replaces the project commits pending typi
   assert.match(desktop, /D\.onFlush\(async \(\) => \{ MB\.flushEdits\(\);/, 'the desktop window closing');
   assert.match(desktop, /addEventListener\('pagehide', \(\) => \{\n    MB\.flushEdits\(\);/, 'and the file written as the page goes');
   const cloud = read('js/cloudsync.js');
-  assert.match(cloud, /if \(open\) MB\.flushEdits\(\);[\s\S]*?const localChanged =/, 'before a cloud copy decides whether this device has changes');
+  assert.match(cloud, /if \(open\) \{ if \(!MB\.features\.textFocused\(\)\) MB\.features\.leaveText\(\); MB\.flushEdits\(\); \}[\s\S]*?const localChanged =/, 'before a cloud copy decides whether this device has changes');
   assert.match(cloud, /if \(mine && MB\.features\.textFocused\(\)\) continue;/, 'and no cloud copy replaces the project while a text is being typed in');
   // the copy is fetched before it replaces anything: typing is checked again, and the pending commit taken, before
   // the first thing of that copy is written (tests/cloudsync.test.js drives the round itself)
@@ -834,70 +1103,85 @@ test('a draft text is only taken into the project by a commit, never by a save',
   assert.doesNotMatch(project, /settleDraft/);
 });
 
-/* ---------------------------------------------------------------- the Text tool does not re-arm itself */
+/* ---------------------------------------------------------------- a text being written in stays in sight
+ * js/edit/text.js alone, on a map that is a plane of pixels 400 wide: a resize keeps its center, and a box is put on
+ * its new place with the next frame, as in the app. (With a real keyboard's sizes: tests/e2e/mobile.spec.js.) */
 
-test('Geoman\'s text tool only re-arms itself while Text is the tool', () => {
-  const tools = read('js/tools.js');
-  const patch = tools.match(/const TextDraw = L\.PM[\s\S]*?\n      \}\n/)[0];
-  const proto = { enable() { this.enabled = true; }, _createMarker() { this.made = true; }, _showHintMarkerAfterMoving() { this.rearmed = true; } };
-  const L = { PM: { Draw: { Text: { prototype: proto } } } };
-  const MB = { tools: { current: 'select', textWaits: false } };
-  vm.runInNewContext(patch, { L, MB });
+function onSmallerMap({ at, lines = 1, turn = 0, caret }) {
+  const P = (x, y) => ({ x, y, add: b => P(x + b.x, y + b.y), subtract: b => P(x - b.x, y - b.y), distanceTo: b => Math.hypot(x - b.x, y - b.y) });
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const words = Array.from({ length: lines }, (_, i) => 'Line ' + (i + 1)).join('\n'), a = turn * Math.PI / 180;
+  let height = 600, center = P(0, 0), drawn = { height, center }, frames = [], told = null, moves = 0;
+  const place = P(0, at - 300), on = {};
+  const screen = (c, h) => P(place.x - c.x + 200, place.y - c.y + h / 2);
+  const map = {
+    on(type, fn) { told = fn; }, getSize: () => ({ x: 400, y: height }), getCenter: () => center,
+    getContainer: () => ({ getBoundingClientRect: () => rect(0, 0, 400, height), querySelectorAll: () => [] }),
+    toScreen: () => screen(center, height), fromLevel: p => P(p.x + center.x - 200, p.y + center.y - height / 2),
+    project: p => p, unproject: p => p, setView(c) { center = c; moves++; frames.unshift({ fn: draw }); }
+  };
+  const draw = () => { drawn = { height, center }; };
+  const ta = {
+    value: words, readOnly: true, selectionEnd: caret === 'start' ? 0 : words.length, offsetWidth: 60, offsetHeight: lines * 20,
+    style: {}, classList: { add() {}, remove() {} }, addEventListener(type, fn) { (on[type] = on[type] || []).push(fn); },
+    getBoundingClientRect() {
+      const c = screen(drawn.center, drawn.height), w = Math.abs(60 * Math.cos(a)) + Math.abs(lines * 20 * Math.sin(a));
+      const h = Math.abs(60 * Math.sin(a)) + Math.abs(lines * 20 * Math.cos(a));
+      return rect(c.x - w / 2, c.y - h / 2, w, h);
+    }
+  };
+  const ctx = {
+    window: {}, document: { activeElement: ta, getElementById: () => null }, getComputedStyle: () => ({ transform: '' }),
+    DOMMatrix: function () { Object.assign(this, { a: Math.cos(a), b: Math.sin(a), c: -Math.sin(a), d: Math.cos(a) }); },
+    requestAnimationFrame(fn) { const f = { fn }; frames.push(f); return f; },
+    cancelAnimationFrame(f) { frames = frames.filter(x => x !== f); }
+  };
+  const marker = { textBox: { area: ta }, fire() {}, getLatLng: () => place };
+  ctx.window.MB = { map };
+  vm.runInNewContext(read('js/edit/text.js'), ctx);
+  ctx.window.MB.edit.text.attach(marker);
+  marker.textBox.enable();
+  on.focus.forEach(fn => fn());
+  return {
+    resize(h) { height = h; frames.unshift({ fn: draw }); told(); },
+    frame() { const now = frames; frames = []; now.forEach(f => f.fn()); },
+    settle() { for (let i = 0; i < 8; i++) this.frame(); },
+    look(c) { center = P(center.x, center.y + c); frames.unshift({ fn: draw }); },
+    box: () => { const b = ta.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; },
+    moves: () => moves
+  };
+}
 
-  // the mouse moves after another tool was chosen: Geoman's pending listener must do nothing
-  proto._showHintMarkerAfterMoving({ latlng: { lat: 1, lng: 2 } });
-  assert.equal(proto.rearmed, undefined, 'no re-arming under another tool');
-  MB.tools.current = 'text';
-  proto._showHintMarkerAfterMoving({ latlng: { lat: 1, lng: 2 } });
-  assert.equal(proto.rearmed, true, 'with Text chosen it re-arms as Geoman means it to');
-  // and never while the tool waits for a hidden layer to be shown
-  proto.rearmed = undefined;
-  MB.tools.textWaits = true;
-  proto._showHintMarkerAfterMoving({ latlng: { lat: 1, lng: 2 } });
-  assert.equal(proto.rearmed, undefined);
-  // nor when the tool is armed already: Text chosen again before the pointer crossed the map, and the pending move
-  // arriving after it (enabling it twice leaves a cursor marker on the map that nothing takes off)
-  MB.tools.textWaits = false;
-  proto._enabled = true;
-  proto._showHintMarkerAfterMoving({ latlng: { lat: 1, lng: 2 } });
-  assert.equal(proto.rearmed, undefined, 'the tool is armed: nothing to re-arm');
-  proto._enabled = false;
-  proto._showHintMarkerAfterMoving({ latlng: { lat: 1, lng: 2 } });
-  assert.equal(proto.rearmed, true);
+test('a map that gets smaller again just after it was moved for the text is moved again', () => {
+  const g = onSmallerMap({ at: 580 });
+  g.resize(400);
+  g.frame(); g.frame(); // moved here, and the box still stands where it was, under the edge
+  assert.equal(g.moves(), 1);
+  assert.ok(g.box()[1] > 400, 'not put on its new place yet');
+  g.resize(300);
+  g.settle();
+  assert.ok(g.box()[0] >= 0 && g.box()[1] <= 292, 'in sight at the end: ' + g.box());
+  // and once the boxes stand where they belong the map is the user's again
+  const before = g.moves();
+  g.look(900);
+  g.settle();
+  g.resize(250);
+  g.settle();
+  assert.equal(g.moves(), before, 'a text the map was moved away from does not pull it back');
 });
 
-test('only the app takes an empty text box off the map: Geoman\'s own removeIfEmpty is off', () => {
-  const draw = read('js/tools.js').match(/drawOptions\(\) \{[\s\S]*?\n    \},/)[0];
-  assert.match(draw, /textOptions: \{ focusAfterCreate: true, removeIfEmpty: false \}/,
-    'Geoman must not remove a text behind the project\'s back: the project would keep it, unseen and off the map');
-});
-
-/* ---------------------------------------------------------------- the vendored Geoman these fixes read */
-
-test('the app tells Geoman when the box it just put back into edit mode already has the keyboard', () => {
-  // Without this, Geoman believes the box is not focused (enable() asks its own bookkeeping with no event), so the
-  // blur it would fire when the box is really left never comes - and with it nothing the app decides there.
-  const tools = read('js/tools.js');
-  assert.match(tools, /const TextEdit = L\.PM && L\.PM\.Edit && L\.PM\.Edit\.Text && L\.PM\.Edit\.Text\.prototype;/);
-  assert.match(tools, /if \(this\.textArea && !this\._hasFocus && document\.activeElement === this\.textArea\) this\._focusChange\(\{ type: 'focus' \}\);/);
-
-  // Geoman is vendored: a version that renames either of these needs the patch above looked at again.
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('this._safeToCacheDragState=!0,this._focusChange()'), 'enable() still asks with no event');
-  assert.ok(geoman.includes('_focusChange(e={}){let t=this._hasFocus;this._hasFocus=e.type==="focus"'), 'and _hasFocus is still what it keeps');
-  assert.ok(geoman.includes('this._fireTextFocus()'), 'with pm:textfocus fired from there');
-});
-
-test('Geoman still fills a text box on the first add only, and empties it into the layer options on resize', () => {
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('this._layer.once("add",this._createTextMarker,this)'), 'the box is filled when the layer first reaches the map');
-  assert.ok(geoman.includes('this._layer.options.text&&this.setText(this._layer.options.text)'), 'from the layer\'s own options');
-  assert.ok(geoman.includes('this._layer.options.text=this.getText(),this._fireTextChange(this.getText())'), 'and every resize writes the box back into them');
-  assert.ok(geoman.includes('_showHintMarkerAfterMoving(e){this.enable()'), 'the text tool still re-arms itself on the next mouse move');
-  assert.ok(geoman.includes('enabled(){return this._enabled}'), 'and still keeps whether it is armed in _enabled');
-  assert.ok(geoman.includes('!this.getText()&&this.options.removeIfEmpty&&this.remove()'), 'an empty box is Geoman\'s to remove only with removeIfEmpty on');
-  // the box of a text just drawn is focused before Geoman says the text exists: the app never hears that first focus
-  const end = geoman.indexOf('_showHintMarkerAfterMoving(e){');
-  const create = geoman.slice(geoman.lastIndexOf('_createMarker(e){', end), end);
-  assert.ok(create.indexOf('_createTextMarker(') < create.indexOf('_fireCreate('), 'still focused before pm:create');
+test('of a turned text taller than the map, the line being written is where its lines really are', () => {
+  const end = (turn, caret) => { const g = onSmallerMap({ at: 300, lines: 20, turn, caret }); g.resize(200); g.settle(); return g; };
+  assert.deepEqual(end(0, 'start').box(), [8, 408], 'upright, the first line: from the top');
+  assert.deepEqual(end(0).box(), [-208, 192], 'the last one: to the bottom');
+  assert.deepEqual(end(180).box(), [8, 408], 'upside down the last line is at the top');
+  assert.deepEqual(end(180, 'start').box(), [-208, 192], 'and the first at the bottom');
+  const g = onSmallerMap({ at: 300, lines: 1, turn: 90 }), tall = onSmallerMap({ at: 160, lines: 1, turn: 90 });
+  g.resize(200); g.settle();
+  assert.equal(g.moves(), 0, 'a standing one that fits and is in sight stays');
+  tall.resize(200); tall.settle(); // (its middle comes to stand at the edge of the smaller map)
+  assert.ok(tall.box()[0] >= 8, 'and is brought into sight where it is not: ' + tall.box());
+  const low = onSmallerMap({ at: 300, lines: 1, turn: 90 });
+  low.resize(50); low.settle();
+  assert.equal(low.moves(), 0, 'one taller than the map leaves it alone');
 });

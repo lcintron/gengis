@@ -10,13 +10,11 @@ const MAX_TILES = 6000;
 const SHELL = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css',
-  './js/util.js', './js/native.js', './js/tooltipdelay.js', './js/store.js', './js/features.js', './js/fillpatterns.js', './js/tools.js', './js/ink.js', './js/scaletool.js', './js/geometry.js', './js/search.js', './js/storage.js', './js/projectstore.js', './js/desktopfiles.js', './js/browserfiles.js', './js/oauth.js', './js/cloud-onedrive.js', './js/cloud-gdrive.js', './js/cloudsync.js', './js/cloudui.js',
-  './js/scale.js', './js/clock.js', './js/settings.js', './js/mapsources.js', './js/contextmenu.js', './js/presenter.js', './js/cast.js', './js/datalayers.js', './js/frequencies.js', './js/adsb.js', './js/declination.js', './js/shapes.js', './js/icons.js', './js/grids.js', './js/mgrs.js', './js/ais.js', './js/mavlink.js', './js/tracklogs.js', './js/mavlogs.js', './js/betaflight.js', './js/importstyle.js', './js/attrtable.js', './js/fileimports.js', './js/places.js', './js/locate.js', './js/project.js', './js/offline.js', './js/busy.js', './js/tiles.js', './js/export.js', './js/ui.js', './js/app.js',
+  './js/mapkit/class.js', './js/mapkit/geo.js', './js/mapkit/model.js', './js/mapkit/control.js', './js/mapkit/map.js', './js/mapkit/html.js', './js/mapkit/picture.js', './js/mapkit/basemap.js', './js/mapkit/terrain.js', './js/mapkit/draw.js',
+  './js/util.js', './js/native.js', './js/store.js', './js/features.js', './js/fillpatterns.js', './js/tools.js', './js/ink.js', './js/scaletool.js', './js/geometry.js', './js/edit/core.js', './js/edit/handles.js', './js/edit/text.js', './js/edit/draw.js', './js/search.js', './js/storage.js', './js/projectstore.js', './js/desktopfiles.js', './js/browserfiles.js', './js/oauth.js', './js/cloud-onedrive.js', './js/cloud-gdrive.js', './js/cloudsync.js', './js/cloudui.js',
+  './js/scale.js', './js/clock.js', './js/settings.js', './js/mapsources.js', './js/contextmenu.js', './js/presenter.js', './js/cast.js', './js/datalayers.js', './js/frequencies.js', './js/adsb.js', './js/declination.js', './js/shapes.js', './js/icons.js', './js/grids.js', './js/mgrs.js', './js/ais.js', './js/mavlink.js', './js/tracklogs.js', './js/mavlogs.js', './js/betaflight.js', './js/importstyle.js', './js/attrtable.js', './js/fileimports.js', './js/places.js', './js/locate.js', './js/compass.js', './js/project.js', './js/offline.js', './js/busy.js', './js/tiles.js', './js/elevation.js', './js/elevstore.js', './js/terrainui.js', './js/export.js', './js/ui.js', './js/testhooks.js', './js/app.js',
   './data/places.js', './data/icons.js',
-  './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css',
-  './vendor/leaflet/images/marker-icon.png', './vendor/leaflet/images/marker-icon-2x.png', './vendor/leaflet/images/marker-shadow.png',
-  './vendor/leaflet/images/layers.png', './vendor/leaflet/images/layers-2x.png',
-  './vendor/geoman/leaflet-geoman.min.js', './vendor/geoman/leaflet-geoman.css',
+  './vendor/maplibre/maplibre-gl-csp.js', './vendor/maplibre/maplibre-gl-csp-worker.js', './vendor/maplibre/maplibre-gl.css',
   './vendor/polygon-clipping/polygon-clipping.umd.min.js',
   './vendor/html-to-image/html-to-image.js',
   './icons/icon.svg', './icons/logo.svg', './icons/logo-on-dark.svg', './icons/favicon.ico', './icons/favicon-32.png',
@@ -122,7 +120,10 @@ self.addEventListener('fetch', e => {
     const keep = req.destination === 'image'; // a tile on the map (preloads and area downloads come from fetch())
     e.respondWith((async () => {
       if (await hasOfflineAreas()) {
-        const pinned = await (await cacheOf(OFFLINE_CACHE)).match(req.url);
+        // Looked in without being opened: opening a cache creates it, and the answer above is a few seconds old, so
+        // a tile drawn just after the app deleted that cache (its last area, or the clean-up at start-up) would make
+        // it again - empty - and every tile from then on would be looked up in an empty cache.
+        const pinned = await caches.match(req.url, { cacheName: OFFLINE_CACHE });
         if (pinned) return pinned;
       }
       const cache = await cacheOf(TILE_CACHE);

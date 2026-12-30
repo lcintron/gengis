@@ -33,12 +33,12 @@ window.MB = window.MB || {};
 
   MB.ui = {};
 
-  // Map tiles fade in (Leaflet's default) or appear the moment they are ready (Settings > Interface, to compare).
+  // Map tiles appear the moment they are ready (the default) or fade in (Settings > Interface).
+  const TILE_FADE_MS = 200;
   MB.applyTileFade = function () {
     if (!MB.map) return;
-    const on = !(MB.settings && MB.settings.tileFade === false) && L.Browser.any3d;
-    MB.map._fadeAnimated = on;
-    MB.map.getContainer().classList.toggle('leaflet-fade-anim', on);
+    const on = !!(MB.settings && MB.settings.tileFade === true) && MB.kit.Browser.any3d;
+    MB.map.setTileFade(on ? TILE_FADE_MS : 0);
   };
 
   /* ---------- sliders: a number box with - and + beside each ----------
@@ -111,7 +111,7 @@ window.MB = window.MB || {};
   MB.ui.showSlider = range => { if (range && range._mbShow) range._mbShow(); };
   function enhanceSliders(root) { (root.matches && root.matches('input[type="range"]') ? [root] : root.querySelectorAll ? root.querySelectorAll('input[type="range"]') : []).forEach(stepper); }
   new MutationObserver(list => list.forEach(r => r.addedNodes.forEach(n => {
-    if (n.nodeType === 1 && !(n.closest && n.closest('.leaflet-pane'))) enhanceSliders(n);
+    if (n.nodeType === 1 && !(n.closest && n.closest('.mb-pane'))) enhanceSliders(n);
   }))).observe(document.body, { childList: true, subtree: true });
   enhanceSliders(document.body);
 
@@ -386,6 +386,7 @@ window.MB = window.MB || {};
       case 'export': MB.exportMap.open(); break;
       case 'install': if (MB.installPrompt) { MB.installPrompt.prompt(); MB.installPrompt = null; $('#installBtn').classList.add('hidden'); } break;
       case 'about': openDialog($('#aboutDialog')); break;
+      case 'north': MB.compass.faceNorth(); break;
       case 'present': MB.presenter.enter(); break;
       case 'cast': MB.cast.open(); break;
       case 'apis': MB.settingsDialog.open(); break;
@@ -462,7 +463,7 @@ window.MB = window.MB || {};
     tb.classList.remove('docked'); wrap.classList.remove('tb-docked'); tb.style.transform = '';
     // the bottom corner on the toolbar's own side holds the readouts (the coordinates, the clock, a legend, the
     // scale bar): room for whatever is there
-    const corner = $('.leaflet-bottom.leaflet-' + (wrap.classList.contains('tb-right') ? 'right' : 'left'), wrap);
+    const corner = $('.mb-bottom.mb-' + (wrap.classList.contains('tb-right') ? 'right' : 'left'), wrap);
     const below = Math.max(CORNER_ROOM, corner ? corner.offsetHeight + 12 : 0);
     const room = wrap.clientHeight - tb.offsetTop - below, need = tb.offsetHeight;
     if (need <= room) return;
@@ -479,7 +480,7 @@ window.MB = window.MB || {};
   // bar shortens so it fits beside the coordinates and the credits. The track-log bar is then lifted clear of the
   // taller of the two corners it crosses (--dock-h, read by its CSS).
   const NARROW_MAP = 560; // px of map width: below it the right column has room for the scale bar only
-  const BOTTOM_CORNERS = ['.leaflet-bottom.leaflet-left', '.leaflet-bottom.leaflet-right'];
+  const BOTTOM_CORNERS = ['.mb-bottom.mb-left', '.mb-bottom.mb-right'];
 
   // How much the time bar must clear: the corners under it, as they are now (a legend or the loading line showing, a
   // docked toolbar having moved one of them aside). Measured last in a fit pass, after the toolbar has taken its place.
@@ -986,6 +987,15 @@ window.MB = window.MB || {};
     }
   }
 
+  // Whether a place is on the screen now. North-up and flat that is the box the view covers; a turned or tilted view
+  // does not fill the box around it, whose corners are off the screen.
+  function onScreen(latlng) {
+    const map = MB.map;
+    if (!map.getBearing() && !map.getPitch()) return map.getBounds().contains(latlng);
+    const p = map.toScreen(latlng), size = map.getSize();
+    return p.x >= 0 && p.y >= 0 && p.x <= size.x && p.y <= size.y;
+  }
+
   function objectClick(e, item) {
     const fid = item.dataset.fid, f = MB.featureLayers[fid];
     if (!f) return;
@@ -1001,7 +1011,7 @@ window.MB = window.MB || {};
       if (e.shiftKey) { selectFromList(f, true); return; }
       selectFromList(f);
       const c = MB.featureCenter(f);
-      if (c && !MB.map.getBounds().contains(c)) MB.zoomToFeature(f);
+      if (c && !onScreen(c)) MB.zoomToFeature(f);
     }
   }
 
@@ -1450,7 +1460,8 @@ window.MB = window.MB || {};
       const val = iu.fromMeters(f.getRadius());
       r.innerHTML = `<div class="row"><label>Radius</label><input type="number" id="propRadius" min="0.0001" step="any" value="${+val.toFixed(iu.label === 'NM' ? 3 : 2)}"><span class="unit">${iu.label}</span></div>`;
       panel.appendChild(r);
-      $('#propRadius', panel).addEventListener('change', e => { const v = iu.toMeters(+e.target.value); if (v > 0) { f.setRadius(v); MB.updateTooltip(f); MB.ui.renderMeasureBox(); MB.commit('radius'); } });
+      // (and the knob on its edge moves to the edge it has now, as the angle field above puts the corners out again)
+      $('#propRadius', panel).addEventListener('change', e => { const v = iu.toMeters(+e.target.value); if (v > 0) { f.setRadius(v); MB.updateTooltip(f); MB.ui.renderMeasureBox(); MB.refreshEdit(f); MB.commit('radius'); } });
     }
     panel.appendChild(attrForm(f)); // last: the object's data, after how it looks
 
@@ -1633,7 +1644,7 @@ window.MB = window.MB || {};
     if (MB.measureLabelText(f)) { MB.updateTooltip(f); return; } // its tooltip is its measurement label (placed by the name label)
     if (f.getTooltip()) f.unbindTooltip();
     const labelShown = MB.labelTypes.includes(f.mb.type) && MB.getLabel(f).show;
-    if (f.mb.name && !labelShown) f.bindTooltip(esc(f.mb.name), { // (text: Leaflet sets a tooltip's string as HTML)
+    if (f.mb.name && !labelShown) f.bindTooltip(esc(f.mb.name), { // (escaped: a tooltip's string is set as HTML)
       direction: 'top', className: 'mb-name-tip', offset: f.mb.type === 'marker' ? [0, MB.markerShape(f.mb.style) === 'pin' ? -30 : -4] : [0, 0] });
   }
   MB.ui.bindNameTip = bindNameTip;
@@ -1669,7 +1680,7 @@ window.MB = window.MB || {};
     const m = f.mb, z = m.zoom || {};
     const wrap = document.createElement('div');
     wrap.className = 'section zoom-display';
-    const zoomNow = () => MB.snapZoom(MB.map.getZoom()); // the map settles on quarter levels
+    const zoomNow = () => MB.snapZoom(MB.chosenZoom()); // the map settles on quarter levels
     const level = z.level != null ? z.level : zoomNow();
     wrap.innerHTML = `<label class="check" title="Show this object only above or below a zoom level"><input type="checkbox" id="propZoomOn"${z.on ? ' checked' : ''}> <b>Zoom display</b></label>
       <div class="row"><label>Show when ${MB.zoomIcon} is</label><select id="propZoomOp"${z.on ? '' : ' disabled'}><option value=">"${z.op !== '<' ? ' selected' : ''}>Greater than</option><option value="<"${z.op === '<' ? ' selected' : ''}>Less than</option></select></div>
@@ -1698,7 +1709,7 @@ window.MB = window.MB || {};
   MB.ui.renderZoomNote = function () {
     const note = $('#propZoomNote'), f = MB.selected;
     if (!note || !f) return;
-    const z = f.mb.zoom, now = MB.formatZoom(MB.map.getZoom());
+    const z = f.mb.zoom, now = MB.formatZoom(MB.chosenZoom());
     if (!z || !z.on) { note.innerHTML = `Always shown (now ${MB.zoomIcon}${now}).`; return; }
     note.innerHTML = MB.zoomAllows(f)
       ? `Shown now (${MB.zoomIcon}${now}).`
@@ -1825,17 +1836,17 @@ window.MB = window.MB || {};
       const svgs = files.filter(f => MB.isSvgFile(f) || MB.isRasterFile(f));
       const others = files.filter(f => /\.(geo)?json$/i.test(f.name) || MB.isProjectFileName(f.name));
       const imports = files.filter(f => MB.imports && MB.imports.isImportFile(f)); // KML, KMZ, shapefiles: layers (fileimports.js)
-      if (imports.length) MB.imports.openFiles(imports);
       const zips = files.filter(f => /\.zip$/i.test(f.name)); // a zipped shapefile, KML or GeoJSON, or a zip of map sources
       const maps = files.filter(f => !/\.zip$/i.test(f.name) && MB.mapSources && MB.mapSources.isMapSourceFile(f)); // MOBAC / ATAK map sources
+      const mavLogs = files.filter(f => MB.mavLogs && MB.mavLogs.isLogFile(f)); // MAVLink flight logs (.bin, .tlog, .ulg)
+      const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
+      if (imports.length) MB.imports.openFiles(imports);
       if (maps.length) MB.mapSources.importFiles(maps);
       if (zips.length) (MB.imports ? MB.imports.sortZips(zips) : Promise.resolve({ geo: [], other: zips })).then(({ geo, other }) => {
         if (geo.length) MB.imports.openFiles(geo);
         if (other.length && MB.mapSources) MB.mapSources.importFiles(other);
       });
-      const mavLogs = files.filter(f => MB.mavLogs && MB.mavLogs.isLogFile(f)); // MAVLink flight logs (.bin, .tlog, .ulg)
       if (mavLogs.length) MB.mavLogs.openFiles(mavLogs);
-      const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
       if (bfLogs.length) MB.betaflight.openFiles(bfLogs);
       if (svgs.length) MB.addImageFiles(svgs).then(ids => { if (ids.length) { MB.svgPlace.svgId = ids[0]; MB.tools.set('svg'); } });
       if (others.length) MB.openFile(others[0]);
@@ -1881,15 +1892,22 @@ window.MB = window.MB || {};
     if (!key && !name) { status.textContent = 'Choose a category, type an OSM tag, or a name.'; return; }
     status.textContent = 'Searching…'; out.innerHTML = '';
     try {
-      const pois = await MB.busy.track('poi', 'points of interest', MB.search.findPois(key, value, name, MB.map.getBounds(), 150));
-      MB.ui.showPois(pois);
-      status.textContent = pois.length ? `${pois.length} result${pois.length > 1 ? 's' : ''} in view` : 'Nothing found in the current view. Try zooming out or another category.';
+      const pois = await MB.busy.track('poi', 'points of interest', MB.search.findPois(key, value, name, MB.map.viewBounds(), 150));
+      const n = MB.ui.showPois(pois);
+      status.textContent = n ? `${n} result${n > 1 ? 's' : ''} in view` : 'Nothing found in the current view. Try zooming out or another category.';
     } catch (e) { status.textContent = 'Search failed: ' + e.message; }
   };
 
+  // Lists the results and marks them on the map; returns how many. The search asks for the upright box around the
+  // view. North-up and flat that is the view itself; turned or tilted its corners are off the screen, and what was
+  // found there is left out: the map moves only when nothing found is on the screen.
   MB.ui.showPois = function (pois) {
+    if (MB.map.getBearing() || MB.map.getPitch()) {
+      const seen = pois.filter(p => onScreen(p.latlng));
+      if (seen.length) pois = seen;
+    }
     if (MB.ui.poiLayer) MB.map.removeLayer(MB.ui.poiLayer);
-    const g = L.featureGroup([], { pmIgnore: true }).addTo(MB.map);
+    const g = MB.kit.featureGroup([]).addTo(MB.map);
     MB.ui.poiLayer = g;
     const center = MB.map.getCenter();
     pois.sort((a, b) => a.latlng.distanceTo(center) - b.latlng.distanceTo(center));
@@ -1897,7 +1915,7 @@ window.MB = window.MB || {};
     const list = document.createElement('div');
     list.className = 'poi-list';
     pois.forEach(p => {
-      const cm = L.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9, pmIgnore: true });
+      const cm = MB.kit.circleMarker(p.latlng, { radius: 6, color: '#fff', weight: 1.5, fillColor: '#2f80ed', fillOpacity: .9 });
       cm.bindTooltip(esc(p.name), { direction: 'top', className: 'mb-name-tip', offset: [0, -6] });
       cm.on('click', () => addPoi(p));
       cm.addTo(g);
@@ -1923,8 +1941,9 @@ window.MB = window.MB || {};
       });
       out.appendChild(all);
       out.appendChild(list);
-      if (g.getBounds().isValid() && !MB.map.getBounds().contains(g.getBounds())) MB.map.fitBounds(g.getBounds().pad(0.1));
+      if (g.getBounds().isValid() && !pois.every(p => onScreen(p.latlng))) MB.map.fitBounds(g.getBounds().pad(0.1));
     }
+    return pois.length;
     function addPoi(p, silent) {
       const f = MB.restoreFeature({ type: 'marker', latlng: [p.latlng.lat, p.latlng.lng], name: p.name, style: MB.newShapeStyle(true) });
       if (f) bindNameTip(f);
@@ -1977,6 +1996,7 @@ window.MB = window.MB || {};
           <p class="field-hint">Map center: ${esc(MB.formatLatLng(MB.map.getCenter()))}</p></div>
       </div>
       <div class="section"><h3>Map overlays</h3><div id="overlaySection"></div></div>
+      <div class="section"><h3>Terrain</h3><div id="terrainSection"></div><div id="elevationSection"></div></div>
       <div class="section"><h3>Data sources</h3><div id="dataSettingsSection"></div></div>
       <div class="section"><h3>Grid systems</h3><div id="gridSection"></div></div>
       <div class="section"><h3>Offline areas</h3><div id="offlineSection"></div></div>
@@ -1986,7 +2006,7 @@ window.MB = window.MB || {};
         <div class="field"><label class="field-label" for="setTipDelay">Tooltip delay</label><select id="setTipDelay">${[0, 500, 1000, 2000, 3000, 5000].map(ms => `<option value="${ms}"${MB.tooltipDelay() === ms ? ' selected' : ''}>${ms === 0 ? 'Immediate' : (ms / 1000) + ' s'}</option>`).join('')}</select></div>
         <div class="field"><label class="field-label" for="setPrefetch">Preload the next ${MB.zoomIcon} level</label><select id="setPrefetch" aria-describedby="setPrefetchHint">${[['off', 'Off (fastest map)'], ['on', 'On, after the map is still']].map(([v, t]) => `<option value="${v}"${((MB.settings && MB.settings.prefetchTiles) === 'on' ? 'on' : 'off') === v ? ' selected' : ''}>${t}</option>`).join('')}</select>
           <p class="field-hint" id="setPrefetchHint">Never on volunteer-run map servers.</p></div>
-        <label class="check"><input type="checkbox" id="setTileFade"${MB.settings && MB.settings.tileFade === false ? '' : ' checked'}> Fade in map tiles</label>
+        <label class="check"><input type="checkbox" id="setTileFade"${MB.settings && MB.settings.tileFade === true ? ' checked' : ''}> Fade in map tiles</label>
         ${clockSettingsHtml()}
       </div>
       <div class="section"><h3>Drawing</h3>
@@ -2002,6 +2022,8 @@ window.MB = window.MB || {};
       </div>
 `;
     if (MB.data && MB.data.renderOverlays) MB.data.renderOverlays();
+    if (MB.terrain) MB.terrain.renderSection();
+    if (MB.elevation && MB.elevation.renderSection) MB.elevation.renderSection();
     if (MB.data && MB.data.renderSettingsSection) MB.data.renderSettingsSection();
     if (MB.grids) MB.grids.renderSection();
     if (MB.offline && MB.offline.renderSection) MB.offline.renderSection();
@@ -2017,7 +2039,7 @@ window.MB = window.MB || {};
     $('#setTileFade', panel).addEventListener('change', e => { MB.settings.tileFade = e.target.checked; MB.saveSettings(); MB.applyTileFade(); });
     bindClockSettings(panel);
     $('#setContinue', panel).addEventListener('change', e => { s.continueDrawing = e.target.checked; MB.autosave(); MB.tools.refreshDraw(); });
-    $('#setSnap', panel).addEventListener('change', e => { s.snapping = e.target.checked; MB.autosave(); MB.tools.refreshDraw(); });
+    $('#setSnap', panel).addEventListener('change', e => { s.snapping = e.target.checked; MB.autosave(); MB.tools.applySnapping(); });
     $('#setReset', panel).addEventListener('click', async () => {
       if (!(await MB.ask('Delete this project (its layers, objects and image library) and its saved copies on this device? Other projects stay.', 'Delete project', 'Cancel', { danger: true }))) return;
       await MB.projects.flush();
@@ -2202,9 +2224,9 @@ window.MB = window.MB || {};
   };
 
   function initStatus() {
-    const Status = L.Control.extend({
+    const Status = MB.kit.Control.extend({
       onAdd() {
-        const div = L.DomUtil.create('div', 'mb-status');
+        const div = MB.kit.DomUtil.create('div', 'mb-status');
         div.textContent = '—';
         this._div = div;
         return div;
@@ -2212,21 +2234,57 @@ window.MB = window.MB || {};
     });
     const ctl = new Status({ position: 'bottomleft' }).addTo(MB.map);
     MB.statusControl = ctl;
-    // the zoom level after a magnifier, not the word
-    ctl._div.innerHTML = '<span class="coords"></span><span class="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="sr-only">Zoom </span><span></span></span>';
+    // the zoom level after a magnifier, not the word; the elevation after a mountain, beside the point it belongs to
+    ctl._div.innerHTML = '<span class="coords"></span><span class="elev" hidden>' + MB.ICON.mountain + '<span class="sr-only">Elevation </span><span></span></span>'
+      + '<span class="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="sr-only">Zoom </span><span></span></span>';
     const coords = ctl._div.querySelector('.coords'), zoom = ctl._div.querySelector('.zoom'), zoomText = zoom.lastChild;
+    const elev = ctl._div.querySelector('.elev'), elevText = elev.lastChild;
+    const TERRAIN = ' A terrain model: expect errors of several meters, and more on steep ground and summits;'
+      + ' forests and buildings can read high.';
+    let last = null, elevShown = ''; // the point the line is showing, and what the elevation says about it now
+
+    // The height of the ground at the point beside it. Read anew for that point on every pointer move and on every
+    // 'elevation' event: a tile arriving only says "ask again", so what is shown always belongs to these coordinates.
+    const renderElev = p => {
+      const E = MB.elevation;
+      // Presenter mode hides the whole status line (app.css), so there is nothing to look up for it either.
+      const hide = !p || !E || !E.config().on || !!(MB.presenter && MB.presenter.active);
+      if (hide) {
+        if (E && E.pause) E.pause(); // and let go of whatever was being waited for
+        if (!elev.hidden) { elev.hidden = true; elevText.textContent = ''; elev.title = ''; elevShown = ''; }
+        return;
+      }
+      elev.hidden = false;
+      // The zoom the app counts in (256 px tiles), which is what the module expects.
+      const r = E.read(p.lat, p.lng, MB.map.getZoom());
+      let text = '—', title = E.reasonText(r.reason);
+      if (r.state === 'loading') { text = '…'; title = ''; }
+      else if (r.state === 'value') {
+        text = E.format(r.m, MB.state.units, r.approx);
+        title = 'Elevation above sea level, from ' + E.source().name + '.' + TERRAIN
+          + (r.approx ? ' Zoomed out, this is an average; zoom in for full detail.' : '');
+      }
+      if (elevShown === text + '\n' + title) return; // written only when it changed
+      elevShown = text + '\n' + title;
+      elevText.textContent = text;
+      elev.title = title;
+    };
     const upd = ll => {
-      const z = MB.formatZoom(MB.map.getZoom());
+      const z = MB.formatZoom(MB.chosenZoom());
       const p = ll || MB.map.getCenter(), g = MB.mgrs && MB.mgrs.on ? MB.mgrs.forward(p.lat, p.lng, 5) : null; // with the MGRS grid shown
       coords.textContent = MB.formatLatLng(p) + (g ? '  ·  ' + g.text : '');
       if (zoomText.textContent !== z) { zoomText.textContent = z; zoom.title = 'Zoom ' + z; } // (screen readers: the hidden "Zoom ")
+      last = p;
+      renderElev(p);
     };
     let at = null, frame = 0;
     MB.map.on('mousemove', e => { at = e.latlng; if (!frame) frame = requestAnimationFrame(() => { frame = 0; upd(at); }); }); // one write per frame
     MB.map.on('moveend zoomend', () => upd());
     MB.on('project', () => upd());
     MB.on('mgrs', () => upd());
-    MB.on('units', () => upd()); // the coordinate format
+    MB.on('units', () => upd()); // the coordinate format, and meters or feet
+    MB.on('elevation', () => renderElev(last)); // a tile arrived, or the setting changed
+    MB.on('presenter', () => renderElev(last)); // presenting hides the line: stop looking tiles up for it at once
     upd();
   }
 
@@ -2275,6 +2333,8 @@ window.MB = window.MB || {};
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); MB.saveToFile(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MB.selectedGroup()) { e.preventDefault(); const c = MB.duplicateLayer(MB.selectedGroup()); if (c) MB.selectGroup(c.id); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MB.selected) { e.preventDefault(); const n = MB.duplicateFeature(MB.selected.mb.id); if (n) MB.selectFeature(n); return; }
+      // Shift+N: the map back to north and flat (the compass button does the same, js/compass.js).
+      if (e.shiftKey && e.key.toLowerCase() === 'n' && MB.compass) { e.preventDefault(); MB.compass.faceNorth(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { if (MB.multi && MB.multi.size > 1) { e.preventDefault(); MB.deleteMulti(); return; } if (MB.selected) { e.preventDefault(); if (MB.isFeatureLocked(MB.selected)) MB.toast('Object is locked'); else MB.removeFeature(MB.selected.mb.id); } return; }
       if (e.key === 'Enter' && MB.measure.active) { MB.measure.finish(); return; }

@@ -19,8 +19,9 @@ window.MB = window.MB || {};
   const toArr = p => [+p.lat.toFixed(7), +p.lng.toFixed(7)];
 
   function mark(layer, on) {
-    const el = layer.getElement ? layer.getElement() : layer._path;
-    if (el) L.DomUtil[on ? 'addClass' : 'removeClass'](el, 'mb-selected');
+    if (layer.setSelected) layer.setSelected(on); // a line, shape or picture: the glow is drawn with it (js/mapkit/draw.js)
+    const el = layer.getElement && layer.getElement();
+    if (el) MB.kit.DomUtil[on ? 'addClass' : 'removeClass'](el, 'mb-selected');
   }
 
   // Put a feature back at a given position of the draw order.
@@ -256,7 +257,7 @@ window.MB = window.MB || {};
 
   const SHAPE_TYPES = ['polygon', 'rectangle', 'circle', 'measure-area'];
   MB.isJoinableShape = l => SHAPE_TYPES.includes(l.mb.type);
-  const merc = L.Projection.SphericalMercator;
+  const merc = MB.kit.Projection && MB.kit.Projection.SphericalMercator;
   const closeRing = r => (r.length && (r[0][0] !== r[r.length - 1][0] || r[0][1] !== r[r.length - 1][1]) ? r.concat([r[0]]) : r);
   const ringXY = lls => closeRing(lls.map(p => { const q = merc.project(p); return [q.x, q.y]; }));
 
@@ -290,7 +291,7 @@ window.MB = window.MB || {};
     const u = MB.shapeUnion(layers);
     if (!u.polygon) { MB.toast(u.error, 5000); return null; }
     const shapes = u.shapes, first = shapes[0].mb;
-    const rings = u.polygon.map(r => r.slice(0, -1).map(p => toArr(merc.unproject(L.point(p[0], p[1])))));
+    const rings = u.polygon.map(r => r.slice(0, -1).map(p => toArr(merc.unproject(MB.kit.point(p[0], p[1])))));
     const named = shapes.find(l => l.mb.name);
     const d = { type: shapes.every(l => l.mb.type === 'measure-area') ? 'measure-area' : 'polygon', layerId: first.layerId,
       name: named ? named.mb.name : '', style: MB.deepClone(first.style), label: first.label ? MB.deepClone(first.label) : undefined,
@@ -315,77 +316,52 @@ window.MB = window.MB || {};
 
   MB.snap = {
     marker: null,
-    first: null, // the first vertex of the shape being drawn: snapping there closes it
     show(e) {
       const ll = e && e.snapLatLng;
       if (!ll) return;
-      let kind = 'edge';
-      try {
+      let kind = e.kind || 'edge';
+      // What was caught is said by whoever found it (js/edit/core.js). Worked out here only for a catch that comes
+      // without it.
+      if (!e.kind) try {
         const other = e.layerInteractedWith;
         const pts = other.getLatLngs ? flattenAll(other.getLatLngs()) : (other.getLatLng ? [other.getLatLng()] : []);
         let bi = -1, bd = Infinity;
         pts.forEach((p, i) => { const dd = MB.pxDist(p, ll); if (dd < bd) { bd = dd; bi = i; } });
         if (bd <= 1.5) {
           kind = 'vertex';
-          if (other instanceof L.Polyline && !(other instanceof L.Polygon) && (bi === 0 || bi === pts.length - 1)) kind = 'endpoint';
+          if (other instanceof MB.kit.Polyline && !(other instanceof MB.kit.Polygon) && (bi === 0 || bi === pts.length - 1)) kind = 'endpoint';
           if (!other.getLatLngs) kind = 'point';
-          if (this.first && other === this.first) kind = 'close'; // back on the first vertex: the click closes the shape
         }
       } catch (err) { /* ignore */ }
       const color = kind === 'edge' ? '#ffd166' : '#2ecc71';
       const radius = kind === 'endpoint' || kind === 'close' ? 11 : 8;
       const text = { edge: 'on edge', vertex: 'vertex', endpoint: 'line end', point: 'point', close: 'close' }[kind];
       if (!this.marker) {
-        this.marker = L.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pmIgnore: true, pane: 'mb-snap' });
+        this.marker = MB.kit.circleMarker(ll, { radius, color, weight: 3, fill: false, interactive: false, pane: 'mb-snap' });
         this.marker.bindTooltip(text, { permanent: true, direction: 'right', offset: [12, 0], className: 'mb-snap-tip', pane: 'mb-snap' });
       }
       this.marker.setLatLng(ll); this.marker.setStyle({ color }); this.marker.setRadius(radius);
       if (!MB.map.hasLayer(this.marker)) this.marker.addTo(MB.map);
       this.marker.setTooltipContent(text);
     },
-    hide() { if (this.marker && MB.map.hasLayer(this.marker)) MB.map.removeLayer(this.marker); }
+    // The catch the last search found goes wherever this indicator goes: a shape finished, an object let go, a pick
+    // dropped, the objects redrawn, the setting changed. Nothing is remembered between searches, so whatever is
+    // under the pointer is found and announced afresh on the next move - a catch left standing after the object it
+    // was on has gone (an undo while the pointer rests on one) could otherwise send the next click to it in silence.
+    forget() {
+      if (MB.edit && MB.edit.snap) MB.edit.snap.last = null;
+    },
+    hide() { this.forget(); if (this.marker && MB.map.hasLayer(this.marker)) MB.map.removeLayer(this.marker); }
   };
 
   MB.geometry = {
+    // The pane the snap indicator is drawn in: above everything that can be caught, and never in the way of the
+    // pointer. (What is caught, and the magnet that closes an outline, are decided where the catch is searched for:
+    // js/edit/core.js and js/edit/draw.js.)
     init() {
       const pane = MB.map.createPane('mb-snap');
       pane.style.zIndex = 660;
       pane.style.pointerEvents = 'none';
-      MB.map.on('pm:drawstart', e => {
-        const wl = e.workingLayer;
-        if (!wl || !wl.on) return;
-        wl.on('pm:snap', ev => MB.snap.show(ev));
-        wl.on('pm:unsnap', () => MB.snap.hide());
-        MB.tools._closeLine = false;
-        MB.snap.first = null;
-        if (e.shape !== 'Line' && e.shape !== 'Polygon') return;
-        // Clicking back on the first point closes the outline: pm:create then stores it as a polygon.
-        // (The drawing library finishes the line when its first vertex marker is clicked, without adding a point,
-        //  so remember that the finish came from the first vertex.)
-        let first = null; // the first vertex's marker, kept for the magnet and the snap ring
-        wl.on('pm:vertexadded', ev => {
-          const lls = wl.getLatLngs();
-          if (lls.length === 1 && ev.marker) {
-            first = ev.marker;
-            if (e.shape === 'Line' && ev.marker.on) ev.marker.on('mousedown', () => { if (wl.getLatLngs().length >= 3) MB.tools._closeLine = true; });
-          }
-          // From the third vertex on there is a shape to close: the first vertex pulls the pointer in, and the snap
-          // ring there says so. The line's first vertex is handed to the drawing library's own magnet, which is
-          // what the polygon's gets when it is made.
-          if (lls.length === 3 && first) {
-            MB.snap.first = first;
-            const d = e.shape === 'Line' && MB.map.pm.Draw.Line;
-            if (d && d._otherSnapLayers && d._cleanupSnapping) {
-              d._otherSnapLayers.push(first);
-              if (d.options.snappable) d._cleanupSnapping(); // the snap list is rebuilt with it (without snapping on, it is the only one)
-            }
-          }
-          if (e.shape === 'Line' && lls.length >= 4 && MB.pxDist(lls[0], lls[lls.length - 1]) <= MB.SNAP_PX) {
-            setTimeout(() => { try { MB.map.pm.Draw.Line._finishShape(); } catch (err) { /* ignore */ } }, 0);
-          }
-        });
-      });
-      MB.map.on('pm:drawend', () => { MB.snap.hide(); MB.snap.first = null; });
     }
   };
 })(window.MB);

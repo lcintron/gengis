@@ -17,9 +17,12 @@ window.MB = window.MB || {};
       host.appendChild(el);
       this.el = el;
 
-      // Base-map tiles
+      // Base-map tiles. 'basemap' is also emitted for a base map that is already on screen (js/store.js), so each
+      // layer is hooked once and never again: listeners added per event would pile up on the one layer.
+      const hooked = new WeakSet();
       const hookTiles = layer => {
-        if (!layer) return;
+        if (!layer || hooked.has(layer)) return;
+        hooked.add(layer);
         layer.on('loading', () => this.set('tiles', 'map tiles'));
         layer.on('load', () => this.clear('tiles'));
       };

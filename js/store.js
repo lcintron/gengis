@@ -18,26 +18,36 @@ window.MB = window.MB || {};
     mgrsGrid: { on: false },    // the MGRS grid overlay (js/mgrs.js)
     latlonGrid: { on: false },  // the latitude/longitude grid (js/grids.js)
     gridLabels: 'edges',        // grid labels along the edges, or along the center lines
+    terrain: { relief: false, threeD: false }, // relief shading and 3D terrain (js/terrainui.js)
     coordFormat: 'dd',          // coordinates shown as dd (decimal degrees), dm or dms
     layers: [],           // [{id, name, visible, locked}] bottom -> top
     activeLayerId: null,
     svgLibrary: {}        // id -> {id, name, dataUrl, aspect}
   };
 
-  MB.groups = {};         // layerId -> L.FeatureGroup
-  MB.featureLayers = {};  // featureId -> leaflet layer (with .mb metadata)
+  MB.groups = {};         // layerId -> MB.kit.featureGroup
+  MB.featureLayers = {};  // featureId -> the map object (with .mb metadata)
   MB.selected = null;
 
   /* ---------- event bus ---------- */
   const listeners = {};
   MB.on = function (ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); };
+  // Most listeners are set up once and stay; a gesture's are its own and go with it (js/edit/core.js).
+  MB.off = function (ev, fn) {
+    const list = listeners[ev];
+    if (!list) return;
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  };
   // 'layers' and 'features' only say "show the layers / objects again": inside MB.batch (a project loaded, an undo,
   // an import) they are held and sent once at its end, not once per object.
   const HOLDABLE = ['layers', 'features'], held = new Set();
   let batching = 0;
   MB.emit = function (ev, data) {
     if (batching && data === undefined && HOLDABLE.includes(ev)) { held.add(ev); return; }
-    (listeners[ev] || []).forEach(fn => { try { fn(data); } catch (e) { console.error(e); } });
+    // a copy: a listener that takes itself off while it runs (a gesture ending on an undo) must not make the next
+    // one be skipped
+    (listeners[ev] || []).slice().forEach(fn => { try { fn(data); } catch (e) { console.error(e); } });
   };
   MB.batch = function (fn) {
     batching++;
@@ -75,37 +85,53 @@ window.MB = window.MB || {};
   MB.builtinOption = (k, dflt) => (MB.settings && MB.settings.keys && MB.settings.keys[k]) || dflt;
   MB.builtinKey = group => (MB.settings && MB.settings.keys && MB.settings.keys[group]) || '';
 
-  MB.buildBaseLayer = function (key) {
+  // A box of ground, as the map library will only take one: two corners of two finite numbers each.
+  const realCorners = b => Array.isArray(b) && b.length === 2 &&
+    b.every(c => Array.isArray(c) && c.length === 2 && c.every(v => typeof v === 'number' && isFinite(v)));
+
+  // A base map as plain data: its kind, the address template with the key filled in, the options the map library is
+  // given, its coverage as plain corners, and what a blended or WMS source needs besides. Nothing of the library is
+  // in it, so a tile's address can be worked out without building a layer - which is what the offline areas need.
+  MB.baseMapSpec = function (key) {
     if (key && key.startsWith('custom:')) {
       const p = MB.getProvider && MB.getProvider(key.slice(7));
       if (!p) return null;
       const withKey = u => String(u || '').replace(/\{key\}/g, encodeURIComponent(p.key || ''));
-      // subdomains: letters ("abc") as before, or a list ("1 2 3 4", "mt0,mt1": map sources imported from MOBAC)
-      const subs = s => (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : (s || 'abc'));
+      // subdomains: letters ("abc") as before, or a list ("1 2 3 4", "mt0,mt1": map sources imported from MOBAC).
+      // A list comes back as a list of its own, never the user's own array: a spec is read, never written into.
+      const subs = s => { const v = (/[\s,]/.test(String(s || '').trim()) ? String(s).trim().split(/[\s,]+/) : (s || 'abc')); return Array.isArray(v) ? v.slice() : v; };
       const url = withKey(p.url);
-      const common = { attribution: MB.safeAttribution(p.attribution), maxZoom: +p.maxZoom || 19, subdomains: subs(p.subdomains), crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 };
-      if (+p.minZoom > 0) common.minZoom = +p.minZoom;
-      if (p.tms) common.tms = true;
-      if (Array.isArray(p.bounds) && p.bounds.length === 2) { const b = L.latLngBounds(p.bounds); if (b.isValid()) common.bounds = b; } // its coverage: no requests outside
-      if (p.type === 'multi' && MB.BlendedTileLayer && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
-        const layers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
-        common.subdomains = layers[0].subdomains; // (the layer's own address is its first sub-layer's)
-        return new MB.BlendedTileLayer(layers, p.alphas || [], common);
+      const options = { attribution: MB.safeAttribution(p.attribution), maxZoom: +p.maxZoom || 19, subdomains: subs(p.subdomains), crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 };
+      if (+p.minZoom > 0) options.minZoom = +p.minZoom;
+      if (p.tms) options.tms = true;
+      const spec = { kind: 'xyz', url, options };
+      // Its coverage: no requests outside. Two corners of two finite numbers each, as the map library demands - a
+      // provider's bounds are raw data (an imported file, a project) and anything else would go to the library as it
+      // stands, where "a" and "b" for a corner run its own reading of them into the ground.
+      if (realCorners(p.bounds)) spec.bounds = p.bounds.map(c => c.slice());
+      if (p.type === 'multi' && Array.isArray(p.sublayers) && p.sublayers.length) { // layers blended per tile (mapsources.js)
+        spec.kind = 'blended';
+        spec.sublayers = p.sublayers.map(s => Object.assign({}, s, { url: withKey(s.url), subdomains: subs(s.subdomains) }));
+        spec.alphas = (p.alphas || []).slice();
+        options.subdomains = spec.sublayers[0].subdomains; // (the layer's own address is its first sub-layer's)
+        return spec;
       }
       if (p.type === 'wms') {
-        const o = { layers: p.layers || '', format: p.format || 'image/png', transparent: !!p.transparent, version: p.version || '1.1.1' };
-        if (p.styles) o.styles = p.styles;
-        if (p.crs === 'EPSG:4326') o.crs = L.CRS.EPSG4326;
-        const layer = L.tileLayer.wms(url, Object.assign(common, o));
+        spec.kind = 'wms';
+        Object.assign(options, { layers: p.layers || '', format: p.format || 'image/png', transparent: !!p.transparent, version: p.version || '1.1.1' });
+        if (p.styles) options.styles = p.styles;
+        spec.crs = p.crs === 'EPSG:4326' ? 'EPSG:4326' : ''; // the projection, by name
         const extra = MB.mapSources ? MB.mapSources.safeWmsParams(p.wmsParams) : null;
-        if (extra) layer.setParams(extra, true); // request parameters only: never options of the layer (credits, CRS, tile size…)
-        return layer;
+        if (extra) spec.params = extra; // the extra parameters the provider asks with, already sifted (mapsources.js)
+        return spec;
       }
-      if (+p.tileSize === 512) Object.assign(common, { tileSize: 512, zoomOffset: -1 });
-      if (/\{q\}/.test(url) && MB.QuadKeyTileLayer) return new MB.QuadKeyTileLayer(url, common); // Bing's quadkey addresses
-      return L.tileLayer(url, common);
+      if (+p.tileSize === 512) Object.assign(options, { tileSize: 512, zoomOffset: -1 });
+      if (/\{q\}/.test(url)) spec.kind = 'quadkey'; // Bing's quadkey addresses
+      return spec;
     }
-    const def = MB.basemaps[key];
+    // A base map of the app's own, by name - and only a name the list really carries: "constructor" and the rest of
+    // Object's own names are not base maps, and answering with one of those made a spec with no address in it.
+    const def = Object.prototype.hasOwnProperty.call(MB.basemaps, key) ? MB.basemaps[key] : null;
     if (!def) return null;
     let url = def.url;
     if (def.keyGroup === 'carto') {
@@ -119,16 +145,48 @@ window.MB = window.MB || {};
     }
     // keepBuffer keeps a ring of already-loaded tiles around the view so small pans never reload; updateInterval
     // makes new tiles appear sooner while dragging.
-    return L.tileLayer(url, { maxZoom: def.maxZoom, attribution: def.attribution, crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 });
+    return { kind: 'xyz', url, options: { maxZoom: def.maxZoom, attribution: def.attribution, crossOrigin: true, keepBuffer: 2, updateWhenZooming: false, updateInterval: 150 } };
   };
 
+  const DEFAULT_BASEMAP = 'esriSat';
+
+  // Whether the map can draw that base map at all: only a base map it can work an address out for, which is one
+  // with an address template, or a blended source with sublayers that have one. There is no half a base map: a
+  // spec that answers no is refused out loud and the default is shown in its place.
+  MB.canShowBaseMap = function (spec) {
+    return !!spec && !!MB.tileAddress.can(spec);
+  };
+  // The base map really on screen now: the project's own where it can be drawn, the default where it cannot. What
+  // an offline download must fetch - a download of a base map the map is not showing would store tiles of one
+  // place while the user is looking at another.
+  MB.shownBasemap = function () {
+    const key = MB.state.basemap;
+    return MB.canShowBaseMap(MB.baseMapSpec(key)) ? key : DEFAULT_BASEMAP;
+  };
+
+  // The base map the project asks for. It is the project's own, whether or not this build can draw it: a build with
+  // gaps must never quietly write a different base map into the file - a user who opens that project on a release
+  // would find the base map changed, and nothing would say why. So the key is kept and saved, the default imagery is
+  // shown in its place, and the app says so out loud.
   MB.setBasemap = function (key) {
-    let layer = MB.buildBaseLayer(key);
-    if (!layer) { key = 'esriSat'; layer = MB.buildBaseLayer(key); }
-    if (MB.baseLayer) MB.map.removeLayer(MB.baseLayer);
-    MB.baseLayer = layer;
-    MB.baseLayer.addTo(MB.map);
-    MB.baseLayer.bringToBack();
+    let spec = MB.baseMapSpec(key);
+    if (!spec) { key = DEFAULT_BASEMAP; spec = MB.baseMapSpec(key); } // no such base map on this device: the default
+    // The base map that is already on screen, asked for again (the menu, a project that names the one in use, a
+    // provider saved with nothing changed): nothing is rebuilt. Rebuilding would take the tiles off the map and ask
+    // for them all again for no reason. The comparison is of the base map as data, so a provider really edited -
+    // another address, another key, another zoom range - is a different base map and is built.
+    const onScreen = MB.baseLayer && MB.baseLayer.spec;
+    if (spec && MB.state.basemap === key && onScreen && JSON.stringify(onScreen) === JSON.stringify(spec)) {
+      MB.emit('basemap', key);
+      return;
+    }
+    let shown = spec;
+    if (!MB.canShowBaseMap(spec)) {
+      shown = MB.baseMapSpec(DEFAULT_BASEMAP);
+      MB.toast('This base map has no tile address to ask for. The project keeps it; ' +
+        MB.basemaps[DEFAULT_BASEMAP].name + ' is shown in its place.', 6000);
+    }
+    MB.baseLayer = MB.map.setBaseMap(shown);
     MB.state.basemap = key;
     MB.emit('basemap', key);
     MB.autosave();
@@ -153,8 +211,7 @@ window.MB = window.MB || {};
     };
     if (Array.isArray(opts.fields) && opts.fields.length) layer.fields = opts.fields.map(String); // fields kept with no value yet (attrtable.js)
     MB.state.layers.push(layer);
-    const g = L.featureGroup();
-    g.options.pmIgnore = true;
+    const g = MB.kit.featureGroup();
     MB.groups[layer.id] = g;
     if (layer.visible) g.addTo(MB.map);
     if (opts.activate !== false) MB.state.activeLayerId = layer.id;
@@ -166,6 +223,7 @@ window.MB = window.MB || {};
   MB.removeLayer = function (id) {
     const layer = MB.getLayer(id);
     if (!layer) return;
+    MB.features.leaveText(f => f.mb.layerId === id); // what was typed is a step of its own: undoing the delete brings it back
     const g = MB.groups[id];
     Object.keys(MB.featureLayers).forEach(fid => {
       const f = MB.featureLayers[fid];
@@ -189,6 +247,7 @@ window.MB = window.MB || {};
   MB.setLayerVisible = function (id, visible) {
     const layer = MB.getLayer(id), g = MB.groups[id];
     if (!layer) return;
+    if (!visible) MB.features.leaveText(f => f.mb.layerId === id); // while it is still shown (js/features.js)
     layer.visible = !!visible;
     if (visible) { g.addTo(MB.map); MB.applyZOrder(); }
     else {
@@ -234,56 +293,21 @@ window.MB = window.MB || {};
     MB.emit('layers');
   };
 
-  // Draw the layers bottom to top, and the objects of each in their order (MB.featureLayers, bottom-most first).
-  // Not the group's own bringToFront(): it restacks a group's objects in the order Leaflet created them, which put
-  // the newest object on top (and under the pointer) whatever its place in the list.
-  //
-  // Lines and shapes are <path>s inside an SVG renderer, while a ground image is an element of its own beside it in
-  // the overlay pane: a path can only be reordered among the paths of its renderer, and Leaflet's stylesheet puts
-  // every SVG (z-index 200) above every image overlay (z-index 1). So each run of paths between two images gets a
-  // renderer of its own, and the renderers and images get z-indexes in order. Markers (pins, text, pinned SVGs) are
-  // in the marker pane, above all of these, as before.
-  const pathRenderers = []; // one per run of paths, reused
-  function rendererFor(run) {
-    if (!pathRenderers[run]) pathRenderers[run] = L.svg({ pane: 'overlayPane' });
-    if (!MB.map.hasLayer(pathRenderers[run])) MB.map.addLayer(pathRenderers[run]);
-    return pathRenderers[run];
-  }
-  // Move a path to another renderer, keeping its element (selection class, editing state, events).
-  function moveToRenderer(f, r) {
-    if (f._renderer === r) return;
-    if (f._renderer) f._renderer._removePath(f);
-    f.options.renderer = r; // also where it goes when it is shown again
-    f._renderer = r;
-    r._layers[L.stamp(f)] = f;
-    r._addPath(f);
-    f._reset();
-  }
+  // The order the objects are drawn in: the layers bottom to top, and the objects of each in their own order
+  // (MB.featureLayers, bottom-most first). It is worked out here and kept as a list, and the list is what the map
+  // draws from, object by object (js/mapkit/draw.js, and js/mapkit/html.js for what is drawn as HTML).
+  MB.drawOrder = [];
   MB.applyZOrder = function () {
     const byLayer = {};
     Object.keys(MB.featureLayers).forEach(id => { const f = MB.featureLayers[id]; (byLayer[f.mb.layerId] = byLayer[f.mb.layerId] || []).push(f); });
-    const order = []; // what is drawn in the overlay pane, bottom to top
+    const order = []; // what is drawn, bottom to top
     MB.state.layers.forEach(l => {
       const g = MB.groups[l.id];
       if (!g || !MB.map.hasLayer(g)) return;
-      (byLayer[l.id] || []).forEach(f => { if (f.bringToFront && MB.map.hasLayer(f)) order.push(f); });
+      (byLayer[l.id] || []).forEach(f => { if (MB.map.hasLayer(f)) order.push(f); });
     });
-    const pane = MB.map.getPane('overlayPane');
-    let run = -1, inRun = false, z = 200;
-    order.forEach(f => {
-      if (f instanceof L.Path) {
-        if (!inRun) { run++; inRun = true; const c = rendererFor(run)._container; c.style.zIndex = z++; pane.appendChild(c); }
-        moveToRenderer(f, rendererFor(run));
-        f.bringToFront();
-      } else {
-        inRun = false;
-        if (f.setZIndex) f.setZIndex(z++); // an image overlay: its own element, between the runs of paths
-        f.bringToFront();
-      }
-    });
-    // Everything else drawn with the map's own renderer (drawing and measuring previews) stays on top.
-    const own = MB.map._renderer;
-    if (own && own._container && own._container.parentNode === pane) { own._container.style.zIndex = z; pane.appendChild(own._container); }
+    MB.drawOrder = order;
+    if (MB.map && MB.map.setDrawOrder) MB.map.setDrawOrder(order);
   };
   // Once the current task is done: an object just added (drawn, pasted, loaded) joins the order.
   let zPending = false;
@@ -323,12 +347,20 @@ window.MB = window.MB || {};
   const history = { undo: [], redo: [], max: 80, maxChars: 64 * 1024 * 1024 };
   MB.history = history;
 
+  // Which layer the user is working in is no part of the drawing (js/project.js: undo and redo leave it where the
+  // user put it), so a step holds it beside its snapshot and not inside it. Two things follow, and both are wanted:
+  // a commit that changes nothing but the active layer is no step at all - it would otherwise record one and throw
+  // away everything there was to redo - and a step whose own active layer has been taken away still has one to fall
+  // back to (undo and redo below put it back before the snapshot is loaded).
   MB.commit = function (label) {
     MB.features.settleDraft(); // a text box that has been written in is part of the project from this step on
-    const json = JSON.stringify(MB.serializeProject({ noView: true }));
+    const p = MB.serializeProject({ noView: true });
+    const activeLayer = p.activeLayer;
+    delete p.activeLayer;
+    const json = JSON.stringify(p);
     const top = history.undo[history.undo.length - 1];
     if (top && top.json === json) return;
-    history.undo.push({ json, label: label || '' });
+    history.undo.push({ json, activeLayer, label: label || '' });
     history.redo.length = 0;
     let chars = history.undo.reduce((s, h) => s + h.json.length, 0);
     while (history.undo.length > 1 && (history.undo.length > history.max || chars > history.maxChars)) chars -= history.undo.shift().json.length;
@@ -341,25 +373,30 @@ window.MB = window.MB || {};
     MB.commit('initial');
   };
 
+  // A step as a project to load: its snapshot, with the active layer it was taken with put back into it.
+  const withActiveLayer = snap => Object.assign(JSON.parse(snap.json), { activeLayer: snap.activeLayer });
+
   MB.canUndo = () => history.undo.length > 1;
   MB.canRedo = () => history.redo.length > 0;
 
   MB.undo = function () {
+    MB.features.leaveText(); // a text emptied and not left yet is a deletion, and a step like any other
     MB.flushEdits(); // typing not committed yet is a step of its own: undo takes that step back, not the one before it
     if (!MB.canUndo()) return;
     history.redo.push(history.undo.pop());
     const snap = history.undo[history.undo.length - 1];
-    MB.loadProject(JSON.parse(snap.json), { keepView: true, keepHistory: true });
+    MB.loadProject(withActiveLayer(snap), { keepView: true, keepHistory: true });
     MB.emit('history');
     MB.autosave();
   };
 
   MB.redo = function () {
+    MB.features.leaveText();
     MB.flushEdits(); // (a commit of its own empties redo, as any change does: there is nothing to redo after it)
     if (!MB.canRedo()) return;
     const snap = history.redo.pop();
     history.undo.push(snap);
-    MB.loadProject(JSON.parse(snap.json), { keepView: true, keepHistory: true });
+    MB.loadProject(withActiveLayer(snap), { keepView: true, keepHistory: true });
     MB.emit('history');
     MB.autosave();
   };

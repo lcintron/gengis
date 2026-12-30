@@ -140,8 +140,8 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-decl'); // above the data layers, under place names and live traffic
       pane.style.zIndex = 362;
       pane.style.pointerEvents = 'none';
-      this.renderer = L.canvas({ pane: 'mb-decl', padding: 0.1 });
-      this.group = L.layerGroup();
+      this.renderer = MB.kit.canvas({ pane: 'mb-decl', padding: 0.1 });
+      this.group = MB.kit.layerGroup();
       MB.map.on('moveend', () => { if (this.on) this.render(); this.tickStatus(); });
       // right-click → Other info: the click popup at a point, with the declination (open) whether or not the source is on;
       // the objects there listed too, as a click lists them (and a selected one stays selected)
@@ -172,7 +172,7 @@ window.MB = window.MB || {};
 
     // Isogonic lines for the view: the declination on a grid of screen points, traced by marching squares.
     render() {
-      const map = MB.map, size = map.getSize(), year = modelYear(), iv = interval(map.getZoom());
+      const map = MB.map, size = map.getSize(), year = modelYear(), iv = interval(MB.chosenZoom());
       const padX = Math.round(size.x * 0.1), padY = Math.round(size.y * 0.1);
       const cols = Math.ceil((size.x + 2 * padX) / CELL) + 1, rows = Math.ceil((size.y + 2 * padY) / CELL) + 1;
       const px = i => i * CELL - padX, py = j => j * CELL - padY;
@@ -209,15 +209,15 @@ window.MB = window.MB || {};
       const placed = [];
       lines.forEach((segs, level) => {
         const color = Math.abs(level) < 1e-9 ? AGONIC : (level > 0 ? EAST : WEST);
-        L.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false, pmIgnore: true }).addTo(this.group);
+        MB.kit.polyline(segs.map(s => s.map(toLL)), { renderer: this.renderer, pane: 'mb-decl', color, weight: Math.abs(level) < 1e-9 ? 2.5 : 1.6, opacity: .9, interactive: false }).addTo(this.group);
         // labels along the line, apart from each other and from the other lines' labels
         segs.forEach(s => {
           const m = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
           if (m[0] < 30 || m[1] < 20 || m[0] > size.x - 30 || m[1] > size.y - 20) return;
           if (placed.some(q => (q[2] === level ? 260 : 60) > Math.hypot(q[0] - m[0], q[1] - m[1]))) return;
           placed.push([m[0], m[1], level]);
-          L.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false, pmIgnore: true,
-            icon: L.divIcon({ className: 'mb-decl-label', iconSize: null, html: `<span style="color:${color}">${levelText(level, iv)}</span>` }) }).addTo(this.group);
+          MB.kit.marker(toLL(m), { pane: 'mb-decl', interactive: false, keyboard: false,
+            icon: MB.kit.divIcon({ className: 'mb-decl-label', iconSize: null, html: `<span style="color:${color}">${levelText(level, iv)}</span>` }) }).addTo(this.group);
         });
       });
     },
@@ -245,7 +245,7 @@ window.MB = window.MB || {};
     statusText() {
       if (!this.on) return 'Off';
       const ll = MB.map.getCenter(), dec = declination(Math.max(-90, Math.min(90, ll.lat)), ll.lng);
-      return `At the map center: ${fmt(dec, 1)} · lines every ${levelText(interval(MB.map.getZoom()), interval(MB.map.getZoom())).replace(/[EW]$/, '')}`;
+      return `At the map center: ${fmt(dec, 1)} · lines every ${levelText(interval(MB.chosenZoom()), interval(MB.chosenZoom())).replace(/[EW]$/, '')}`;
     },
     tickStatus() {
       const el = document.getElementById('declStatus');

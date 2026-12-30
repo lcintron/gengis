@@ -193,6 +193,13 @@ window.MB = window.MB || {};
 
   MB.deepClone = o => JSON.parse(JSON.stringify(o));
 
+  // How long the pointer must rest on something before its hover tip opens (Settings > Interface). The waiting
+  // itself belongs to whatever draws the tips; this is the setting, which outlives each of them.
+  MB.tooltipDelay = function () {
+    const v = MB.settings && MB.settings.tooltipDelayMs;
+    return v == null ? 2000 : +v;
+  };
+
   MB.isLatLng = v => v && typeof v === 'object' && 'lat' in v && 'lng' in v;
 
   /* ---------- geodesic math ---------- */
@@ -209,7 +216,7 @@ window.MB = window.MB || {};
     return Math.abs(area * EARTH_R * EARTH_R / 2);
   };
 
-  // Area of Leaflet polygon latlngs (ring, polygon-with-holes, or multipolygon).
+  // Area of a polygon's latlngs (ring, polygon-with-holes, or multipolygon).
   MB.polygonArea = function (latlngs) {
     if (!latlngs || !latlngs.length) return 0;
     if (MB.isLatLng(latlngs[0])) return MB.ringArea(latlngs);
@@ -236,14 +243,14 @@ window.MB = window.MB || {};
     const lat1 = latlng.lat * D2R, lng1 = latlng.lng * D2R, br = bearingDeg * D2R, dr = dist / EARTH_R;
     const lat2 = Math.asin(Math.sin(lat1) * Math.cos(dr) + Math.cos(lat1) * Math.sin(dr) * Math.cos(br));
     const lng2 = lng1 + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(lat1), Math.cos(dr) - Math.sin(lat1) * Math.sin(lat2));
-    return L.latLng(lat2 / D2R, ((lng2 / D2R) + 540) % 360 - 180);
+    return MB.kit.latLng(lat2 / D2R, ((lng2 / D2R) + 540) % 360 - 180);
   };
 
   // Bounds for a rectangle of w x h meters centered on `center`.
   MB.boundsAround = function (center, wMeters, hMeters) {
     const dLat = (hMeters / 2) / 111320;
     const dLng = (wMeters / 2) / (111320 * Math.max(0.01, Math.cos(center.lat * D2R)));
-    return L.latLngBounds([center.lat - dLat, center.lng - dLng], [center.lat + dLat, center.lng + dLng]);
+    return MB.kit.latLngBounds([center.lat - dLat, center.lng - dLng], [center.lat + dLat, center.lng + dLng]);
   };
 
   /* ---------- rectangles (flat Web-Mercator math) ----------
@@ -352,7 +359,8 @@ window.MB = window.MB || {};
     return [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
   };
 
-  // How far a ring is turned, in degrees [0, 360): the angle of its first edge, in Geoman's convention (0 for a
+  // How far a ring is turned, in degrees [0, 360): the angle of its first edge, in the convention the app has
+  // always used (0 for a
   // ring that starts south-west and runs north).
   MB.ringAngle = function (latlngs) {
     const pts = ringPts(latlngs);
@@ -514,6 +522,9 @@ window.MB = window.MB || {};
 
   // A zoom level as shown: 6, 6.25, 6.5 (two decimals at most, no trailing zeros).
   MB.formatZoom = z => String(+(+z).toFixed(2));
+  // The zoom as somebody chose it: a drag over hills changes the map's own a little, which nobody did (js/mapkit/terrain.js).
+  // (six decimals: what is left of reckoning it - 13.999999999999998 - is no zoom below 14)
+  MB.chosenZoom = () => Math.round((MB.map.flatZoom ? MB.map.flatZoom() : MB.map.getZoom()) * 1e6) / 1e6;
 
   // Coordinates in the project's format (Settings → Units → Coordinates): decimal degrees ("32.08000, -81.09000"),
   // degrees and decimal minutes ("32°04.800′N 81°05.400′W") or degrees, minutes and seconds ("32°04′48.0″N 81°05′24.0″W").
@@ -545,7 +556,7 @@ window.MB = window.MB || {};
     let m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*[,;\s]\s*([+-]?\d+(?:\.\d+)?)$/);
     if (m) {
       const lat = +m[1], lng = +m[2];
-      if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return L.latLng(lat, lng);
+      if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return MB.kit.latLng(lat, lng);
       return null;
     }
     const re = /([NSEW])?\s*([+-]?\d+(?:\.\d+)?)(?:\s*[°D:]\s*|\s+)?(?:(\d+(?:\.\d+)?)(?:\s*['′M:]\s*|\s+)?)?(?:(\d+(?:\.\d+)?)\s*["″S]?)?\s*([NSEW])?/g;
@@ -564,7 +575,7 @@ window.MB = window.MB || {};
     if (parts.length !== 2) return null;
     let a = parts[0], b = parts[1];
     if ((a.h === 'E' || a.h === 'W') || (b.h === 'N' || b.h === 'S')) { const t = a; a = b; b = t; }
-    if (Math.abs(a.v) <= 90 && Math.abs(b.v) <= 180) return L.latLng(a.v, b.v);
+    if (Math.abs(a.v) <= 90 && Math.abs(b.v) <= 180) return MB.kit.latLng(a.v, b.v);
     return null;
   };
 
@@ -599,7 +610,7 @@ window.MB = window.MB || {};
   };
 
   MB.pinIcon = function (color) {
-    return L.divIcon({
+    return MB.kit.divIcon({
       className: 'mb-pin',
       html: MB.pinIconSvg(color || '#e4572e'),
       iconSize: [26, 40],
@@ -667,7 +678,9 @@ window.MB = window.MB || {};
   // across, turned by `angle` (only a normalized angle reaches the CSS). The same geometry as the picker's (icons.js).
   MB.iconMarkerSvg = function (inner, color, size, halo, angle) {
     const a = MB.normAngle(angle);
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 26 26" width="${size}" height="${size}" fill="none" stroke-linecap="round" stroke-linejoin="round"` +
+    // The drawing lies on the ground - its angle is against north - so it turns back as the map turns
+    // (.mb-ground-angle, css/app.css). The pin shape does not: a pin stands up on the map, whatever the bearing.
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="mb-ground-angle" viewBox="-1 -1 26 26" width="${size}" height="${size}" fill="none" stroke-linecap="round" stroke-linejoin="round"` +
       (a ? ` style="transform:rotate(${a}deg)"` : '') + '>' +
       (halo ? `<g stroke="${MB.haloColor(color)}" stroke-opacity=".6" stroke-width="4.5">${inner}</g>` : '') +
       `<g stroke="${color}" stroke-width="2">${inner}</g></svg>`;
@@ -682,7 +695,7 @@ window.MB = window.MB || {};
       // the set is not loaded yet, or the name is unknown: a dot the same size, drawn again once it is (features.js)
       html = inner ? MB.iconMarkerSvg(inner, color, s, st.markerHalo !== false, st.markerRotation) : MB.shapeSvg('dot', color, s);
     } else html = MB.shapeSvg(shape, color, s);
-    return L.divIcon({ className: 'mb-pin mb-pin-' + shape, html, iconSize: [s, s], iconAnchor: [s / 2, s / 2],
+    return MB.kit.divIcon({ className: 'mb-pin mb-pin-' + shape, html, iconSize: [s, s], iconAnchor: [s / 2, s / 2],
       popupAnchor: [0, -s / 2], tooltipAnchor: [0, -s / 2] });
   };
   // The marker's box around its point, in px (where its name label and measurements go).
@@ -790,6 +803,9 @@ window.MB = window.MB || {};
     external: ic('<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>'), // opens a web page
     unlink: ic('<path d="M9 15l-2 2a3 3 0 0 1-4-4l3-3a3 3 0 0 1 4 0M15 9l2-2a3 3 0 0 1 4 4l-3 3a3 3 0 0 1-4 0M4 4l16 16"/>'), // stop saving to the file
     clock: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'), // the time on the map (clock.js)
+    mountain: ic('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>'), // height of the ground at a point (elevation.js), the terrain menu (terrainui.js)
+    relief: ic('<path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M8 3l4 8-1 10H7.5z" fill="currentColor" stroke="none" opacity=".55"/>'), // the same with a side in the shade
+    cube: ic('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'), // standing up: 3D terrain
     table: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>'), // an attribute table
     sliders: ic('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'), // a layer's settings
     more: ic('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),

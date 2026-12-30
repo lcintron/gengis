@@ -9,7 +9,11 @@ const path = require('path');
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const html = read('index.html');
-const jsFiles = fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js'));
+// Every script the app has, the ones in folders of their own (js/mapkit) included: a syntax error in one of those
+// stops the app just as surely, and the lints below (no confirm/alert, the ids a selector may name) are about all of
+// the app's own code.
+const jsFiles = fs.readdirSync(path.join(ROOT, 'js'), { recursive: true })
+  .map(f => String(f).replace(/\\/g, '/')).filter(f => f.endsWith('.js'));
 const js = Object.fromEntries(jsFiles.map(f => [f, read('js/' + f)]));
 const css = read('css/app.css');
 const allJs = Object.values(js).join('\n');
@@ -28,27 +32,47 @@ test('every script compiles (a syntax error stops the whole file, and with it th
   assert.doesNotThrow(() => new vm.Script(read('sw.js'), { filename: 'sw.js' }), 'sw.js');
 });
 
+// The installed app starts from the service worker's cache and from nothing else, so its shell has to be exactly what
+// the page loads. A file the page loads and the shell leaves out is a file the installed app cannot start without;
+// one in the shell that the page does not load is a download every user pays for and nothing uses. Each module's own
+// test says its file is in both lists; this is the one that says the two lists are the same list.
+test('the service worker keeps exactly the scripts and stylesheets the page loads', () => {
+  const sw = read('sw.js');
+  const shell = (sw.match(/const SHELL = \[([\s\S]*?)\n\];/) || [])[1];
+  assert.ok(shell, 'sw.js writes its shell out');
+  const kept = new Set([...shell.matchAll(/'\.\/([^']+)'/g)].map(m => m[1]));
+  const loaded = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1])
+    .concat([...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m => m[1]));
+  for (const f of loaded) assert.ok(kept.has(f), 'the shell keeps ' + f + ', which index.html loads');
+  // And the other way round. What the page never names in a tag, and so is listed here: the data files the app
+  // fetches itself, the engine's own worker (the engine loads it, from the address js/mapkit/map.js gives it), and
+  // the exporter, fetched the first time a picture is made. Anything else the shell keeps and the page does not load
+  // is a download every user pays for and nothing uses.
+  const fetchedByCode = [...kept].filter(f => !loaded.includes(f) && /\.(js|css)$/.test(f));
+  assert.deepEqual(fetchedByCode.sort(), ['data/icons.js', 'data/places.js',
+    'vendor/html-to-image/html-to-image.js', 'vendor/maplibre/maplibre-gl-csp-worker.js'],
+    'the only files the shell keeps that no tag names');
+});
+
 test('the hidden attribute always hides (no display rule of its own may show a hidden element)', () => {
   assert.match(css, /^\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/m, 'css/app.css keeps [hidden] { display: none !important; }');
 });
 
-test('aircraft icons glide only between position reports, never through a zoom', () => {
-  // an icon's own transition-duration (transition-property defaults to all) would glide every move, a zoom included
-  assert.doesNotMatch(js['adsb.js'], /style\.transition(Duration)?\s*=/, 'js/adsb.js sets no transition on an icon itself');
-  assert.match(css, /\.leaflet-mb-adsb-pane\.smooth \.mb-ac\.glide \{ transition: transform var\(--glide/, 'the glide is the pane\'s "smooth" rule, its length the icon\'s --glide');
-  assert.match(js['adsb.js'], /'zoomstart', \(\) => \{[^}]*classList\.remove\('smooth'\)/, 'a zoom switches the glide off');
+test('only what the map draws to be clicked is in the pointer\'s way', () => {
+  // A name label, a measurement, a heading beam, a drone's home marker and an icon's shadow all lie over the object
+  // they belong to. None of them takes a pointer, or it would swallow the click, the hover and the menu meant for
+  // what is under it (js/mapkit/html.js marks the ones that do take one with mb-interactive).
+  assert.match(css, /\.mb-marker-icon, \.mb-marker-shadow \{[^}]*pointer-events: none;/, 'what the map places takes no pointer');
+  assert.match(css, /\.mb-marker-icon\.mb-interactive \{ pointer-events: auto; \}/, 'only an object that is meant to be clicked does');
 });
 
-test('aircraft icons show where the aircraft is now: carried on from each report, not gliding up to it', () => {
-  const place = /place\(now, all\) \{([\s\S]*?)\n    \},/.exec(js['adsb.js']);
-  assert.ok(place, 'js/adsb.js has place(now, all)');
-  const body = place[1];
-  // first where it is now with the glide off, the style applied, then the glide on to where its next report is due
-  assert.ok(body.indexOf("remove('glide')") < body.indexOf('this.at(e, now)'), 'placed at now with its glide off');
-  assert.ok(body.indexOf('this.at(e, now)') < body.indexOf('offsetWidth') && body.indexOf('offsetWidth') < body.indexOf("add('smooth')"), 'applied before the glide is switched on');
-  assert.ok(body.indexOf("add('glide')") < body.indexOf('this.at(e, e.until)'), 'then glides on to its next report');
-  assert.match(body, /all \|\| e\.placed !== e\.until/, 'only icons with a new report (all after a zoom): the rest glide on');
-  assert.match(js['adsb.js'], /'zoomend', \(\) => \{[^}]*this\.place\(/, 'the glide picks up again after a zoom');
+test('aircraft icons stand where the aircraft was last reported: nothing slides them or works out where they might be', () => {
+  // (that they do stand there is tested in tests/adsb.test.js and, in the browser, in tests/e2e/live.spec.js)
+  assert.doesNotMatch(js['adsb.js'], /glide'|'smooth'|transition/, 'js/adsb.js asks for no slide and sets no transition');
+  assert.doesNotMatch(js['adsb.js'], /'zoomstart'/, 'and has nothing to stop when the map zooms');
+  const rules = css.match(/[^{}]*\.(?:mb-ac|mb-adsb-pane|mb-marker-icon)\b[^{}]*\{[^}]*\}/g);
+  assert.ok(rules && rules.length > 5, 'the rules for the icons are found');
+  rules.forEach(r => assert.doesNotMatch(r, /transition/, 'no transition on an aircraft icon: ' + r.trim()));
 });
 
 test('the community networks and aisstream.io wait for zoom 8; your own receivers show at any zoom', () => {
@@ -61,7 +85,7 @@ test('the community networks and aisstream.io wait for zoom 8; your own receiver
 
 test('my location: a pin button drops a marker at the position, only while it is known, and leaves the map alone', () => {
   const loc = js['locate.js'], css = read('css/app.css');
-  assert.match(loc, /const b = self\.back = L\.DomUtil\.create\('a', 'mb-locate-back', bar\)[\s\S]*?const pinBar = self\.pinBar = L\.DomUtil\.create\('div', 'leaflet-bar mb-locate mb-locate-pinbar', ctl\)[\s\S]*?self\.pinBtn = L\.DomUtil\.create\('a', 'mb-locate-pin', pinBar\)/,
+  assert.match(loc, /const b = self\.back = MB\.kit\.DomUtil\.create\('a', 'mb-locate-back', bar\)[\s\S]*?const pinBar = self\.pinBar = MB\.kit\.DomUtil\.create\('div', 'mb-bar mb-locate mb-locate-pinbar', ctl\)[\s\S]*?self\.pinBtn = MB\.kit\.DomUtil\.create\('a', 'mb-locate-pin', pinBar\)/,
     'below the back button, in a bar of its own (not in the location bar)');
   assert.match(loc, /pinBar\.hidden = true;/, 'hidden until there is a position');
   assert.match(loc, /this\.bar\.classList\.toggle\('following'/, 'only the location bar is lit, not the pin');
@@ -104,7 +128,7 @@ test('my location lets the map be moved off it, with a button back (no spring ba
   assert.match(loc, /map\.on\('dragstart', \(\) => this\.unfollow\(\)\)/, 'a drag stops the following');
   assert.match(loc, /if \(this\.own\) \{ this\.own = false; return; \}/, 'its own pans do not stop it');
   assert.match(loc, /hideBack = !\(on && this\.fix && !this\.follow\)[\s\S]*?this\.back\.hidden = hideBack;/, 'the button back shows only while off the position');
-  // a live popup re-placed with every report would pan the map each time (Leaflet's autoPan on setLatLng)
+  // a live popup re-placed with every report would pan the map each time (a popup's autoPan on setLatLng)
   for (const f of ['adsb.js', 'ais.js', 'mavlink.js']) assert.match(js[f], /popup\.openOn\(MB\.map\);\r?\n\s*popup\.options\.autoPan = false;/, f + ': its popup pans only as it opens');
 });
 
@@ -643,24 +667,24 @@ test('dialogs stay between the system bars (Android edge-to-edge: the insets com
   assert.ok(side.some(b => ['bottom', 'left', 'right'].every(s => inset(s).test(b))),
     'the bottom sheet\'s content clears the bar below it and a bar or cutout beside it');
   // the map's right-hand controls take that room only while the map reaches that edge (no panel docked beside it)
-  assert.ok(rules('html.native-app .leaflet-right').some(b => /margin-right: env\(safe-area-inset-right, 0px\);/.test(b)));
-  const docked = 'html.native-app body:not(.presenting) #main:has(> #sidebar:not(.collapsed)) .leaflet-right';
+  assert.ok(rules('html.native-app .mb-right').some(b => /margin-right: env\(safe-area-inset-right, 0px\);/.test(b)));
+  const docked = 'html.native-app body:not(.presenting) #main:has(> #sidebar:not(.collapsed)) .mb-right';
   assert.ok(rules(docked).some(b => /margin-right: 0;/.test(b)),
     'with the panel docked beside it the map ends at the panel, which keeps that room itself');
   // presenting hides the panel with display: none, without adding .collapsed, and the map has the window to itself
   // again: every rule that gives up that room must leave presenter mode out, or its controls sit under the bar
   assert.match(css, /body\.presenting [^{]*#sidebar[^{]*\{ display: none !important; \}/, 'presenting hides the panel, .collapsed or not');
   const gaveUp = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-    .filter(m => /html\.native-app/.test(m[1]) && /\.leaflet-right/.test(m[1]) && /margin-right: 0;/.test(m[2])).map(m => m[1].trim());
+    .filter(m => /html\.native-app/.test(m[1]) && /\.mb-right/.test(m[1]) && /margin-right: 0;/.test(m[2])).map(m => m[1].trim());
   assert.ok(gaveUp.length, 'the docked-panel rule found');
   assert.ok(gaveUp.every(s => s.includes('body:not(.presenting)')), 'not while presenting: ' + gaveUp.join(' | '));
   // the tracking bar over the map: in the Android app above the gesture bar, as the coordinates below it are
-  // (it sits in #mapwrap, not in a Leaflet corner, so the inset is its own and counted once)
+  // (it sits in #mapwrap, not in one of the map's own corners, so the inset is its own and counted once)
   const trk = one('.trk-bar');
   assert.equal(trk.length, 2, 'the tracking bar: the base rule and the phone one');
   assert.ok(trk.every(b => /bottom: calc\(var\(--dock-h, \d+px\) \+ \d+px \+ var\(--trk-inset, 0px\)\);/.test(b) && !inset('bottom').test(b)));
   assert.ok(rules('html.native-app .trk-bar').some(b => /--trk-inset: env\(safe-area-inset-bottom, 0px\);/.test(b)), 'the inset only in the Android app');
-  assert.ok(rules('html.native-app .leaflet-bottom').some(b => /margin-bottom: env\(safe-area-inset-bottom, 0px\);/.test(b)), 'the same room the map\'s corners get');
+  assert.ok(rules('html.native-app .mb-bottom').some(b => /margin-bottom: env\(safe-area-inset-bottom, 0px\);/.test(b)), 'the same room the map\'s corners get');
   // the export buttons' footer: the box ends above the bar, so no inset again
   assert.ok(one('.export-actions').every(b => !inset('bottom').test(b)));
 });
@@ -1023,10 +1047,10 @@ test('the map\'s bottom corners stack their readouts in a column, in a set order
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = sel => [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].split(',').some(s => s.trim() === sel)).map(m => m[2]);
   const one = sel => { const r = rules(sel); assert.ok(r.length, sel + ' found'); return r; };
-  const left = one('.leaflet-bottom.leaflet-left'), right = one('.leaflet-bottom.leaflet-right');
+  const left = one('.mb-bottom.mb-left'), right = one('.mb-bottom.mb-right');
   assert.ok(left.some(b => /display: flex;/.test(b) && /flex-direction: column;/.test(b) && /align-items: flex-start;/.test(b)), 'the left corner: a column');
   assert.ok(right.some(b => /display: flex;/.test(b) && /flex-direction: column;/.test(b) && /align-items: flex-end;/.test(b)), 'the right corner: a column');
-  assert.ok(one('.leaflet-bottom .leaflet-control').some(b => /max-width: 100%;/.test(b) && /box-sizing: border-box;/.test(b)), 'nothing wider than its column');
+  assert.ok(one('.mb-bottom .mb-control').some(b => /max-width: 100%;/.test(b) && /box-sizing: border-box;/.test(b)), 'nothing wider than its column');
   // every readout down there has its place, so what shows never depends on the order the controls happened to be added in
   const order = sel => {
     const m = one(sel).map(b => /(?:^|;)\s*order: (\d+);/.exec(b)).filter(Boolean)[0];
@@ -1034,25 +1058,25 @@ test('the map\'s bottom corners stack their readouts in a column, in a set order
     return +m[1];
   };
   const hint = order('.mb-zoom-hint'), legend = order('.mb-alt-legend'), clk = order('.mb-clock');
-  const status = order('.mb-status'), attr = order('.leaflet-control-attribution'), scale = order('.mb-scale');
+  const status = order('.mb-status'), attr = order('.mb-credits'), scale = order('.mb-scale');
   assert.ok(hint < legend && legend < clk && clk < status && status < attr,
     'top to bottom: the zoom hint, the altitude legend, the clock, the coordinates, the credits at the foot');
   assert.ok(legend < scale, 'the scale bar at the foot of its own column');
   // the credits are cut with an ellipsis at every width (a phone is not the only narrow map), never sized by the window
   const noMedia = plain.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\}\s*)*\}/g, '');
-  assert.match(noMedia, /\.leaflet-control-attribution \{[^}]*text-overflow: ellipsis;/, 'the ellipsis outside any media query');
-  assert.ok(rules('.leaflet-control-attribution').every(b => !/\d+vw/.test(b)), 'the credits are capped by their column, not by the window');
+  assert.match(noMedia, /\.mb-credits \{[^}]*text-overflow: ellipsis;/, 'the ellipsis outside any media query');
+  assert.ok(rules('.mb-credits').every(b => !/\d+vw/.test(b)), 'the credits are capped by their column, not by the window');
   assert.ok(one('.mb-alt-legend').every(b => !/100vw/.test(b)), 'and so is the altitude legend');
   assert.ok(one('.mb-busy .txt').some(b => /text-overflow: ellipsis;/.test(b)), 'a long list of what is loading is cut, not widening the coordinates');
   // a narrow map: the left column has the width to itself, and what shares the scale bar's row stops short of it
-  assert.ok(rules('#mapwrap.narrow .leaflet-bottom.leaflet-left').some(b => /--dock-reserve: 0px;/.test(b)));
+  assert.ok(rules('#mapwrap.narrow .mb-bottom.mb-left').some(b => /--dock-reserve: 0px;/.test(b)));
   assert.ok(left.some(b => /right: var\(--dock-reserve, \d+px\);/.test(b)), 'otherwise it stops short of the right column');
   // (a :is() list, so read from the stylesheet itself: the helper above splits a selector list on its commas)
-  assert.match(plain, /#mapwrap\.narrow :is\(\.leaflet-control-attribution, \.mb-status\) \{[^}]*max-width: calc\(100% - var\(--scale-room, 144px\)\);/,
+  assert.match(plain, /#mapwrap\.narrow :is\(\.mb-credits, \.mb-status\) \{[^}]*max-width: calc\(100% - var\(--scale-room, 144px\)\);/,
     'the credits and the coordinates leave the scale bar its room');
-  assert.ok(rules('#mapwrap.narrow .leaflet-bottom.leaflet-left').some(b => /--scale-room: 144px;/.test(b)), 'that room is the column\'s own variable');
+  assert.ok(rules('#mapwrap.narrow .mb-bottom.mb-left').some(b => /--scale-room: 144px;/.test(b)), 'that room is the column\'s own variable');
   // the toolbar docked on the right moves the scale bar in by the strip's width: the cap follows it
-  assert.ok(rules('#mapwrap.narrow.tb-right.tb-docked .leaflet-bottom.leaflet-left').some(b => /--scale-room: calc\(144px \+ var\(--tb-w, 52px\)\);/.test(b)),
+  assert.ok(rules('#mapwrap.narrow.tb-right.tb-docked .mb-bottom.mb-left').some(b => /--scale-room: calc\(144px \+ var\(--tb-w, 52px\)\);/.test(b)),
     'a strip docked on the right: that much more room kept for the scale bar');
   // presenting hides the coordinates, so the legend, the hint and the clock drop into that row: they are capped too
   assert.match(css, /body\.presenting [^{]*\.mb-status[^{]*\{ display: none !important; \}/, 'presenting hides the coordinates');
@@ -1061,7 +1085,7 @@ test('the map\'s bottom corners stack their readouts in a column, in a set order
   assert.match(plain, /#mapwrap\.narrow :is\(\.mb-alt-legend, \.mb-zoom-hint\) \{[^}]*margin: 0 0 6px 8px !important;/,
     'the legend and the hint move to the left edge with it');
   // in the Android app that full-width column keeps clear of a bar or cutout at the right as well
-  assert.ok(rules('html.native-app #mapwrap.narrow .leaflet-bottom.leaflet-left').some(b => /margin-right: env\(safe-area-inset-right, 0px\);/.test(b)));
+  assert.ok(rules('html.native-app #mapwrap.narrow .mb-bottom.mb-left').some(b => /margin-right: env\(safe-area-inset-right, 0px\);/.test(b)));
 });
 
 test('a narrow map docks the altitude legend and the zoom hint in its left column, with a shorter scale bar', () => {
@@ -1088,7 +1112,7 @@ test('a narrow map docks the altitude legend and the zoom hint in its left colum
   assert.match(ui, /\} else addEventListener\('resize', fitAll\);/, 'no ResizeObserver: the window\'s size at least');
   assert.match(ui, /MB\.ui\.setupScale\(\);\s*\r?\n\s*fitAll\(\);/, 'and once at startup, after the scale bar is there');
   // the toolbar shrinks to fit above the corner on its own side, whichever side it is on
-  assert.match(ui, /const corner = \$\('\.leaflet-bottom\.leaflet-' \+ \(wrap\.classList\.contains\('tb-right'\) \? 'right' : 'left'\), wrap\);/);
+  assert.match(ui, /const corner = \$\('\.mb-bottom\.mb-' \+ \(wrap\.classList\.contains\('tb-right'\) \? 'right' : 'left'\), wrap\);/);
   assert.match(ui, /const below = Math\.max\(CORNER_ROOM, corner \? corner\.offsetHeight \+ 12 : 0\);/);
   assert.ok(js['ui.js'].indexOf("classList.remove('docked')") < js['ui.js'].indexOf('const corner = $('), 'measured undocked, so a re-fit settles');
 });
@@ -1135,4 +1159,100 @@ test('the circle tool\'s radius box on a phone: its "type a value" watermark fit
   const narrow = blocks('@media (max-width: 640px) {').find(b => /#radiusInput \{/.test(b));
   assert.ok(narrow, 'css/app.css: the phone block with the radius box');
   assert.ok(boxWidth(narrow) > 66, 'a narrow window widens the box too: ' + boxWidth(narrow) + 'px');
+});
+
+test('the status line shows the height of the ground beside the coordinates it belongs to', () => {
+  const ui = js['ui.js'];
+  const line = (ui.match(/ctl\._div\.innerHTML = [\s\S]*?';\n/) || [''])[0];
+  assert.ok(line.indexOf('class="coords"') < line.indexOf('class="elev"') && line.indexOf('class="elev"') < line.indexOf('class="zoom"'),
+    'between the coordinates and the zoom');
+  assert.match(line, /<span class="elev" hidden>' \+ MB\.ICON\.mountain \+ '<span class="sr-only">Elevation <\/span><span><\/span>/,
+    'the mountain, the word for a screen reader, and the value');
+  assert.match(js['util.js'], /^\s+mountain: ic\(/m, 'MB.ICON.mountain is the app\'s one drawing for it');
+  assert.match(css, /\.mb-status :is\(\.zoom, \.elev\) \{ display: inline-flex;/, 'drawn like the zoom beside it');
+  assert.match(css, /\.mb-status :is\(\.zoom, \.elev\) svg \{ width: 1\.15em;/);
+
+  // read anew for the point being shown, on every move and whenever a tile arrives: never written from a promise
+  assert.match(ui, /MB\.on\('elevation', \(\) => renderElev\(last\)\)/);
+  assert.match(ui, /last = p;\s*\r?\n\s*renderElev\(p\);/, 'the point the line is showing is the point read about');
+  assert.match(ui, /const r = E\.read\(p\.lat, p\.lng, MB\.map\.getZoom\(\)\);/);
+  assert.doesNotMatch(ui, /elevation[\s\S]{0,200}?\.at\(/, 'the readout never waits on a lookup of its own');
+  // off, or presenting (where the whole line is hidden by CSS): nothing is shown and nothing is looked up for it
+  assert.match(ui, /const hide = !p \|\| !E \|\| !E\.config\(\)\.on \|\| !!\(MB\.presenter && MB\.presenter\.active\);/);
+  assert.match(ui, /if \(E && E\.pause\) E\.pause\(\);/, 'and what it was waiting for is let go of');
+  assert.match(ui, /MB\.on\('presenter', \(\) => renderElev\(last\)\)/, 'presenter mode is noticed when it starts, not at the next map event');
+  // what it says, and what the tooltip explains about it
+  assert.match(ui, /text = E\.format\(r\.m, MB\.state\.units, r\.approx\);/, 'meters or feet by the unit setting');
+  assert.match(ui, /'Elevation above sea level, from ' \+ E\.source\(\)\.name \+ '\.' \+ TERRAIN/);
+  // (several meters is the flat-ground case: Denali reads 6,161 m against 6,190, Mont Blanc 4,781 with AWS)
+  assert.match(ui, /TERRAIN = ' A terrain model: expect errors of several meters, and more on steep ground and summits;'/);
+  assert.match(ui, /\+ ' forests and buildings can read high\.'/);
+  assert.match(ui, /' Zoomed out, this is an average; zoom in for full detail\.'/);
+  assert.match(ui, /if \(r\.state === 'loading'\) \{ text = '…'; title = ''; \}/);
+  // and where there is no height, the module says why: one wording for the readout and the map menu
+  assert.match(ui, /let text = '—', title = E\.reasonText\(r\.reason\);/);
+  assert.match(ui, /if \(elevShown === text \+ '\\n' \+ title\) return;/, 'written only when it changed');
+});
+
+test('Settings → Terrain: the switch, the source, and a hint naming the host that is contacted', () => {
+  const ui = js['ui.js'], el = js['elevation.js'];
+  assert.match(ui, /<div class="section"><h3>Terrain<\/h3><div id="terrainSection"><\/div><div id="elevationSection"><\/div><\/div>/);
+  assert.ok(ui.indexOf('id="overlaySection"') < ui.indexOf('id="elevationSection"'), 'after Map overlays');
+  assert.match(ui, /if \(MB\.elevation && MB\.elevation\.renderSection\) MB\.elevation\.renderSection\(\);/, 'filled in beside the other sections');
+
+  assert.match(el, /<input type="checkbox" id="setElevation" aria-describedby="setElevHint"\$\{cfg\.on \? ' checked' : ''\}> Elevation at the pointer/);
+  assert.match(el, /mapterhorn: 'Mapterhorn \(30 m worldwide, finer in many countries\)'/);
+  // (its sea depths are not to be relied on: zeros in deep trenches, and nonsense off the coast of Africa)
+  assert.match(el, /aws: 'AWS Terrain Tiles \(older data; sea depths are unreliable\)'/);
+  assert.match(el, /<label class="field-label" for="setElevSource">Source<\/label>/, 'the list is named for a screen reader');
+  assert.match(el, /<select id="setElevSource"\$\{off\}>/, 'and is left alone while it is off');
+  assert.match(el, /const esc = MB\.escapeHtml, cfg = this\.config\(\), off = cfg\.on \? '' : ' disabled';/);
+  // The hint belongs to the checkbox, not to the source list: it says who is contacted and for which points, which
+  // is what the tick agrees to, so it has to be readable (not dimmed inside the disabled field) while it is off.
+  assert.match(el, /<p class="field-hint" id="setElevHint">Looks up elevation tiles from \$\{esc\(hostOf\(this\.source\(cfg\.source\)\)\)\} for the point shown in the status line, and for a point you pick in the map menu\. A terrain model, not a survey\.<\/p>/);
+  const hintAt = el.indexOf('id="setElevHint"'), fieldAt = el.indexOf('<div class="field${off}">');
+  assert.ok(hintAt > 0 && fieldAt > 0 && hintAt < fieldAt, 'the hint is outside the field that is dimmed while it is off');
+  // every source's own text reaches the page escaped, as a user-defined source's would
+  for (const m of el.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)</g)) {
+    for (const part of [m[1], m[2]]) assert.ok(!/\$\{/.test(part) || /esc\(/.test(part), 'escaped in the source list: ' + part);
+  }
+  // ticking it is the whole consent, so what it costs is said where it is asked for and in the privacy policy
+  const privacy = read('privacy.html');
+  assert.match(privacy, /<b>Terrain elevation<\/b>, only when you turn it on \(Mapterhorn, or AWS Terrain Tiles\), or open a project saved with relief shading or 3D terrain on \(Mapterhorn\)\./);
+  assert.match(read('README.md'), /^\| Elevation \| .*Mapterhorn.*AWS Terrain Tiles.*Settings → Terrain \|$/m);
+  // the About panel names the sources, with the attribution the terrain tiles require word for word
+  assert.match(html, /<li><b>Elevation<\/b>, <b>relief shading<\/b> and <b>3D terrain<\/b> \(Settings → Terrain, off until you turn them on or open a project saved with relief or 3D on\)/);
+  for (const required of [
+    'Mapzen',
+    'ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;',
+    'Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017;',
+    'Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich;',
+    'Canada terrain data contains information licensed under the Open Government Licence – Canada;',
+    'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers;',
+    'Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration',
+    'Mexico terrain data source: INEGI, Continental relief, 2016;',
+    'New Zealand terrain data Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved);',
+    'Norway terrain data © Kartverket;',
+    'United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved;',
+    'United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.'
+  ]) assert.ok(html.includes('<li>' + required + '</li>'), 'the About panel carries: ' + required.slice(0, 40));
+});
+
+test('the map menu offers the height of the point it was opened at, and only while elevation is on', () => {
+  const cm = js['contextmenu.js'];
+  assert.match(cm, /MB\.elevation && MB\.elevation\.config\(\)\.on \? \[\{ label: 'Elevation'/, 'the line is there only while it is on');
+  assert.ok(cm.indexOf("label: 'Elevation'") < cm.indexOf('label: "What\'s here?"'), 'beside the other lookups of a point');
+  assert.doesNotMatch((cm.match(/label: 'Elevation'[\s\S]*?What's here/) || [''])[0], /MB\.ICON|icon:/, 'no item in this menu has an icon');
+  assert.match(cm, /MB\.toast\('Looking up elevation…'\)/, 'it says it is working, as the address lookup beside it does');
+  // the source's own full detail for the point pressed (so no "≈"), and the module's words where there is no height
+  assert.match(cm, /const r = await E\.lookup\(ll\.lat, ll\.lng, \{ mapZoom: z \}\);/);
+  assert.match(cm, /const text = r\.state === 'value' \? 'Elevation: ' \+ E\.format\(r\.m, MB\.state\.units\) : E\.reasonText\(r\.reason\);/,
+    'the answer says what the number is');
+  assert.match(cm, /if \(text\) MB\.toast\(text\);/, 'and an empty text is never shown as a message');
+  assert.match(cm, /if \(!\(z >= E\.minZoom\(\)\)\) \{ MB\.toast\(E\.reasonText\('zoom'\)\); return; \}/);
+  // only the latest press may say anything: a slow answer must not put an older point's height on the screen
+  assert.match(cm, /if \(mine !== elevPress\) return;/);
+  // and a press counts as a press even when it is refused out of hand, or the one before it would speak after it
+  assert.ok(cm.indexOf('const mine = ++elevPress;') < cm.indexOf("if (!(z >= E.minZoom()))"),
+    'the press is counted before anything can answer it');
 });

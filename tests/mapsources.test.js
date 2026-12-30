@@ -1,6 +1,7 @@
 'use strict';
 // Map sources from a file that wraps its lines (js/mapsources.js): the address is read as the browser reads it, and a
-// source an earlier version took with the breaks in it is the same one. (In a real browser: tests/e2e/credentials.spec.js.)
+// source an earlier version took with the breaks in it is the same one. (With real files: tests/e2e/tiles.spec.js; in
+// a real browser: tests/e2e/credentials.spec.js.)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -9,8 +10,6 @@ const vm = require('vm');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const plain = v => JSON.parse(JSON.stringify(v));
-// As much of Leaflet as the file reaches for: the options a parameter may not take the name of, and layers to extend.
-const LEAFLET = { TileLayer: { extend: o => o, WMS: { prototype: { options: { attribution: '', crs: null, tileSize: 256 } } } } };
 
 // As much of an XML reader as these files need: elements with elements or a text in them, and no attributes.
 function parse(xml) {
@@ -25,7 +24,7 @@ function parse(xml) {
 function app(providers) {
   let ids = 0;
   const MB = { escapeHtml: s => String(s), uid: () => 'u' + (++ids), saveSettings() {}, toast() {}, state: { basemap: 'osm' }, settings: { providers: providers || [] } };
-  const ctx = vm.createContext({ window: { MB }, MB, L: LEAFLET, DOMParser: class { parseFromString(xml) { return parse(xml); } } });
+  const ctx = vm.createContext({ window: { MB }, MB, DOMParser: class { parseFromString(xml) { return parse(xml); } } });
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/mapsources.js'), 'utf8'), ctx, { filename: 'js/mapsources.js' });
   MB.mapSources.summary = () => {};
   MB.take = xml => MB.mapSources.importFiles([{ name: 'a.xml', size: xml.length, text: async () => xml }]);

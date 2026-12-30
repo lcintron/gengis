@@ -21,6 +21,11 @@ window.MB = window.MB || {};
   const MIN_PX = 90;   // px between latitude/longitude lines at the least (their labels are wider than MGRS figures)
   const CHAR_PX = 6.6; // the width of a label character, for keeping labels inside the clear area
   const COLOR = '#8fd3ff';
+  const LOADING_PX = 29; // the readout's "Loading ..." line, its margin with it (css: .mb-busy)
+  const HILL_STEPS = 120; // how closely a line is followed over standing ground
+
+  const between = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const onHill = ll => { const p = MB.map.toScreen(ll); p.ll = ll; return p; };
 
   const format = () => (MB.state.coordFormat === 'dm' || MB.state.coordFormat === 'dms' ? MB.state.coordFormat : 'dd');
   const pad2 = n => String(n).padStart(2, '0');
@@ -54,16 +59,22 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-grid'); // with the MGRS grid: above the data layers, under the place names
       pane.style.zIndex = 364;
       pane.style.pointerEvents = 'none';
-      this.renderer = L.canvas({ pane: 'mb-grid', padding: 0.1 });
-      this.group = L.layerGroup();
+      this.renderer = MB.kit.canvas({ pane: 'mb-grid', padding: 0.1 });
+      this.group = MB.kit.layerGroup();
       // the clear area changes with the side panel, a docked toolbar or the window
-      MB.map.on('moveend resize', () => { if (this.latlonOn) this.render(); });
+      MB.map.on('moveend resize groundrest', () => { if (this.latlonOn) this.render(); }); // (groundrest: the hills have come up, and the lines are elsewhere on the screen)
       MB.on('units', () => { if (this.latlonOn) this.render(); }); // the coordinate format: new values and label widths
       // A phone's side panel opening over the map, or the tool hint showing, changes the clear area without resizing
       // the map: the grid is laid out again once the panel has settled.
       const relayout = MB.debounce(() => { if (this.latlonOn) this.render(); if (MB.mgrs && MB.mgrs.on) MB.mgrs.render(); }, 250);
       const watch = new MutationObserver(relayout);
       ['sidebar', 'toolHint', 'mapwrap'].forEach(id => { const el = document.getElementById(id); if (el) watch.observe(el, { attributes: true, attributeFilter: ['class'] }); });
+      // So do the readout, the credits and the scale in the bottom corners: they appear, and wrap onto another line.
+      let was = this.safeArea(true).b;
+      if (window.ResizeObserver) {
+        const ro = new ResizeObserver(() => { const b = this.safeArea(true).b; if (Math.abs(b - was) >= 1) { was = b; relayout(); } });
+        MB.map.getContainer().querySelectorAll('.mb-bottom').forEach(c => ro.observe(c));
+      }
       MB.on('project', () => { this.normalize(); this.apply(); if (MB.mgrs) MB.mgrs.apply(); this.renderSection(); });
       this.normalize();
       this.apply();
@@ -97,7 +108,9 @@ window.MB = window.MB || {};
     /* ----- where labels can go ----- */
     // The part of the map nothing covers (container px): left of the map's right-hand controls, right of the
     // toolbar, above the bottom corners' controls (and a side panel lying over the map, as on phones).
-    safeArea() {
+    // `steady`: with room for the line that says what is loading, there or not. It comes and goes with every move of the
+    // map, and figures would hop with it, or stand under it.
+    safeArea(steady) {
       const map = MB.map, size = map.getSize(), mr = map.getContainer().getBoundingClientRect();
       const cover = el => {
         if (!el || !el.offsetParent) return null;
@@ -112,9 +125,10 @@ window.MB = window.MB || {};
       const sb = document.getElementById('sidebar'), side = sb && !sb.classList.contains('collapsed') ? cover(sb) : null;
       if (side) { if (side.x0 > size.x / 2) r = Math.min(r, side.x0); else b = Math.min(b, side.y0); } // beside the map, or a bottom sheet
       const c = map.getContainer();
-      const tr = cover(c.querySelector('.leaflet-top.leaflet-right')); // the map's buttons: right, or left with the toolbar right
+      const tr = cover(c.querySelector('.mb-top.mb-right')); // the map's buttons: right, or left with the toolbar right
       if (tr && tr.x1 - tr.x0 < size.x / 3) { if (tr.x0 > size.x / 2) r = Math.min(r, tr.x0); else l = Math.max(l, tr.x1); }
-      ['.leaflet-bottom.leaflet-left', '.leaflet-bottom.leaflet-right'].forEach(sel => { const k = cover(c.querySelector(sel)); if (k && k.y1 - k.y0 < size.y / 2) b = Math.min(b, k.y0); });
+      const busy = steady && c.querySelector('.mb-bottom .mb-busy'), room = busy && busy.parentNode.offsetParent ? LOADING_PX - (busy.offsetHeight && busy.offsetHeight + 4) : 0;
+      ['.mb-bottom.mb-left', '.mb-bottom.mb-right'].forEach(sel => { const k = cover(c.querySelector(sel)); if (k && k.y1 - k.y0 < size.y / 2) b = Math.min(b, k.y0 - (k.x0 < size.x / 2 ? room : 0)); });
       // things over part of the map only (the tool hint, at the top while a tool is in use): no label on them
       const hint = cover(document.getElementById('toolHint'));
       return { l: l + 6, r: r - 6, t: t + 6, b: b - 6, avoid: hint ? [hint] : [] };
@@ -127,18 +141,71 @@ window.MB = window.MB || {};
       return { x0, x1: x0 + w, y0: p.y - 14, y1: p.y };
     },
     // Where labels sit: along the bottom and left edges of the clear area, or along its center lines. x: where the
-    // labels of horizontal lines go; y: where those of vertical lines go.
+    // labels of horizontal lines go; y: where those of vertical lines go. flat: the map is north-up and flat, where
+    // each kind of line has a rail of its own.
     spots() {
-      const a = this.safeArea(), center = this.labelMode === 'center';
-      return { a, center, x: center ? (a.l + a.r) / 2 : a.l, y: center ? (a.t + a.b) / 2 : a.b };
+      const a = this.safeArea(true), center = this.labelMode === 'center', flat = !MB.map.getBearing() && !MB.map.getPitch();
+      return { a, center, flat, x: center ? (a.l + a.r) / 2 : a.l, y: center ? (a.t + a.b) / 2 : a.b };
     },
-    // The point where a polyline (container points) crosses x = value (axis 'x') or y = value (axis 'y'), or null.
-    crossing(pts, axis, value) {
+    // A line of the grid on the screen, for labelSpot, from places along it ([lat, lng]). On standing ground it goes over
+    // hill and valley between two of them: there it is followed in small steps, and each point keeps its place (ll).
+    onScreen(lls) {
+      const map = MB.map;
+      if (!map.hasTerrain || !map.hasTerrain()) return lls.map(ll => map.latLngToContainerPoint(ll));
+      const pts = [], n = Math.ceil(HILL_STEPS / (lls.length - 1));
+      lls.forEach((b, i) => {
+        const a = lls[i - 1];
+        for (let k = a ? 1 : n; k <= n; k++) pts.push(onHill(a ? between(a, b, k / n) : b));
+      });
+      return pts;
+    },
+    // The place a label found by labelSpot is at.
+    placeOf(spot) { return spot.p.ll || MB.map.containerPointToLatLng(spot.p); },
+    // The point where a polyline (container points) crosses x = value (axis 'x') or y = value (axis 'y'), or null. On
+    // standing ground a line may cross it more than once, and behind a hill: the first that `ok` takes, then.
+    crossing(pts, axis, value, ok) {
       for (let i = 1; i < pts.length; i++) {
         const p = pts[i - 1], q = pts[i], vp = axis === 'x' ? p.x : p.y, vq = axis === 'x' ? q.x : q.y;
         if (vp === vq || (vp - value) * (vq - value) > 0) continue;
+        if (p.ll) {
+          let a = p.ll, b = q.ll, at = p;
+          for (let k = 0; k < 8; k++) {
+            at = onHill(between(a, b, 0.5));
+            if ((at[axis] - value) * (vp - value) > 0) a = at.ll; else b = at.ll;
+          }
+          if (ok(at) && MB.map.inSight(at.ll)) return at;
+          continue;
+        }
         const t = (value - vp) / (vq - vp);
-        return L.point(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+        return MB.kit.point(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+      }
+      return null;
+    },
+    /* Where one line of the grid is labeled, and how the label sits there. `own`: the rail its kind of line has on
+     * a north-up map ('v', the bottom one, for a meridian or an easting; 'h', the left one, for a parallel or a
+     * northing).
+     *
+     * North-up and flat, that rail is the only one: a line slanting off the map beside it has no figure, because at
+     * the other rail it would stand among the figures of the other kind. On a map that is turned or tilted, a line
+     * is tried against both rails: the bottom one first, where the label stands above the point, then the
+     * left one, where it sits beside it. Which rail the line crossed decides how the label is placed - not whether
+     * the line is a meridian or a parallel. On a map turned a quarter way round, meridians run across the screen
+     * and never reach the bottom rail at all, and labeling by the kind of line would leave the grid with no
+     * figures on it.
+     * (With the labels on the center lines, the two rails are those lines instead; spots() answers both.)
+     */
+    labelSpot(pts, text, s, own) {
+      const at = { v: ['y', s.y, 'v'], h: ['x', s.x, 'h'] };
+      // Its own rail first: the one a line of this direction would be labeled on if it were the only kind on the
+      // map - the bottom for a line that runs down the screen, the left for one that runs across it. Turned half
+      // way between, both families reach both rails, and without this they interleave along one of them, eastings
+      // and northings alternating in a row.
+      const a = pts[0], b = pts[pts.length - 1];
+      const down = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x);
+      const rails = s.flat ? [at[own]] : down ? [at.v, at.h] : [at.h, at.v];
+      for (const [axis, value, cls] of rails) {
+        const fits = p => this.fits(p, text, cls, s), p = this.crossing(pts, axis, value, fits);
+        if (p && fits(p)) return { p, cls };
       }
       return null;
     },
@@ -166,8 +233,8 @@ window.MB = window.MB || {};
         if (placed.some(q => hit(q, box))) return;
         placed.push(box);
         const mid = s.center && (l.cls === 'v' || l.cls === 'h') ? ' mb-grid-mid' : '';
-        L.marker(l.at, { pane, interactive: false, keyboard: false, pmIgnore: true,
-          icon: L.divIcon({ className: `mb-grid-label mb-grid-${l.cls}${mid}${extra ? ' ' + extra : ''}`, iconSize: null, html: `<span>${MB.escapeHtml(l.text)}</span>` }) }).addTo(group);
+        MB.kit.marker(l.at, { pane, interactive: false, keyboard: false,
+          icon: MB.kit.divIcon({ className: `mb-grid-label mb-grid-${l.cls}${mid}${extra ? ' ' + extra : ''}`, iconSize: null, html: `<span>${MB.escapeHtml(l.text)}</span>` }) }).addTo(group);
       });
     },
 
@@ -185,16 +252,18 @@ window.MB = window.MB || {};
       for (let k = k0; k <= k1; k++) {
         const x = k * step;
         (Math.abs(((x % 360) + 360) % 360) < 1e-9 ? major : lines).push([[S, x], [N, x]]); // the prime meridian heavier
-        const p = this.crossing([map.latLngToContainerPoint([S, x]), map.latLngToContainerPoint([N, x])], 'y', s.y), text = lineLabel(x, 'lng', step, f);
-        if (p && this.fits(p, text, 'v', s)) labels.push({ at: map.containerPointToLatLng(p), text, cls: 'v' });
+        const text = lineLabel(x, 'lng', step, f);
+        const spot = this.labelSpot(this.onScreen([[S, x], [N, x]]), text, s, 'v');
+        if (spot) labels.push({ at: this.placeOf(spot), text, cls: spot.cls });
       }
       for (let j = j0; j <= j1; j++) {
         const y = j * step;
         (Math.abs(y) < 1e-9 ? major : lines).push([[y, W], [y, E]]); // the equator heavier
-        const p = this.crossing([map.latLngToContainerPoint([y, W]), map.latLngToContainerPoint([y, E])], 'x', s.x), text = lineLabel(y, 'lat', step, f);
-        if (p && this.fits(p, text, 'h', s)) labels.push({ at: map.containerPointToLatLng(p), text, cls: 'h' });
+        const text = lineLabel(y, 'lat', step, f);
+        const spot = this.labelSpot(this.onScreen([[y, W], [y, E]]), text, s, 'h');
+        if (spot) labels.push({ at: this.placeOf(spot), text, cls: spot.cls });
       }
-      const add = (list, weight, opacity) => { if (list.length) L.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false, pmIgnore: true }).addTo(this.group); };
+      const add = (list, weight, opacity) => { if (list.length) MB.kit.polyline(list, { renderer: this.renderer, pane: 'mb-grid', color: COLOR, weight, opacity, interactive: false }).addTo(this.group); };
       add(lines, 1, 0.6);
       add(major, 2, 0.85);
       this.placeLabels(this.group, 'mb-grid', labels, 'mb-grid-ll');

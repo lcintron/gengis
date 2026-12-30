@@ -58,14 +58,14 @@ window.MB = window.MB || {};
     // Resolve free text: an MGRS reference, coordinates, then the geocoder. Returns [{label, latlng, bounds?}]
     async resolve(q) {
       const g = MB.mgrs && MB.mgrs.parse(q);
-      if (g) return [{ label: 'MGRS ' + g.text, latlng: g.center, bounds: L.latLngBounds(g.corners), outline: g.corners, type: 'MGRS' }];
+      if (g) return [{ label: 'MGRS ' + g.text, latlng: g.center, bounds: MB.kit.latLngBounds(g.corners), outline: g.corners, type: 'MGRS' }];
       const ll = MB.parseCoords(q);
       if (ll) return [{ label: 'Coordinates ' + MB.formatLatLng(ll), latlng: ll, type: 'coordinates' }];
-      const res = await this.geocode(q, { viewbox: MB.map.getBounds(), bounded: false });
+      const res = await this.geocode(q, { viewbox: MB.map.viewBounds(), bounded: false });
       return res.map(r => ({
         label: r.display_name, type: (r.type || r.category || '').replace(/_/g, ' '),
-        latlng: L.latLng(+r.lat, +r.lon),
-        bounds: r.boundingbox ? L.latLngBounds([+r.boundingbox[0], +r.boundingbox[2]], [+r.boundingbox[1], +r.boundingbox[3]]) : null,
+        latlng: MB.kit.latLng(+r.lat, +r.lon),
+        bounds: r.boundingbox ? MB.kit.latLngBounds([+r.boundingbox[0], +r.boundingbox[2]], [+r.boundingbox[1], +r.boundingbox[3]]) : null,
         raw: r
       }));
     },
@@ -75,17 +75,17 @@ window.MB = window.MB || {};
       if (res.bounds && res.bounds.isValid() && res.type !== 'coordinates') {
         MB.map.fitBounds(res.bounds, { maxZoom: opts.maxZoom || 17, padding: [20, 20] });
       } else {
-        MB.map.setView(res.latlng, opts.zoom || Math.max(MB.map.getZoom(), 16));
+        MB.map.setView(res.latlng, opts.zoom || Math.max(MB.chosenZoom(), 16));
       }
       this.showMarker(res.latlng, res.label);
       if (res.outline) { // an MGRS square: its edges, until the result is dismissed
-        this.outline = L.polygon(res.outline, { color: '#ffd166', weight: 2, dashArray: '6,4', fill: true, fillOpacity: 0.06, interactive: false, pmIgnore: true }).addTo(MB.map);
+        this.outline = MB.kit.polygon(res.outline, { color: '#ffd166', weight: 2, dashArray: '6,4', fill: true, fillOpacity: 0.06, interactive: false }).addTo(MB.map);
       }
     },
 
     showMarker(latlng, label) {
       this.clearMarker();
-      const m = L.marker(latlng, { icon: MB.pinIcon('#2f80ed'), pmIgnore: true, zIndexOffset: 1500 }).addTo(MB.map);
+      const m = MB.kit.marker(latlng, { icon: MB.pinIcon('#2f80ed'), zIndexOffset: 1500 }).addTo(MB.map);
       const el = document.createElement('div');
       el.className = 'mb-popup';
       el.innerHTML = `<div class="mb-popup-title">${MB.escapeHtml(label)}</div>
@@ -133,7 +133,7 @@ window.MB = window.MB || {};
 
     // key/value: OSM tag; value '*' = any; multiple values separated by '|'. name: optional regex filter.
     async findPois(key, value, name, bounds, limit) {
-      const b = bounds || MB.map.getBounds();
+      const b = bounds || MB.map.viewBounds();
       const bbox = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(v => v.toFixed(5)).join(',');
       let filter = '';
       if (key) {
@@ -152,7 +152,7 @@ window.MB = window.MB || {};
         if (lat == null) return null;
         const tags = el.tags || {};
         const kind = tags.amenity || tags.shop || tags.tourism || tags.leisure || tags.natural || tags.railway || tags.highway || tags.aeroway || key || '';
-        return { id: el.type + '/' + el.id, name: tags.name || tags.brand || ('(unnamed ' + kind.replace(/_/g, ' ') + ')'), kind: kind.replace(/_/g, ' '), latlng: L.latLng(lat, lon), tags };
+        return { id: el.type + '/' + el.id, name: tags.name || tags.brand || ('(unnamed ' + kind.replace(/_/g, ' ') + ')'), kind: kind.replace(/_/g, ' '), latlng: MB.kit.latLng(lat, lon), tags };
       }).filter(Boolean);
     }
   };
@@ -172,7 +172,7 @@ window.MB = window.MB || {};
       const ll = MB.parseCoords(p.get('center'));
       if (ll) { MB.map.setView(ll, zoom ? +zoom : 15); centered = true; }
     } else if (p.get('lat') && (p.get('lon') || p.get('lng'))) {
-      const ll = L.latLng(+p.get('lat'), +(p.get('lon') || p.get('lng')));
+      const ll = MB.kit.latLng(+p.get('lat'), +(p.get('lon') || p.get('lng')));
       MB.map.setView(ll, zoom ? +zoom : 15); centered = true;
     }
     if (p.get('q')) {

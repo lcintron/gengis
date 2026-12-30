@@ -1,0 +1,47 @@
+{
+  "_note": "A schema 1 file, as GenGIS wrote them up to 0.2.0: \"map-builder\", this build's internal names for the base map and the data layers, and the display state under `display`. Opening it must lift all of that to today's schema: schema1.expected.gengis is what the app saves after loading this.",
+  "app": "map-builder",
+  "appName": "GenGIS",
+  "appVersion": "0.2.0",
+  "projectName": "Schema 1 project",
+  "units": "imperial",
+  "shortUnit": "m",
+  "showMeasurements": true,
+  "continueDrawing": false,
+  "snapping": false,
+  "autoColor": false,
+  "basemap": "custom:old-prov",
+  "activeLayerId": "lay-one",
+  "layers": [
+    { "id": "lay-one", "name": "Old layer", "visible": true, "locked": false },
+    { "id": "lay-two", "name": "Old hidden layer", "visible": false, "locked": true }
+  ],
+  "view": { "lat": 39.7392, "lng": -104.9903, "zoom": 10 },
+  "shapeStyle": { "color": "#9b51e0", "weight": 4, "fillColor": "#9b51e0", "fillOpacity": 0.2 },
+  "measureStyle": { "color": "#ffd166", "weight": 3 },
+  "features": [
+    { "id": "s1-marker", "layerId": "lay-one", "type": "marker", "name": "Old pin", "latlng": [39.74, -104.99],
+      "style": { "color": "#e4572e", "weight": 3, "opacity": 1, "dash": "solid", "fill": true, "fillColor": "#e4572e", "fillOpacity": 0.25 } },
+    { "id": "s1-poly", "layerId": "lay-one", "type": "polygon", "name": "Old shape", "latlngs": [[[39.75, -105.01], [39.757, -104.998], [39.746, -104.99]]],
+      "style": { "color": "#2f80ed", "weight": 3, "opacity": 1, "dash": "dashed", "fill": true, "fillColor": "#2f80ed", "fillOpacity": 0.25 } },
+    { "id": "s1-text", "layerId": "lay-two", "type": "text", "text": "Old note", "latlng": [39.73, -104.97],
+      "style": { "textColor": "#ffffff", "textSize": 16, "textBg": "#1b1f27", "textBgOn": true } }
+  ],
+  "svgLibrary": {},
+  "dataLayers": {
+    "uasfm": { "on": false, "off": ["0"] },
+    "custom:old-data": { "on": false, "off": [] }
+  },
+  "display": {
+    "providers": [{ "id": "old-prov", "name": "Old provider", "type": "xyz", "url": "https://tiles.example.com/old/{z}/{x}/{y}.png", "attribution": "Old provider (test fixture)", "maxZoom": 17, "subdomains": "abc", "tileSize": 256, "layers": "", "format": "image/png", "key": "secret-key" }],
+    "dataServices": [{ "id": "old-data", "name": "Old service", "url": "https://gis.example.com/arcgis/rest/services/Old/FeatureServer/0", "key": "secret-key" }],
+    "basemapOptions": { "cartoLabels": "labels_under" },
+    "dataOpacity": 0.45,
+    "adsb": {
+      "sources": { "dump1090": { "on": false, "url": "", "interval": 1 }, "adsblol": { "on": false, "interval": 10 }, "adsbfi": { "on": false, "interval": 2 } },
+      "off": ["heli"],
+      "labels": true,
+      "ground": false
+    }
+  }
+}

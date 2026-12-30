@@ -180,14 +180,14 @@ window.MB = window.MB || {};
       const pane = MB.map.createPane('mb-import-labels');
       pane.style.zIndex = 640;
       pane.style.pointerEvents = 'none';
-      this.group = L.layerGroup().addTo(MB.map);
+      this.group = MB.kit.layerGroup().addTo(MB.map);
       MB.map.on('moveend zoomend resize', () => this.soon());
     },
     update() {
       if (!MB.map || !MB.imports) return;
       this.init();
       this.group.clearLayers();
-      const map = MB.map, zoom = map.getZoom(), view = map.getBounds().pad(0.05), placed = [];
+      const map = MB.map, zoom = MB.chosenZoom(), view = map.viewBounds().pad(0.05), placed = [];
       const free = r => !placed.some(q => r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h);
       for (const rec of MB.imports.drawn().reverse()) {
         const look = rec.meta.look, lb = look.label;
@@ -211,8 +211,8 @@ window.MB = window.MB || {};
           placed.push(r);
           const css = `left:0;top:${-lift}px;transform:translate(-50%,${point ? 'calc(-100% - 2px)' : '-50%'});font-size:${size}px;color:${esc(lb.color || '#ffffff')};` +
             (lb.bg === false ? 'background:transparent;border-color:transparent;text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;' : '');
-          this.group.addLayer(L.marker(at, { pane: 'mb-import-labels', interactive: false, keyboard: false, pmIgnore: true,
-            icon: L.divIcon({ className: 'mb-name-label-wrap', html: `<span class="mb-name-label" style="${css}">${esc(text)}</span>`, iconSize: [0, 0] }) }));
+          this.group.addLayer(MB.kit.marker(at, { pane: 'mb-import-labels', interactive: false, keyboard: false,
+            icon: MB.kit.divIcon({ className: 'mb-name-label-wrap', html: `<span class="mb-name-label" style="${css}">${esc(text)}</span>`, iconSize: [0, 0] }) }));
         });
       }
     }

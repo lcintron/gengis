@@ -17,7 +17,8 @@ window.MB = window.MB || {};
         el.className = 'mb-ctx hidden';
         el.addEventListener('click', e => {
           const li = e.target.closest('li[data-id]');
-          if (!li || li.classList.contains('disabled') || li.classList.contains('has-sub')) return;
+          if (!li || li.classList.contains('disabled')) return;
+          if (li.classList.contains('has-sub')) { this.fit(li.querySelector('ul')); return; }
           const fn = this.actions && this.actions.get(li.dataset.id);
           this.hide();
           if (fn) fn();
@@ -46,7 +47,7 @@ window.MB = window.MB || {};
         const id = 'm' + (n++);
         if (it.action) this.actions.set(id, it.action);
         const cls = [it.disabled ? 'disabled' : '', it.children ? 'has-sub' : '', it.danger ? 'danger' : ''].filter(Boolean).join(' ');
-        return `<li data-id="${id}" class="${cls}"><span class="lbl">${it.html || esc(it.label)}</span>` +
+        return `<li data-id="${id}" class="${cls}"${it.title ? ` title="${esc(it.title)}"` : ''}><span class="lbl">${it.html || esc(it.label)}</span>` +
           (it.hint ? `<span class="hint">${esc(it.hint)}</span>` : '') +
           (it.children ? `<span class="arrow">&#9656;</span><ul class="mb-ctx sub">${render(it.children)}</ul>` : '') + '</li>';
       }).join('');
@@ -57,6 +58,15 @@ window.MB = window.MB || {};
       const py = Math.max(4, Math.min(y, window.innerHeight - h - 4));
       this.el.style.left = px + 'px';
       this.el.style.top = py + 'px';
+    },
+
+    // On a touch screen a row's submenu opens under it (css/app.css), which makes the menu taller: all of it on the
+    // screen again, and the submenu in view where the menu scrolls. (At the tap's end, not as it opens: a menu that
+    // moved under the finger would put another row there.)
+    fit(sub) {
+      const top = parseFloat(this.el.style.top) || 0;
+      this.el.style.top = Math.max(4, Math.min(top, window.innerHeight - this.el.offsetHeight - 4)) + 'px';
+      if (sub && this.el.scrollHeight > this.el.clientHeight) sub.scrollIntoView({ block: 'nearest' });
     },
 
     hide() { if (this.el) this.el.classList.add('hidden'); }
@@ -77,6 +87,23 @@ window.MB = window.MB || {};
     else MB.askText('Copy this text:', txt, { readOnly: true }); // nothing copies here: the text to select by hand
   }
   MB.copyText = copyText;
+
+  // "Elevation" in the map menu: a lookup takes as long as the service takes, and meanwhile the user may press
+  // somewhere else. Only the latest press may say anything, so a height on screen always belongs to the last point
+  // asked about. The answer names what the number is; a reason says for itself what it is.
+  let elevPress = 0;
+  async function showElevation(ll) {
+    const E = MB.elevation, z = MB.map.getZoom(); // the app's own zoom number, which is what the module counts in
+    const mine = ++elevPress; // counted before anything is answered, so even a press that is refused silences the ones before it
+    if (!(z >= E.minZoom())) { MB.toast(E.reasonText('zoom')); return; } // a press at world scale is not a place
+    MB.toast('Looking up elevation…');
+    // At the source's full detail, not the zoom on screen: the best height it has for the point pressed.
+    const r = await E.lookup(ll.lat, ll.lng, { mapZoom: z });
+    if (mine !== elevPress) return;        // another point has been pressed since: that one's answer is the news
+    if (r.reason === 'canceled') return;   // the setting was changed under it: that change is its own answer
+    const text = r.state === 'value' ? 'Elevation: ' + E.format(r.m, MB.state.units) : E.reasonText(r.reason);
+    if (text) MB.toast(text);
+  }
 
   MB.menus = {
     // Right-click on an object
@@ -99,7 +126,7 @@ window.MB = window.MB || {};
         { sep: true }
       ];
       if (m.type === 'text') {
-        items.push({ label: 'Edit text', disabled: locked, action: () => { MB.tools.set('select'); MB.selectFeature(layer); try { layer.pm.focus(); } catch (e) { /* ignore */ } } });
+        items.push({ label: 'Edit text', disabled: locked, action: () => { MB.tools.set('select'); MB.selectFeature(layer); try { layer.textBox.focus(); } catch (e) { /* ignore */ } } });
       }
       items.push(
         { label: 'Rename…', disabled: locked, action: async () => {
@@ -196,7 +223,7 @@ window.MB = window.MB || {};
         { label: 'Copy coordinates', hint: MB.formatLatLng(ll, 5), action: () => copyText(MB.formatLatLng(ll, 6)) },
         ...((g => g ? [{ label: 'Copy MGRS', hint: g.text, action: () => copyText(g.text) }] : [])(MB.mgrs && MB.mgrs.forward(ll.lat, ll.lng, 5))),
         { label: 'Center map here', action: () => MB.map.panTo(ll) },
-        { label: 'Zoom in here', action: () => MB.map.setView(ll, Math.min(MB.map.getMaxZoom ? MB.map.getMaxZoom() : 19, MB.map.getZoom() + 2)) },
+        { label: 'Zoom in here', action: () => MB.map.setView(ll, Math.min(MB.map.getMaxZoom ? MB.map.getMaxZoom() : 19, MB.chosenZoom() + 2)) },
         { sep: true },
         { label: 'Add marker here', action: () => {
           const f = MB.restoreFeature({ type: 'marker', latlng: [ll.lat, ll.lng], style: MB.newShapeStyle(true) });
@@ -205,7 +232,7 @@ window.MB = window.MB || {};
         { label: 'Add text here', action: () => {
           const f = MB.restoreFeature({ type: 'text', latlng: [ll.lat, ll.lng], text: 'Label', style: MB.deepClone(MB.currentStyle) });
           MB.commit('add text'); MB.tools.set('select'); MB.noteAdded(f);
-          if (f) { MB.selectFeature(f); try { f.pm.focus(); f.pm.textArea.select(); } catch (err) { /* ignore */ } }
+          if (f) { MB.selectFeature(f); try { f.textBox.focus(); f.textBox.area.select(); } catch (err) { /* ignore */ } }
         } },
         { label: 'Place image here', disabled: !hasSvg, action: () => {
           const id = (MB.svgPlace.svgId && MB.state.svgLibrary[MB.svgPlace.svgId]) ? MB.svgPlace.svgId : Object.keys(MB.state.svgLibrary)[0];
@@ -217,6 +244,9 @@ window.MB = window.MB || {};
           MB.measure._click({ latlng: ll, containerPoint: MB.map.latLngToContainerPoint(ll) });
         } },
         { sep: true },
+        // Only while the feature is on: nothing in this menu may be the first thing to contact the elevation service.
+        // A touch screen has no pointer to read the status line with, so this is how a phone asks about a point.
+        ...(MB.elevation && MB.elevation.config().on ? [{ label: 'Elevation', action: () => showElevation(ll) }] : []),
         { label: "What's here?", action: async () => {
           MB.toast('Looking up address…');
           try {

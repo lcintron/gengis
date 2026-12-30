@@ -101,11 +101,11 @@ window.MB = window.MB || {};
   let ClockControl = null;
   function Clock() {
     if (ClockControl) return ClockControl;
-    ClockControl = L.Control.extend({
+    ClockControl = MB.kit.Control.extend({
       onAdd() {
-        const el = this._el = L.DomUtil.create('div', 'mb-clock');
+        const el = this._el = MB.kit.DomUtil.create('div', 'mb-clock');
         el.setAttribute('role', 'timer');
-        L.DomEvent.disableClickPropagation(el);
+        MB.kit.DomEvent.disableClickPropagation(el);
         return el;
       },
       build(cfg) {

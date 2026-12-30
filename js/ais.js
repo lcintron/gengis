@@ -201,7 +201,11 @@ window.MB = window.MB || {};
     let u = String(input || '').trim();
     if (!u) return [];
     if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
-    u = u.replace(/[?#].*$/, '');
+    // the query and the fragment cut off by index: `/[?#].*$/` is retried from every one of them in an address that
+    // has a line break after one - a project file can carry such a thing - and each try reads to the end before it
+    // fails, which costs seconds on a few tens of thousands of them
+    const mark = u.search(/[?#]/);
+    if (mark >= 0) u = u.slice(0, mark);
     if (/\.json$/i.test(u)) return [u];
     u = u.replace(/\/(index\.html?)?$/i, '').replace(/\/+$/, '');
     try { new URL(u); } catch (e) { return []; }
@@ -228,7 +232,7 @@ window.MB = window.MB || {};
 
   // The map view as aisstream.io bounding boxes ([[lat, lon], [lat, lon]] corners), split at the antimeridian.
   function viewBoxes() {
-    const b = MB.map.getBounds().pad(0.2);
+    const b = MB.map.viewBounds().pad(0.2);
     const s = Math.max(-90, b.getSouth()), n = Math.min(90, b.getNorth());
     const w = b.getWest(), e = b.getEast();
     if (e - w >= 360) return [[[s, -180], [n, 180]]];
@@ -445,7 +449,7 @@ window.MB = window.MB || {};
       MB.emit('data');
       return this.minZoomFor(id);
     },
-    zoomedOut(src) { return MB.map.getZoom() < this.minZoomFor(src.id); },
+    zoomedOut(src) { return MB.chosenZoom() < this.minZoomFor(src.id); },
     wait(src) {
       const rt = this.rt[src.id];
       rt.gen++; clearTimeout(rt.timer); clearTimeout(rt.subTimer);
@@ -537,7 +541,7 @@ window.MB = window.MB || {};
 
     render() {
       const now = Date.now();
-      const bounds = MB.map.getBounds().pad(0.25);
+      const bounds = MB.map.viewBounds().pad(0.25);
       let drawn = 0;
       this.capped = 0;
       this.vessels.forEach((e, mmsi) => {
@@ -578,16 +582,15 @@ window.MB = window.MB || {};
       if (!e.marker || e.shape !== shape) {
         this.drop(e);
         const size = SIZE[shape];
-        e.marker = L.marker(ll, {
-          pane: 'mb-ais', pmIgnore: true, keyboard: false, bubblingMouseEvents: true,
-          icon: L.divIcon({ className: 'mb-vs mb-vs-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-            html: `<div class="mb-vs-rot"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-vs-label"></span>` })
+        e.marker = MB.kit.marker(ll, {
+          pane: 'mb-ais', keyboard: false, bubblingMouseEvents: true,
+          icon: MB.kit.divIcon({ className: 'mb-vs mb-vs-' + shape, iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+            html: `<div class="mb-vs-rot mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${SHAPES[shape]}</svg></div><span class="mb-vs-label"></span>` })
         });
-        e.marker.options.pmIgnore = true;
         e.marker.on('click', ev => {
           const t = MB.tools.current;
           if (t !== 'select' && t !== 'move' && t !== 'present') return; // drawing tools keep the click
-          L.DomEvent.stopPropagation(ev);
+          MB.kit.DomEvent.stopPropagation(ev);
           this.select(e.mmsi);
         });
         e.marker.addTo(MB.map);
@@ -611,7 +614,7 @@ window.MB = window.MB || {};
 
     applyPaneState() {
       const pane = MB.map.getPane('mb-ais');
-      if (pane) pane.classList.toggle('labels', !!this.conf().labels && MB.map.getZoom() >= LABEL_ZOOM);
+      if (pane) pane.classList.toggle('labels', !!this.conf().labels && MB.chosenZoom() >= LABEL_ZOOM);
     },
 
     setTypeShown(kind, on) {
@@ -632,7 +635,7 @@ window.MB = window.MB || {};
       const node = document.createElement('div');
       node.className = 'mb-popup mb-vs-info';
       node.innerHTML = '<div class="mb-popup-title"></div><table class="mb-datatable"></table><div class="mb-vs-links"></div>';
-      const popup = L.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -6], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
+      const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -6], autoPanPadding: [20, 20] }).setLatLng([e.cur.lat, e.cur.lon]).setContent(node);
       popup.on('remove', () => {
         if (this.popup !== popup) return;
         this.popup = null; this.selected = null;
@@ -694,7 +697,7 @@ window.MB = window.MB || {};
       if (!hit) this.vessels.forEach(e => { if (!hit && e.info && e.info.name.toUpperCase().includes(Q)) hit = e; });
       if (!hit) { say('<div class="note">No tracked vessel by that name, call sign or MMSI.</div>'); return; }
       say(`<div class="note">${esc(this.label(hit.info))} is on the map.</div>`);
-      MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.map.getZoom(), 12));
+      MB.map.setView([hit.cur.lat, hit.cur.lon], Math.max(MB.chosenZoom(), 12));
       this.select(hit.mmsi);
     },
 

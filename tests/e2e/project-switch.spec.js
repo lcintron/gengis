@@ -3,6 +3,7 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
+
 // Two projects saved in this browser: "E2E Alpha" (1 object) open, "E2E Bravo" (3 objects) in Recent projects.
 async function twoProjects(page) {
   // nothing outside the app is needed (map tiles, live data): the tests do not depend on the network
@@ -24,7 +25,7 @@ async function twoProjects(page) {
   expect(await objects(page)).toBe(1);
   return ids;
 }
-const objects = page => page.evaluate(() => Object.keys(MB.featureLayers).length);
+const objects = page => page.evaluate(() => MB.test.objects());
 
 // Menu -> Recent projects, as the menu item does it; the row's Open button for a project.
 async function openRow(page, id) {

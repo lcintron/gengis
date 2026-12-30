@@ -11,8 +11,8 @@ const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
 function loadUtil() {
-  const L = { divIcon: o => ({ options: o }) };
-  const ctx = { window: {}, L, console, Math, Date };
+  const kit = { divIcon: o => ({ options: o }) };
+  const ctx = { window: { MB: { kit } }, console, Math, Date };
   vm.createContext(ctx);
   vm.runInContext(read('js/util.js'), ctx, { filename: 'util.js' });
   return ctx.window.MB;
@@ -42,7 +42,7 @@ test('a marker is a pin unless it has a shape: a dot, diamond, square or triangl
 
 test('a marker is drawn, restyled and labelled by its shape; Properties offers the shapes and a size', () => {
   const features = read('js/features.js'), ui = read('js/ui.js');
-  assert.match(features, /case 'marker': layer = L\.marker\(fromArr\(d\.latlng\), \{ icon: MB\.markerIcon\(d\.style\) \}\)/);
+  assert.match(features, /case 'marker': layer = MB\.kit\.marker\(fromArr\(d\.latlng\), \{ icon: MB\.markerIcon\(d\.style\) \}\)/);
   assert.match(features, /layer\.setIcon\(MB\.markerIcon\(st\)\)/);
   assert.match(features, /let box = MB\.markerBox\(m\.style\);/, 'the name label sits around the shape');
   assert.match(features, /'markerShape' in patch \|\| 'markerSize' in patch/, 'a new shape moves its labels');
@@ -53,33 +53,25 @@ test('a marker is drawn, restyled and labelled by its shape; Properties offers t
     'no shape in the default style: pasting a shape\'s style onto a marker keeps the marker\'s shape');
 });
 
-test('a right-click on an edited marker, text or circle opens its menu: Geoman never takes it off the map', () => {
-  // Geoman's edit mode removes a marker (and a circle, and a text) on contextmenu unless preventMarkerRemoval: it is
-  // gone from the map but still in the project, unseen and saved. Lines and shapes keep a vertex's right-click.
+test('a right-click on a marker, text or circle opens its menu and never takes it off the map', () => {
+  // One that did would be gone from the map but still in the project, unseen and saved. Under a pick tool a
+  // right-click is the object's menu, and in a drawing tool it does nothing at all. (A vertex of a line or a shape is
+  // taken away by a right-click on its handle: js/edit/handles.js.)
   const features = read('js/features.js');
-  assert.match(features, /const editOpts = layer => \(\{[^}]*preventMarkerRemoval: !layer\.getLatLngs \}\)/);
-  assert.match(features, /else layer\.pm\.enable\(editOpts\(layer\)\);/, 'the options vertex editing is turned on with');
+  const menu = features.match(/layer\.on\('contextmenu', e => \{[\s\S]*?\n    \}\);/)[0];
+  assert.match(menu, /if \(!MB\.tools\.picks\(MB\.tools\.current\)\) return;/, 'in a drawing tool: nothing');
+  assert.match(menu, /MB\.emit\(MB\.multi\.size > 1 && MB\.multi\.has\(layer\) \? 'multi-contextmenu' : 'feature-contextmenu', info\)/);
+  assert.doesNotMatch(menu, /remove/i, 'and nothing in it takes the object anywhere');
 });
 
 test('a right-click on a marker never takes it off the map: no edit mode in a draw tool, and no removal handler', () => {
-  // The marker tool put every marker into edit mode (Geoman's markerEditable defaults to true), and setGlobalOptions
-  // re-registered edit mode's contextmenu removal on a marker it had just disabled: the listener leaked, so a
-  // right-click on the pin removed the marker from the map while the project kept it.
-  const tools = read('js/tools.js'), app = read('js/app.js');
-  const draw = tools.match(/drawOptions\(\) \{[\s\S]*?\n    \},/)[0];
-  assert.match(draw, /markerEditable: false/, 'a draw tool leaves markers out of edit mode');
-  assert.match(app, /MB\.map\.pm\.setGlobalOptions\(\{[^}]*markerEditable: false[^}]*\}\)/, 'and globally, so the draw classes never get it back');
-  assert.match(tools, /L\.PM\.Edit\[cls\] && L\.PM\.Edit\[cls\]\.prototype/);
-  assert.match(tools, /if \(proto && proto\._removeMarker\) proto\._removeMarker = function \(\) \{\};/,
-    'the handler replaced on the prototype, so Geoman\'s own off(\'contextmenu\', this._removeMarker) still matches it');
-  assert.match(tools, /for \(const cls of \['Marker', 'CircleMarker'\]\)/);
-
-  // Geoman is vendored: a version that renames either of these needs the fix above looked at again.
-  const geoman = read('vendor/geoman/leaflet-geoman.min.js');
-  assert.ok(geoman.includes('markerEditable:!0'), 'Geoman still defaults markerEditable to true');
-  assert.ok(geoman.includes('_removeMarker(e){'), 'Geoman still removes the layer in _removeMarker');
-  assert.match(geoman.slice(geoman.indexOf('_removeMarker(e){')), /^_removeMarker\(e\)\{let t=e\.target;t\.remove\(\)/,
-    'and still takes it off the map there');
+  // The marker tool makes a plain marker and hands it over (js/edit/draw.js): there is no edit mode in any of the
+  // drawing modes at all, so none of them can leave a removal handler on a pin.
+  const draw = read('js/edit/draw.js');
+  assert.match(draw, /MB\.tools\.created\('marker', MB\.kit\.marker\(ll, \{ icon: style\(\)\.markerStyle\.icon \}\)\);/);
+  // the box a text is written in is asked for the keyboard and for nothing else (js/edit/text.js)
+  assert.equal(draw.split('\n').filter(l => /\.textBox\b/.test(l)).length, 2, 'on two lines, and nowhere else');
+  assert.match(draw, /if \(layer\.textBox && layer\.textBox\.enable\) layer\.textBox\.enable\(\);\s*\n\s*if \(layer\.textBox && layer\.textBox\.focus\) layer\.textBox\.focus\(\);/);
 });
 
 test('a click on an object with attributes shows them, with no data under it too', () => {
@@ -123,11 +115,15 @@ test('review fixes: a description with no line break tags keeps its lines; a fil
     assert.equal(MB.markerShape({ markerShape: bad }), 'pin', bad);
     assert.equal(MB.markerIcon({ markerShape: bad }).options.className, 'mb-pin');
   }
-  assert.match(read('js/features.js'), /layer\.pm\.layerDragEnabled\(\)\) L\.DomUtil\.addClass\(el, 'leaflet-pm-draggable'\)/);
+  // the move cursor is the tool's own, on the map itself, so a marker given a new icon mid-drag keeps it
+  assert.match(read('css/app.css'), /#map\.mb-move \.mb-interactive, #map\.mb-move \.mb-svg-pin, #map\.mb-move \.mb-text-marker \{ cursor: move !important; \}/);
 });
 
 test('the click that ends a drag of an object opens no popup', () => {
-  assert.match(read('js/features.js'), /if \(layer\.pm && layer\.pm\.dragging && layer\.pm\.dragging\(\)\) return;/);
+  // The browser sends that click when the drag is already over, so what says it is the drag's is the mark the
+  // gesture leaves behind - the same one a click on the map is let by with (js/tools.js).
+  assert.match(read('js/features.js'), /if \(MB\.edit\.busy\(\) \|\| MB\.tools\.afterDrag\) return;/);
+  assert.match(read('js/edit/core.js'), /if \(MB\.tools\) MB\.tools\.afterDrag = true;/);
 });
 
 test('formatted values: only what is safe is kept, rebuilt from scratch', () => {
@@ -179,7 +175,7 @@ test('formatted values: shown made safe in popups; titles, labels and hover name
 });
 
 test('review fixes: names on hover are text; a stray row or cell stays out of the popup\'s table; no slow reading of crafted text', () => {
-  // a title that reads as markup once its entities are read (hover names are set as HTML by Leaflet)
+  // a title that reads as markup once its entities are read (hover names are set as HTML by the map)
   const tips = [];
   const layer = { feature: { properties: { name: 'x', description: '<b>t</b>&lt;img src=x onerror=alert(1)&gt;' } },
     getTooltip: () => null, bindTooltip: t => tips.push(t), setTooltipContent: t => tips.push(t), unbindTooltip() {} };
@@ -222,7 +218,7 @@ test('review fixes: one table at a time, never one inside another; entity names 
 test('a name label is its object: a click on it selects the object and shows its data', () => {
   const features = read('js/features.js');
   assert.match(features, /layer\._mbLabel\.on\('click contextmenu', e => layer\.fire\(e\.type, e\)\);/);
-  assert.doesNotMatch(features, /_mbLabel = L\.marker\(latlng, \{ icon, interactive: false/);
+  assert.doesNotMatch(features, /_mbLabel = MB\.kit\.marker\(latlng, \{ icon, interactive: false/);
   // but not in the way of dragging its object: passed through while it is selected, and with the drag and draw tools
   assert.match(features, /className: labelClass\(layer\)/);
   assert.match(features, /el\.classList\.toggle\('mb-label-held', heldNow\(l\)\)/);
@@ -307,9 +303,9 @@ test('the popup: wide enough to read, words kept whole, no Select on the object 
   assert.match(dl, /const act = presenting \? '' : `<div class="btn-row"\$\{h\.layer === MB\.selected \? ' hidden' : ''\}>/);
   assert.match(dl, /b\.parentNode\.hidden = !!h && h\.layer === MB\.selected;/, 'and following the selection while the popup is open');
   assert.match(css, /@supports not \(field-sizing: content\) \{[^}]*\.attr-table textarea\.attr-multi \{ overflow: auto; resize: vertical;/, 'a long cell reachable where boxes do not size themselves');
-  assert.match(dl, /L\.popup\(\{ minWidth: Math\.max\(160, Math\.min\(280, MB\.map\.getSize\(\)\.x - 72\)\),/);
-  assert.match(css, /\.leaflet-popup-content \.mb-datatable td \{ overflow-wrap: break-word; \}/);
-  assert.match(css, /\.leaflet-popup-content \.mb-rich \{ overflow-wrap: break-word; \}/);
+  assert.match(dl, /MB\.kit\.popup\(\{ minWidth: Math\.max\(160, Math\.min\(280, MB\.map\.getSize\(\)\.x - 72\)\),/);
+  assert.match(css, /\.mb-popup-content \.mb-datatable td \{ overflow-wrap: break-word; \}/);
+  assert.match(css, /\.mb-popup-content \.mb-rich \{ overflow-wrap: break-word; \}/);
 });
 
 test('Properties: the attributes come last, a field renamed or removed on the whole layer', () => {
@@ -333,7 +329,10 @@ test('a layer with attributes has an attribute table button in its row', () => {
 
 test('every dialog box is a block, so its close button floats to the top-right corner', () => {
   const css = read('css/app.css');
-  const src = ['index.html'].concat(fs.readdirSync(path.join(ROOT, 'js')).map(f => 'js/' + f)).map(read).join('\n');
+  // every script the app has, the ones in folders of their own (js/mapkit) included
+  const scripts = fs.readdirSync(path.join(ROOT, 'js'), { recursive: true })
+    .map(f => 'js/' + String(f).replace(/\\/g, '/')).filter(f => f.endsWith('.js'));
+  const src = ['index.html'].concat(scripts).map(read).join('\n');
   const boxes = new Set([...src.matchAll(/class="modal-box ([a-z -]+)"/g)].flatMap(m => m[1].split(' ')));
   assert.ok(boxes.has('attr-box') && boxes.size > 5, 'the dialogs found');
   for (const b of boxes) for (const m of css.matchAll(new RegExp('^\\.' + b + '\\s*\\{([^}]*)\\}', 'gm'))) assert.doesNotMatch(m[1], /display:\s*(flex|grid)/, b + ' must not be a flex or grid box');

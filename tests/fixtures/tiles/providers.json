@@ -1,0 +1,110 @@
+{
+  "_note": [
+    "Custom base-map providers, one per way an address can be built, with fixed ids: the end-to-end tile spec puts",
+    "these into MB.settings.providers and pins the addresses they produce (urls.json), and the node template test",
+    "pins what the app hands the map library for each of them (templates.json).",
+    "Credits are plain text on purpose: the node test has no browser DOM, and MB.safeAttribution only needs one for",
+    "credits that hold markup. The HTML case is checked in the browser, on the built-in base maps' own credits.",
+    "No address is ever fetched: every request the page makes is answered or blocked by the spec."
+  ],
+  "providers": [
+    {
+      "id": "letters", "name": "XYZ letter subdomains", "type": "xyz",
+      "url": "https://{s}.tiles.example.com/plain/{z}/{x}/{y}.png",
+      "subdomains": "abc", "maxZoom": 19, "tileSize": 256, "format": "image/png",
+      "attribution": "Example plain tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "list", "name": "XYZ list subdomains", "type": "xyz",
+      "url": "https://{s}.maps.example.com/vt/{z}/{x}/{y}.png",
+      "subdomains": "mt0,mt1,mt2,mt3", "maxZoom": 19, "tileSize": 256, "format": "image/png",
+      "attribution": "Example list tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "keyed", "name": "XYZ with an API key", "type": "xyz",
+      "url": "https://tiles.example.com/keyed/{z}/{x}/{y}.png?token={key}",
+      "subdomains": "abc", "maxZoom": 20, "tileSize": 256, "format": "image/png",
+      "attribution": "Example keyed tiles (test fixture)", "key": "a b&c"
+    },
+    {
+      "id": "tms", "name": "XYZ TMS rows", "type": "xyz",
+      "url": "https://tiles.example.com/tms/{z}/{x}/{y}.png",
+      "subdomains": "abc", "maxZoom": 18, "tileSize": 256, "format": "image/png", "tms": true,
+      "attribution": "Example TMS tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "inverty", "name": "XYZ inverted row placeholder", "type": "xyz",
+      "url": "https://tiles.example.com/inv/{z}/{x}/{-y}.png",
+      "subdomains": "abc", "maxZoom": 18, "tileSize": 256, "format": "image/png",
+      "attribution": "Example inverted-row tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "big512", "name": "XYZ 512 px tiles", "type": "xyz",
+      "url": "https://tiles.example.com/hd/{z}/{x}/{y}.png",
+      "subdomains": "abc", "maxZoom": 20, "tileSize": 512, "format": "image/png",
+      "attribution": "Example 512 px tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "retina", "name": "XYZ high-density tiles", "type": "xyz",
+      "url": "https://tiles.example.com/r/{z}/{x}/{y}{r}.png",
+      "subdomains": "abc", "maxZoom": 20, "tileSize": 256, "format": "image/png",
+      "attribution": "Example high-density tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "bounded", "name": "XYZ with a coverage area", "type": "xyz",
+      "url": "https://tiles.example.com/zone/{z}/{x}/{y}.png",
+      "subdomains": "abc", "minZoom": 6, "maxZoom": 14, "tileSize": 256, "format": "image/png",
+      "bounds": [[40.4, -74.3], [41.0, -73.6]],
+      "attribution": "Example bounded tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "quad", "name": "Quadkey addresses", "type": "xyz",
+      "url": "https://{s}.quad.example.com/tiles/{q}.jpeg?g=1",
+      "subdomains": "t0,t1,t2,t3", "maxZoom": 19, "tileSize": 256, "format": "image/jpeg",
+      "attribution": "Example quadkey tiles (test fixture)", "key": ""
+    },
+    {
+      "id": "wms111", "name": "WMS 1.1.1 web mercator", "type": "wms",
+      "url": "https://wms.example.com/geoserver/wms",
+      "layers": "test:roads", "version": "1.1.1", "format": "image/png", "maxZoom": 19, "tileSize": 256,
+      "subdomains": "abc", "attribution": "Example WMS (test fixture)", "key": ""
+    },
+    {
+      "id": "wms130", "name": "WMS 1.3.0 web mercator", "type": "wms",
+      "url": "https://wms.example.com/geoserver/wms",
+      "layers": "test:roads", "version": "1.3.0", "format": "image/png", "maxZoom": 19, "tileSize": 256,
+      "subdomains": "abc", "attribution": "Example WMS (test fixture)", "key": ""
+    },
+    {
+      "id": "wms111geo", "name": "WMS 1.1.1 lat/long", "type": "wms",
+      "url": "https://wms.example.com/geoserver/wms",
+      "layers": "test:places", "version": "1.1.1", "format": "image/png", "crs": "EPSG:4326",
+      "maxZoom": 19, "tileSize": 256, "subdomains": "abc", "attribution": "Example WMS (test fixture)", "key": ""
+    },
+    {
+      "id": "wms130geo", "name": "WMS 1.3.0 lat/long", "type": "wms",
+      "url": "https://wms.example.com/geoserver/wms",
+      "layers": "test:places", "version": "1.3.0", "format": "image/png", "crs": "EPSG:4326",
+      "maxZoom": 19, "tileSize": 256, "subdomains": "abc", "attribution": "Example WMS (test fixture)", "key": ""
+    },
+    {
+      "id": "wmsfull", "name": "WMS with styles and extra parameters", "type": "wms",
+      "url": "https://wms.example.com/secure/wms?token={key}",
+      "layers": "test:imagery,test:labels", "version": "1.3.0", "format": "image/jpeg", "styles": "bright",
+      "transparent": true, "maxZoom": 19, "tileSize": 256, "subdomains": "abc",
+      "wmsParams": { "time": "2024-01-01", "attribution": "dropped: an option of the layer", "BBOX": "dropped: a parameter of WMS itself", "bad name!": "dropped: not a parameter name" },
+      "attribution": "Example secure WMS (test fixture)", "key": "a b&c"
+    },
+    {
+      "id": "blend", "name": "Blended map source", "type": "multi",
+      "url": "https://tiles.example.com/base/{z}/{x}/{y}.png",
+      "tileSize": 256, "format": "image/png", "minZoom": 0, "maxZoom": 18,
+      "alphas": [1, 0.45],
+      "sublayers": [
+        { "type": "xyz", "url": "https://tiles.example.com/base/{z}/{x}/{y}.png", "subdomains": "abc", "minZoom": 0, "maxZoom": 18, "tileSize": 256, "format": "image/png" },
+        { "type": "xyz", "url": "https://{s}.tiles.example.com/overlay/{z}/{x}/{y}.png", "subdomains": "o1 o2", "minZoom": 10, "maxZoom": 16, "tileSize": 256, "format": "image/png", "tms": true }
+      ],
+      "attribution": "Example blended source (test fixture)", "key": ""
+    }
+  ]
+}

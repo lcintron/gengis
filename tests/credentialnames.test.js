@@ -56,3 +56,41 @@ test('of the names in the app\'s own addresses, only the ones its keys go under 
   const known = ['access_token', 'apiKey', 'api_key', 'apikey', 'key', 'token'];
   assert.deepEqual([...names].filter(secret).filter(n => !known.includes(n)), []);
 });
+
+test('the console\'s own list (js/offline.js) has every one of them', () => {
+  const src = read('js/offline.js'), at = src.indexOf('const SECRET = '), end = src.indexOf('const SECRET_VALUE = ');
+  const pattern = new Function(src.slice(at, end) + 'return SECRET;')();
+  const whole = new RegExp('^(?:' + pattern + ')$', 'i');
+  for (const name of SECRETS) for (const as of [name, name.replace(/[-_]/g, ''), name.toUpperCase()]) assert.ok(whole.test(as), as);
+  for (const name of ['map', 'monkey', 'keyword', 'format', 'users', 'user', 'username', 'login', 'license']) assert.ok(!whole.test(name), name);
+});
+
+test('what the console is told hides an address wherever a line is broken in it, and never more slowly for it', () => {
+  const src = read('js/offline.js'), at = src.indexOf('const SECRET = '), end = src.indexOf('// A turn handed back to the page');
+  const why = new Function(src.slice(at, end) + 'return why;')();
+  const say = message => why({ name: 'E', message });
+  // (each half of the secret is looked for: a break may be in the middle of it)
+  const shown = text => /SEC|RET/.test(text);
+  for (const address of ['https://a.example/t?a=1&token=SECRET', 'https://a.example/SECRET/1', '//a.example/SECRET', 'data:text/plain;base64,SECRET', 'localhost/t/SECRET/1',
+    'localhost:8080/SECRET', 'tiles:8080/SECRET/1', 'a.example/SECRET/1', '[2001:db8::1]/SECRET/1', 'me:SECRET@gateway', '?a=1&api_key=SECRET', 'a=1&api_key=SECRET', 'password=SECRET', 'www.SECRET.example']) {
+    for (const before of ['', 'Refused by ', 'Refused https://a.example/b then ']) assert.ok(!shown(say(before + address)), before + address);
+    for (const gap of ['\n', '\r\n\t', '\n    ']) {
+      // on a line of its own
+      for (const before of ['Refused by', 'Refused https://a.example/b then']) assert.ok(!shown(say(before + gap + address + gap + 'and no more')), JSON.stringify(before + gap + address));
+      // and broken in the middle, wherever it is known by more than the word it starts with
+      if (/^(data:|localhost|www)/.test(address)) continue;
+      for (let i = 1; i < address.length; i++) {
+        const message = 'Refused ' + address.slice(0, i) + gap + address.slice(i) + ' today';
+        assert.ok(!shown(say(message)), JSON.stringify(message) + ' -> ' + say(message));
+      }
+    }
+  }
+  assert.equal(say('the first line\n    and the second'), 'E: the first line\n    and the second');
+
+  const t0 = Date.now();
+  for (const long of ['\n'.repeat(1e6), ('\n' + ' '.repeat(50)).repeat(20000), 'key=\n'.repeat(2e5), 'a\n'.repeat(5e5) + 'token=SECRET', ' '.repeat(1e6)]) {
+    say(long); say(long.slice(0, 990));
+    MB.sanitizeUrl('https://a.example/?' + long + '&token' + long + '=SECRET');
+  }
+  assert.ok(Date.now() - t0 < 2000, (Date.now() - t0) + ' ms');
+});
