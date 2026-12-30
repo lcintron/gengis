@@ -129,7 +129,7 @@ test('my location lets the map be moved off it, with a button back (no spring ba
   assert.match(loc, /if \(this\.own\) \{ this\.own = false; return; \}/, 'its own pans do not stop it');
   assert.match(loc, /hideBack = !\(on && this\.fix && !this\.follow\)[\s\S]*?this\.back\.hidden = hideBack;/, 'the button back shows only while off the position');
   // a live popup re-placed with every report would pan the map each time (a popup's autoPan on setLatLng)
-  for (const f of ['adsb.js', 'ais.js', 'mavlink.js']) assert.match(js[f], /popup\.openOn\(MB\.map\);\r?\n\s*popup\.options\.autoPan = false;/, f + ': its popup pans only as it opens');
+  for (const f of ['adsb.js', 'ais.js', 'mavlink.js', 'tak.js']) assert.match(js[f], /popup\.openOn\(MB\.map\);\r?\n\s*popup\.options\.autoPan = false;/, f + ': its popup pans only as it opens');
 });
 
 test("a phone's panel never grows under the top bar (its grip and tabs stay reachable)", () => {
@@ -173,7 +173,7 @@ test('every source that waits for a zoom level can have it overridden, its defau
 });
 
 test('every data source section has its dot, and the buttons their icons', () => {
-  for (const f of ['adsb.js', 'ais.js', 'mavlink.js', 'betaflight.js', 'declination.js', 'datalayers.js']) assert.match(js[f], /<summary class="ds-source-head">[^\n]*dotHtml\(/, f);
+  for (const f of ['adsb.js', 'ais.js', 'mavlink.js', 'betaflight.js', 'declination.js', 'datalayers.js', 'tak.js']) assert.match(js[f], /<summary class="ds-source-head">[^\n]*dotHtml\(/, f);
   for (const f of ['betaflight.js', 'datalayers.js']) assert.doesNotMatch(js[f], /\['', ''\]/, f + ': no section goes without one');
   assert.match(js['cloudui.js'], /MB\.iconBtn\('gear', 'Manage cloud sync'/);
   assert.match(js['offline.js'], /MB\.ICON\.download\}Download view/);

@@ -902,6 +902,8 @@ async function pickCert(win, id, kind) {
     if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
     if (r.error !== 'bad_password') return { error: r.error };
   }
+  // Forget, while the passwords were being tried: the file is no longer wanted, and nothing of it is held on.
+  if (era !== forgotten) return { canceled: true };
   hold(id, kind, got.buf); // the bytes wait five minutes for the password; the path is already forgotten
   return { needPassword: true };
 }

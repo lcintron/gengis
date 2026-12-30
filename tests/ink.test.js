@@ -236,6 +236,34 @@ test('a double-click zoom that was already off is never switched on by the annot
   assert.equal(c.held.doubleClickZoom, false);
 });
 
+test('what the eraser leaves of a stroke is a new object, not the TAK event the stroke was sent as', () => {
+  // Two objects under one TAK uid would send and remove each other on every device (js/cot.js, js/tak.js), so each
+  // piece the eraser leaves behind is an object of its own.
+  const c = loadInk(), made = [];
+  const pt = (x, y) => c.MB.kit.point(x, y);
+  c.MB.map.getBearing = () => 0;
+  c.MB.map.getPitch = () => 0;
+  const stroke = {
+    mb: { id: 'ink1', layerId: 'ink', type: 'ink', style: { color: '#ff0000', weight: 3 }, tak: { uid: 'GenGIS-P1-ink1', type: 'u-d-f' } },
+    getLatLngs: () => [pt(100, 200), pt(400, 200)],
+    getBounds: () => ({ getNorthWest: () => pt(100, 200), getSouthEast: () => pt(400, 200) })
+  };
+  c.MB.featureLayers.ink1 = stroke;
+  c.MB.serializeFeature = f => Object.assign({ id: f.mb.id, type: f.mb.type, style: f.mb.style, latlngs: [[100, 200], [400, 200]] }, f.mb.tak ? { tak: f.mb.tak } : {});
+  c.MB.removeFeature = id => { delete c.MB.featureLayers[id]; };
+  c.MB.restoreFeature = d => { made.push(d); const l = { mb: { id: 'piece' + made.length } }; c.MB.featureLayers[l.mb.id] = l; return l; };
+  c.MB.applyZOrderSoon = () => {};
+
+  // the eraser passed over the middle of it: what is left is the two ends
+  c.ink.eraseAlong({ todo: [pt(250, 200)], last: pt(250, 200), r: 10, changed: false });
+  assert.equal(made.length, 2, 'the stroke was cut in two');
+  for (const d of made) {
+    assert.equal(d.tak, undefined, 'a piece carries no TAK uid of the stroke it came from');
+    assert.equal(d.id, undefined, 'and is a new object, as every copy is');
+  }
+  assert.deepEqual(stroke.mb.tak, { uid: 'GenGIS-P1-ink1', type: 'u-d-f' }, 'the stroke itself was left as it was');
+});
+
 test('the eraser\'s ring follows the stylus, and not a pointer the map is being turned with', () => {
   const c = loadInk();
   c.MB.settings.ink = { tip: 'eraser' };

@@ -583,9 +583,12 @@ window.MB = window.MB || {};
     ink: 'Annotation', 'measure-line': 'Distance measurement', 'measure-area': 'Area measurement'
   };
   const kindName = t => own(MB.typeLabels || {}, t) || own(KIND_NAME, t) || 'Object';
+  // The types a link lets out (electron/tak.js TYPE_OK and TakPlugin.java, the same list): a type kept from an event
+  // has to be one of them, or the send would come back refused instead of going out as the type for its kind.
+  const SENDABLE = [/^a-[a-z.]-[A-Za-z0-9-]{1,60}$/, /^b-m-[pr](-[A-Za-z0-9]+){0,5}$/, /^u-d-[a-z]+(-[a-z]+){0,2}$/, /^u-rb-a$/];
   // An object that came from TAK keeps the type it came with, as long as it still says what the object is.
   function keepsType(kind, t) {
-    if (!t) return false;
+    if (!t || !SENDABLE.some(re => re.test(t))) return false;
     if (kind === 'marker' || kind === 'text') return /^a-[A-Za-z.](-|$)/.test(t) || /^b-m-p/.test(t);
     if (kind === 'rectangle') return t === 'u-d-r';
     if (kind === 'circle') return t === 'u-d-c-c';
@@ -651,11 +654,13 @@ window.MB = window.MB || {};
     const at = isFinite(c.now) ? c.now : Date.now();
     const style = d.style || {};
     const marker = d.type === 'marker' || d.type === 'text';
-    const type = keepsType(d.type, line(d.tak && d.tak.type, LIMITS.type)) ? line(d.tak.type, LIMITS.type) : OUT_TYPE[d.type];
+    const came = line(d.tak && d.tak.type, LIMITS.type);
+    const type = keepsType(d.type, came) ? came : OUT_TYPE[d.type];
     // An object copied from somebody's device keeps the type it had, but goes out under our own uid: sending it
     // under theirs would overwrite the real contact on every device that has it. Markers and shapes keep theirs.
+    // What it came as decides that, not what it goes out as: a position is somebody's wherever we send it.
     const kept = line(d.tak && d.tak.uid, LIMITS.uid);
-    const uid = kept && !/^a-/.test(type) ? kept : ('GenGIS-' + line(c.projectId, 48) + '-' + line(d.id, 48));
+    const uid = kept && !/^a-/i.test(came) ? kept : ('GenGIS-' + line(c.projectId, 48) + '-' + line(d.id, 48));
     const name = line(d.type === 'text' ? d.text : d.name, LIMITS.callsign) || kindName(d.type);
     // A marker is drawn as a dot in its color, and a dot has no outline to fade: its color always goes out solid.
     // A text's color is the color of its words.

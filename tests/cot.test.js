@@ -328,6 +328,25 @@ test('an outgoing event is named after the project and the object; a contact nev
   assert.equal(C.fromFeature(wrong, { projectId: 'P1', now }).type, 'u-d-f', 'a type that no longer says what it is, is not kept');
 });
 
+test('a type no link would let out is not kept: the object goes out as the type for its kind', () => {
+  // The native links (electron/tak.js, TakPlugin.java) take one of a fixed list of types and refuse the rest. An
+  // event read here may carry anything, so what is kept has to be on that list, or the send would come back
+  // refused with nothing to be done about it.
+  const out = (kind, type) => C.fromFeature(Object.assign({}, OBJECTS[kind], { tak: { uid: 'THEIRS-1', type } }), { projectId: 'P1', now });
+  for (const type of ['a-F-G-U-C', 'a-f', 'b-m-point', 'b-m-p-s-m!', 'A-f-G', 'u-d-f ', '']) {
+    assert.equal(out('marker', type).type, 'b-m-p-s-m', JSON.stringify(type) + ' is no type to send');
+  }
+  // ...and what it came as still decides whose object it is: a copy of somebody's position goes out as ours,
+  // whatever we then send it as.
+  for (const type of ['a-F-G-U-C', 'a-f', 'A-f-G']) assert.equal(out('marker', type).uid, 'GenGIS-P1-o1', type);
+  for (const type of ['b-m-point', '']) assert.equal(out('marker', type).uid, 'THEIRS-1', 'a marker keeps its uid: ' + JSON.stringify(type));
+  for (const type of ['a-f-G-U-C', 'a-.-X', 'b-m-p', 'b-m-p-s-m']) {
+    assert.equal(out('marker', type).type, type, type + ' is one a link lets out');
+  }
+  assert.equal(out('circle', 'u-d-c-c').type, 'u-d-c-c');
+  assert.equal(out('line', 'u-d-f').type, 'u-d-f');
+});
+
 test('shapes go out stale in a day and markers in a week, both kept on the device that gets them', () => {
   const shape = C.fromFeature(OBJECTS.polygon, { projectId: 'P1', now });
   assert.equal(shape.stale - shape.time, 86400000);

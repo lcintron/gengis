@@ -81,6 +81,8 @@ window.MB = window.MB || {};
     BACKGROUND: () => 'Paused while the app was in the background.',
     FAILED: () => 'Connection failed. Retrying.'
   };
+  // What a request the bridge refused outright says: nothing will ask again, so the line must not promise a retry.
+  const STOPPED = 'Connection failed. Not connected.';
   // Nothing is gained by asking again after these: the user has something to do first.
   const NO_RETRY = ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED', 'CLIENT_REJECTED', 'NOT_TLS'];
   const CHECK_CODES = ['NAME_MISMATCH', 'PIN_CHANGED']; // the fingerprint can be confirmed for these
@@ -208,7 +210,7 @@ window.MB = window.MB || {};
     cert: null,         // what native code holds: { client, ca, kept, canEncrypt }
     busy: false,        // a native call is running: its buttons are not pressed again meanwhile
     rt: {
-      on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0,
+      on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0, stopped: false,
       openAt: 0, heard: false, quick: 0, fast: 0, quiet: 0, // a link counts as having worked once it stood for a while or delivered something
       waitVisible: false, waitOnline: false, retry: null, draw: null, tick: null, selfT: null, mavT: null,
       mine: new Set(), sentAt: new Map(), bytes: 0, got: 0, ignored: 0, bad: 0, dropped: 0, sent: 0, refused: 0
@@ -305,7 +307,7 @@ window.MB = window.MB || {};
       const cf = this.conf(), rt = this.rt;
       if (rt.on) return;
       if (!this.bridge()) { cf.on = false; return; } // no link in this shell: the files part is all there is
-      rt.on = true; rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.quiet = 0; rt.code = null; rt.link = 'off';
+      rt.on = true; rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.quiet = 0; rt.code = null; rt.stopped = false; rt.link = 'off';
       cf.on = true; this.save();
       this.startTimers();
       if (!parseAddr(cf.host, cf.port)) { // the status says so; the field takes the keyboard
@@ -324,7 +326,7 @@ window.MB = window.MB || {};
       rt.on = false;
       this.hangUp();
       this.stopTimers();
-      rt.link = 'off'; rt.code = null; rt.peer = null; rt.waitVisible = rt.waitOnline = false;
+      rt.link = 'off'; rt.code = null; rt.stopped = false; rt.peer = null; rt.waitVisible = rt.waitOnline = false;
       rt.got = rt.ignored = rt.bad = rt.dropped = 0;
       rt.mine.clear(); rt.sentAt.clear(); // what was sent is known for the session only, and this session is over
       this.conf().on = false; this.save();
@@ -366,7 +368,7 @@ window.MB = window.MB || {};
       if (!b || !t || !rt.on) return;
       if (this.offline(t.host)) { rt.waitOnline = true; this.tickStatus(); return; }
       const token = rt.token = ++rt.seq;
-      rt.at = where(t); rt.link = 'connecting'; rt.code = null; rt.peer = null; rt.openAt = 0; rt.heard = false;
+      rt.at = where(t); rt.link = 'connecting'; rt.code = null; rt.stopped = false; rt.peer = null; rt.openAt = 0; rt.heard = false;
       // Usually the call answers { ok: true } and the outcome comes as a status event; an { error } is the call
       // itself refusing, and a refused request would be refused again just the same.
       b.connect(token, t.host, t.port).then(res => {
@@ -415,6 +417,9 @@ window.MB = window.MB || {};
       // row say so in the status: with TLS 1.3 a refused client certificate often arrives as nothing but a close.
       const wasOpen = rt.link === 'open', up = wasOpen ? now() - rt.openAt : 0;
       const worked = wasOpen && (rt.heard || up >= 10000);
+      // A link that really stood: the ten seconds are what tell a working connection from a server that hands
+      // something over and hangs up again, which is no link to come straight back to and no quiet client either.
+      const stood = wasOpen && up >= 10000;
       if (wasOpen) rt.quick = worked ? 0 : rt.quick + 1;
       // A link that stood ten seconds and really delivered something did its work: the waiting starts afresh (the
       // cycle is at least those ten seconds long, so this cannot reach native's limit of ~10 connections in 10 s).
@@ -425,9 +430,9 @@ window.MB = window.MB || {};
       // is what the keep-alive ping is for (a link that stood longer than that is a server doing nothing of the kind).
       if (wasOpen) {
         if (up >= 300000) rt.quiet = 0;
-        else if (worked && (code === 'CLOSED' || code === 'RESET')) rt.quiet++;
+        else if (stood && (code === 'CLOSED' || code === 'RESET')) rt.quiet++;
       }
-      rt.link = 'closed'; rt.code = code; rt.token = 0; rt.openAt = 0;
+      rt.link = 'closed'; rt.code = code; rt.stopped = !!noRetry; rt.token = 0; rt.openAt = 0;
       if (st && st.peer) rt.peer = st.peer;
       this.applySend();
       this.tickStatus();
@@ -437,18 +442,22 @@ window.MB = window.MB || {};
       // drop like any other, and waiting for a return that already happened would wait for ever.
       if (code === 'BACKGROUND' && document.hidden) { rt.waitVisible = true; return; }
       if (this.offline(at ? at.host : '')) { rt.waitOnline = true; return; }
-      this.retryLater(worked);
+      this.retryLater(stood);
     },
 
-    // 1 s after a link that worked; otherwise 2, 4, 8, 16, 30 s.
+    // Is this a link that nothing will ask about again? (A code the user has to do something about, or a request the
+    // bridge refused outright.) The dot is off and the status says what it is, without promising a retry.
+    halted() { const rt = this.rt; return !!(rt.code && (rt.stopped || NO_RETRY.includes(rt.code))); },
+
+    // 1 s after a link that stood; otherwise 2, 4, 8, 16, 30 s.
     backoff(fails) { return Math.min(30000, 2000 * Math.pow(2, Math.min(Math.max(fails - 1, 0), 4))); },
-    retryLater(worked) {
+    retryLater(stood) {
       const rt = this.rt;
-      // A link that worked comes straight back - but only three times in a row: native allows about ten connections
-      // in ten seconds, and a server that drops a working link every second must not spend them. A failing one
-      // waits longer each time, within a fifth either way, so that a server coming up does not meet every device at
-      // the same moment.
-      const fast = worked && rt.fast < FAST_TRIES;
+      // A link that stood its ten seconds comes straight back - but only three times in a row: native allows about
+      // ten connections in ten seconds, and a server that drops a working link every second must not spend them. One
+      // that went in a breath, however much it delivered, waits longer each time, within a fifth either way, so that
+      // a server coming up does not meet every device at the same moment.
+      const fast = stood && rt.fast < FAST_TRIES;
       if (fast) rt.fast++; else { rt.fails++; rt.fast = 0; }
       const wait = fast ? 1000 : Math.round(this.backoff(rt.fails) * (0.8 + Math.random() * 0.4));
       clearTimeout(rt.retry);
@@ -1100,6 +1109,7 @@ window.MB = window.MB || {};
       if (this.cert && this.cert.client && this.cert.kept === false) tail.push('This device cannot encrypt the certificate, so it is kept until the app closes');
       const end = t => t + (tail.length ? ' · ' + tail.join(' · ') : '');
       if (rt.link === 'closed' && rt.code) {
+        if (rt.stopped) return STOPPED; // the bridge refused the request itself: nothing is waiting to be tried again
         // With TLS 1.3 a server that will not have this client often says nothing at all and closes: three links
         // that opened and went in a breath say so, rather than "reconnecting" over and over.
         if (rt.quick >= 3 && (rt.code === 'CLOSED' || rt.code === 'RESET')) return 'The server closes the connection right away. It may not accept your certificate.';
@@ -1124,7 +1134,7 @@ window.MB = window.MB || {};
       const rt = this.rt;
       if (!rt.on) return ['off', 'Off'];
       // A refusal nothing will ask about again is not a link: the dot says so in the same words as the status line.
-      if (rt.code && NO_RETRY.includes(rt.code)) return ['off', this.statusText()];
+      if (this.halted()) return ['off', this.statusText()];
       const words = [this.sending(), this.pending(), ...this.missing()].filter(Boolean);
       return ['on', 'On · ' + this.countText() + (words.length ? ' · ' + words.join(' · ') : '')];
     },
@@ -1138,7 +1148,7 @@ window.MB = window.MB || {};
       const st = document.getElementById('takStatus');
       if (st) {
         MB.setZoomText(st, this.statusText());
-        st.classList.toggle('err', !!(rt.on && rt.code && NO_RETRY.includes(rt.code)));
+        st.classList.toggle('err', !!(rt.on && this.halted()));
       }
       MB.data.setDot(document.getElementById('takCount'), ...this.dot());
       const sent = document.getElementById('takSent');
@@ -1173,7 +1183,7 @@ window.MB = window.MB || {};
           <div class="row adsb-row"><label>Server</label><input type="text" class="tak-host" data-keep-focus value="${esc(cf.host)}" placeholder="192.168.1.20:8089" inputmode="url" autocapitalize="off" spellcheck="false"></div>
           <div class="note tak-cert" id="takCert">${esc(this.hasCert() ? 'Certificate: ' + certLine(this.cert.client) : 'No certificate yet')}</div>
           <div class="btn-row"><button type="button" class="btn small with-icon wrap" data-act="tak-import"${busy}>${MB.ICON.upload}Import connection package</button><button type="button" class="btn small with-icon" data-act="tak-cert"${busy}>${MB.ICON.key}Certificate</button><button type="button" class="btn small danger with-icon" data-act="tak-forget"${this.hasCert() ? '' : ' hidden'}${busy}>${MB.ICON.trash}Forget</button></div>
-          <div class="dstatus${rt.on && rt.code && NO_RETRY.includes(rt.code) ? ' err' : ''}" id="takStatus">${MB.zoomText(this.statusText())}</div>
+          <div class="dstatus${rt.on && this.halted() ? ' err' : ''}" id="takStatus">${MB.zoomText(this.statusText())}</div>
           <div class="btn-row"${check ? '' : ' hidden'}><button type="button" class="btn small primary with-icon wrap" data-act="tak-check"${busy}>${MB.ICON.key}Check certificate</button></div>
         </div></div>
         <div class="section"><h3>On the map</h3><div class="data-item adsb-display">

@@ -1516,8 +1516,8 @@ public class TakPlugin extends Plugin {
         StringBuilder b = new StringBuilder(512);
         b.append(head(uid, type, how, now, now + (long) stale * 1000));
         b.append("<point lat=\"").append(num(lat, 7)).append("\" lon=\"").append(num(lon, 7))
-         .append("\" hae=\"").append(unknown(w, "hae")).append("\" ce=\"").append(unknown(w, "ce"))
-         .append("\" le=\"").append(unknown(w, "le")).append("\"/>");
+         .append("\" hae=\"").append(unknown(w, "hae", true)).append("\" ce=\"").append(unknown(w, "ce", false))
+         .append("\" le=\"").append(unknown(w, "le", false)).append("\"/>");
         b.append("<detail>");
         JSONArray detail = w.optJSONArray("detail");
         if (detail != null) {
@@ -1560,9 +1560,12 @@ public class TakPlugin extends Plugin {
     }
 
     // A height or an accuracy the page does not know, or one no height or accuracy could be: CoT's own 9999999.0.
-    private static String unknown(JSObject w, String key) {
+    // A height may be below the ellipsoid (signed); an accuracy cannot be less than none at all, and a negative one
+    // is no accuracy, so it is unknown too (electron/tak.js does the same).
+    private static String unknown(JSObject w, String key, boolean signed) {
         double v = w.optDouble(key, Double.NaN);
         if (w.isNull(key) || Double.isNaN(v) || Double.isInfinite(v) || Math.abs(v) > UNKNOWN) return "9999999.0";
+        if (!signed && v < 0) return "9999999.0";
         return num(v, 1);
     }
 

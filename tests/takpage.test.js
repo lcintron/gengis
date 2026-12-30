@@ -634,11 +634,12 @@ test('the status says what is on screen, and what is still waiting on the user',
   assert.equal(a.T.statusText(), 'Offline');
 });
 
-test('reconnect: at once after a link that worked, then backing off, and never after a refusal to be fixed first', () => {
+test('reconnect: at once after a link that stood, then backing off, and never after a refusal to be fixed first', () => {
   const a = connected();
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => a.T.backoff(n)), [2000, 4000, 8000, 16000, 30000, 30000]);
-  // a link that worked - it delivered something - and was closed: one second
+  // a link that stood its ten seconds, delivered something and was closed: one second
   a.feed([contact('c1')]);
+  a.time.set(a.time.get() + 10500);
   a.T.closed({ state: 'closed', code: 'CLOSED' });
   const first = a.time.pending().filter(x => !x.repeat);
   assert.equal(first.length, 1);
@@ -723,6 +724,27 @@ test('connect answers the call; what came of it comes as a status event', async 
   await flush();
   assert.equal(a.T.rt.code, 'CLIENT_CERT_EXPIRED');
   assert.equal(waits(), 0);
+});
+
+test('a request the bridge refused outright leaves no link, and no promise of a retry', async () => {
+  const a = load({ ids: ['takStatus', 'takCount'], settings: { tak: { host: '10.0.0.5:8089', on: true } } });
+  a.T.init();
+  a.bridge.reply = { error: 'bad_request' };
+  a.T.connect();
+  await flush();
+  assert.equal(a.T.rt.code, 'FAILED');
+  assert.equal(a.T.statusText(), 'Connection failed. Not connected.', 'nothing is being retried, so it says so');
+  same(a.T.dot(), ['off', 'Connection failed. Not connected.'], 'and the dot is not green');
+  assert.equal(a.doc.ids.takStatus.classList.contains('err'), true, 'the status line reads as the error it is');
+  assert.match(a.T.panelHtml('', 'all'), /class="dstatus err" id="takStatus"/);
+  assert.equal(a.time.pending().filter(x => !x.repeat).length, 0, 'and nothing is waiting to be asked again');
+  // a connection the user asks for is a link on its way again
+  a.bridge.reply = null;
+  a.T.again();
+  await flush();
+  assert.equal(a.T.rt.stopped, false);
+  assert.equal(a.T.dot()[0], 'on');
+  assert.equal(a.doc.ids.takStatus.classList.contains('err'), false);
 });
 
 test('a call that simply fails says one fixed sentence, and leaves nothing waiting', async () => {
@@ -1479,6 +1501,22 @@ test('a server that keeps dropping a quiet client says what the keep-alive ping 
   a.T.closed({ state: 'closed', code: 'CLOSED' });
   assert.equal(a.T.rt.quiet, 0);
   assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.');
+});
+
+test('a server that hands something over and hangs up at once is no quiet client, and is not asked straight back', () => {
+  const a = connected();
+  for (let i = 0; i < 4; i++) {
+    a.T.connect();
+    a.T.linkStatus({ state: 'open' });
+    a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]); // it delivered something...
+    a.time.set(a.time.get() + 2000);                 // ...and was gone two seconds later
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+  }
+  assert.equal(a.T.rt.quiet, 0, 'a link that never stood is no client the server dropped for being quiet');
+  assert.ok(!a.T.statusText().includes('keep-alive'), 'so the ping is not suggested: ' + a.T.statusText());
+  assert.equal(a.T.rt.fast, 0, 'and it is none of the three that may come straight back');
+  const wait = a.time.pending().filter(x => !x.repeat)[0];
+  assert.ok(wait && wait.at - a.time.get() > 1000, 'the waiting backs off instead: ' + (wait ? wait.at - a.time.get() : 'nothing waiting'));
 });
 
 test('a link that stood ten seconds and delivered something starts the waiting afresh, and still backs off', () => {

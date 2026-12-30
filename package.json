@@ -16,6 +16,7 @@
     "test": "node --expose-gc --test --test-timeout=300000 \"tests/*.test.js\"",
     "e2e": "playwright test",
     "smoke": "node scripts/electron-smoke.js",
+    "smoke:tak": "node scripts/electron-tak-smoke.js",
     "tak:fake": "node scripts/fake-tak.js",
     "perf": "playwright test -c playwright.perf.config.js",
     "android:web": "node scripts/build-web.js",

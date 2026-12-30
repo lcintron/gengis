@@ -91,6 +91,38 @@ test('a zip the TAK reader cannot sort still reaches the reader it reached befor
   assert.deepEqual(got.maps, ['sources.zip']);
 });
 
+test('a TAK reader that throws where it should answer loses no dropped file either', async () => {
+  const MB = load(), got = readers(MB, { sortPackages: () => { throw new Error('unreadable'); } });
+  MB.ui.openDroppedFiles([file('shapes-shape.zip'), file('sources.zip'), file('plan.kml')]);
+  await tick();
+  assert.deepEqual(got.cot, []);
+  assert.deepEqual(got.zips, ['shapes-shape.zip', 'sources.zip'], 'the zips go the way they went before TAK');
+  assert.deepEqual(got.imports, ['plan.kml', 'shapes-shape.zip'], 'and the drop goes on: nothing after the zips is lost');
+  assert.deepEqual(got.maps, ['sources.zip']);
+});
+
+test('an answer that does not hold every file handed to it is no sorting at all', async () => {
+  // A reader that drops one, names one twice, or answers with nothing: in each case nobody knows what was left
+  // out, so every dropped zip goes on as it did before.
+  const answers = [
+    files => Promise.resolve({ tak: [files[0]], rest: [] }),                  // one of them simply gone
+    files => Promise.resolve({ tak: [files[0]], rest: [files[0]] }),          // the same one twice, the other lost
+    () => Promise.resolve({ tak: [], rest: [] }),
+    () => Promise.resolve({}),
+    () => Promise.resolve(null),
+    () => Promise.resolve({ tak: 'all of them', rest: 'none' })
+  ];
+  for (const sortPackages of answers) {
+    const MB = load(), got = readers(MB, { sortPackages });
+    MB.ui.openDroppedFiles([file('shapes-shape.zip'), file('sources.zip')]);
+    await tick();
+    assert.deepEqual(got.cot, [], 'nothing is imported as TAK on half an answer');
+    assert.deepEqual(got.zips, ['shapes-shape.zip', 'sources.zip']);
+    assert.deepEqual(got.imports, ['shapes-shape.zip']);
+    assert.deepEqual(got.maps, ['sources.zip']);
+  }
+});
+
 test('without the TAK reader nothing about a drop changes', async () => {
   const MB = load(), got = readers(MB, null); // MB.cot has nothing in it yet
   MB.ui.openDroppedFiles([file('shapes-shape.zip'), file('sources.zip'), file('event.cot')]);

@@ -304,7 +304,9 @@ window.MB = window.MB || {};
           const d = MB.serializeFeature(f), id = f.mb.id;
           MB.removeFeature(id, { silent: true }); // (no history step of its own: the wipe is one, at the end)
           pieces[id] = runs.map(run => { // what is left of it: its own stroke, as it was drawn
-            const left = Object.assign({}, d, { id: undefined, latlngs: MB.kit.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
+            // tak: each piece is a new object, not the stroke that was sent (two objects with one uid would send
+            // and remove each other; js/features.js does the same for Duplicate).
+            const left = Object.assign({}, d, { id: undefined, tak: undefined, latlngs: MB.kit.LineUtil.simplify(run, 0.6).map(q => { const ll = map.containerPointToLatLng(q); return [ll.lat, ll.lng]; }) });
             const l = MB.restoreFeature(left);
             return l && l.mb.id;
           }).filter(Boolean);

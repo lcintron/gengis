@@ -323,6 +323,9 @@ window.MB = window.MB || {};
       out.tileProviders.forEach(d => { onlyLayers(d); if (d.sublayers) d.sublayers = only(d.sublayers, [TILES]); });
     }
     if (out.customDataSources) out.customDataSources = definitions(out.customDataSources);
+    // Which TAK event an object is, is those two fields and nothing else, whatever a stored project holds under it
+    // (js/features.js keeps no more than that either).
+    (out.features || []).forEach(f => { if (f && f.tak) f.tak = only(f.tak, 'uid type'); });
     [out.dataSources, out.liveTraffic && out.liveTraffic.sources, out.vesselTraffic && out.vesselTraffic.sources].forEach(list => (list || []).forEach(clean));
     if (out.drones) clean(out.drones);
     const b = out.basemap;

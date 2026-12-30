@@ -1839,10 +1839,18 @@ window.MB = window.MB || {};
   }
 
   // The dropped .zip files sorted into TAK data packages (a MANIFEST inside) and the rest. Without the TAK reader,
-  // and when it cannot read them, every zip goes on as before: a dropped zip never gets lost on the way.
-  const sortTakZips = zips => (MB.cot && MB.cot.sortPackages && MB.cot.openFiles
-    ? MB.cot.sortPackages(zips).then(r => ({ tak: r.tak || [], rest: r.rest || [] })).catch(() => ({ tak: [], rest: zips }))
-    : Promise.resolve({ tak: [], rest: zips }));
+  // when it throws or refuses, and when its answer does not hold every file that was handed to it, every zip goes on
+  // as before: a dropped zip never gets lost on the way.
+  const sortTakZips = zips => {
+    const unsorted = { tak: [], rest: zips };
+    if (!(MB.cot && MB.cot.sortPackages && MB.cot.openFiles)) return Promise.resolve(unsorted);
+    const whole = r => {
+      const tak = Array.isArray(r && r.tak) ? r.tak : [], rest = Array.isArray(r && r.rest) ? r.rest : [];
+      const all = tak.concat(rest); // the same files, each once: anything else and nobody knows what was left out
+      return all.length === zips.length && zips.every(f => all.indexOf(f) >= 0) ? { tak, rest } : unsorted;
+    };
+    try { return Promise.resolve(MB.cot.sortPackages(zips)).then(whole, () => unsorted); } catch (e) { return Promise.resolve(unsorted); }
+  };
 
   // Files dropped on the map, each kind to the reader that knows it (several kinds at once, each to its own).
   MB.ui.openDroppedFiles = function (files) {

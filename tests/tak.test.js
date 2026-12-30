@@ -293,6 +293,13 @@ test('Forget while a file is being read wins: nothing is stored behind it', asyn
   fs.writeFileSync(path.join(TMP, 'ca-race.pem'), pki.root.certPem);
   assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'ca' }), { canceled: true });
   assert.deepEqual(await call('tak:state', wc), after());
+  // a picked file that needs a password, with Forget while the known ones are being tried: nothing of it is held
+  // on for an unlock afterwards
+  openAnswer = () => { const r = { canceled: false, filePaths: [lockedFile] }; call('tak:forget', wc); return r; };
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'client' }), { canceled: true });
+  assert.equal(T.pending.size, 0, 'no bytes wait for the password of a file that was forgotten');
+  assert.deepEqual(await ask('tak:unlock-cert', wc, { kind: 'client', password: 'other-one' }), { error: 'gone' });
+  assert.deepEqual(await call('tak:state', wc), after());
   // unlockCert: the file is picked first, then Forget arrives while the password is being tried
   openAnswer = () => ({ canceled: false, filePaths: [lockedFile] });
   assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'client' }), { needPassword: true });
