@@ -47,6 +47,7 @@ Offline-first geospatial intelligence app: map, measure and annotate, overlay li
 - **Live vessel traffic (AIS)** from your own AIS-catcher or aisstream.io.
 - **Live drones (MAVLink)** from a [mavp2p](https://github.com/bluenviron/mavp2p) server: every vehicle and ground station it relays, with telemetry you can pin beside each vehicle. Read only: GenGIS never sends a vehicle a command.
 - **Flight logs**: ArduPilot (`.bin`, `.tlog`), PX4 (`.ulg`) and Betaflight blackbox (`.bbl`, `.bfl`) logs as tracks colored by speed, altitude or flight mode, played back together on a time bar. Read on your device; a log without GPS positions is flagged.
+- **TAK**: CoT files and data packages both ways in every version, and live contacts, markers and shapes from your own TAK server in the desktop and Android apps. Nothing is sent until you send it. See [TAK](#tak).
 
 **Base maps**
 - Esri World Imagery, OpenStreetMap, OpenTopoMap and CyclOSM built in, and CARTO with a free key.
@@ -98,6 +99,22 @@ Browsers only read another server's data when that server allows it (CORS), and 
 | WebSocket | `tcps:0.0.0.0:5760` + `websockify 5761 localhost:5760` | `192.168.1.20:5761` | desktop app; Android app with `wss://`; web app over `http://`, on `localhost` or with `wss://` |
 
 For example: `mavp2p serial:/dev/ttyUSB0:57600 tcps:0.0.0.0:5760`.
+
+## TAK
+
+GenGIS exchanges Cursor on Target (CoT) with ATAK, WinTAK and iTAK, and connects to your own TAK server.
+
+| What | Where |
+| --- | --- |
+| `.cot` events and data packages (`.zip`), both ways | web app, desktop app, Android app |
+| A live connection to a TAK server (TLS, port 8089) | desktop app, Android app |
+
+- **Files**: drop a `.cot` or a data package on the map, or use **Data → TAK → Import TAK file**. Its markers, lines, polygons, rectangles and circles become one layer of objects, in one undo step. **Project → Export TAK data package** writes the project's objects back out.
+- **Live**: **Data → TAK → Import connection package** reads the package your TAK administrator gives you (a `config.pref` with the certificates beside it), or pick the client `.p12` and the server CA yourself under **Certificate**. Then tick **TAK server**. Contacts, markers and shapes appear on the map: click one for its details, or copy it into the project. A web page cannot open a TLS socket, so live TAK needs the desktop or Android app.
+- The certificate and its password are picked and read by the app, never by the page, and are kept encrypted on your device. They are never saved in a project or sent to cloud sync. See the [privacy policy](https://g2.luiscintron.com/privacy.html).
+- A TAK server's certificate usually carries one name, so connecting by IP address asks you once to **Check certificate**: compare the SHA-256 fingerprint with the one your administrator gives you. The chain must still lead to your CA, and a certificate that changes later stops the connection.
+- **Nothing is sent until you send it**, apart from the *Keep-alive ping* while that is on: *Send to TAK* on an object (Properties, or its right-click menu), or the *Send my position* and *Publish drones (MAVLink)* switches, all three off by default and each device's own choice. While *Send my position* or *Publish drones* is on, the block and its status line say so, and say whether it is really going out. Your position and the drones go out under an id of 16 random characters made at the first send and kept on this device; *Forget* deletes it and the next send makes a new one. What each message holds is listed in the [privacy policy](https://g2.luiscintron.com/privacy.html).
+- **Without a server**: `npm run tak:fake` starts a test server on this computer, writes a connection package into a temp folder and prints its path, then shows a few moving contacts, a marker, a polygon and a circle. It contacts nothing outside this machine.
 
 ## Links
 
