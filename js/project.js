@@ -29,9 +29,13 @@ window.MB = window.MB || {};
     'auth', 'authorization', 'signature', 'sig', 'secret', 'clientsecret', 'appid', 'ticket', 'session', 'sessionid',
     'password', 'passwd', 'pass', 'pwd']);
   const decoded = v => { try { return decodeURIComponent(v); } catch (e) { return v; } }; // names may be percent-encoded
-  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_]/g, ''));
+  // (spaces too: the indentation of a file that wraps its lines, around a name or in the middle of it)
+  const isSecret = name => SECRET_NAMES.has(decoded(name).toLowerCase().replace(/[-_\s]/g, ''));
+  // An address as the browser reads it: a tab or a line break in it is no part of it (a file that wraps its lines).
+  // Everything here reads an address this way first: a credential's name may be the word that is broken in two.
+  const unwrapped = u => String(u || '').replace(/[\t\n\r]+/g, '').trim();
   // user:password@ goes whatever precedes the authority: a scheme, a protocol-relative "//", or nothing
-  const withoutLogin = u => String(u || '').trim().replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
+  const withoutLogin = u => unwrapped(u).replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/|)[^/?#@]+@/i, '$1');
   function sanitizeUrl(u) {
     const s = withoutLogin(u);
     const q = s.indexOf('?');
