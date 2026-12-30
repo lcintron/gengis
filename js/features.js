@@ -228,6 +228,16 @@ window.MB = window.MB || {};
 
   /* ---------- add / remove ---------- */
 
+  // Which TAK event an object came from, or was sent as: its uid and its CoT type, and nothing else (js/cot.js).
+  // Both are copied by name and cut to the lengths MB.cot allows, so an imported or opened file cannot put anything
+  // else of its own on an object or make its uid grow without end.
+  function takRef(t) {
+    const lim = (MB.cot && MB.cot.LIMITS) || { uid: 128, type: 64 };
+    if (!t || typeof t !== 'object' || typeof t.uid !== 'string' || typeof t.type !== 'string') return undefined;
+    if (!t.uid || t.uid.length > lim.uid || !t.type || t.type.length > lim.type) return undefined;
+    return { uid: t.uid, type: t.type };
+  }
+
   MB.addFeature = function (layer, meta) {
     meta = meta || {};
     const id = meta.id || MB.uid();
@@ -252,6 +262,8 @@ window.MB = window.MB || {};
       layer.on('add', () => { fillTextArea(layer); MB.applyTextStyle(layer); });
     }
     if (meta.attrs && typeof meta.attrs === 'object' && Object.keys(meta.attrs).length) layer.mb.attrs = MB.deepClone(meta.attrs); // its fields' values (attrtable.js)
+    const tak = takRef(meta.tak);
+    if (tak) layer.mb.tak = tak; // where it came from in TAK, or what it was sent as (cot.js)
     // measurements ticked to show on the map (only those the type has: a converted object may have carried others)
     const shown = MB.measureKeys(layer.mb.type).filter(k => (meta.showMeasures || []).includes(k));
     if (shown.length) layer.mb.showMeasures = shown;
@@ -448,6 +460,7 @@ window.MB = window.MB || {};
         const d = MB.serializeFeature(f);
         d.id = MB.uid(); d.layerId = c.id;
         delete d.locked;
+        delete d.tak; // (a copy is not the same TAK event, as Duplicate does it)
         MB.restoreFeature(d);
       });
       MB.applyZOrder();
@@ -466,6 +479,7 @@ window.MB = window.MB || {};
     d.id = MB.uid();
     d.name = d.name ? d.name + ' copy' : '';
     delete d.locked; // a copy is made to be changed (on a locked layer it stays read only)
+    delete d.tak; // (the copy is not the same TAK event: two objects with one uid would send and remove each other)
     const n = MB.restoreFeature(d);
     MB.commit('duplicate');
     return n;
@@ -1297,6 +1311,7 @@ window.MB = window.MB || {};
     if (m.zoom) d.zoom = MB.deepClone(m.zoom);
     if (m.showMeasures) d.showMeasures = m.showMeasures.slice();
     if (m.attrs && Object.keys(m.attrs).length) d.attrs = MB.deepClone(m.attrs);
+    if (m.tak) d.tak = { uid: m.tak.uid, type: m.tak.type }; // the TAK event it is (cot.js)
     switch (m.type) {
       case 'marker': d.latlng = toArr(layer.getLatLng()); break;
       case 'text':

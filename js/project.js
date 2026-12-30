@@ -290,7 +290,7 @@ window.MB = window.MB || {};
     format: 0, schema: 0, generator: 'name version', id: 0, name: 0, savedAt: 0,
     units: 'system shortDistances coordinates', editing: 'showMeasurements continueDrawing snapping',
     layers: ['id name visible locked grouped fields'], activeLayer: 0,
-    features: ['id layerId type name style visible locked rotation label zoom showMeasures attrs latlng latlngs radius text svg'],
+    features: ['id layerId type name style visible locked rotation label zoom showMeasures attrs latlng latlngs radius text svg tak'],
     svgLibrary: 0, view: 'lat lng zoom bearing pitch groundZoom',
     basemap: 'name tiles options ' + RENDERING.join(' '),
     dataSources: ['uri name enabled hidden custom'],
