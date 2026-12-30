@@ -209,7 +209,7 @@ window.MB = window.MB || {};
     busy: false,        // a native call is running: its buttons are not pressed again meanwhile
     rt: {
       on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0,
-      openAt: 0, heard: false, quick: 0, fast: 0, // a link counts as having worked once it stood for a while or delivered something
+      openAt: 0, heard: false, quick: 0, fast: 0, quiet: 0, // a link counts as having worked once it stood for a while or delivered something
       waitVisible: false, waitOnline: false, retry: null, draw: null, tick: null, selfT: null, mavT: null,
       mine: new Set(), sentAt: new Map(), bytes: 0, got: 0, ignored: 0, bad: 0, dropped: 0, sent: 0, refused: 0
     },
@@ -305,7 +305,7 @@ window.MB = window.MB || {};
       const cf = this.conf(), rt = this.rt;
       if (rt.on) return;
       if (!this.bridge()) { cf.on = false; return; } // no link in this shell: the files part is all there is
-      rt.on = true; rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.code = null; rt.link = 'off';
+      rt.on = true; rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.quiet = 0; rt.code = null; rt.link = 'off';
       cf.on = true; this.save();
       this.startTimers();
       if (!parseAddr(cf.host, cf.port)) { // the status says so; the field takes the keyboard
@@ -380,7 +380,7 @@ window.MB = window.MB || {};
     // what went wrong before start again, because something has changed.
     again() {
       const rt = this.rt;
-      rt.fails = 0; rt.quick = 0; rt.fast = 0;
+      rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.quiet = 0;
       if (rt.on) this.connect();
     },
 
@@ -413,11 +413,20 @@ window.MB = window.MB || {};
       // A link that opened and closed in the same breath has not worked: a server that refuses this device at the
       // handshake would otherwise be asked again every second for as long as the app is open. Three of those in a
       // row say so in the status: with TLS 1.3 a refused client certificate often arrives as nothing but a close.
-      const wasOpen = rt.link === 'open';
-      const worked = wasOpen && (rt.heard || now() - rt.openAt >= 10000);
+      const wasOpen = rt.link === 'open', up = wasOpen ? now() - rt.openAt : 0;
+      const worked = wasOpen && (rt.heard || up >= 10000);
       if (wasOpen) rt.quick = worked ? 0 : rt.quick + 1;
-      // a link that stood a full minute starts every count again; a shorter one, however much it delivered, does not
-      if (wasOpen && now() - rt.openAt >= 60000) { rt.fast = 0; rt.fails = 0; }
+      // A link that stood ten seconds and really delivered something did its work: the waiting starts afresh (the
+      // cycle is at least those ten seconds long, so this cannot reach native's limit of ~10 connections in 10 s).
+      if (wasOpen && rt.heard && up >= 10000) rt.fails = 0;
+      // A full minute up starts the fast tries again; a shorter one, however much it delivered, does not.
+      if (wasOpen && up >= 60000) { rt.fast = 0; rt.fails = 0; }
+      // Three working links the server itself closed inside a few minutes: it drops clients that say nothing, which
+      // is what the keep-alive ping is for (a link that stood longer than that is a server doing nothing of the kind).
+      if (wasOpen) {
+        if (up >= 300000) rt.quiet = 0;
+        else if (worked && (code === 'CLOSED' || code === 'RESET')) rt.quiet++;
+      }
       rt.link = 'closed'; rt.code = code; rt.token = 0; rt.openAt = 0;
       if (st && st.peer) rt.peer = st.peer;
       this.applySend();
@@ -1046,26 +1055,33 @@ window.MB = window.MB || {};
       if (cf.mav && live && this.vehicleNow()) bits.push('publishing drones');
       return bits.join(' and ');
     },
+    // A switch that is on while there is no link: what it will do once there is one.
     pending() {
-      const cf = this.conf(), live = this.live();
+      const cf = this.conf();
+      if (this.live()) return '';
       const bits = [];
-      if (cf.self && !(live && this.fixNow())) bits.push('send your position');
-      if (cf.mav && !(live && this.vehicleNow())) bits.push('publish drones');
+      if (cf.self) bits.push('send your position');
+      if (cf.mav) bits.push('publish drones');
       return bits.length ? 'will ' + bits.join(' and ') + ' when connected' : '';
     },
-    // What the user can do about a position that is not going out: the location is off, or it is on and has not
-    // given a place yet (or not for a quarter of an hour).
-    fixHint() {
-      if (!this.conf().self || this.fixNow()) return '';
-      return MB.locate && MB.locate.watchId != null ? 'waiting for a current position' : 'Turn on My location to send your position';
+    // And while there is a link: what a switch that is on has nothing to send - a position the device has not given
+    // (the location off, or on and still looking), or no drone on the air.
+    missing() {
+      const cf = this.conf(), bits = [];
+      if (!this.live()) return bits;
+      if (cf.self && !this.fixNow()) bits.push(MB.locate && MB.locate.watchId != null ? 'waiting for a current position' : 'Turn on My location to send your position');
+      if (cf.mav && !this.vehicleNow()) bits.push('no drone heard yet');
+      return bits;
     },
 
-    // How the block's first note ends: what this device is sending, what it will send, or that nothing goes out by
-    // itself.
+    // How the block's first note ends: what this device is sending, what it will send once connected, what it is
+    // waiting for, or that nothing goes out by itself.
     noteEnd() {
       const sending = this.sending(), pending = this.pending();
-      if (sending) return 'This device is ' + sending + (pending ? ', and ' + pending : '') + '.';
+      const miss = this.missing().map(t => t.charAt(0).toUpperCase() + t.slice(1) + '.').join(' ');
+      if (sending) return 'This device is ' + sending + '.' + (miss ? ' ' + miss : '');
       if (pending) return 'This device ' + pending + '.';
+      if (miss) return miss;
       return this.conf().ping ? 'Nothing is sent until you send it, apart from the keep-alive ping.' : 'Nothing is sent until you send it.';
     },
 
@@ -1080,14 +1096,15 @@ window.MB = window.MB || {};
       const sending = this.sending(), pending = this.pending();
       if (sending) tail.push(sending);
       if (pending) tail.push(pending);
-      // (what the user has to do about it: the location watch off, or on and still without a position of this hour)
-      if (this.fixHint()) tail.push(this.fixHint());
+      tail.push(...this.missing());
       if (this.cert && this.cert.client && this.cert.kept === false) tail.push('This device cannot encrypt the certificate, so it is kept until the app closes');
       const end = t => t + (tail.length ? ' · ' + tail.join(' · ') : '');
       if (rt.link === 'closed' && rt.code) {
         // With TLS 1.3 a server that will not have this client often says nothing at all and closes: three links
         // that opened and went in a breath say so, rather than "reconnecting" over and over.
         if (rt.quick >= 3 && (rt.code === 'CLOSED' || rt.code === 'RESET')) return 'The server closes the connection right away. It may not accept your certificate.';
+        // ...and one that keeps dropping a client which says nothing is what the keep-alive ping is for.
+        if (rt.quiet >= 3 && !cf.ping && (rt.code === 'CLOSED' || rt.code === 'RESET')) return 'Connection closed. Reconnecting. Try the keep-alive ping.';
         return sentence(rt.code, rt.at);
       }
       if (rt.link !== 'open') return end(`Connecting to ${rt.at || where(at)}…`);
@@ -1104,8 +1121,11 @@ window.MB = window.MB || {};
     // The section's dot (MB.data.dotHtml): green while the link is on, and its words say what is being sent, so a
     // folded block says it too.
     dot() {
-      if (!this.rt.on) return ['off', 'Off'];
-      const words = [this.sending(), this.pending(), this.fixHint()].filter(Boolean);
+      const rt = this.rt;
+      if (!rt.on) return ['off', 'Off'];
+      // A refusal nothing will ask about again is not a link: the dot says so in the same words as the status line.
+      if (rt.code && NO_RETRY.includes(rt.code)) return ['off', this.statusText()];
+      const words = [this.sending(), this.pending(), ...this.missing()].filter(Boolean);
       return ['on', 'On · ' + this.countText() + (words.length ? ' · ' + words.join(' · ') : '')];
     },
     countText() {

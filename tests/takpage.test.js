@@ -613,8 +613,8 @@ test('each close code gives its own fixed sentence, and none of them carries the
 
 test('the status says what is on screen, and what is still waiting on the user', () => {
   const a = connected({ conf: { self: true } });
-  // the switch is on, but the location is off: the status says both what will happen and what to do
-  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · will send your position when connected · Turn on My location to send your position');
+  // the switch is on and the link is up, so it says what is missing - not what it "will" do when connected
+  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · Turn on My location to send your position');
   a.feed([contact('c1'), { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1 } }]);
   a.MB.locate = { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() } };
   assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live · sending your position');
@@ -1285,7 +1285,18 @@ test('what this device sends is plain in the note, the status and the dot, folde
   a.T.connect();
   a.bridge.status(a.T.rt.token, { state: 'open' });
   a.MB.mavlink.vehicles.clear();
-  assert.match(a.T.panelHtml('', 'all'), /This device is sending your position, and will publish drones when connected\./);
+  // connected, and one of the two has nothing to send: it says what is missing, never "will ... when connected"
+  assert.match(a.T.panelHtml('', 'all'), /This device is sending your position\. No drone heard yet\./);
+  assert.match(a.T.statusText(), / · sending your position · no drone heard yet$/);
+  assert.match(a.T.dot()[1], / · sending your position · no drone heard yet$/);
+  assert.ok(!a.T.panelHtml('', 'all').includes('when connected'), 'nothing says "when connected" while it is');
+  // connected with the location off: the hint, and nothing about what it "will" do
+  a.MB.locate = {};
+  assert.match(a.T.panelHtml('', 'all'), /Turn on My location to send your position\. No drone heard yet\./);
+  assert.ok(!a.T.statusText().includes('when connected'));
+  a.MB.locate = { watchId: 1, fix: null };
+  assert.match(a.T.statusText(), / · waiting for a current position · no drone heard yet$/);
+  a.MB.locate = { watchId: 1, fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() } };
   a.T.conf().mav = false;
   assert.match(a.T.panelHtml('', 'all'), /This device is sending your position\./);
   a.T.conf().self = false;
@@ -1440,6 +1451,70 @@ test('a server named without a dot is on this network, so it is tried while the 
   b.T.init();
   assert.equal(b.bridge.calls.filter(c => c[0] === 'connect').length, 0);
   assert.equal(b.T.statusText(), 'Offline');
+});
+
+test('a server that keeps dropping a quiet client says what the keep-alive ping is for', () => {
+  const a = connected();
+  const drop = () => {
+    a.T.connect();
+    a.T.linkStatus({ state: 'open' });
+    a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]); // it worked: an item was really stored
+    a.time.set(a.time.get() + 20000);                // and the server closed it twenty seconds later
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+  };
+  drop();
+  assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.');
+  drop(); drop();
+  assert.equal(a.T.rt.quiet, 3);
+  assert.equal(a.T.statusText(), 'Connection closed. Reconnecting. Try the keep-alive ping.');
+  // with the ping on there is nothing left to suggest
+  a.T.conf().ping = true;
+  assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.');
+  a.T.conf().ping = false;
+  // a link that stood for minutes is no such server
+  a.T.connect();
+  a.T.linkStatus({ state: 'open' });
+  a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]);
+  a.time.set(a.time.get() + 6 * 60000);
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  assert.equal(a.T.rt.quiet, 0);
+  assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.');
+});
+
+test('a link that stood ten seconds and delivered something starts the waiting afresh, and still backs off', () => {
+  const a = connected();
+  const at = [];
+  a.bridge.connect = () => { at.push(a.time.get()); return Promise.resolve({ ok: true }); };
+  // a server that hands over an item, stands ten seconds and drops the link, for five minutes
+  const end = a.time.get() + 300000;
+  while (a.time.get() < end) {
+    a.T.linkStatus({ state: 'open' });
+    a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]);
+    a.time.advance(10500);
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+    assert.ok(a.T.rt.fails <= 1, 'the work it did is not held against it: the waiting never climbs (' + a.T.rt.fails + ')');
+    const wait = a.time.pending().filter(x => !x.repeat)[0];
+    assert.ok(wait, 'and it is asked again');
+    assert.ok(wait.at - a.time.get() >= 1000, 'after a wait, never at once');
+    a.time.advance(wait.at - a.time.get() + 10);
+  }
+  const most = at.reduce((n, t) => Math.max(n, at.filter(x => x >= t && x < t + 10000).length), 0);
+  assert.ok(most <= 2, 'so native\'s limit of about ten connections in ten seconds is nowhere near: ' + most);
+  assert.ok(at.length > 10, 'and the picture keeps coming back: ' + at.length);
+});
+
+test('a refusal nobody will retry does not leave a connected-looking dot', () => {
+  const a = connected();
+  a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]);
+  assert.deepEqual(a.T.dot()[0], 'on');
+  for (const code of ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED', 'CLIENT_REJECTED', 'NOT_TLS']) {
+    a.T.rt.link = 'closed'; a.T.rt.code = code;
+    assert.equal(a.T.dot()[0], 'off', code + ': the dot is not green');
+    assert.equal(a.T.dot()[1], a.T.statusText(), code + ': and says why, in the status line\'s own words');
+  }
+  // one that is retried is still a link on its way back
+  a.T.rt.code = 'REFUSED';
+  assert.equal(a.T.dot()[0], 'on');
 });
 
 test('a refusal says only what it is: no note about sending or about the certificate\'s storage', () => {
