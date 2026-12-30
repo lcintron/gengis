@@ -1725,7 +1725,7 @@ window.MB = window.MB || {};
       (bySource[src] = bySource[src] || []).push(ds);
     });
     const zoom = MB.chosenZoom();
-    const enabledCount = this.catalog().filter(ds => ds.enabled && ds.def.group !== 'Boundaries').length + (MB.adsb ? MB.adsb.enabledCount() : 0) + (MB.ais ? MB.ais.enabledCount() : 0) + (MB.mavlink ? MB.mavlink.enabledCount() : 0) + (MB.declination ? MB.declination.enabledCount() : 0) + (MB.imports ? MB.imports.enabledCount() : 0);
+    const enabledCount = this.catalog().filter(ds => ds.enabled && ds.def.group !== 'Boundaries').length + (MB.adsb ? MB.adsb.enabledCount() : 0) + (MB.ais ? MB.ais.enabledCount() : 0) + (MB.mavlink ? MB.mavlink.enabledCount() : 0) + (MB.tak && MB.tak.enabledCount ? MB.tak.enabledCount() : 0) + (MB.declination ? MB.declination.enabledCount() : 0) + (MB.imports ? MB.imports.enabledCount() : 0);
     let html = `<div class="panel-head"><h3>Data sources</h3><span class="badge">${enabledCount} on · ${MB.zoomIcon}${MB.formatZoom(zoom)}</span></div>
       <div class="row ds-tools"><input type="text" inputmode="search" enterkeyhint="search" id="dsSearch" placeholder="Search datasets" value="${esc(ui.q)}" spellcheck="false"><select id="dsFilter"><option value="all"${ui.filter === 'all' ? ' selected' : ''}>All</option><option value="on"${ui.filter === 'on' ? ' selected' : ''}>Enabled</option><option value="off"${ui.filter === 'off' ? ' selected' : ''}>Disabled</option></select>${MB.iconBtn('refresh', 'Refresh', 'data-act="check"', '', 'Refresh: check the data services for updates')}${MB.iconBtn('sweep', 'Clear cache', 'data-act="clear"')}</div>
       <div id="dataCacheStats" class="note" style="margin-bottom:10px">${esc(this._cacheText || ' ')}</div>`; // the last count, until a new one is read (an empty line, or a plain space, would collapse and shift the panel)
@@ -1737,6 +1737,8 @@ window.MB = window.MB || {};
     html += aisHtml;
     const mavHtml = MB.mavlink ? MB.mavlink.panelHtml(q, ui.filter) : ''; // live drones (MAVLink), the same way
     html += mavHtml;
+    const takHtml = MB.tak && MB.tak.panelHtml ? MB.tak.panelHtml(q, ui.filter) : ''; // live TAK (contacts, markers and shapes) and its files
+    html += takHtml;
     const bfHtml = MB.betaflight ? MB.betaflight.panelHtml(q, ui.filter) : ''; // Betaflight flight logs, opened here
     html += bfHtml;
     const declHtml = MB.declination ? MB.declination.panelHtml(q, ui.filter) : ''; // magnetic declination, computed here
@@ -1804,7 +1806,7 @@ window.MB = window.MB || {};
       </form>
     </div></details>`;
     }
-    if (!shownTotal && !impHtml && !adsbHtml && !aisHtml && !mavHtml && !bfHtml && !declHtml) html += '<p class="note">No datasets match.</p>';
+    if (!shownTotal && !impHtml && !adsbHtml && !aisHtml && !mavHtml && !takHtml && !bfHtml && !declHtml) html += '<p class="note">No datasets match.</p>';
     // Most redraws only change a status line, a count or a box's state: those are patched in place, so the scroll,
     // an open dropdown and a hovered row stay as they are. A change of what is listed (a search, a filter, a dataset
     // added or removed) builds the panel again.
@@ -1829,6 +1831,7 @@ window.MB = window.MB || {};
     if (MB.adsb) MB.adsb.bindPanel(panel);
     if (MB.ais) MB.ais.bindPanel(panel);
     if (MB.mavlink) MB.mavlink.bindPanel(panel);
+    if (MB.tak && MB.tak.bindPanel) MB.tak.bindPanel(panel);
     if (MB.betaflight) MB.betaflight.bindPanel(panel);
     if (MB.declination) MB.declination.bindPanel(panel);
     panel.querySelectorAll('details.ds-source[data-src]').forEach(d => d.addEventListener('toggle', () => {

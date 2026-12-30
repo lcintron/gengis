@@ -178,6 +178,7 @@ window.MB = window.MB || {};
           { label: 'Send to back', action: () => MB.featureToEdge(layer.mb.id, false) }
         );
       }
+      if (MB.tak && MB.tak.menuItems) items.push(...MB.tak.menuItems(layer)); // sending it to TAK, while a server is connected (js/tak.js)
       items.push(
         { sep: true },
         { label: m.locked ? 'Unlock object' : 'Lock object', action: () => MB.setFeatureLocked(m.id, !m.locked) },

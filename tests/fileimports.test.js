@@ -394,7 +394,7 @@ test('wired in: the page loads it (offline too), the Data panel draws its block,
   const ui = read('js/ui.js');
   assert.match(ui, /MB\.imports\.isImportFile\(f\)/, 'the map takes dropped import files');
   assert.match(ui, /imports\.length[^\n]*MB\.imports\.openFiles\(imports\)/, 'and opens them');
-  assert.match(ui, /MB\.imports\.sortZips\(zips\)[\s\S]{0,300}MB\.mapSources\.importFiles\(other\)/, 'a zip of map sources still goes to the map sources');
+  assert.match(ui, /MB\.imports\.sortZips\(rest\)[\s\S]{0,300}MB\.mapSources\.importFiles\(other\)/, 'a zip of map sources still goes to the map sources (rest: the dropped zips the TAK reader left over, tests/takhooks.test.js)');
 });
 
 test('review fixes: rings all one way nest by containment; WKT2 false-origin names; angles not in degrees refused; a white KML icon is untinted', () => {

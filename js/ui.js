@@ -383,6 +383,7 @@ window.MB = window.MB || {};
       case 'cloud': MB.cloudUI.open(); break;
       case 'save': MB.saveToFile(); break;
       case 'geojson': MB.exportGeoJSON(); break;
+      case 'takpkg': if (MB.cot && MB.cot.exportPackage) MB.cot.exportPackage(); break; // the project's objects as a TAK data package (js/cot.js)
       case 'export': MB.exportMap.open(); break;
       case 'install': if (MB.installPrompt) { MB.installPrompt.prompt(); MB.installPrompt = null; $('#installBtn').classList.add('hidden'); } break;
       case 'about': openDialog($('#aboutDialog')); break;
@@ -1464,6 +1465,7 @@ window.MB = window.MB || {};
       $('#propRadius', panel).addEventListener('change', e => { const v = iu.toMeters(+e.target.value); if (v > 0) { f.setRadius(v); MB.updateTooltip(f); MB.ui.renderMeasureBox(); MB.refreshEdit(f); MB.commit('radius'); } });
     }
     panel.appendChild(attrForm(f)); // last: the object's data, after how it looks
+    if (MB.tak && MB.tak.propsNode) { const takRow = MB.tak.propsNode(f); if (takRow) panel.appendChild(takRow); } // sending it to TAK, while a server is connected (js/tak.js)
 
     $('.obj-tools', head).addEventListener('click', e => {
       const btn = e.target.closest('button[data-act]');
@@ -1482,13 +1484,13 @@ window.MB = window.MB || {};
     if (MB.isFeatureLocked(f)) lockProps(panel, f);
   };
 
-  // A locked object's properties: shown, every field and change disabled (looking, zooming to it and duplicating it
-  // stay), and a note with what unlocks it.
+  // A locked object's properties: shown, every field and change disabled (looking, zooming to it, duplicating it and
+  // sending it to TAK stay, as none of them changes the object), and a note with what unlocks it.
   function lockProps(panel, f) {
     const byLayer = !f.mb.locked, lay = MB.getLayer(f.mb.layerId);
     panel.classList.add('props-locked');
     panel.querySelectorAll('input, select, textarea, button').forEach(el => {
-      if (!el.matches('[data-act="zoom"], [data-act="dup"], [data-act="copy-style"]')) el.disabled = true; // looking, copying
+      if (!el.matches('[data-act="zoom"], [data-act="dup"], [data-act="copy-style"], [data-tak]')) el.disabled = true; // looking, copying, sending
     });
     const note = document.createElement('div');
     note.className = 'lock-note';
@@ -1832,26 +1834,42 @@ window.MB = window.MB || {};
     mapEl.addEventListener('dragover', e => e.preventDefault());
     mapEl.addEventListener('drop', e => {
       e.preventDefault();
-      const files = Array.from(e.dataTransfer.files || []);
-      const svgs = files.filter(f => MB.isSvgFile(f) || MB.isRasterFile(f));
-      const others = files.filter(f => /\.(geo)?json$/i.test(f.name) || MB.isProjectFileName(f.name));
-      const imports = files.filter(f => MB.imports && MB.imports.isImportFile(f)); // KML, KMZ, shapefiles: layers (fileimports.js)
-      const zips = files.filter(f => /\.zip$/i.test(f.name)); // a zipped shapefile, KML or GeoJSON, or a zip of map sources
-      const maps = files.filter(f => !/\.zip$/i.test(f.name) && MB.mapSources && MB.mapSources.isMapSourceFile(f)); // MOBAC / ATAK map sources
-      const mavLogs = files.filter(f => MB.mavLogs && MB.mavLogs.isLogFile(f)); // MAVLink flight logs (.bin, .tlog, .ulg)
-      const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
-      if (imports.length) MB.imports.openFiles(imports);
-      if (maps.length) MB.mapSources.importFiles(maps);
-      if (zips.length) (MB.imports ? MB.imports.sortZips(zips) : Promise.resolve({ geo: [], other: zips })).then(({ geo, other }) => {
+      MB.ui.openDroppedFiles(Array.from(e.dataTransfer.files || []));
+    });
+  }
+
+  // The dropped .zip files sorted into TAK data packages (a MANIFEST inside) and the rest. Without the TAK reader,
+  // and when it cannot read them, every zip goes on as before: a dropped zip never gets lost on the way.
+  const sortTakZips = zips => (MB.cot && MB.cot.sortPackages && MB.cot.openFiles
+    ? MB.cot.sortPackages(zips).then(r => ({ tak: r.tak || [], rest: r.rest || [] })).catch(() => ({ tak: [], rest: zips }))
+    : Promise.resolve({ tak: [], rest: zips }));
+
+  // Files dropped on the map, each kind to the reader that knows it (several kinds at once, each to its own).
+  MB.ui.openDroppedFiles = function (files) {
+    const svgs = files.filter(f => MB.isSvgFile(f) || MB.isRasterFile(f));
+    const others = files.filter(f => /\.(geo)?json$/i.test(f.name) || MB.isProjectFileName(f.name));
+    const imports = files.filter(f => MB.imports && MB.imports.isImportFile(f)); // KML, KMZ, shapefiles: layers (fileimports.js)
+    const zips = files.filter(f => /\.zip$/i.test(f.name)); // a TAK data package, a zipped shapefile, KML or GeoJSON, or a zip of map sources
+    const cots = files.filter(f => /\.cot$/i.test(f.name)); // TAK events (cot.js)
+    const maps = files.filter(f => !/\.zip$/i.test(f.name) && MB.mapSources && MB.mapSources.isMapSourceFile(f)); // MOBAC / ATAK map sources
+    const mavLogs = files.filter(f => MB.mavLogs && MB.mavLogs.isLogFile(f)); // MAVLink flight logs (.bin, .tlog, .ulg)
+    const bfLogs = files.filter(f => MB.betaflight && MB.betaflight.isLogFile(f)); // Betaflight blackbox logs (.bbl, .bfl, .gps.csv)
+    if (imports.length) MB.imports.openFiles(imports);
+    if (maps.length) MB.mapSources.importFiles(maps);
+    if (cots.length && MB.cot && MB.cot.openFiles) MB.cot.openFiles(cots);
+    if (zips.length) sortTakZips(zips).then(({ tak, rest }) => {
+      if (tak.length) MB.cot.openFiles(tak);
+      if (!rest.length) return;
+      return (MB.imports ? MB.imports.sortZips(rest) : Promise.resolve({ geo: [], other: rest })).then(({ geo, other }) => {
         if (geo.length) MB.imports.openFiles(geo);
         if (other.length && MB.mapSources) MB.mapSources.importFiles(other);
       });
-      if (mavLogs.length) MB.mavLogs.openFiles(mavLogs);
-      if (bfLogs.length) MB.betaflight.openFiles(bfLogs);
-      if (svgs.length) MB.addImageFiles(svgs).then(ids => { if (ids.length) { MB.svgPlace.svgId = ids[0]; MB.tools.set('svg'); } });
-      if (others.length) MB.openFile(others[0]);
     });
-  }
+    if (mavLogs.length) MB.mavLogs.openFiles(mavLogs);
+    if (bfLogs.length) MB.betaflight.openFiles(bfLogs);
+    if (svgs.length) MB.addImageFiles(svgs).then(ids => { if (ids.length) { MB.svgPlace.svgId = ids[0]; MB.tools.set('svg'); } });
+    if (others.length) MB.openFile(others[0]);
+  };
 
   /* ================= places (POI) panel ================= */
 

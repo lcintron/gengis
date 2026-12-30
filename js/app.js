@@ -164,6 +164,7 @@
     MB.adsb.init();
     MB.ais.init();
     MB.mavlink.init();
+    if (MB.tak && MB.tak.init) MB.tak.init(); // live TAK, where the app has a link to a server (js/tak.js)
     MB.places.init();
     MB.locate.init();
     MB.terrain.initButton(); // relief and 3D within reach (above the compass, which comes and goes)
