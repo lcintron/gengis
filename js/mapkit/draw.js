@@ -46,7 +46,8 @@
  *   - hit testing is geometric and synchronous, done here against the same geometry that was drawn, with the
  *     tolerances the app has always had (half the stroke, the renderer's own tolerance, and a finger's width on a
  *     coarse pointer). It is what gives an object its click, its menu and its hover, and what js/datalayers.js asks
- *     "what is under this pixel".
+ *     "what is under this pixel". A filled shape is hit anywhere inside it, unless it was made with
+ *     `hitStroke: true`, which hits its outline only and leaves what it covers within reach of a click.
  *
  * Nothing here assumes a flat map: a place becomes a pixel through the engine's own projection the moment the camera
  * is turned or tilted, and through the kit's own Web Mercator arithmetic while it is not (which is the same pixel,
@@ -1396,12 +1397,15 @@ window.MB = window.MB || {};
         return screenOf(map, layer.getLatLng(), look, shift).distanceTo(p) <= num(layer.options.radius, 10) + clickPad(layer, look);
       }
       if (layer instanceof ImageOverlay) { const c = imageCorners(layer, map, look, shift); return !!c && insideParts([c], p); }
-      if (map._ground && layer.options.fill && insideParts(partsOnMap(layer, map, shift), placeUnder(map, p, look))) return true;
+      // hitStroke: a shape that is filled to look at but is only hit near its own ink, so that the objects it covers
+      // stay within reach of a click (live TAK draws the shapes of other devices over the user's own, js/tak.js).
+      const area = layer.options.fill && layer.options.hitStroke !== true;
+      if (map._ground && area && insideParts(partsOnMap(layer, map, shift), placeUnder(map, p, look))) return true;
       const parts = partsOf(layer, map, look, shift);
       if (!parts.length) return false;
       // A filled shape is hit anywhere inside it; an unfilled one, and a line, only near their own ink. (A ring
       // comes back closed, so walking its points walks its closing side too.)
-      if (layer.options.fill && !map._ground && insideParts(parts, p)) return true;
+      if (area && !map._ground && insideParts(parts, p)) return true;
       if (layer.options.stroke === false) return false;
       const pad = clickPad(layer, look), sq = pad * pad;
       for (const part of parts) {

@@ -18,6 +18,10 @@ window.MB = window.MB || {};
   const esc = MB.escapeHtml;
 
   const MAX_ITEMS = 5000;   // live items kept at most; at the cap the one that goes out of date first goes
+  const MAX_BYTES = 30 * 1024 * 1024; // and what they may come to in all: a count alone is no bound on memory
+  const KEEP_REMARKS = 500; // of an item's remarks, which is what the popup shows
+  const KEEP_ATTRS = 20;    // fields of an item, each at most KEEP_ATTR characters
+  const KEEP_ATTR = 200;
   const MAX_SYMBOLS = 1500; // contacts and markers drawn at most
   const MAX_SHAPES = 500;   // lines, polygons and circles drawn at most
   const LABEL_ZOOM = 12;    // callsign labels from this zoom, whatever the count
@@ -28,6 +32,8 @@ window.MB = window.MB || {};
   const MAV_MAX = 20;       // vehicles published at most
   const MAV_FRESH = 5000;   // ms: a vehicle heard from longer ago than this is not published
   const MAV_STALE = 15;     // s: how long a published vehicle's position stands
+  const FIX_OLD = 60000;    // ms: a position fix older than this is not sent as where this device is
+  const FAST_TRIES = 3;     // links in a row that may come straight back (native allows ~10 connections in 10 s)
   const SELF_TYPE = 'a-f-G-U-C';   // this device as a friendly ground unit, as ATAK sends itself
   const MAV_TYPE = 'a-f-A-M-F-Q';  // a published drone: friendly air, unmanned
 
@@ -83,10 +89,15 @@ window.MB = window.MB || {};
     bad_password: 'That password did not open the file.',
     bad_file: 'That file could not be read.',
     expired: 'That certificate has expired.',
+    gone: 'Choose the file again.', // the picked file is no longer held: it timed out, or the password was wrong too often
     not_tls: 'That package does not connect over TLS. Ask your TAK administrator for an SSL package.',
     too_large: 'That file is too large.'
   };
-  const why = e => WHY[e] || 'That did not work. Try it again.';
+  // (own keys only: a code of "constructor" or "__proto__" must find no function at all)
+  const pick = (table, k, dflt) => (typeof k === 'string' && Object.hasOwn(table, k) ? table[k] : dflt);
+  const why = e => pick(WHY, e, 'That did not work. Try it again.');
+  const sentence = (code, at) => pick(CODES, code, CODES.FAILED)(at);
+  const codeOf = c => (typeof c === 'string' && Object.hasOwn(CODES, c) ? c : 'FAILED');
   // The errors connect() itself can answer, as the close code they stand for.
   const CALL_CODE = { no_cert: 'NO_CERT', expired: 'CLIENT_CERT_EXPIRED', not_tls: 'NOT_TLS' };
 
@@ -97,6 +108,64 @@ window.MB = window.MB || {};
   const int = (v, lo, hi, dflt) => { const n = Math.round(+v); return Number.isFinite(n) && n >= lo && n <= hi ? n : dflt; };
   const color6 = c => (/^#[0-9a-f]{6}$/i.test(c) ? c : null);
   const now = () => Date.now();
+  const affOf = it => (it && typeof it.aff === 'string' && Object.hasOwn(AFF, it.aff) ? it.aff : null);
+  // A promise nobody waits for: a bridge that answers with a rejection must not reach the console as "unhandled".
+  const quiet = p => { if (p && typeof p.catch === 'function') p.catch(() => {}); };
+  // This machine and this network: reachable while the browser says the device is offline (a TAK server on the same
+  // network, or on this very computer, answers either way).
+  const LOCAL = /^(localhost|127\.\d+\.\d+\.\d+|::1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$|\.local$/i;
+  const isLocal = host => LOCAL.test(String(host || ''));
+
+  /* ---------- what is kept of an event ----------
+   * An event is read into an item of A's shape and then into the record below, which holds only what the map, the
+   * popup and a copy into the project use, each field cut to a length. Every string is copied, because a piece cut
+   * out of the event's text keeps the whole of that text in memory: 4,000 events of 256 KB would be a gigabyte of
+   * strings nothing reads. The record carries its own rough size, so the store has a bound in bytes as well.
+   */
+  // A string of its own, no longer a window into the text it was cut from.
+  const copy = (s, max) => {
+    const t = (s == null ? '' : String(s)).slice(0, max);
+    return t.length < 13 ? t : (' ' + t).slice(1); // (a short string is never a slice of another; a longer one is)
+  };
+  // A number within range, or null - and null for "not given", which `+null` would otherwise make a zero (an event
+  // that says nothing about its altitude, course or speed must not read as 0 m, 0° and standing still).
+  const fin = (v, lo, hi) => { if (v == null || v === '') return null; const n = +v; return Number.isFinite(n) && n >= lo && n <= hi ? n : null; };
+  function countPoints(ll) {
+    if (!Array.isArray(ll)) return 0;
+    if (typeof ll[0] === 'number') return 1;
+    let n = 0;
+    for (const p of ll) n += countPoints(p);
+    return n;
+  }
+  function keptItem(item, at) {
+    const k = {
+      uid: copy(item.uid, LIM().uid), type: copy(item.type, LIM().type),
+      kind: item.kind, aff: affOf(item), name: copy(item.name, LIM().callsign),
+      lat: +item.lat, lon: +item.lon, hae: fin(item.hae, -100000, 100000),
+      course: fin(item.course, 0, 360), speed: fin(item.speed, 0, 1e6),
+      team: copy(item.team, 32), role: copy(item.role, 32),
+      color: color6(item.color), opacity: fin(item.opacity, 0, 1),
+      fill: color6(item.fill), fillOpacity: fin(item.fillOpacity, 0, 1),
+      weight: fin(item.weight, 1, 12),
+      latlngs: item.latlngs || null, radius: fin(item.radius, 0.01, 2e7),
+      remarks: copy(item.remarks, KEEP_REMARKS), attrs: {},
+      time: fin(item.time, 0, 4e12) || at, start: fin(item.start, 0, 4e12), stale: fin(item.stale, 0, 4e12) || (at + 300000)
+    };
+    const src = item.attrs && typeof item.attrs === 'object' ? item.attrs : {};
+    let n = 0, bytes = 240;
+    for (const key of Object.keys(src)) {
+      if (n++ >= KEEP_ATTRS) break;
+      const kk = copy(key, 64), v = src[key];
+      if (!kk) continue;
+      const vv = typeof v === 'number' ? v : copy(v, KEEP_ATTR);
+      Object.defineProperty(k.attrs, kk, { value: vv, writable: true, enumerable: true, configurable: true }); // (its own field, "__proto__" too)
+      bytes += 2 * (kk.length + String(vv).length) + 48;
+    }
+    bytes += 2 * (k.uid.length + k.type.length + k.name.length + k.team.length + k.role.length + k.remarks.length);
+    bytes += countPoints(k.latlngs) * 28;
+    k.bytes = bytes;
+    return k;
+  }
   const ms = () => (typeof performance === 'object' && performance && performance.now ? performance.now() : Date.now());
   // 16 random hex digits for this device's own uid (never derived from anything about the device).
   function hex16() {
@@ -129,15 +198,17 @@ window.MB = window.MB || {};
 
   /* ---------- module ---------- */
   MB.tak = {
-    teams: TEAMS, roles: ROLES, parseAddr, affColor: a => (AFF[a] || AFF.u).color,
+    teams: TEAMS, roles: ROLES, parseAddr, affColor: a => pick(AFF, a, AFF.u).color,
     items: new Map(),   // uid -> { item, seen, marker, shape, box, ... }
     selected: null, popup: null, dirty: false, capped: 0,
     drawn: { symbols: 0, shapes: 0, contacts: 0 },
     cert: null,         // what native code holds: { client, ca, kept, canEncrypt }
+    busy: false,        // a native call is running: its buttons are not pressed again meanwhile
     rt: {
-      on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0, worked: false,
+      on: false, seq: 0, token: 0, link: 'off', code: null, peer: null, at: '', fails: 0,
+      openAt: 0, heard: false, quick: 0, fast: 0, // a link counts as having worked once it stood for a while or delivered something
       waitVisible: false, waitOnline: false, retry: null, draw: null, tick: null, selfT: null, mavT: null,
-      mine: new Set(), sentAt: new Map(), got: 0, ignored: 0, bad: 0, dropped: 0, sent: 0, refused: 0
+      mine: new Set(), sentAt: new Map(), bytes: 0, got: 0, ignored: 0, bad: 0, dropped: 0, sent: 0, refused: 0
     },
 
     // The per-device settings, every field checked as it is read: localStorage is edited by hand, and an old version
@@ -205,7 +276,8 @@ window.MB = window.MB || {};
     startTimers() {
       const rt = this.rt;
       if (!rt.draw) rt.draw = setInterval(() => { if (this.dirty) { this.dirty = false; this.render(); } }, DRAW_MS);
-      if (!rt.tick) rt.tick = setInterval(() => { this.expire(); this.tickStatus(); }, 1000);
+      // (the popup's own "seen" and "out of date in" move on every second, whether or not anything is drawn again)
+      if (!rt.tick) rt.tick = setInterval(() => { this.expire(); this.updatePopup(); this.tickStatus(); }, 1000);
       this.applySend();
     },
     stopTimers() {
@@ -230,7 +302,7 @@ window.MB = window.MB || {};
       const cf = this.conf(), rt = this.rt;
       if (rt.on) return;
       if (!this.bridge()) { cf.on = false; return; } // no link in this shell: the files part is all there is
-      rt.on = true; rt.fails = 0; rt.worked = false; rt.code = null; rt.link = 'off';
+      rt.on = true; rt.fails = 0; rt.quick = 0; rt.fast = 0; rt.code = null; rt.link = 'off';
       cf.on = true; this.save();
       this.startTimers();
       if (!parseAddr(cf.host, cf.port)) { // the status says so; the field takes the keyboard
@@ -251,9 +323,11 @@ window.MB = window.MB || {};
       this.stopTimers();
       rt.link = 'off'; rt.code = null; rt.peer = null; rt.waitVisible = rt.waitOnline = false;
       rt.got = rt.ignored = rt.bad = rt.dropped = 0;
+      rt.mine.clear(); rt.sentAt.clear(); // what was sent is known for the session only, and this session is over
       this.conf().on = false; this.save();
       this.items.forEach(rec => this.drop(rec));
       this.items.clear();
+      rt.bytes = 0;
       this.capped = 0; this.drawn = { symbols: 0, shapes: 0, contacts: 0 };
       if (this.popup) { const p = this.popup; this.popup = null; this.selected = null; MB.map.closePopup(p); }
       MB.emit('data');
@@ -275,7 +349,7 @@ window.MB = window.MB || {};
     hangUp() {
       const rt = this.rt, b = this.bridge();
       clearTimeout(rt.retry); rt.retry = null;
-      if (rt.token && b) { try { b.disconnect(rt.token); } catch (e) { /* closing already */ } }
+      if (rt.token && b) { try { quiet(b.disconnect(rt.token)); } catch (e) { /* closing already */ } }
       rt.token = 0;
       if (rt.link === 'open' || rt.link === 'connecting') rt.link = 'off';
       this.applySend();
@@ -285,27 +359,34 @@ window.MB = window.MB || {};
       const rt = this.rt, cf = this.conf(), b = this.bridge();
       this.hangUp();
       const t = parseAddr(cf.host, cf.port);
+      rt.waitVisible = false; rt.waitOnline = false; // whatever it was waiting for, it is trying now
       if (!b || !t || !rt.on) return;
-      if (typeof navigator === 'object' && navigator && navigator.onLine === false) { rt.waitOnline = true; this.tickStatus(); return; }
+      if (this.offline(t.host)) { rt.waitOnline = true; this.tickStatus(); return; }
       const token = rt.token = ++rt.seq;
-      rt.at = where(t); rt.link = 'connecting'; rt.code = null; rt.peer = null;
+      rt.at = where(t); rt.link = 'connecting'; rt.code = null; rt.peer = null; rt.openAt = 0; rt.heard = false;
       // Usually the call answers { ok: true } and the outcome comes as a status event; an { error } is the call
       // itself refusing, and a refused request would be refused again just the same.
       b.connect(token, t.host, t.port).then(res => {
         if (token !== rt.token || !res || !res.error) return;
-        this.closed({ code: CALL_CODE[res.error] || 'FAILED' }, res.error === 'bad_request');
+        this.closed({ code: pick(CALL_CODE, res.error, 'FAILED') }, res.error === 'bad_request');
       }, () => { if (token === rt.token) this.closed({ code: 'FAILED' }); });
       this.tickStatus();
+    },
+
+    // The device is offline and the server is not on this machine or this network: there is nothing to try.
+    offline(host) {
+      const off = typeof navigator === 'object' && navigator && navigator.onLine === false;
+      return !!off && !isLocal(host);
     },
 
     // From native code: { state: 'open', peer, pinned } or { state: 'closed', code, peer }.
     linkStatus(st) {
       const rt = this.rt;
       if (st && st.state === 'open') {
-        rt.link = 'open'; rt.code = null; rt.worked = true; rt.fails = 0;
+        rt.link = 'open'; rt.code = null; rt.openAt = now(); rt.heard = false;
         rt.peer = st.peer || null; rt.pinned = !!st.pinned;
         const b = this.bridge();
-        if (b && this.conf().ping) b.ping(rt.token, true); // off on every new connection until it is set
+        if (b && this.conf().ping) quiet(b.ping(rt.token, true)); // off on every new connection until it is set
         this.applySend();
         this.tickStatus();
         MB.emit('data');
@@ -316,28 +397,39 @@ window.MB = window.MB || {};
 
     // noRetry: the page asked for something the bridge refused outright, so the same ask would fail the same way.
     closed(st, noRetry) {
-      const rt = this.rt;
-      const code = CODES[st && st.code] ? st.code : 'FAILED';
-      const was = rt.link === 'open';
-      rt.link = 'closed'; rt.code = code; rt.token = 0;
+      const rt = this.rt, cf = this.conf();
+      const code = codeOf(st && st.code), at = parseAddr(cf.host, cf.port);
+      // A link that opened and closed in the same breath has not worked: a server that refuses this device at the
+      // handshake would otherwise be asked again every second for as long as the app is open. Three of those in a
+      // row say so in the status: with TLS 1.3 a refused client certificate often arrives as nothing but a close.
+      const wasOpen = rt.link === 'open';
+      const worked = wasOpen && (rt.heard || now() - rt.openAt >= 10000);
+      if (wasOpen) rt.quick = worked ? 0 : rt.quick + 1;
+      if (wasOpen && now() - rt.openAt >= 60000) rt.fast = 0; // a link that stood a full minute starts the count again
+      rt.link = 'closed'; rt.code = code; rt.token = 0; rt.openAt = 0;
       if (st && st.peer) rt.peer = st.peer;
       this.applySend();
       this.tickStatus();
       MB.emit('data'); // the Check certificate button comes and goes with the code
       if (!rt.on || noRetry || NO_RETRY.includes(code)) return;
-      if (code === 'BACKGROUND') { rt.waitVisible = true; return; } // back when the app is in front again
-      if (typeof navigator === 'object' && navigator && navigator.onLine === false) { rt.waitOnline = true; return; }
-      this.retryLater(was);
+      // Android closes the link when the app leaves the foreground; the same code while the page is in front is a
+      // drop like any other, and waiting for a return that already happened would wait for ever.
+      if (code === 'BACKGROUND' && document.hidden) { rt.waitVisible = true; return; }
+      if (this.offline(at ? at.host : '')) { rt.waitOnline = true; return; }
+      this.retryLater(worked);
     },
 
     // 1 s after a link that worked; otherwise 2, 4, 8, 16, 30 s.
     backoff(fails) { return Math.min(30000, 2000 * Math.pow(2, Math.min(Math.max(fails - 1, 0), 4))); },
     retryLater(worked) {
       const rt = this.rt;
-      if (worked) rt.fails = 0; else rt.fails++;
-      // a link that worked comes straight back; a failing one waits longer each time, within a fifth either way, so
-      // that a server coming up does not meet every device at the same moment
-      const wait = worked ? 1000 : Math.round(this.backoff(rt.fails) * (0.8 + Math.random() * 0.4));
+      // A link that worked comes straight back - but only three times in a row: native allows about ten connections
+      // in ten seconds, and a server that drops a working link every second must not spend them. A failing one
+      // waits longer each time, within a fifth either way, so that a server coming up does not meet every device at
+      // the same moment.
+      const fast = worked && rt.fast < FAST_TRIES;
+      if (fast) { rt.fails = 0; rt.fast++; } else { rt.fails++; rt.fast = 0; }
+      const wait = fast ? 1000 : Math.round(this.backoff(rt.fails) * (0.8 + Math.random() * 0.4));
       clearTimeout(rt.retry);
       rt.retry = setTimeout(() => { if (rt.on) this.connect(); }, wait);
     },
@@ -352,15 +444,15 @@ window.MB = window.MB || {};
       for (let i = 0; i < events.length; i++) {
         if (i && ms() - t0 > BUDGET) { rt.dropped += events.length - i; break; }
         rt.got++;
-        let r = null;
+        rt.heard = true; // something came in: this link is doing its work
         try {
           const ev = cot.parseOne(events[i]);
-          r = ev ? cot.read(ev, at) : null;
-        } catch (e) { r = null; } // one bad event never stops the batch
-        if (!r) { rt.bad++; continue; }
-        if (r.remove) { this.remove(r.remove); continue; }
-        if (!r.item) { rt.ignored++; continue; }
-        this.put(r.item, at);
+          const r = ev ? cot.read(ev, at) : null;
+          if (!r) { rt.bad++; continue; }
+          if (r.remove) { this.remove(r.remove); continue; }
+          if (!r.item) { rt.ignored++; continue; }
+          this.put(r.item, at);
+        } catch (e) { rt.bad++; } // one bad event never stops the batch
       }
       this.dirty = true;
     },
@@ -379,27 +471,32 @@ window.MB = window.MB || {};
       return false;
     },
 
+    // Only what the page uses is kept, each field cut to a length and copied out of the event's own text.
     put(item, at) {
       if (!item || !item.uid || this.mine(item.uid)) return;
-      const rec = this.items.get(item.uid);
+      const k = keptItem(item, at), rec = this.items.get(k.uid);
       if (rec) {
-        const same = rec.item.kind === item.kind;
-        rec.item = item; rec.seen = at; rec.box = null;
+        const same = rec.item.kind === k.kind;
+        this.rt.bytes += k.bytes - (rec.item.bytes || 0);
+        rec.item = k; rec.seen = at; rec.box = null; rec.fresh = true;
         if (!same) this.drop(rec); // another kind of thing under the same uid: drawn anew
         return;
       }
-      if (this.items.size >= MAX_ITEMS) this.evict();
-      this.items.set(item.uid, { item, seen: at, marker: null, shape: null, box: null });
+      if (this.items.size >= MAX_ITEMS || this.rt.bytes + k.bytes > MAX_BYTES) this.evict();
+      this.items.set(k.uid, { item: k, seen: at, marker: null, shape: null, box: null, fresh: true });
+      this.rt.bytes += k.bytes;
     },
 
-    // At the cap, the items that go out of date first go (the selected one stays). A twentieth of the store at once,
-    // not one per event: a flood of new uids would otherwise walk the whole store for every single one of them.
+    // At the cap - in items or in bytes - the items that go out of date first go (the selected one stays). A
+    // twentieth of the store at once, not one per event: a flood of new uids would otherwise walk the whole store
+    // for every single one of them.
     evict() {
       const list = [];
       this.items.forEach((rec, uid) => { if (uid !== this.selected) list.push([+rec.item.stale || 0, uid]); });
       list.sort((a, b) => a[0] - b[0]);
-      const go = Math.min(list.length, this.items.size - MAX_ITEMS + Math.ceil(MAX_ITEMS / 20) + 1);
-      for (let i = 0; i < go; i++) this.remove(list[i][1]);
+      const room = Math.ceil(MAX_ITEMS / 20);
+      let i = 0;
+      while (i < list.length && (this.items.size > MAX_ITEMS - room || this.rt.bytes > MAX_BYTES * 0.9)) this.remove(list[i++][1]);
     },
 
     remove(uid) {
@@ -407,18 +504,21 @@ window.MB = window.MB || {};
       if (!rec) return;
       this.drop(rec);
       this.items.delete(uid);
+      this.rt.bytes = Math.max(0, this.rt.bytes - (rec.item.bytes || 0));
       if (uid === this.selected && this.popup) { const p = this.popup; this.popup = null; this.selected = null; MB.map.closePopup(p); }
       this.dirty = true;
     },
 
-    // Taken off the map GRACE seconds after its stale time (a selected one stays while its popup is open).
+    // Taken off the map GRACE seconds after its stale time (a selected one stays while its popup is open). Nothing
+    // is drawn again for a second in which nothing was removed and nothing faded: an idle picture costs no work.
     expire() {
       const at = now();
+      let change = false;
       this.items.forEach((rec, uid) => {
-        if (uid === this.selected) return;
-        if (at > (+rec.item.stale || 0) + GRACE * 1000) this.remove(uid);
+        if (uid !== this.selected && at > (+rec.item.stale || 0) + GRACE * 1000) { this.remove(uid); change = true; return; }
+        if ((rec.marker || rec.shape) && !!rec.dim !== this.stale(rec.item, at)) change = true;
       });
-      if (this.items.size) this.dirty = true; // the faded state and the "seen" times move on
+      if (change) this.dirty = true;
     },
 
     // Faded in the last quarter of its life, and once it is out of date.
@@ -430,7 +530,12 @@ window.MB = window.MB || {};
 
     /* ----- drawing ----- */
     isShape(item) { return item.kind === 'line' || item.kind === 'polygon' || item.kind === 'rectangle' || item.kind === 'circle'; },
-    color(item) { return color6(item.color) || (AFF[item.aff] || AFF.u).color; },
+    // Its own color; for a contact without one, its team's (the 14 TAK team colors), else its affiliation's.
+    color(item) {
+      if (color6(item.color)) return item.color;
+      const team = item.kind === 'contact' && item.team && MB.cot && MB.cot.teamColor ? color6(MB.cot.teamColor(item.team)) : null;
+      return team || pick(AFF, item.aff, AFF.u).color;
+    },
     // On the map: the callsign, and nothing at all without one (css hides an empty label). In its details: the uid,
     // so that an unnamed item can still be told from another.
     label(item) { return item.name || item.uid; },
@@ -460,22 +565,29 @@ window.MB = window.MB || {};
       let symbols = 0, shapes = 0, contacts = 0;
       this.capped = 0;
       this.items.forEach((rec, uid) => {
-        const it = rec.item, sel = uid === this.selected, shape = this.isShape(it);
-        let inView = sel;
-        if (!inView) {
-          if (shape) { const x = this.box(rec); inView = x[0] <= b.getNorth() && x[2] >= b.getSouth() && x[1] <= b.getEast() && x[3] >= b.getWest(); }
-          else inView = b.contains([it.lat, it.lon]);
-        }
-        if (!inView || (it.kind !== 'contact' && !cf.shapes)) { this.drop(rec); return; }
-        if (shape) {
-          if (shapes >= MAX_SHAPES && !sel) { this.drop(rec); this.capped++; return; }
-          shapes++;
-          this.drawShape(rec, at, sel);
-        } else {
-          if (symbols >= MAX_SYMBOLS && !sel) { this.drop(rec); this.capped++; return; }
-          symbols++;
-          if (it.kind === 'contact') contacts++;
-          this.drawSymbol(rec, at, sel);
+        // One item that the map cannot take is dropped and counted; the ones after it are still drawn.
+        try {
+          const it = rec.item, sel = uid === this.selected, shape = this.isShape(it);
+          let inView = sel;
+          if (!inView) {
+            if (shape) { const x = this.box(rec); inView = x[0] <= b.getNorth() && x[2] >= b.getSouth() && x[1] <= b.getEast() && x[3] >= b.getWest(); }
+            else inView = b.contains([it.lat, it.lon]);
+          }
+          if (!inView || (it.kind !== 'contact' && !cf.shapes)) { this.drop(rec); return; }
+          if (shape) {
+            if (shapes >= MAX_SHAPES && !sel) { this.drop(rec); this.capped++; return; }
+            shapes++;
+            this.drawShape(rec, at, sel);
+          } else {
+            if (symbols >= MAX_SYMBOLS && !sel) { this.drop(rec); this.capped++; return; }
+            symbols++;
+            if (it.kind === 'contact') contacts++;
+            this.drawSymbol(rec, at, sel);
+          }
+          rec.fresh = false;
+        } catch (e) {
+          this.rt.bad++;
+          try { this.remove(uid); } catch (e2) { this.items.delete(uid); }
         }
       });
       this.drawn = { symbols, shapes, contacts };
@@ -496,7 +608,8 @@ window.MB = window.MB || {};
         // The frame and the label stay upright to the screen; only the course arrow lies on the ground, so it keeps
         // its direction while the map is turned (css .mb-ground-angle).
         const html = dot ? '<i class="mb-tak-dot"></i>'
-          : `<i class="mb-tak-dir mb-ground-angle"><svg viewBox="0 0 32 32" aria-hidden="true">${ARROW}</svg></i>` +
+          // (the arrow starts hidden: a contact whose course nobody knows must not show one pointing north)
+          : `<i class="mb-tak-dir mb-ground-angle" hidden><svg viewBox="0 0 32 32" aria-hidden="true">${ARROW}</svg></i>` +
             `<i class="mb-tak-sym"><svg viewBox="0 0 32 32" aria-hidden="true">${FRAMES[aff]}</svg></i><span class="mb-tak-label"></span>`;
         rec.marker = MB.kit.marker(ll, {
           pane: 'mb-tak', keyboard: false, bubblingMouseEvents: true,
@@ -510,7 +623,7 @@ window.MB = window.MB || {};
         });
         rec.marker.addTo(MB.map);
         rec.as = as; rec.color = rec.label = rec.dir = rec.dim = rec.sel = null;
-      } else rec.marker.setLatLng(ll);
+      } else if (rec.fresh) rec.marker.setLatLng(ll); // only a new report moves it
       const el = rec.marker.getElement();
       if (!el) return;
       if (rec.color !== color) { el.style.color = color; rec.color = color; }
@@ -533,7 +646,9 @@ window.MB = window.MB || {};
       };
       if (!rec.shape || rec.as !== kind) {
         this.drop(rec);
-        const opts = Object.assign({ pane: 'mb-tak-shape', interactive: true, bubblingMouseEvents: true }, style);
+        // hitStroke: it is filled to look at, but only its outline is a click, so the user's own objects under
+        // another device's shape stay within reach (js/mapkit/draw.js).
+        const opts = Object.assign({ pane: 'mb-tak-shape', interactive: true, bubblingMouseEvents: true, hitStroke: true }, style);
         if (kind === 'circle') rec.shape = MB.kit.circle([it.lat, it.lon], Object.assign({ radius: it.radius }, opts));
         else if (kind === 'line') rec.shape = MB.kit.polyline(it.latlngs, opts);
         else rec.shape = MB.kit.polygon(it.latlngs, opts);
@@ -546,13 +661,16 @@ window.MB = window.MB || {};
         });
         rec.shape.addTo(MB.map);
         rec.as = kind; rec.styled = '';
-      } else if (kind === 'circle') { rec.shape.setLatLng([it.lat, it.lon]); if (rec.shape.setRadius) rec.shape.setRadius(it.radius); }
-      else rec.shape.setLatLngs(it.latlngs);
+      } else if (rec.fresh) { // a shape is given its geometry again only when a new report changed it
+        if (kind === 'circle') { rec.shape.setLatLng([it.lat, it.lon]); if (rec.shape.setRadius) rec.shape.setRadius(it.radius); }
+        else rec.shape.setLatLngs(it.latlngs);
+      }
       const mark = JSON.stringify(style) + (sel ? '|sel' : '');
       if (rec.styled !== mark) {
         rec.shape.setStyle(sel ? Object.assign({}, style, { weight: style.weight + 2 }) : style);
         rec.styled = mark;
       }
+      rec.dim = dim; // (what it is drawn as now: the second it fades is a second to draw it again, and no other)
     },
 
     drop(rec) {
@@ -580,8 +698,9 @@ window.MB = window.MB || {};
       if (this.popup) { const old = this.popup; this.popup = null; MB.map.closePopup(old); }
       const node = document.createElement('div');
       node.className = 'mb-popup mb-tak-info';
+      const presenting = !!(MB.presenter && MB.presenter.active); // nothing is added to the project while presenting
       node.innerHTML = '<div class="mb-popup-title"></div><table class="mb-datatable"></table>' +
-        `<div class="mb-popup-actions"><button type="button" class="btn small with-icon" data-tak-copy>${MB.ICON.copy}Copy into the project</button></div>`;
+        (presenting ? '' : `<div class="mb-popup-actions"><button type="button" class="btn small with-icon" data-tak-copy>${MB.ICON.copy}Copy into the project</button></div>`);
       node.addEventListener('click', e => { if (e.target.closest('[data-tak-copy]')) this.copyToProject(uid); });
       const popup = MB.kit.popup({ className: 'mb-data-popup', maxWidth: 330, offset: [0, -6], autoPanPadding: [20, 20] })
         .setLatLng([rec.item.lat, rec.item.lon]).setContent(node);
@@ -617,28 +736,40 @@ window.MB = window.MB || {};
       row('Remarks', it.remarks ? esc(it.remarks.slice(0, 500)) : '');
       row('Seen', ago(Math.max(0, Math.round((at - rec.seen) / 1000))));
       row('Out of date in', left > 0 ? (left < 120 ? left + ' s' : Math.round(left / 60) + ' min') : 'out of date');
-      const bits = [(AFF[it.aff] || AFF.u).name, it.team, it.role].filter(Boolean);
+      // Friend, hostile, neutral or unknown is a contact's own business: a marker or a shape has no side.
+      const bits = [it.kind === 'contact' ? pick(AFF, it.aff, AFF.u).name : '', it.team, it.role].filter(Boolean);
       node.querySelector('.mb-popup-title').innerHTML =
-        `${esc(this.label(it))} <span class="dim">· ${esc(bits.join(' · '))}</span>`;
+        esc(this.label(it)) + (bits.length ? ` <span class="dim">· ${esc(bits.join(' · '))}</span>` : '');
       node.querySelector('.mb-datatable').innerHTML = rows.join('');
       popup.setLatLng([it.lat, it.lon]);
+    },
+
+    // Is an object of the project this TAK item already? (A second copy must not be a second object under the same
+    // uid: the server would get two of them, and a removal would name both.)
+    copiedAlready(uid) {
+      const all = MB.featureLayers || {};
+      return Object.keys(all).some(id => { const m = all[id] && all[id].mb; return !!(m && m.tak && m.tak.uid === uid); });
     },
 
     // An ordinary, editable object of the project, which remembers where it came from (tak: { uid, type }).
     copyToProject(uid) {
       const rec = this.items.get(uid), cot = C();
       if (!rec || !cot || !cot.toFeature || !MB.restoreFeature) return;
+      if (MB.presenter && MB.presenter.active) return; // nothing is added to the project while it is being presented
       const base = MB.currentStyle ? MB.deepClone(MB.currentStyle) : undefined;
       const d = cot.toFeature(rec.item, base);
       if (!d) return;
+      if (this.copiedAlready(uid)) delete d.tak; // the second copy is an object of its own, with no TAK event behind it
+      let made = null;
       const run = () => {
         const lay = MB.activeLayer();
-        MB.restoreFeature(Object.assign({}, d, { layerId: lay ? lay.id : undefined }));
+        made = MB.restoreFeature(Object.assign({}, d, { layerId: lay ? lay.id : undefined }));
         MB.emit('features');
         MB.commit('copy from TAK');
       };
       if (MB.batch) MB.batch(run); else run();
-      MB.toast('Copied into the project');
+      // (a hidden active layer says so instead, as every other add does)
+      if (!(MB.noteAdded && made && MB.noteAdded(made))) MB.toast('Copied into the project');
     },
 
     /* ----- sending ----- */
@@ -650,6 +781,8 @@ window.MB = window.MB || {};
       return cf.uid;
     },
     callsign() { return this.conf().callsign || 'GenGIS'; },
+    // A position fix that is current enough to send as where this device is.
+    fixNow() { const f = MB.locate && MB.locate.fix; return !!(f && f.latlng && now() - (+f.at || 0) <= FIX_OLD); },
     live() { return !!(this.rt.on && this.rt.link === 'open' && this.rt.token && this.bridge()); },
 
     // One event out. Answers the reply's error, or '' when it was taken.
@@ -672,24 +805,31 @@ window.MB = window.MB || {};
       return 'Not sent: not connected';
     },
 
-    // What an object of the project is called on the server: its own uid when it came from TAK, else this project's.
-    uidOf(d) {
-      const t = d.tak;
-      if (t && typeof t.uid === 'string' && t.uid) return t.uid;
-      return 'GenGIS-' + ((MB.state && MB.state.projectId) || '') + '-' + d.id;
+    // The event this object would go out as, or null when TAK has no shape for it (a picture, an SVG placement, or
+    // geometry the mapping cannot express). Its uid is the one the mapping decided, and the only one this module
+    // uses for sending, for removing and for the echo set: a copy of somebody's contact goes out under this
+    // device's own uid, so sending it cannot overwrite them on the server (MB.cot.fromFeature).
+    outEvent(layer) {
+      const cot = C();
+      if (!cot || !cot.fromFeature || !layer || !layer.mb || !MB.serializeFeature) return null;
+      try { return cot.fromFeature(MB.serializeFeature(layer), { projectId: (MB.state && MB.state.projectId) || '', now: now() }); } catch (e) { return null; }
     },
+    // What to say about an object TAK has no shape for.
+    cannotSend(layer) { return layer.mb.type === 'svg' ? 'Pictures cannot be sent to TAK.' : 'This object cannot be sent to TAK.'; },
 
     async sendFeature(layer) {
-      const cot = C();
-      if (!layer || !layer.mb || !cot || !cot.fromFeature) return false;
+      const rt = this.rt;
+      if (!layer || !layer.mb) return false;
       if (!this.live()) { MB.toast('Not sent: not connected'); return false; }
-      const d = MB.serializeFeature(layer);
-      const ev = cot.fromFeature(d, { projectId: (MB.state && MB.state.projectId) || '', now: now() });
-      if (!ev) { MB.toast('Pictures cannot be sent to TAK.'); return false; }
+      const ev = this.outEvent(layer);
+      if (!ev) { MB.toast(this.cannotSend(layer)); return false; }
+      // Its uid is this device's from this moment, not from the reply: the server may echo the event back before
+      // the reply reaches the page, and that echo must not be drawn as somebody else's.
+      const had = rt.mine.has(ev.uid);
+      rt.mine.add(ev.uid);
       const err = await this.send(ev);
-      if (err) { MB.toast(this.notSent(err)); return false; }
-      this.rt.mine.add(ev.uid);
-      this.rt.sentAt.set(ev.uid, now());
+      if (err) { if (!had) rt.mine.delete(ev.uid); MB.toast(this.notSent(err)); return false; }
+      rt.sentAt.set(ev.uid, now());
       MB.toast('Sent to TAK');
       this.markSent(layer);
       return true;
@@ -699,10 +839,11 @@ window.MB = window.MB || {};
       const cot = C();
       if (!layer || !layer.mb || !cot || !cot.deleteEvent) return false;
       if (!this.live()) { MB.toast('Not sent: not connected'); return false; }
-      const uid = this.uidOf(MB.serializeFeature(layer));
-      const err = await this.send(cot.deleteEvent(uid, now()));
+      const ev = this.outEvent(layer); // the same uid the send would use, and none for what cannot be sent at all
+      if (!ev) { MB.toast(this.cannotSend(layer)); return false; }
+      const err = await this.send(cot.deleteEvent(ev.uid, now()));
       if (err) { MB.toast(this.notSent(err)); return false; }
-      this.rt.sentAt.delete(uid);
+      this.rt.sentAt.delete(ev.uid);
       MB.toast('Removal sent to TAK'); // not "removed": every other device decides what it keeps
       return true;
     },
@@ -712,9 +853,8 @@ window.MB = window.MB || {};
     sendSelf() {
       const cf = this.conf(), cot = C();
       if (!cf.self || !this.live() || !cot || !cot.position) return;
-      const fix = MB.locate && MB.locate.fix;
-      if (!fix) return;
-      const h = MB.locate.heading;
+      if (!this.fixNow()) return; // no fix, or one too old to be where this device is now: nothing is sent
+      const fix = MB.locate.fix, h = MB.locate.heading;
       this.send(cot.position({
         uid: this.deviceUid(), type: SELF_TYPE, callsign: this.callsign(),
         lat: fix.latlng.lat, lon: fix.latlng.lng, ce: fix.accuracy,
@@ -729,13 +869,14 @@ window.MB = window.MB || {};
     sendVehicles() {
       const cf = this.conf(), cot = C();
       if (!cf.mav || !this.live() || !cot || !cot.position || !MB.mavlink) return;
-      const at = now(), dev = this.deviceUid();
+      const at = now();
       let n = 0;
       MB.mavlink.vehicles.forEach(v => {
         if (n >= MAV_MAX || v.gcs || v.lat == null || at - v.seen > MAV_FRESH) return;
         n++;
         this.send(cot.position({
-          uid: dev + '.mav.' + v.sysid, type: MAV_TYPE, callsign: MB.mavlink.name(v),
+          // (the uid is made here, where something really is sent, and not a moment before)
+          uid: this.deviceUid() + '.mav.' + v.sysid, type: MAV_TYPE, callsign: MB.mavlink.name(v),
           lat: v.lat, lon: v.lon, ce: null,
           course: MB.mavlink.heading(v), speed: v.gs,
           team: cf.team, role: cf.role,
@@ -746,8 +887,8 @@ window.MB = window.MB || {};
     },
 
     /* ----- on an object: Properties and the context menu ----- */
-    sentLine(d) {
-      const at = this.rt.sentAt.get(this.uidOf(d));
+    sentLine(uid) {
+      const at = uid ? this.rt.sentAt.get(uid) : 0;
       return at && now() - at < 60000 ? 'Sent to TAK just now' : '';
     },
 
@@ -757,11 +898,12 @@ window.MB = window.MB || {};
       if (!f || !f.mb || !this.live()) return null;
       const wrap = document.createElement('div');
       wrap.className = 'section tak-props';
-      if (f.mb.type === 'svg') {
-        wrap.innerHTML = '<h3>TAK</h3><p class="note">Pictures cannot be sent to TAK.</p>';
+      const ev = this.outEvent(f);
+      if (!ev) { // nothing to press for an object TAK has no shape for: the row says why
+        wrap.innerHTML = '<h3>TAK</h3><p class="note">' + esc(this.cannotSend(f)) + '</p>';
         return wrap;
       }
-      const sent = this.sentLine(MB.serializeFeature(f));
+      const sent = this.sentLine(ev.uid);
       wrap.innerHTML = `<h3>TAK</h3>
         <div class="btn-row"><button type="button" class="btn small with-icon" data-tak="send">${SEND_ICON}Send to TAK</button><button type="button" class="btn small with-icon" data-tak="remove">${MB.ICON.trash}Remove from TAK</button></div>
         <div class="note tak-sent"${sent ? '' : ' hidden'}>${esc(sent)}</div>`;
@@ -781,9 +923,9 @@ window.MB = window.MB || {};
       el.hidden = false;
     },
 
-    // The context menu's items (no icons there), while a server is connected.
+    // The context menu's items (no icons there), while a server is connected and the object is one TAK can hold.
     menuItems(layer) {
-      if (!layer || !layer.mb || !this.live() || layer.mb.type === 'svg') return [];
+      if (!layer || !layer.mb || !this.live() || !this.outEvent(layer)) return [];
       return [
         { sep: true },
         { label: 'Send to TAK', action: () => this.sendFeature(layer) },
@@ -792,6 +934,18 @@ window.MB = window.MB || {};
     },
 
     /* ----- the certificate, held by native code ----- */
+    // One native call at a time, with its buttons disabled while it runs (a file dialog stands in front of the app,
+    // and a second press would open a second one). A dialog's ✕ and Done stay pressable.
+    setBusy(on) {
+      document.querySelectorAll('#takItem .btn-row button, #takCertDialog [data-pick], #takCertDialog [data-unlock]')
+        .forEach(b => { b.disabled = !!on; });
+    },
+    async call(fn) {
+      if (this.busy) return null;
+      this.busy = true;
+      this.setBusy(true);
+      try { return await fn(); } catch (e) { return { error: 'failed' }; } finally { this.busy = false; this.setBusy(false); }
+    },
     async refreshCert() {
       const b = this.bridge();
       if (!b) return null;
@@ -806,13 +960,17 @@ window.MB = window.MB || {};
     async importPackage() {
       const b = this.bridge();
       if (!b) return;
-      let res = null;
-      try { res = await b.importPackage(); } catch (e) { res = { error: 'failed' }; }
+      const res = await this.call(() => b.importPackage());
       if (!res || res.canceled) return;
       if (res.error) { MB.toast(why(res.error), 5000); return; }
       this.cert = res.state && typeof res.state === 'object' ? res.state : this.cert;
       const t = parseAddr(res.host, res.port);
-      if (t) { const cf = this.conf(); cf.host = where(t); cf.port = t.port; this.save(); }
+      if (t) {
+        const cf = this.conf();
+        cf.host = where(t); cf.port = t.port; this.save();
+        const box = document.querySelector('#takItem .tak-host'); // (a box that was typed in no longer follows its value attribute)
+        if (box) box.value = cf.host;
+      }
       MB.toast('Connection package imported');
       MB.emit('data');
       if (this.rt.on) this.connect();
@@ -823,8 +981,14 @@ window.MB = window.MB || {};
       if (!b) return;
       if (!(await MB.ask('Forget the certificate and this server\'s fingerprint?', 'Forget', 'Cancel', { danger: true, yesIcon: 'trash' }))) return;
       this.hangUp();
-      try { await b.forget(); } catch (e) { /* nothing is kept either way */ }
+      await this.call(() => b.forget());
+      // Nothing of the old identity is kept: the next send makes a new device uid, and what was sent under the old
+      // one is no longer this device's business.
+      const cf = this.conf();
+      cf.uid = ''; this.save();
+      this.rt.mine.clear(); this.rt.sentAt.clear();
       await this.refreshCert();
+      if (this.rt.on) this.connect(); // so the status says what is missing, instead of "Connecting" for ever
       this.tickStatus();
     },
 
@@ -832,8 +996,7 @@ window.MB = window.MB || {};
     async checkCert() {
       const b = this.bridge(), cf = this.conf(), t = parseAddr(cf.host, cf.port);
       if (!b || !t) return;
-      let res = null;
-      try { res = await b.confirmPin(t.host, t.port); } catch (e) { res = { error: 'failed' }; }
+      const res = await this.call(() => b.confirmPin(t.host, t.port));
       if (!res || res.canceled) return;
       // The certificate to show is the one of the last refused handshake, which is held in memory only: after a
       // restart there is nothing to show, and the way to see it again is to connect once more.
@@ -842,29 +1005,58 @@ window.MB = window.MB || {};
     },
 
     /* ----- the panel (drawn inside the Data tab by MB.data.renderPanel) ----- */
+    // What this device is sending of its own accord, in words, for the status, the dot and the block's note: it is
+    // never a thing to find out by reading the switches.
+    sending() {
+      const cf = this.conf();
+      const bits = [cf.self ? 'sending your position' : '', cf.mav ? 'publishing drones' : ''].filter(Boolean);
+      return bits.join(' and ');
+    },
+
+    // How the block's first note ends: what this device is sending, or that nothing goes out by itself.
+    noteEnd() {
+      const sending = this.sending();
+      if (sending) return 'This device is ' + sending + '.';
+      return this.conf().ping ? 'Nothing is sent until you send it, apart from the keep-alive ping.' : 'Nothing is sent until you send it.';
+    },
+
     statusText() {
-      const rt = this.rt, cf = this.conf();
+      const rt = this.rt, cf = this.conf(), at = parseAddr(cf.host, cf.port);
       if (!rt.on) return 'Off';
-      if (typeof navigator === 'object' && navigator && navigator.onLine === false) return 'Offline';
-      if (!parseAddr(cf.host, cf.port)) return 'Enter the server\'s address.';
+      if (!at) return 'Enter the server\'s address.';
+      if (this.offline(at.host)) return 'Offline';
+      // What is appended only belongs to a link that is up or coming up: on a refusal there is nothing being sent
+      // and nothing to say about the certificate's storage.
       const tail = [];
-      if (cf.self && !(MB.locate && MB.locate.fix)) tail.push('Turn on My location to send your position');
+      const sending = this.sending();
+      if (sending) tail.push(sending);
+      if (cf.self && !this.fixNow()) tail.push('Turn on My location to send your position');
       if (this.cert && this.cert.client && this.cert.kept === false) tail.push('This device cannot encrypt the certificate, so it is kept until the app closes');
       const end = t => t + (tail.length ? ' · ' + tail.join(' · ') : '');
-      if (rt.link === 'closed' && rt.code) return end(CODES[rt.code](rt.at));
-      if (rt.link !== 'open') return end(`Connecting to ${rt.at || where(parseAddr(cf.host, cf.port))}…`);
+      if (rt.link === 'closed' && rt.code) {
+        // With TLS 1.3 a server that will not have this client often says nothing at all and closes: three links
+        // that opened and went in a breath say so, rather than "reconnecting" over and over.
+        if (rt.quick >= 3 && (rt.code === 'CLOSED' || rt.code === 'RESET')) return 'The server closes the connection right away. It may not accept your certificate.';
+        return sentence(rt.code, rt.at);
+      }
+      if (rt.link !== 'open') return end(`Connecting to ${rt.at || where(at)}…`);
       if (!rt.got) return end('Connected. Waiting for data…');
       let contacts = 0, other = 0;
       this.items.forEach(rec => { if (rec.item.kind === 'contact') contacts++; else other++; });
       const bits = [plural(contacts, 'contact'), `${other.toLocaleString()} markers and shapes`, 'live'];
-      if (this.capped) bits.push(`${MAX_SYMBOLS.toLocaleString()} drawn; zoom in for the rest`);
+      if (this.capped) bits.push(`${(this.drawn.symbols + this.drawn.shapes).toLocaleString()} drawn; zoom in for the rest`);
       const skipped = rt.ignored + rt.bad + rt.dropped;
       if (skipped) bits.push(`${skipped.toLocaleString()} skipped`);
       return end(bits.join(' · '));
     },
 
-    // The section's dot (MB.data.dotHtml): green while the link is on.
-    dot() { return this.rt.on ? ['on', 'On · ' + this.countText()] : ['off', 'Off']; },
+    // The section's dot (MB.data.dotHtml): green while the link is on, and its words say what is being sent, so a
+    // folded block says it too.
+    dot() {
+      if (!this.rt.on) return ['off', 'Off'];
+      const sending = this.sending();
+      return ['on', 'On · ' + this.countText() + (sending ? ' · ' + sending : '')];
+    },
     countText() {
       if (!this.rt.on) return 'off';
       return (this.drawn.symbols + this.drawn.shapes) + ' shown';
@@ -903,13 +1095,15 @@ window.MB = window.MB || {};
       if (!this.matches(q, filter)) return '';
       const cf = this.conf(), rt = this.rt, b = !!this.bridge();
       const check = b && rt.on && CHECK_CODES.includes(rt.code);
+      const busy = this.busy ? ' disabled' : ''; // while a native dialog is open in front of the app
+      const sending = this.sending();
       const link = !b ? '' : `<div class="section"><div class="data-item${rt.on ? ' on' : ''}" id="takItem">
           <div class="ds-head"><label class="check"><input type="checkbox" data-act="tak-toggle"${rt.on ? ' checked' : ''}> <span class="dname">TAK server</span></label>${MB.data.infoIcon('Connects to the TLS input of your TAK server (port 8089) with the certificate your TAK administrator gave you. GenGIS reads the picture; nothing is sent until you send it.')}</div>
           <div class="row adsb-row"><label>Server</label><input type="text" class="tak-host" data-keep-focus value="${esc(cf.host)}" placeholder="192.168.1.20:8089" inputmode="url" autocapitalize="off" spellcheck="false"></div>
           <div class="note tak-cert" id="takCert">${esc(this.hasCert() ? 'Certificate: ' + certLine(this.cert.client) : 'No certificate yet')}</div>
-          <div class="btn-row"><button type="button" class="btn small with-icon wrap" data-act="tak-import">${MB.ICON.upload}Import connection package</button><button type="button" class="btn small with-icon" data-act="tak-cert">${MB.ICON.key}Certificate</button><button type="button" class="btn small danger with-icon" data-act="tak-forget"${this.hasCert() ? '' : ' hidden'}>${MB.ICON.trash}Forget</button></div>
+          <div class="btn-row"><button type="button" class="btn small with-icon wrap" data-act="tak-import"${busy}>${MB.ICON.upload}Import connection package</button><button type="button" class="btn small with-icon" data-act="tak-cert"${busy}>${MB.ICON.key}Certificate</button><button type="button" class="btn small danger with-icon" data-act="tak-forget"${this.hasCert() ? '' : ' hidden'}${busy}>${MB.ICON.trash}Forget</button></div>
           <div class="dstatus${rt.on && rt.code && NO_RETRY.includes(rt.code) ? ' err' : ''}" id="takStatus">${MB.zoomText(this.statusText())}</div>
-          <div class="btn-row"${check ? '' : ' hidden'}><button type="button" class="btn small primary with-icon wrap" data-act="tak-check">${MB.ICON.key}Check certificate</button></div>
+          <div class="btn-row"${check ? '' : ' hidden'}><button type="button" class="btn small primary with-icon wrap" data-act="tak-check"${busy}>${MB.ICON.key}Check certificate</button></div>
         </div></div>
         <div class="section"><h3>On the map</h3><div class="data-item adsb-display">
           <div class="subsets"><label class="sub"><input type="checkbox" id="takLabels"${cf.labels ? ' checked' : ''}>Labels</label><label class="sub"><input type="checkbox" id="takShapes"${cf.shapes ? ' checked' : ''}>Markers and shapes</label></div>
@@ -927,7 +1121,7 @@ window.MB = window.MB || {};
           <div class="note" id="takSent"${rt.sent || rt.refused ? '' : ' hidden'}>${esc(rt.sent || rt.refused ? `Sent ${rt.sent.toLocaleString()} · refused ${rt.refused.toLocaleString()}` : '')}</div>
         </div></div>`;
       return `<details class="ds-source" id="takSource" data-src="tak"${MB.data.sourceOpen('tak') ? ' open' : ''}><summary class="ds-source-head"><h3>TAK</h3>${MB.data.dotHtml('takCount', ...this.dot())}</summary>
-        <p class="note">${b ? 'Positions, markers and shapes from a TAK server. Nothing is sent until you send it.' : 'Live TAK works in the GenGIS desktop and Android apps. Files work here.'}</p>
+        <p class="note">${b ? 'Positions, markers and shapes from a TAK server. ' + esc(this.noteEnd()) : 'Live TAK works in the GenGIS desktop and Android apps. Files work here.'}</p>
         ${link}
         <div class="section"><h3>Files</h3><div class="data-item adsb-display">
           <div class="btn-row"><button type="button" class="btn small with-icon" data-act="tak-open">${MB.ICON.upload}Import TAK file</button><button type="button" class="btn small with-icon wrap" data-act="tak-export">${MB.ICON.download}Export data package</button></div>
@@ -966,19 +1160,23 @@ window.MB = window.MB || {};
       const set = (id, fn) => { const el = panel.querySelector('#' + id); if (el) el.addEventListener('change', () => fn(el)); };
       set('takLabels', el => { this.conf().labels = el.checked; this.save(); this.applyPaneState(); });
       set('takShapes', el => { this.conf().shapes = el.checked; this.save(); this.render(); });
+      // (what this device sends shows in the block's note, in the status line and in the dot: the panel is drawn
+      //  again so all three say it, folded or not)
       set('takSelf', el => {
         const fields = panel.querySelector('#takSelfFields');
         this.conf().self = el.checked; this.save();
         if (fields) fields.hidden = !el.checked;
         this.applySend();
         this.tickStatus();
+        MB.emit('data');
       });
-      set('takMav', el => { this.conf().mav = el.checked; this.save(); this.applySend(); });
+      set('takMav', el => { this.conf().mav = el.checked; this.save(); this.applySend(); this.tickStatus(); MB.emit('data'); });
       set('takPing', el => {
         const cf = this.conf();
         cf.ping = el.checked; this.save();
         const b = this.bridge();
-        if (b && this.live()) b.ping(this.rt.token, cf.ping);
+        if (b && this.live()) quiet(b.ping(this.rt.token, cf.ping));
+        MB.emit('data');
       });
       set('takCallsign', el => { this.conf().callsign = text(el.value, LIM().callsign); el.value = this.conf().callsign; this.save(); });
       set('takTeam', el => { const cf = this.conf(); if (TEAMS.includes(el.value)) { cf.team = el.value; this.save(); } });
@@ -1007,33 +1205,39 @@ window.MB = window.MB || {};
     certDialog() {
       const d = this.dialog();
       this.fillDialog();
+      this.clearPasswords(); // never opened with a box, or a password, left from the last time
       MB.ui.openDialog(d);
     },
+    clearPasswords() { if (this._dlg) ['client', 'ca'].forEach(k => this.password(k, false)); },
     dialog() {
       if (this._dlg) return this._dlg;
       const d = this._dlg = document.createElement('div');
       d.id = 'takCertDialog';
       d.className = 'modal hidden';
-      const rowHtml = (kind, label) => `<div class="section tak-cert-row" data-kind="${kind}">
+      // `what` names the file in each button's accessible name: two "Choose file" buttons are told apart by it.
+      const rowHtml = (kind, label, what) => `<div class="section tak-cert-row" data-kind="${kind}">
           <h3>${esc(label)}</h3>
           <div class="note" data-sum></div>
-          <div class="btn-row"><button type="button" class="btn small with-icon" data-pick>${MB.ICON.upload}Choose file</button></div>
-          <div class="row adsb-row" data-pw hidden><label>Password</label><input type="password" autocomplete="off" spellcheck="false" aria-label="Certificate password">${MB.iconBtn('key', 'Unlock', 'data-unlock')}</div>
+          <div class="btn-row"><button type="button" class="btn small with-icon" data-pick aria-label="Choose ${esc(what)} file">${MB.ICON.upload}Choose file</button></div>
+          <div class="row adsb-row" data-pw hidden><label>Password</label><input type="password" autocomplete="off" spellcheck="false" aria-label="Password of ${esc(what)} file">${MB.iconBtn('key', 'Unlock', 'data-unlock', '', 'Unlock ' + what + ' file')}</div>
         </div>`;
       d.innerHTML = `<div class="modal-box tak-box" role="dialog" aria-modal="true" aria-labelledby="takCertTitle">${MB.modalCloseHtml}
         <h2 id="takCertTitle">TAK certificate</h2>
-        ${rowHtml('client', 'Your certificate (.p12)')}
-        ${rowHtml('ca', 'Server CA (.p12, .pem, .crt)')}
+        ${rowHtml('client', 'Your certificate (.p12)', 'your certificate')}
+        ${rowHtml('ca', 'Server CA (.p12, .pem, .crt)', 'the server CA')}
         <div class="btn-row right"><button type="button" class="btn primary with-icon" data-act="close">${MB.ICON.check}Done</button></div></div>`;
       document.body.appendChild(d);
       MB.ui.wireDialog(d);
       d.addEventListener('click', e => {
+        // Done, the ✕ and the backdrop close it (MB.ui.wireDialog): no password box stays open behind them.
+        if (e.target === d || e.target.closest('[data-act="close"]')) { this.clearPasswords(); return; }
         const row = e.target.closest('.tak-cert-row');
         if (!row) return;
         if (e.target.closest('[data-pick]')) this.pickCert(row.dataset.kind);
         else if (e.target.closest('[data-unlock]')) this.unlockCert(row.dataset.kind);
       });
       d.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { this.clearPasswords(); return; } // (the dialog closes on it, as every dialog does)
         if (e.key !== 'Enter') return;
         const row = e.target.closest('.tak-cert-row');
         if (!row || !e.target.matches('input[type="password"]')) return;
@@ -1067,8 +1271,7 @@ window.MB = window.MB || {};
     async pickCert(kind) {
       const b = this.bridge();
       if (!b) return;
-      let res = null;
-      try { res = await b.pickCert(kind); } catch (e) { res = { error: 'failed' }; }
+      const res = await this.call(() => b.pickCert(kind));
       if (!res || res.canceled) return;
       if (res.needPassword) { this.password(kind, true); return; }
       if (res.error) { MB.toast(why(res.error), 5000); return; }
@@ -1081,11 +1284,15 @@ window.MB = window.MB || {};
     async unlockCert(kind) {
       const b = this.bridge(), inp = this.password(kind, true);
       if (!b || !inp || !inp.value) return;
-      const call = b.unlockCert(kind, inp.value.slice(0, 256));
+      const asked = b.unlockCert(kind, inp.value.slice(0, 256));
       inp.value = ''; // used once, and kept nowhere on the page
-      let res = null;
-      try { res = await call; } catch (e) { res = { error: 'failed' }; }
-      if (!res || res.error) { MB.toast(why(res && res.error), 5000); inp.focus(); return; }
+      const res = await this.call(() => asked);
+      if (res && res.canceled) return; // (a dialog was open in front of it: nothing happened, and nothing is said)
+      if (!res || res.error) {
+        MB.toast(why(res && res.error), 5000);
+        if (res && res.error === 'gone') this.password(kind, false); else inp.focus(); // nothing left to unlock
+        return;
+      }
       this.password(kind, false);
       this.cert = res.state && typeof res.state === 'object' ? res.state : this.cert;
       this.fillDialog();

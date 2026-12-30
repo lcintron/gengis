@@ -461,6 +461,24 @@ test('a filled shape is hit anywhere inside it; an unfilled one only on its outl
   assert.equal(kit.hitTest.at(filled, pixelOf(map, 9, 9)), false, 'outside both');
 });
 
+test('a shape made with hitStroke is hit on its outline only, so what it covers can still be picked', () => {
+  const { kit, map } = loadDraw();
+  const ring = [[0, 0], [0, 4], [4, 4], [4, 0]];
+  const middle = pixelOf(map, 2, 2), edge = pixelOf(map, 0, 2);
+  const over = kit.polygon(ring, { fill: true, weight: 2, hitStroke: true }).addTo(map);
+  assert.equal(kit.hitTest.at(over, middle), false, 'the area it covers is not its click');
+  assert.equal(kit.hitTest.at(over, edge), true, 'its outline is');
+  assert.equal(kit.hitTest.inside(over, middle), true, 'and the area is still its area');
+  // an object under it, in a lower pane, is what the pixel in the middle finds
+  const under = kit.polygon([[1, 1], [1, 3], [3, 3], [3, 1]], { fill: true, weight: 2 }).addTo(map);
+  map.createPane('mb-over').style.zIndex = 650;
+  const above = kit.circle([2, 2], { radius: 200000, fill: true, hitStroke: true, pane: 'mb-over' }).addTo(map);
+  map.drawNow();
+  assert.equal(map.drawing().at(middle), under, 'the shape under a covering polygon and circle takes the click');
+  assert.equal(kit.hitTest.at(above, middle), false, 'the circle over it is not hit inside');
+  assert.equal(kit.hitTest.at(above, pixelOf(map, 2, 3.79)), true, 'but its own edge is');
+});
+
 test('a dot is hit within its radius, a circle of meters within the circle it draws', () => {
   const { kit, map } = loadDraw();
   const dot = kit.circleMarker([0, 0], { radius: 8, weight: 0 }).addTo(map);

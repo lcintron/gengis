@@ -65,6 +65,8 @@ function fakeDoc(ids) {
     addEventListener(t, fn) { (doc._l = doc._l || {})[t] = (doc._l[t] || []).concat(fn); },
     dispatch(t, ev) { ((doc._l || {})[t] || []).forEach(fn => fn(ev || { type: t })); },
     querySelector: () => null,
+    querySelectorAll: sel => doc.qsa[sel] || [],
+    qsa: {},
     hidden: false
   };
   doc.body = el('body');
@@ -126,9 +128,11 @@ function fakeKit(view) {
     getElement() {
       if (this._el) return this._el;
       const e = this._el = el('div');
-      const dot = /mb-tak-dot/.test((this.options.icon && this.options.icon.html) || '');
+      const html = (this.options.icon && this.options.icon.html) || '';
+      const dot = /mb-tak-dot/.test(html);
       const kids = dot ? ['i'] : ['i', 'i', 'span'];
       kids.forEach(k => e.appendChild(el(k)));
+      if (/mb-tak-dir[^>]*hidden/.test(html)) e.children[0].hidden = true; // as the page would read it
       return e;
     }
   }, extra);
@@ -177,11 +181,18 @@ function fakeCot() {
       item.uid = ev.uid; item.type = ev.type;
       return { item };
     },
+    teamColor: name => ({ Cyan: '#00ffff', Red: '#ff0000', Green: '#00ff00' }[name] || null),
     toXml: ev => '<event uid="' + ev.uid + '"/>',
     wire: ev => ({ uid: ev.uid, type: ev.type, staleS: 300, lat: ev.lat || 0, lon: ev.lon || 0, detail: [] }),
     position: o => Object.assign({ wire: 'position' }, o),
     deleteEvent: uid => ({ uid, type: 't-x-d-d' }),
-    fromFeature: (d, ctx) => (d.type === 'svg' ? null : { uid: (d.tak && d.tak.uid) || 'GenGIS-' + ctx.projectId + '-' + d.id, type: 'b-m-p-s-m', lat: 1, lon: 2 }),
+    // As js/cot.js does it: an object that came from a contact (an a-* type) goes out under this device's own uid,
+    // so that sending it cannot overwrite the teammate it was copied from; a marker or a shape keeps its uid.
+    fromFeature: (d, ctx) => {
+      if (d.type === 'svg' || d.nothing) return null;
+      const own = !(d.tak && typeof d.tak.uid === 'string' && d.tak.uid) || /^a-/.test((d.tak && d.tak.type) || '');
+      return { uid: own ? 'GenGIS-' + ctx.projectId + '-' + d.id : d.tak.uid, type: (d.tak && d.tak.type) || 'b-m-p-s-m', lat: 1, lon: 2 };
+    },
     toFeature: (item, base) => ({ type: 'marker', latlng: [item.lat, item.lon], name: item.name, style: base, tak: { uid: item.uid, type: item.type } }),
     openFiles: () => Promise.resolve(0),
     exportPackage: () => Promise.resolve(),
@@ -426,6 +437,26 @@ test('contacts, markers and shapes are drawn in their own panes, and in nobody e
   assert.match(a.T.popup.getContent().querySelector('.mb-popup-title').innerHTML, /ATAK-9/);
 });
 
+test('a contact wears its team color; a marker or a shape is no friend or foe', () => {
+  const a = connected();
+  a.feed([
+    contact('c1', { name: 'Alpha', team: 'Red' }),                       // a team, no color of its own
+    contact('c2', { name: 'Bravo', team: 'Nonsense' }),                   // a team nobody knows: its affiliation
+    contact('c3', { name: 'Charlie', team: 'Red', color: '#123456' }),    // its own color wins
+    { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1, color: '#00ff00' } }
+  ]);
+  const col = uid => a.T.items.get(uid).marker.getElement().style.color;
+  assert.equal(col('c1'), '#ff0000', 'the TAK team color (MB.cot.teamColor)');
+  assert.equal(col('c2'), '#6ec1ff', 'friend blue');
+  assert.equal(col('c3'), '#123456');
+  assert.equal(col('m1'), '#00ff00');
+  // a marker has no side: its details do not read "Unknown"
+  a.T.select('m1');
+  assert.equal(a.T.popup.getContent().querySelector('.mb-popup-title').innerHTML.includes('Unknown'), false);
+  a.T.select('c2');
+  assert.match(a.T.popup.getContent().querySelector('.mb-popup-title').innerHTML, /Friend/, 'a contact says which side it is on');
+});
+
 test('a name, a team and a type from an event are text in the label and in the popup, never HTML', () => {
   const a = connected();
   a.feed([contact('u1', { name: HOSTILE, team: HOSTILE, role: HOSTILE, remarks: HOSTILE })]);
@@ -498,7 +529,7 @@ test('only what is in and near the view is drawn, and never more than the caps',
   assert.equal(a.T.drawn.symbols, 1500);
   assert.equal(a.T.drawn.shapes, 500);
   assert.ok(a.T.capped > 0);
-  assert.match(a.T.statusText(), /1,500 drawn; zoom in for the rest/);
+  assert.match(a.T.statusText(), /2,000 drawn; zoom in for the rest/, 'the number drawn, both caps counted');
 });
 
 test('the store holds 5,000 items: at the cap the one that goes out of date first goes', () => {
@@ -580,9 +611,11 @@ test('each close code gives its own fixed sentence, and none of them carries the
 
 test('the status says what is on screen, and what is still waiting on the user', () => {
   const a = connected({ conf: { self: true } });
-  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · Turn on My location to send your position');
+  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · sending your position · Turn on My location to send your position');
   a.feed([contact('c1'), { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1 } }]);
   a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() };
+  assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live · sending your position');
+  a.T.conf().self = false;
   assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live');
   // a certificate this device cannot encrypt says so
   a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false, canEncrypt: false };
@@ -593,6 +626,7 @@ test('the status says what is on screen, and what is still waiting on the user',
   a.T.rt.on = true;
   a.T.conf().host = '';
   assert.equal(a.T.statusText(), 'Enter the server\'s address.');
+  a.T.conf().host = 'takserver.example:8089'; // (a server on this network or this machine is tried even then)
   a.ctx.navigator.onLine = false;
   assert.equal(a.T.statusText(), 'Offline');
 });
@@ -600,7 +634,8 @@ test('the status says what is on screen, and what is still waiting on the user',
 test('reconnect: at once after a link that worked, then backing off, and never after a refusal to be fixed first', () => {
   const a = connected();
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => a.T.backoff(n)), [2000, 4000, 8000, 16000, 30000, 30000]);
-  // a link that worked and was closed: one second
+  // a link that worked - it delivered something - and was closed: one second
+  a.feed([contact('c1')]);
   a.T.closed({ state: 'closed', code: 'CLOSED' });
   const first = a.time.pending().filter(x => !x.repeat);
   assert.equal(first.length, 1);
@@ -609,6 +644,7 @@ test('reconnect: at once after a link that worked, then backing off, and never a
   assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2, 'it asked again');
   // and then it backs off, with jitter inside a fifth of the wait
   for (let i = 1; i <= 4; i++) {
+    a.T.rt.link = 'closed';
     a.T.closed({ state: 'closed', code: 'REFUSED' });
     const w = a.time.pending().filter(x => !x.repeat)[0].at - a.time.get();
     const want = a.T.backoff(i);
@@ -628,20 +664,36 @@ test('reconnect: at once after a link that worked, then backing off, and never a
 
 test('the link waits for the app to come back from the background, and for the network to come back', () => {
   const a = connected();
+  const connects = () => a.bridge.calls.filter(c => c[0] === 'connect').length;
+  a.doc.hidden = true; // the app really is away
   a.T.closed({ state: 'closed', code: 'BACKGROUND' });
   a.time.advance(120000);
-  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 1, 'nothing while the app is away');
+  assert.equal(connects(), 1, 'nothing while the app is away');
   a.doc.hidden = false;
   a.doc.dispatch('visibilitychange');
-  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2, 'and back when it is in front again');
-  // the network gone
-  a.ctx.navigator.onLine = false;
-  a.T.closed({ state: 'closed', code: 'RESET' });
-  a.time.advance(120000);
-  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2);
-  a.ctx.navigator.onLine = true;
-  a.ctx.fire('online');
-  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 3);
+  assert.equal(connects(), 2, 'and back when it is in front again');
+  // the same code while the page is in front is a drop like any other: waiting for a return that already happened
+  // would wait for ever
+  a.bridge.status(a.T.rt.token, { state: 'open' });
+  a.T.closed({ state: 'closed', code: 'BACKGROUND' });
+  assert.equal(a.T.rt.waitVisible, false);
+  a.time.advance(5000);
+  assert.equal(connects(), 3, 'it tries again by itself');
+  // the network gone, with a server out on the internet
+  const b = connected({ conf: { host: 'takserver.example:8089' } });
+  const tries = () => b.bridge.calls.filter(c => c[0] === 'connect').length;
+  b.ctx.navigator.onLine = false;
+  b.T.closed({ state: 'closed', code: 'RESET' });
+  b.time.advance(120000);
+  assert.equal(tries(), 1, 'nothing to reach while the device is offline');
+  b.ctx.navigator.onLine = true;
+  b.ctx.fire('online');
+  assert.equal(tries(), 2, 'and it goes again the moment the network is back');
+  // a server on this very machine is tried whatever the browser says about the network
+  const c = load({ online: false, settings: { tak: { host: '127.0.0.1:8089', on: true } } });
+  c.T.init();
+  assert.equal(c.bridge.calls.filter(x => x[0] === 'connect').length, 1, 'it just tries');
+  assert.match(c.T.statusText(), /Connecting to 127\.0\.0\.1:8089/);
 });
 
 test('connect answers the call; what came of it comes as a status event', async () => {
@@ -716,8 +768,9 @@ test('with the send switches off, nothing at all is sent in a minute of running'
 });
 
 test('own position goes out while its switch is on, and stops with it', () => {
+  const start = Date.UTC(2026, 11, 30, 12, 0, 0);
   const a = connected({ conf: { self: true, selfEvery: 10, callsign: 'Rover' },
-    locate: { fix: { latlng: { lat: 1.5, lng: 2.5 }, accuracy: 7, at: 0 }, heading: { deg: 42 } } });
+    locate: { fix: { latlng: { lat: 1.5, lng: 2.5 }, accuracy: 7, at: start }, heading: { deg: 42 } } });
   a.time.advance(31000);
   assert.equal(a.bridge.sent.length, 3, 'one every 10 s');
   const o = a.bridge.sent[0].wire;
@@ -879,11 +932,20 @@ test('the certificate dialog shows what is stored and uses a password once', asy
   d.dispatch('keydown', { key: 'Enter', target: caPw });
   await flush();
   assert.deepEqual(a.bridge.passwords, ['atakatak']);
-  // a wrong password says so in words of our own
+  // a wrong password says so in words of our own, and the box stays to try again
+  a.bridge.pick = { needPassword: true };
+  await a.T.pickCert('client');
   a.bridge.unlock = { error: 'bad_password' };
   pw.querySelector('input').value = 'nope';
   await a.T.unlockCert('client');
   assert.equal(a.said[a.said.length - 1], 'That password did not open the file.');
+  assert.equal(pw.hidden, false, 'the box stays: the next try is a keystroke away');
+  // the file is no longer held (it timed out, or too many wrong passwords): the box goes, and it says what to do
+  a.bridge.unlock = { error: 'gone' };
+  pw.querySelector('input').value = 'nope';
+  await a.T.unlockCert('client');
+  assert.equal(a.said[a.said.length - 1], 'Choose the file again.');
+  assert.equal(pw.hidden, true);
 });
 
 test('Forget asks first, closes the link and leaves nothing stored', async () => {
@@ -896,7 +958,9 @@ test('Forget asks first, closes the link and leaves nothing stored', async () =>
   assert.deepEqual(asked, [['Forget the certificate and this server\'s fingerprint?', 'Forget', true]]);
   assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'forget').length, 1);
   assert.equal(a.T.hasCert(), false);
-  assert.equal(a.T.rt.token, 0, 'the link is closed');
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'disconnect').length, 1, 'the link is closed');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2, 'and asked again, so the status says what is missing');
+  assert.equal(a.T.conf().uid, '', 'and the device uid is gone: the next send makes a new one');
   // and a no leaves everything as it was
   a.MB.ask = () => Promise.resolve(false);
   a.bridge.state_ = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: true, canEncrypt: true };
@@ -999,6 +1063,343 @@ test('an address typed in the panel is kept, and a bad one is not connected to',
   assert.equal(a.T.parseAddr('10.0.0.1:99999'), null);
 });
 
+/* ================================================================ the picture's cost, and what it may cover */
+
+test('a TAK shape is filled to look at, but only its outline is a click: the objects under it stay reachable', () => {
+  const a = connected();
+  a.feed([
+    { uid: 's1', type: 'u-d-f', item: { kind: 'polygon', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.2], [0.2, 0.2]] } },
+    { uid: 's2', type: 'u-d-c-c', item: { kind: 'circle', aff: 'f', lat: 0.1, lon: 0.1, radius: 500 } }
+  ]);
+  assert.equal(a.T.items.get('s1').shape.options.hitStroke, true);
+  assert.equal(a.T.items.get('s2').shape.options.hitStroke, true);
+  // and the kit knows the option: a filled shape made with it is hit on its ink only (tests/mapkitdraw.test.js)
+  assert.match(read('js/mapkit/draw.js'), /const area = layer\.options\.fill && layer\.options\.hitStroke !== true;/);
+});
+
+test('an idle picture costs nothing: a shape is given its geometry again only when a report changed it', () => {
+  const a = connected();
+  a.feed([{ uid: 's1', type: 'u-d-f', item: { kind: 'polygon', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.2], [0.2, 0.2]] } },
+    contact('c1', { name: 'Alpha' })]);
+  const shape = a.T.items.get('s1').shape, marker = a.T.items.get('c1').marker;
+  let geom = 0, moved = 0;
+  const setLatLngs = shape.setLatLngs.bind(shape);
+  shape.setLatLngs = l => { geom++; return setLatLngs(l); };
+  const setLatLng = marker.setLatLng.bind(marker);
+  marker.setLatLng = l => { moved++; return setLatLng(l); };
+  a.time.advance(10000);
+  assert.deepEqual([geom, moved], [0, 0], 'ten idle seconds, nothing drawn again');
+  assert.equal(a.T.dirty, false);
+  // a new report draws it once
+  a.feed([{ uid: 's1', type: 'u-d-f', item: { kind: 'polygon', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.3], [0.3, 0.3]] } },
+    contact('c1', { name: 'Alpha', lat: 0.2 })]);
+  assert.deepEqual([geom, moved], [1, 1]);
+  // and the second in which it fades is drawn again, that one time
+  a.time.set(a.time.get() + 290000);
+  a.T.expire();
+  assert.equal(a.T.dirty, true, 'it fades, so it is drawn again');
+  a.T.dirty = false;
+  a.T.render();
+  a.T.expire();
+  assert.equal(a.T.dirty, false, 'and then nothing more');
+});
+
+test('the store is bounded in bytes as well as in items: what is kept of an event is cut to what is used', () => {
+  const a = connected();
+  const long = 'x'.repeat(50000), attrs = {};
+  for (let i = 0; i < 60; i++) attrs['field ' + i] = long;
+  a.feed([contact('u0', { name: long, remarks: long, team: long, role: long, attrs, lat: 0.1, lon: 0.1 })]);
+  const rec = a.T.items.get('u0').item;
+  assert.equal(rec.remarks.length, 500, 'the remarks are cut to what the popup shows');
+  assert.equal(Object.keys(rec.attrs).length, 20, 'at most twenty fields');
+  assert.equal(rec.attrs['field 0'].length, 200, 'each cut to 200 characters');
+  assert.equal(rec.name.length, 96);
+  assert.deepEqual([rec.team.length, rec.role.length], [32, 32]);
+  assert.ok(rec.bytes > 0 && rec.bytes < 20000, 'and the record knows its own rough size: ' + rec.bytes);
+  assert.equal(a.T.rt.bytes, rec.bytes);
+  // what is kept is what a copy into the project gets, and nothing of the event's own text behind it
+  a.T.copyToProject('u0');
+  assert.equal(a.MB.restored[0].name.length, 96);
+  // the budget: once what is kept comes to it, items give way even with the count far below the cap
+  for (let i = 1; i <= 40; i++) a.feed([contact('u' + i, { name: 'C' + i, lat: 0.1, lon: 0.1 })]);
+  assert.equal(a.T.items.size, 41);
+  a.T.rt.bytes = 30 * 1024 * 1024; // as if those were 30 MB of picture
+  a.feed([contact('last', { name: 'Z', lat: 0.1, lon: 0.1 })]);
+  assert.ok(a.T.items.size < 41, 'the oldest gave way: ' + a.T.items.size);
+  assert.ok(a.T.items.has('last'));
+  // and the bytes are given back as items go
+  const was = a.T.rt.bytes;
+  a.T.remove('last');
+  assert.ok(a.T.rt.bytes < was);
+  a.T.disable();
+  assert.equal(a.T.rt.bytes, 0);
+});
+
+test('an event that says nothing about its altitude, course or speed does not read as zero', () => {
+  const a = connected();
+  a.feed([contact('c1', { name: 'Alpha', hae: null, course: null, speed: null })]);
+  const it = a.T.items.get('c1').item;
+  assert.deepEqual([it.hae, it.course, it.speed], [null, null, null]);
+  a.T.select('c1');
+  const rows = a.T.popup.getContent().querySelector('.mb-datatable').innerHTML;
+  for (const gone of ['Altitude', 'Course', 'Speed']) assert.ok(!rows.includes('<td>' + gone + '</td>'), gone + ' is not shown as 0');
+  assert.equal(a.T.items.get('c1').marker.getElement().firstChild.hidden, true, 'and no course arrow');
+  // what it does say is kept
+  a.feed([contact('c1', { name: 'Alpha', hae: 120.4, course: 90.5, speed: 4.2 })]);
+  const it2 = a.T.items.get('c1').item;
+  assert.deepEqual([it2.hae, it2.course, it2.speed], [120.4, 90.5, 4.2]);
+  assert.match(a.T.popup.getContent().querySelector('.mb-datatable').innerHTML, /<td>120 m HAE<\/td>/);
+});
+
+test('one item the map cannot take is dropped, and the ones after it are still drawn', () => {
+  const a = connected();
+  const good = a.kit.polygon;
+  a.kit.polygon = (lls, o) => { if (lls && lls.bad) throw new Error('engine'); return good(lls, o); };
+  const bad = [[0, 0], [0, 0.1], [0.1, 0.1]];
+  bad.bad = true;
+  a.bridge.events(a.T.rt.token, [
+    JSON.stringify({ uid: 'bad', type: 'u-d-f', item: { kind: 'polygon', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.1], [0.1, 0.1]] } }),
+    JSON.stringify(contact('c1', { name: 'Alpha' }))
+  ], 0);
+  a.T.items.get('bad').item.latlngs = bad;
+  assert.doesNotThrow(() => a.T.render());
+  assert.ok(!a.T.items.has('bad'), 'the one that threw is gone');
+  assert.ok(a.T.items.get('c1').marker, 'the contact after it is drawn');
+  assert.ok(a.T.rt.bad > 0, 'and it is counted');
+});
+
+test('no table in the module is read through a name every object has', () => {
+  const a = connected();
+  // an affiliation, a close code and an error code of "constructor" or "__proto__" find nothing at all
+  a.feed([contact('p1', { aff: 'constructor', name: 'X' }), contact('p2', { aff: '__proto__', name: 'Y' })]);
+  assert.match(a.T.items.get('p1').marker.options.icon.className, /mb-tak-u$/);
+  assert.match(a.T.items.get('p2').marker.options.icon.className, /mb-tak-u$/);
+  a.T.select('p1');
+  assert.match(a.T.popup.getContent().querySelector('.mb-popup-title').innerHTML, /Unknown/);
+  assert.doesNotThrow(() => a.T.closed({ state: 'closed', code: '__proto__' }));
+  assert.equal(a.T.statusText(), 'Connection failed. Retrying.');
+  assert.equal(a.T.notSent('constructor'), 'Not sent: not connected');
+});
+
+/* ================================================================ what goes out under whose name */
+
+test('an object copied from a contact is sent as this device\'s own, so the teammate is not overwritten', async () => {
+  const a = connected();
+  a.feed([contact('ANDROID-1', { name: 'ALPHA' })]);
+  a.T.copyToProject('ANDROID-1');
+  const copied = a.MB.restored[0];
+  same(copied.tak, { uid: 'ANDROID-1', type: 'a-f-G-U-C' });
+  const layer = { mb: { id: 'f1', type: 'marker', tak: copied.tak } };
+  await a.T.sendFeature(layer);
+  assert.equal(a.bridge.sent[0].wire.uid, 'GenGIS-P1-f1', 'under our own uid, with the contact\'s type kept');
+  assert.equal(a.bridge.sent[0].wire.type, 'a-f-G-U-C');
+  // so the live contact is still the teammate's, and goes on moving
+  a.feed([contact('ANDROID-1', { name: 'ALPHA', lat: 0.5 })]);
+  assert.equal(a.T.items.get('ANDROID-1').item.lat, 0.5);
+  assert.ok(a.T.items.get('ANDROID-1').marker);
+  // removing it names the same uid the send used
+  await a.T.removeFeature(layer);
+  assert.equal(a.bridge.sent[1].wire.uid, 'GenGIS-P1-f1');
+  // a marker or a shape keeps the uid it came with: sending it again changes that same object everywhere
+  const mark = { mb: { id: 'f2', type: 'marker', tak: { uid: 'ATAK-7', type: 'b-m-p-s-m' } } };
+  await a.T.sendFeature(mark);
+  assert.equal(a.bridge.sent[2].wire.uid, 'ATAK-7');
+});
+
+test('an object TAK has no shape for is not offered a send or a remove', async () => {
+  const a = connected();
+  const odd = { mb: { id: 'f3', type: 'line' } };
+  a.MB.serializeFeature = layer => ({ id: layer.mb.id, type: layer.mb.type, nothing: true });
+  assert.deepEqual(a.T.menuItems(odd).length, 0);
+  assert.match(a.T.propsNode(odd).innerHTML, /This object cannot be sent to TAK\./);
+  assert.equal(await a.T.removeFeature(odd), false);
+  assert.deepEqual(a.bridge.sent, []);
+  assert.equal(a.said.pop(), 'This object cannot be sent to TAK.');
+});
+
+test('a sent uid is ours from the moment it is sent, and no longer when the server refused it', async () => {
+  const a = connected();
+  const layer = { mb: { id: 'f1', type: 'marker' } };
+  let during = null;
+  a.bridge.send = () => { during = a.T.rt.mine.has('GenGIS-P1-f1'); return Promise.resolve({ ok: true }); };
+  await a.T.sendFeature(layer);
+  assert.equal(during, true, 'an echo that arrives before the reply is not drawn as somebody else\'s');
+  a.T.rt.mine.delete('GenGIS-P1-f1');
+  a.bridge.send = () => Promise.resolve({ error: 'rate' });
+  await a.T.sendFeature(layer);
+  assert.equal(a.T.rt.mine.has('GenGIS-P1-f1'), false, 'and nothing was sent after all, so the uid is not ours');
+});
+
+test('an old position fix is not sent as where this device is', () => {
+  const start = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const a = connected({ conf: { self: true, selfEvery: 10 }, locate: { fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: start - 120000 } } });
+  a.time.advance(31000);
+  assert.deepEqual(a.bridge.sent, [], 'two minutes old: not where it is now');
+  assert.match(a.T.statusText(), /Turn on My location to send your position/);
+  a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() };
+  a.time.advance(11000);
+  assert.equal(a.bridge.sent.length, 1, 'a fresh one goes');
+});
+
+/* ================================================================ saying what is going on */
+
+test('what this device sends is plain in the note, the status and the dot, folded or not', () => {
+  const a = connected({ conf: { self: true, mav: true } });
+  assert.match(a.T.panelHtml('', 'all'), /This device is sending your position and publishing drones\./);
+  assert.match(a.T.statusText(), / · sending your position and publishing drones/);
+  assert.match(a.T.dot()[1], / · sending your position and publishing drones$/, 'the dot says it too, for a folded block');
+  a.T.conf().mav = false;
+  assert.match(a.T.panelHtml('', 'all'), /This device is sending your position\./);
+  a.T.conf().self = false;
+  assert.match(a.T.panelHtml('', 'all'), /Nothing is sent until you send it\./);
+  // the keep-alive ping is the one thing that goes out without an action, so the note names it
+  a.T.conf().ping = true;
+  assert.match(a.T.panelHtml('', 'all'), /Nothing is sent until you send it, apart from the keep-alive ping\./);
+});
+
+test('a server that closes the connection the moment it opens says so, rather than "reconnecting" for ever', () => {
+  const a = connected();
+  const open = () => { a.T.rt.token = a.T.rt.token || 1; a.T.linkStatus({ state: 'open' }); };
+  for (let i = 1; i <= 3; i++) {
+    open();
+    a.time.set(a.time.get() + 500); // gone again in half a second, with nothing delivered
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+    if (i < 3) assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.', 'the first two say the usual');
+  }
+  assert.equal(a.T.statusText(), 'The server closes the connection right away. It may not accept your certificate.');
+  assert.ok(a.time.pending().filter(x => !x.repeat).length === 1, 'and it still backs off and tries again');
+  // a link that delivers something, or stands for ten seconds, puts the count back
+  open();
+  a.feed([contact('c1')]);
+  a.time.set(a.time.get() + 500);
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  assert.equal(a.T.rt.quick, 0);
+  assert.equal(a.T.statusText(), 'Connection closed. Reconnecting.');
+  open();
+  a.time.set(a.time.get() + 11000);
+  a.T.closed({ state: 'closed', code: 'RESET' });
+  assert.equal(a.T.rt.quick, 0, 'ten seconds up is a link that worked');
+});
+
+test('however a server behaves, the page never asks for ten connections in ten seconds', () => {
+  const a = connected();
+  const at = [];
+  a.bridge.connect = () => { at.push(a.time.get()); return Promise.resolve({ ok: true }); };
+  // a server that opens, hands over one event and drops the link, over and over, for two minutes
+  const end = a.time.get() + 120000;
+  for (let i = 0; i < 300 && a.time.get() < end; i++) {
+    a.T.linkStatus({ state: 'open' });
+    a.feed([contact('c1', { lat: 0.1, lon: 0.1 })]);
+    a.time.set(a.time.get() + 200);
+    a.T.closed({ state: 'closed', code: 'CLOSED' });
+    a.time.advance(1200);
+    if (!a.T.rt.token) a.time.advance(31000); // waiting out a backoff
+  }
+  const most = at.reduce((n, t) => Math.max(n, at.filter(x => x >= t && x < t + 10000).length), 0);
+  assert.ok(most <= 6, 'at most a handful in any ten seconds, never the native limit: ' + most);
+  assert.ok(at.length > 3, 'and it does keep trying: ' + at.length);
+  // a link that stood a full minute may come straight back again
+  a.T.rt.fast = 3;
+  a.T.linkStatus({ state: 'open' });
+  a.time.set(a.time.get() + 61000);
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  assert.equal(a.time.pending().filter(x => !x.repeat)[0].at - a.time.get(), 1000);
+});
+
+test('a refusal says only what it is: no note about sending or about the certificate\'s storage', () => {
+  const a = connected({ conf: { self: true } });
+  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false, canEncrypt: false };
+  assert.match(a.T.statusText(), /cannot encrypt the certificate/, 'while the link is up it says so');
+  a.T.closed({ state: 'closed', code: 'UNTRUSTED' });
+  assert.equal(a.T.statusText(), 'The server\'s certificate is not from your CA. Not connected.');
+});
+
+/* ================================================================ the certificate work */
+
+test('one native call at a time, with the buttons that start it disabled while it runs', async () => {
+  const a = connected();
+  await flush();
+  const btn = el('button'), x = el('button');
+  a.doc.qsa['#takItem .btn-row button, #takCertDialog [data-pick], #takCertDialog [data-unlock]'] = [btn, x];
+  let open = 0;
+  a.bridge.importPackage = () => new Promise(r => { open++; a.resolve = () => r({ canceled: true }); });
+  const first = a.T.importPackage();
+  assert.equal(btn.disabled, true, 'the buttons are not pressed again while a file dialog is open');
+  assert.match(a.T.panelHtml('', 'all'), /data-act="tak-import" disabled/, 'and a panel drawn meanwhile says so');
+  await a.T.importPackage(); // a second press does nothing at all
+  assert.equal(open, 1);
+  a.resolve();
+  await first;
+  assert.equal(btn.disabled, false);
+  assert.equal(a.T.busy, false);
+});
+
+test('the certificate dialog never opens with a password box, or a password, left from the last time', async () => {
+  const a = connected();
+  await flush();
+  a.T.certDialog();
+  a.bridge.pick = { needPassword: true };
+  await a.T.pickCert('client');
+  const pw = a.T._dlg.querySelector('.tak-cert-row[data-kind="client"]').querySelector('[data-pw]');
+  pw.querySelector('input').value = 'atakatak';
+  assert.equal(pw.hidden, false);
+  // closed by its ✕, by Done, by the backdrop or by Escape: the box goes and the password with it
+  a.T._dlg.dispatch('keydown', { key: 'Escape', target: { closest: () => null, matches: () => false } });
+  assert.equal(pw.hidden, true);
+  assert.equal(pw.querySelector('input').value, '');
+  pw.hidden = false; pw.querySelector('input').value = 'again';
+  a.T.certDialog();
+  assert.equal(pw.hidden, true, 'and it is opened clean the next time');
+  assert.equal(pw.querySelector('input').value, '');
+  // each file button says which file it is for
+  assert.match(a.T._dlg.innerHTML, /aria-label="Choose your certificate file"/);
+  assert.match(a.T._dlg.innerHTML, /aria-label="Choose the server CA file"/);
+  assert.match(a.T._dlg.innerHTML, /aria-label="Password of your certificate file"/);
+});
+
+test('an imported package fills the address box that is on screen, not only the setting', async () => {
+  const a = connected();
+  const box = el('input');
+  box.value = '10.0.0.5:8089';
+  a.doc.qsa['#takItem .tak-host'] = [box];
+  a.doc.querySelector = sel => (sel === '#takItem .tak-host' ? box : null);
+  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'u', validTo: 0 }, ca: [], kept: true, canEncrypt: true } };
+  await a.T.importPackage();
+  assert.equal(box.value, '192.168.9.9:8090', 'a box that was typed in no longer follows its value attribute');
+});
+
+/* ================================================================ copying into the project */
+
+test('a second copy of the same item is an object of its own, with no TAK event behind it', () => {
+  const a = connected();
+  a.feed([contact('ATAK-3', { name: 'Bravo' })]);
+  a.T.copyToProject('ATAK-3');
+  same(a.MB.restored[0].tak, { uid: 'ATAK-3', type: 'a-f-G-U-C' });
+  // the project now holds that object: a second copy must not be a second object under the same uid
+  a.MB.featureLayers.x1 = { mb: { id: 'x1', type: 'marker', tak: { uid: 'ATAK-3', type: 'a-f-G-U-C' } } };
+  a.T.copyToProject('ATAK-3');
+  assert.equal(a.MB.restored[1].tak, undefined);
+  assert.equal(a.MB.commits.length, 2);
+});
+
+test('nothing is copied into the project while it is being presented, and a hidden layer says so', () => {
+  const a = connected();
+  a.feed([contact('ATAK-4', { name: 'Charlie' })]);
+  a.MB.presenter = { active: true };
+  a.T.select('ATAK-4');
+  assert.ok(!a.T.popup.getContent().innerHTML.includes('data-tak-copy'), 'no button to press');
+  a.T.copyToProject('ATAK-4');
+  assert.deepEqual(a.MB.restored, []);
+  // and in an ordinary session, a hidden active layer is said once, the way every other add says it
+  a.MB.presenter = { active: false };
+  let noted = null;
+  a.MB.noteAdded = f => { noted = f; return true; };
+  a.T.copyToProject('ATAK-4');
+  assert.equal(a.MB.restored.length, 1);
+  assert.ok(noted, 'MB.noteAdded was asked');
+  assert.deepEqual(a.said, [], 'so no second toast of our own');
+});
+
 /* ================================================================ the file and its place in the app */
 
 test('js/tak.js is loaded by the page and kept by the service worker', () => {
@@ -1016,12 +1417,23 @@ test('the TAK block looks like the other live sources, and the stylesheet knows 
   assert.match(src, /class="mb-tak-dir mb-ground-angle"/, 'the course arrow lies on the ground');
 });
 
-test('the privacy policy and the README say what live TAK does', () => {
+test('the privacy policy and the README say what live TAK sends, and what it is sent under', () => {
   const p = read('privacy.html'), r = read('README.md');
   assert.match(p, /<b>Your TAK server<\/b>, only when you connect to one \(desktop and Android apps\)\./);
   assert.match(p, /<h2>TAK \(optional\)<\/h2>/);
   assert.match(p, /never saved in a project, never sent to cloud sync/);
-  assert.match(p, /Send my position/);
+  // the ping is the exception to "nothing is sent until you send it", in both texts
+  assert.match(p, /apart from the <b>Keep-alive ping<\/b>/);
+  assert.match(r, /apart from the \*Keep-alive ping\*/);
+  // every message's contents, and the device id behind the ones that are sent by themselves
+  assert.match(p, /an id made of the project's id and the object's id/, 'what an object is sent as');
+  assert.match(p, /your callsign, your team and role, your position and its accuracy, your course[^<]*this app's name and version, and this device's id/, 'what a position holds');
+  assert.match(p, /the vehicle's name, its position, course, speed and altitude, the team and role you set above, this app's version, and an id made of this device's id and the vehicle's MAVLink system number/, 'what a drone holds');
+  assert.match(p, /<h3>This device's id<\/h3>/);
+  assert.match(p, /16 random characters/);
+  assert.match(p, /made the first time this device sends something/);
+  assert.match(p, /<b>Forget<\/b> \(Data → TAK\) deletes it, and a new one is made the next time you send something\./);
   assert.match(r, /## TAK/);
   assert.match(r, /npm run tak:fake/);
+  assert.match(r, /16 random characters made at the first send/);
 });
