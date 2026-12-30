@@ -11,12 +11,14 @@ package com.luiscintron.gengis;
  * - TLS 1.2 and up, client certificate, and a trust manager holding the user's CA alone. Validation is never switched
  *   off. As TLS works, the client certificate is shown to whatever answers on that address during the handshake,
  *   before this side has judged the server's own certificate: a server that fails the checks below has already seen
- *   it. It carries no secret (the key stays here), and the user named the address. A server certificate whose name does not match (the normal case: TAK Server's own script puts one name in it)
- *   stops the connection with NAME_MISMATCH until the user has confirmed its fingerprint in the dialog below; the
- *   chain must still lead to the user's CA, and a confirmed fingerprint that later changes stops it again.
+ *   it. It carries no secret (the key stays here), and the user named the address. A server certificate whose
+ *   name does not match (the normal case: TAK Server's own script puts one name in it) stops the connection with
+ *   NAME_MISMATCH until the user has confirmed its fingerprint in the dialog below; the chain must still lead to
+ *   the user's CA, and a confirmed fingerprint that later changes stops it again.
  * - receive: whole XML events, framed on the bytes, handed to the page in batches. Nothing is answered: the server's
  *   protocol offer goes to the page like any other event and is ignored there.
- * - send: one event at a time, written here from the values the page passes, rate-limited. The page cannot write XML.
+ * - send: one event at a time, written here from the values the page passes, rate-limited. The page cannot write
+ *   XML of its own.
  * - the link is closed when the app leaves the foreground (BACKGROUND) and never reopened from here: the page
  *   reconnects when it is visible again.
  * Added to the generated project by scripts/android-prepare.js. */
@@ -151,12 +153,15 @@ public class TakPlugin extends Plugin {
         Pattern.compile("^b-m-[pr](-[A-Za-z0-9]+){0,5}$"),
         Pattern.compile("^u-d-[a-z]+(-[a-z]+){0,2}$")
     };
-    // what an answer that is not TLS at all reads like (the record layer, not a certificate: never logged either)
+    /* What a failure says about itself, read from the messages of the whole chain with every _ taken for a space,
+     * so that OpenSSL's words and BoringSSL's own (WRONG_VERSION_NUMBER, SSLV3_ALERT_BAD_CERTIFICATE) are one list.
+     * Used to choose a code and nothing else: no message is ever logged or passed on. */
     private static final String[] NOT_TLS_SIGNS = { "unable to parse tls packet header", "wrong version number",
-        "unknown protocol", "record layer failure", "packet length too long", "protocol version", "not an ssl" };
-    // the TLS alerts a server sends about the client's own certificate (never logged, never passed on)
-    private static final String[] CLIENT_ALERTS = { "bad_certificate", "unsupported_certificate", "certificate_revoked",
-        "certificate_expired", "certificate_unknown", "unknown_ca", "certificate_required", "access_denied", "no_certificate" };
+        "unknown protocol", "record layer failure", "packet length too long", "protocol version", "not an ssl",
+        "http request", "https proxy request" };
+    // the TLS alerts a server sends about the client's own certificate
+    private static final String[] CLIENT_ALERTS = { "bad certificate", "unsupported certificate", "certificate revoked",
+        "certificate expired", "certificate unknown", "unknown ca", "certificate required", "access denied", "no certificate" };
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();   // picking, reading and keeping files
@@ -331,13 +336,19 @@ public class TakPlugin extends Plugin {
             return;
         }
         final long token = (long) (double) t;
+        // asked before anything is closed: a page asking for one connection after another leaves the one that works
+        if (!allowConnect()) {
+            ok(call);
+            JSObject st = new JSObject();
+            st.put("state", "closed");
+            st.put("code", "FAILED");
+            main.post(() -> status(token, st));
+            return;
+        }
         final Link l = new Link(token, host, port, hex(16) + "-ping");
         close(link, null, null);   // one link per app: the one it replaces reports nothing
         link = l;
         ok(call);
-        // what the last handshake with this address refused is no longer what confirmPin would show
-        synchronized (refused) { refused.remove(host + ":" + port); }
-        if (!allowConnect()) { close(l, "FAILED", null); return; }
         try {
             io.execute(() -> {
                 try {
@@ -630,7 +641,7 @@ public class TakPlugin extends Plugin {
      * than asking for a password that would never open it. */
     private Client parseClient(byte[] data, String password) throws Refused {
         if (!der(data)) throw new Refused("bad_file");
-        String[] tries = password == null ? new String[] { "", DEFAULT_PASSWORD } : new String[] { password };
+        String[] tries = passwords(password);
         KeyStore ks = null;
         String used = "";
         boolean wantsPassword = false;
@@ -671,7 +682,7 @@ public class TakPlugin extends Plugin {
         } else if (!der(data)) {
             throw new Refused("bad_file");
         } else {
-            String[] tries = password == null ? new String[] { "", DEFAULT_PASSWORD } : new String[] { password };
+            String[] tries = passwords(password);
             KeyStore ks = null;
             boolean wantsPassword = false;
             for (String p : tries) {
@@ -717,6 +728,15 @@ public class TakPlugin extends Plugin {
     private static boolean has(List<X509Certificate> list, X509Certificate c) {
         for (X509Certificate x : list) if (x.equals(c)) return true;
         return false;
+    }
+
+    /* The passwords to try on a file: none of its own means the ones it usually is (no password, then TAK's own
+     * documented default); one from a connection package is tried as it stands and then without the spaces around
+     * it, since a file written by hand may carry either. */
+    private static String[] passwords(String given) {
+        if (given == null) return new String[] { "", DEFAULT_PASSWORD };
+        String trimmed = given.trim();
+        return given.equals(trimmed) ? new String[] { given } : new String[] { given, trimmed };
     }
 
     // DER, as every .p12 and every binary certificate begins: a SEQUENCE.
@@ -985,6 +1005,7 @@ public class TakPlugin extends Plugin {
             if (pin == null && !nameOk) { remember(at, peer); close(l, "NAME_MISMATCH", peer(peer)); return; }
             if (l.closed.get()) return;
             if (paused) { close(l, "BACKGROUND", null); return; }   // the app went away during the handshake
+            synchronized (refused) { refused.remove(at); }          // this certificate is settled: nothing to confirm
             s.setSoTimeout(0);
             l.out = s.getOutputStream();
             l.opened = true;
@@ -1001,7 +1022,13 @@ public class TakPlugin extends Plugin {
             reader(l, s.getInputStream());
             close(l, "CLOSED", null);
         } catch (Throwable t) {
-            close(l, code(t, l.opened), null);
+            String why = code(t, l.opened);
+            // the server's certificate was seen and refused on its own account: what was kept for confirmPin is
+            // about this handshake, not the last one (a network failure leaves it as it was)
+            if ("UNTRUSTED".equals(why) || "SERVER_CERT_EXPIRED".equals(why)) {
+                synchronized (refused) { refused.remove(l.host + ":" + l.port); }
+            }
+            close(l, why, null);
         }
     }
 
@@ -1096,44 +1123,27 @@ public class TakPlugin extends Plugin {
                 case Frames.TOK: {
                     if (f.tokLen < f.tok.length) f.tok[f.tokLen++] = b;
                     byte first = f.tok[0];
+                    // A name that is not event's: this byte is part of an ordinary tag and is read as one — it may
+                    // be the tag's own > (<e>, </ev>, <!x>, <>), which must not be looked for a second time.
                     if (first == '?') {
                         if (f.depth > 0) { dropped(l, 1); f.reset(true); }   // a declaration inside an event
                         f.state = Frames.PI; f.match = 0; f.head = 0; f.xml = true;
                     } else if (first == '!') {
                         if (f.tokLen >= 3 && f.tok[1] == '-' && f.tok[2] == '-') { f.state = Frames.COMMENT; f.match = 0; }
-                        else if (f.tokLen >= 8) {
-                            if (is(f.tok, "![CDATA[")) { f.state = Frames.CDATA; f.match = 0; } else f.tag(false);
-                        }
+                        else if (is(f.tok, "![CDATA[") && f.tokLen >= 8) { f.state = Frames.CDATA; f.match = 0; }
+                        else if (b == '>' || f.tokLen >= 8) { f.tag(false); tagByte(l, f, b); }
                     } else if (first == '/') {
-                        if (!starts(f.tok, f.tokLen, "/event")) f.tag(false);
+                        if (!starts(f.tok, f.tokLen, "/event")) { f.tag(false); tagByte(l, f, b); }
                         else if (f.tokLen == 6) { f.state = Frames.CLOSE; }
                     } else if (!starts(f.tok, f.tokLen, "event")) {
-                        f.tag(false);
+                        f.tag(false); tagByte(l, f, b);
                     } else if (f.tokLen == 5) {
                         f.tag(true);
                     }
                     break;
                 }
                 case Frames.TAG: {
-                    if (f.delim) {                            // <events ...> is not an event
-                        f.delim = false;
-                        if (!(b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '>')) f.event = false;
-                    }
-                    if (f.quote != 0) { if (b == f.quote) f.quote = 0; break; }
-                    if (b == '"' || b == '\'') { f.quote = (char) b; break; }
-                    if (b != '>') { f.slash = b == '/'; break; }
-                    if (!f.event) { done(f); break; }
-                    if (f.slash) {                            // <event ... />
-                        if (f.depth == 0) {
-                            if (!f.resync || f.hasUid()) deliver(l, f); else f.reset(true);
-                        } else {
-                            f.state = Frames.TEXT;            // nested: it neither starts nor ends an event
-                        }
-                        break;
-                    }
-                    if (f.depth > 0) { f.depth++; f.state = Frames.TEXT; break; }
-                    if (f.resync && !f.hasUid()) { f.reset(true); break; }   // not an event this can use
-                    f.depth = 1; f.resync = false; f.state = Frames.TEXT;
+                    tagByte(l, f, b);
                     break;
                 }
                 case Frames.CLOSE: {
@@ -1170,6 +1180,30 @@ public class TakPlugin extends Plugin {
                 }
             }
         }
+    }
+
+    /* One byte of a tag: quoted values are skipped, and the > at the end says what the tag was. Reached from TAG,
+     * and from TOK for the byte that showed the name was not event's. */
+    private void tagByte(Link l, Frames f, byte b) {
+        if (f.delim) {                                // <events ...> is not an event
+            f.delim = false;
+            if (!(b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '>')) f.event = false;
+        }
+        if (f.quote != 0) { if (b == f.quote) f.quote = 0; return; }
+        if (b == '"' || b == '\'') { f.quote = (char) b; return; }
+        if (b != '>') { f.slash = b == '/'; return; }
+        if (!f.event) { done(f); return; }
+        if (f.slash) {                                // <event ... />
+            if (f.depth == 0) {
+                if (!f.resync || f.hasUid()) deliver(l, f); else f.reset(true);
+            } else {
+                f.state = Frames.TEXT;                // nested: it neither starts nor ends an event
+            }
+            return;
+        }
+        if (f.depth > 0) { f.depth++; f.state = Frames.TEXT; return; }
+        if (f.resync && !f.hasUid()) { f.reset(true); return; }   // not an event this can use
+        f.depth = 1; f.resync = false; f.state = Frames.TEXT;
     }
 
     // The end of something that was not an event: on with the event that holds it, or with looking for the next one.
@@ -1293,12 +1327,8 @@ public class TakPlugin extends Plugin {
      * certificate the server did not accept is said so even after the link was open, since with TLS 1.3 the server's
      * alert about it arrives after the handshake; any other failure of an open link is the connection breaking. */
     private static String code(Throwable t, boolean opened) {
-        boolean alert = false;
-        if (t instanceof SSLException) {
-            String m = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.US);
-            for (String a : CLIENT_ALERTS) if (m.contains(a)) { alert = true; break; }
-        }
-        if (alert) return "CLIENT_REJECTED";
+        final String said = t instanceof SSLException ? messages(t) : "";
+        for (String a : CLIENT_ALERTS) if (said.contains(a)) return "CLIENT_REJECTED";
         boolean untrusted = false;
         Throwable c = t;
         for (int hop = 0; c != null && hop < 8; hop++) {                       // the whole chain: expiry comes first
@@ -1317,8 +1347,7 @@ public class TakPlugin extends Plugin {
         if (untrusted) return "UNTRUSTED";
         if (t instanceof SSLException) {
             if (opened) return "RESET";                                        // a link that was working and broke
-            String m = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.US);
-            for (String sign : NOT_TLS_SIGNS) if (m.contains(sign)) return "NOT_TLS";
+            for (String sign : NOT_TLS_SIGNS) if (said.contains(sign)) return "NOT_TLS";
             return "FAILED";                   // a handshake that failed for no reason we can name for the user
         }
         if (t instanceof UnknownHostException) return "NOT_FOUND";
@@ -1327,6 +1356,19 @@ public class TakPlugin extends Plugin {
         if (t instanceof NoRouteToHostException || t instanceof PortUnreachableException) return "UNREACHABLE";
         if (t instanceof SocketException) return "RESET";
         return "FAILED";
+    }
+
+    // Everything the failure and its causes say, as one piece of lower-case text with _ read as a space.
+    private static String messages(Throwable t) {
+        StringBuilder b = new StringBuilder();
+        Throwable c = t;
+        for (int hop = 0; c != null && hop < 8; hop++) {
+            if (c.getMessage() != null) b.append(c.getMessage()).append(' ');
+            Throwable next = c.getCause();
+            if (next == c) break;
+            c = next;
+        }
+        return b.toString().toLowerCase(Locale.US).replace('_', ' ');
     }
 
     private void remember(String at, X509Certificate cert) {
@@ -1482,9 +1524,8 @@ public class TakPlugin extends Plugin {
         if (attrs != null) {
             for (Iterator<String> it = attrs.keys(); it.hasNext(); ) {
                 String k = it.next();
-                if (!NODE_NAME.matcher(k).matches() || k.equalsIgnoreCase("xmlns") || k.toLowerCase(Locale.US).startsWith("xmlns:")) {
-                    throw new Refused("bad_event");
-                }
+                // (a name with a colon in it, xmlns:x among them, is already none that NODE_NAME takes)
+                if (!NODE_NAME.matcher(k).matches() || k.equalsIgnoreCase("xmlns")) throw new Refused("bad_event");
                 String v = attrs.isNull(k) ? "" : String.valueOf(attrs.opt(k));
                 if (v.length() > MAX_VALUE) throw new Refused("bad_event");
                 if (b.length() > MAX_SEND) throw new Refused("too_large");
