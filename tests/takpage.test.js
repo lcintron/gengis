@@ -929,8 +929,10 @@ test('the certificate dialog shows what is stored and uses a password once', asy
   assert.ok(d.wired, 'Esc, the backdrop and Tab are the app\'s own dialog behavior');
   assert.ok(d.opened);
   assert.match(d.innerHTML, /TAK certificate/);
-  assert.match(d.innerHTML, /Your certificate \(\.p12\)/, 'a .p12: the Android picker takes no PEM there');
-  assert.match(d.innerHTML, /Server CA \(\.p12, \.pem, \.crt\)/);
+  // the file kinds are a span of their own: the heading around them is drawn in capitals, and ".P12" is no extension
+  assert.match(d.innerHTML, /Your certificate <span class="kinds">\(\.p12\)<\/span>/, 'a .p12: the Android picker takes no PEM there');
+  assert.match(d.innerHTML, /Server CA <span class="kinds">\(\.p12, \.pem, \.crt\)<\/span>/);
+  assert.match(read('css/app.css'), /\.tak-box \.tak-cert-row h3 \.kinds \{ text-transform: none;/, 'and they keep their own letters');
   assert.match(d.innerHTML, /type="password"/);
   assert.match(d.innerHTML, /autocomplete="off"/);
   assert.match(d.innerHTML, /Choose file/);
@@ -965,6 +967,12 @@ test('the certificate dialog shows what is stored and uses a password once', asy
   await a.T.unlockCert('client');
   assert.equal(a.said[a.said.length - 1], 'That password did not open the file.');
   assert.equal(pw.hidden, false, 'the box stays: the next try is a keystroke away');
+  // the file is being read already (a password of a moment ago is still being tried): its own words, box kept
+  a.bridge.unlock = { error: 'busy' };
+  pw.querySelector('input').value = 'again';
+  await a.T.unlockCert('client');
+  assert.equal(a.said[a.said.length - 1], 'That file is still being read. Try again in a moment.');
+  assert.equal(pw.hidden, false);
   // the file is no longer held (it timed out, or too many wrong passwords): the box goes, and it says what to do
   a.bridge.unlock = { error: 'gone' };
   pw.querySelector('input').value = 'nope';
@@ -1663,6 +1671,9 @@ test('the TAK block looks like the other live sources, and the stylesheet knows 
   assert.match(css, /#map\.mb-crosshair \.mb-tak-pane \.mb-marker-icon,\r?\n#map\.mb-scale-tool \.mb-tak-pane \.mb-marker-icon \{ pointer-events: none; \}/,
     'the drawing tools click through the symbols');
   assert.match(css, /\.mb-tak-pane\.labels \.mb-tak-label, \.mb-tak\.sel \.mb-tak-label \{ display: block; \}/, 'the pane\'s labels');
+  // the two boxes that open with their buttons or their switches: every other box in the panel opens with a head,
+  // and the space meant to hold them apart from it would be an empty strip at the top
+  assert.match(css, /#takSource \.data-item > :is\(\.btn-row, \.subsets\):first-child \{ margin-top: 0; \}/, 'no empty strip above the first row of a box');
   assert.match(src, /class="mb-tak-dir mb-ground-angle"/, 'the course arrow lies on the ground');
 });
 

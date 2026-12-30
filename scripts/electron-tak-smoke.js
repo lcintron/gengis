@@ -267,6 +267,39 @@ async function main() {
     say(popup.copy, 'and a button to copy it into the project');
     await shot('05-tak-contact-popup');
 
+    // 9b. the ✕ sits in the corner of the bubble, over the first line of the title: no title of any length runs
+    // under it, and a bubble without one (a coordinate search) keeps its full width.
+    const room = async () => page.evaluate(() => {
+      const box = document.querySelector('.mb-data-popup');
+      const t = box.querySelector('.mb-popup-title'), x = box.querySelector('.mb-popup-close-button');
+      const r = document.createRange();
+      r.selectNodeContents(t); // where the words really end, not where the box does
+      const words = r.getBoundingClientRect(), tr = t.getBoundingClientRect();
+      return { gap: Math.round(x.getBoundingClientRect().left - words.right), inside: Math.round(tr.right - words.right), lines: Math.round(words.height) };
+    });
+    const TITLES = { short: 'A1', long: 'Smoke 1 of the second platoon, on the ridge above the river bend', unbroken: 'S'.repeat(88) };
+    const roomFor = {};
+    for (const [what, callsign] of Object.entries(TITLES)) {
+      server.push(event({ uid: 'SMOKE-CONTACT-1', type: 'a-f-G-U-C', lat: AT.lat, lon: AT.lon, hae: 35, detail: '<contact callsign="' + callsign + '"/><__group name="Cyan" role="Team Lead"/>' }));
+      await until(() => page.evaluate(c => (document.querySelector('.mb-tak-info .mb-popup-title') || {}).textContent.indexOf(c) === 0, callsign), 'the title to read "' + what + '"');
+      roomFor[what] = await room();
+    }
+    say(Object.values(roomFor).every(r => r.gap >= 0 && r.inside >= 0),
+      'no title runs under the ✕, short, long or one unbroken word (' + Object.entries(roomFor).map(([k, r]) => k + ' ' + r.gap + 'px').join(', ') + ')');
+    say(roomFor.unbroken.lines > roomFor.short.lines, 'an unbroken name breaks into lines instead of running out of the bubble');
+    const bare = await page.evaluate(() => { // a bubble made without a ✕ (js/search.js does that)
+      const d = document.createElement('div');
+      d.className = 'mb-popup-box';
+      d.innerHTML = '<div class="mb-popup-content-wrapper"><div class="mb-popup-content"><div class="mb-popup-title">Coordinates</div></div></div>';
+      document.body.appendChild(d);
+      const pad = getComputedStyle(d.querySelector('.mb-popup-title')).paddingRight;
+      d.remove();
+      return pad;
+    });
+    say(bare === '0px', 'and a bubble with no ✕ keeps its full width (' + bare + ')');
+    server.push(PICTURE[0]); // (the contact is itself again for the rest of the run)
+    await until(() => page.evaluate(() => (document.querySelector('.mb-tak-info .mb-popup-title') || {}).textContent.indexOf('Smoke 1') === 0), 'the contact to be itself again');
+
     // 10. copied into the project, from the popup's own button
     await page.click('.mb-tak-info [data-tak-copy]');
     const copied = await until(() => page.evaluate(() => {
@@ -369,6 +402,8 @@ async function main() {
     await sleep(700);
     await page.evaluate(() => { document.getElementById('sidebar').classList.remove('collapsed'); MB.ui.showTab('data'); });
     await page.waitForSelector('#takItem');
+    const narrow = await room(); // the bubble is still open over the map, and the ✕ is still its own corner
+    say(narrow.gap >= 0 && narrow.inside >= 0, 'at a phone\'s width the title keeps clear of the ✕ as well (' + narrow.gap + 'px)');
     await block();
     await shot('10-tak-phone-block');
     await page.click('#takItem [data-act="tak-cert"]');

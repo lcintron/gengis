@@ -94,6 +94,7 @@ window.MB = window.MB || {};
     bad_file: 'That file could not be read.',
     expired: 'That certificate has expired.',
     gone: 'Choose the file again.', // the picked file is no longer held: it timed out, or the password was wrong too often
+    busy: 'That file is still being read. Try again in a moment.', // a password is being tried already
     not_tls: 'That package does not connect over TLS. Ask your TAK administrator for an SSL package.',
     too_large: 'That file is too large.'
   };
@@ -1296,16 +1297,17 @@ window.MB = window.MB || {};
       d.id = 'takCertDialog';
       d.className = 'modal hidden';
       // `what` names the file in each button's accessible name: two "Choose file" buttons are told apart by it.
-      const rowHtml = (kind, label, what) => `<div class="section tak-cert-row" data-kind="${kind}">
-          <h3>${esc(label)}</h3>
+      // The file kinds are written as they are typed (the heading itself is in capitals, and ".P12" is no extension).
+      const rowHtml = (kind, label, kinds, what) => `<div class="section tak-cert-row" data-kind="${kind}">
+          <h3>${esc(label)} <span class="kinds">${esc(kinds)}</span></h3>
           <div class="note" data-sum></div>
           <div class="btn-row"><button type="button" class="btn small with-icon" data-pick aria-label="Choose ${esc(what)} file">${MB.ICON.upload}Choose file</button></div>
           <div class="row adsb-row" data-pw hidden><label>Password</label><input type="password" autocomplete="off" spellcheck="false" aria-label="Password of ${esc(what)} file">${MB.iconBtn('key', 'Unlock', 'data-unlock', '', 'Unlock ' + what + ' file')}</div>
         </div>`;
       d.innerHTML = `<div class="modal-box tak-box" role="dialog" aria-modal="true" aria-labelledby="takCertTitle">${MB.modalCloseHtml}
         <h2 id="takCertTitle">TAK certificate</h2>
-        ${rowHtml('client', 'Your certificate (.p12)', 'your certificate')}
-        ${rowHtml('ca', 'Server CA (.p12, .pem, .crt)', 'the server CA')}
+        ${rowHtml('client', 'Your certificate', '(.p12)', 'your certificate')}
+        ${rowHtml('ca', 'Server CA', '(.p12, .pem, .crt)', 'the server CA')}
         <div class="btn-row right"><button type="button" class="btn primary with-icon" data-act="close">${MB.ICON.check}Done</button></div></div>`;
       document.body.appendChild(d);
       MB.ui.wireDialog(d);

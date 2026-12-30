@@ -54,6 +54,19 @@ test('the service worker keeps exactly the scripts and stylesheets the page load
     'the only files the shell keeps that no tag names');
 });
 
+test('a bubble\'s title keeps clear of the ✕ in its corner, whatever it says', () => {
+  // The close button is a child of .mb-popup-box, over the first line at the top right (js/mapkit/html.js), and the
+  // content inside it stops 12px short of that edge: without room of its own a title runs under the ✕.
+  assert.match(css, /\.mb-popup-box:has\(> \.mb-popup-close-button\) \.mb-popup-title \{ padding-right: 14px; \}/,
+    'a title leaves the corner free');
+  assert.match(css, /@media \(pointer: coarse\) \{ \.mb-popup-box:has\(> \.mb-popup-close-button\) \.mb-popup-title \{ padding-right: 30px; \}/,
+    'and more of it where the button is a finger wide');
+  assert.match(css, /\.mb-popup-title \{[^}]*overflow-wrap: break-word;/, 'a name of one long word breaks instead of running out of the bubble');
+  // the rule is only for bubbles that have one: a search result's bubble (closeButton: false) keeps its full width
+  assert.match(js['search.js'], /closeButton: false/);
+  assert.doesNotMatch(css, /^\.mb-popup-title \{[^}]*padding-right/m, 'nothing of it is given to every bubble');
+});
+
 test('the hidden attribute always hides (no display rule of its own may show a hidden element)', () => {
   assert.match(css, /^\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/m, 'css/app.css keeps [hidden] { display: none !important; }');
 });

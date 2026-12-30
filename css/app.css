@@ -584,7 +584,11 @@ body.presenting #mapwrap.narrow :is(.mb-alt-legend, .mb-zoom-hint, .mb-clock) { 
 .mb-popup-content-wrapper { background: var(--bg-2); color: var(--text); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 .mb-popup-tip { background: var(--bg-2); }
 .mb-popup-content { margin: 10px 12px; }
-.mb-popup-title { font-weight: 600; margin-bottom: 4px; }
+.mb-popup-title { font-weight: 600; margin-bottom: 4px; overflow-wrap: break-word; } /* a long name of one word breaks rather than runs out of the bubble */
+/* The ✕ sits in the corner of the bubble, over the first line: a title keeps clear of it, however long it is. A
+   bubble without one (js/search.js) keeps its full width. */
+.mb-popup-box:has(> .mb-popup-close-button) .mb-popup-title { padding-right: 14px; }
+@media (pointer: coarse) { .mb-popup-box:has(> .mb-popup-close-button) .mb-popup-title { padding-right: 30px; } } /* a finger's close button */
 .mb-popup-coords { color: var(--text-dim); font-size: 11px; margin-bottom: 8px; }
 .mb-popup-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .mb-popup-actions .grow { flex: 1 1 auto; }
@@ -1830,7 +1834,12 @@ html[data-titlebar] #topbar .cloud-status { -webkit-app-region: no-drag; }
 /* the block in the Data panel: the certificate line sits with the fields, the dialog is a plain box */
 .data-item .tak-cert { margin: 6px 0 0 23px; }
 #takSelfFields { margin-top: 2px; }
+/* A box that opens with its buttons or its switches: the space above them is for a row that is not there, and
+   leaves an empty strip at the top (every other box in the panel starts with its own head). */
+#takSource .data-item > :is(.btn-row, .subsets):first-child { margin-top: 0; }
 .tak-box .tak-cert-row .note { margin-bottom: 2px; word-break: break-word; }
+/* the file kinds in a row's heading, as they are typed and not in the heading's capitals */
+.tak-box .tak-cert-row h3 .kinds { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .tak-props .tak-sent { margin-top: 6px; }
 @media (max-width: 640px) {
   .tak-box .btn, .tak-props .btn { min-height: 40px; }
