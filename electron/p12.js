@@ -198,11 +198,14 @@ const spread = (src, v) => { // src repeated to a whole number of v-byte blocks 
   return out;
 };
 
+// The hashes a .p12 may use, with the block size RFC 7292 gives each (v) and the length of its digest (u).
+const HASHES = { sha1: { v: 64, u: 20 }, sha256: { v: 64, u: 32 }, sha384: { v: 128, u: 48 }, sha512: { v: 128, u: 64 } };
 // RFC 7292 B.2: the derivation the legacy ciphers and the MAC use. id 1 gives a key, 2 an iv, 3 the MAC key.
 // Hashing runs here, so it pauses every SLICE rounds and gives up at the deadline.
 async function kdf(hash, pass, salt, iter, id, len, clock) {
   if (!Number.isInteger(iter) || iter < 1 || iter > MAX_LEGACY) fail('unsupported');
-  const v = 64, u = hash === 'sha1' ? 20 : 32;
+  if (!HASHES[hash]) fail('unsupported');
+  const v = HASHES[hash].v, u = HASHES[hash].u;
   const D = Buffer.alloc(v, id);
   const I = Buffer.concat([spread(salt, v), spread(pass, v)]);
   const out = Buffer.alloc(Math.ceil(len / u) * u);
@@ -234,6 +237,7 @@ const PBE = {
 const PRF = { '1.2.840.113549.2.7': 'sha1', '1.2.840.113549.2.9': 'sha256', '1.2.840.113549.2.11': 'sha512' };
 const AES = { '2.16.840.1.101.3.4.1.2': { cipher: 'aes-128-cbc', keyLen: 16 }, '2.16.840.1.101.3.4.1.42': { cipher: 'aes-256-cbc', keyLen: 32 } };
 const PBES2 = '1.2.840.113549.1.5.13', PBKDF2 = '1.2.840.113549.1.5.12';
+const MAC_HASH = { '1.3.14.3.2.26': 'sha1', '2.16.840.1.101.3.4.2.1': 'sha256', '2.16.840.1.101.3.4.2.2': 'sha384', '2.16.840.1.101.3.4.2.3': 'sha512' };
 
 // AlgorithmIdentifier plus the bytes it covers -> the plain bytes. The two schemes read the password differently:
 // the legacy ones take it UTF-16 with its trailing zeros (pass.bmp), PBES2 takes the plain characters (pass.utf8).
@@ -334,7 +338,7 @@ async function read(buf, password) {
     if (pfx[2]) {
       const mac = items(data, want(pfx[2], SEQ));
       const digestInfo = items(data, want(mac[0], SEQ));
-      const hash = { '1.3.14.3.2.26': 'sha1', '2.16.840.1.101.3.4.2.1': 'sha256', '2.16.840.1.101.3.4.2.3': 'sha512' }[oidOf(data, items(data, want(digestInfo[0], SEQ))[0])];
+      const hash = MAC_HASH[oidOf(data, items(data, want(digestInfo[0], SEQ))[0])];
       if (!hash) fail('unsupported');
       const expect = Buffer.from(body(data, want(digestInfo[1], OCTET)));
       const salt = Buffer.from(body(data, want(mac[1], OCTET)));
@@ -344,7 +348,7 @@ async function read(buf, password) {
       if (!pass) forms = [bmp(''), Buffer.alloc(0)];
       const covered = body(data, safeDer);
       for (const form of forms) {
-        const key = await kdf(hash, form, salt, iter, 3, hash === 'sha1' ? 20 : 32, clock);
+        const key = await kdf(hash, form, salt, iter, 3, HASHES[hash].u, clock);
         const got = crypto.createHmac(hash, key).update(covered).digest();
         if (got.length === expect.length && crypto.timingSafeEqual(got, expect)) { macOk = true; forms = [form]; break; }
       }
@@ -379,24 +383,33 @@ async function read(buf, password) {
 }
 
 /* ---------- PEM text (.pem, .crt, .cer, and whatever an administrator pastes together) ---------- */
-const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]{1,40})-----([\s\S]*?)-----END \1-----/g;
-// Certificates and a key from PEM text. A DER certificate (a .cer as Windows writes it) is taken as it is.
+// Certificates and a key from PEM text, found by walking the text once (a pattern that searches for the end of
+// each block would read the whole text again for every block).
 function pem(input, password) {
   const data = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ''), 'utf8');
   if (!data.length || data.length > MAX_FILE) fail('bad_file');
   const text = data.toString('latin1');
   const out = { certs: [], key: null, macOk: true };
-  let m, blocks = 0;
-  PEM_BLOCK.lastIndex = 0;
-  while ((m = PEM_BLOCK.exec(text))) {
-    if (++blocks > MAX_CERTS + 4) break;
-    const kind = m[1], b64 = m[2].replace(/[^A-Za-z0-9+/=]/g, '');
+  let at = 0, blocks = 0;
+  for (;;) {
+    const begin = text.indexOf('-----BEGIN ', at);
+    if (begin < 0 || ++blocks > MAX_CERTS + 4) break;
+    const nameEnd = text.indexOf('-----', begin + 11);
+    if (nameEnd < 0) break;
+    const kind = text.slice(begin + 11, nameEnd);
+    at = nameEnd + 5;
+    if (!/^[A-Z0-9 ]{1,40}$/.test(kind)) continue;
+    const end = text.indexOf('-----END ' + kind + '-----', at);
+    if (end < 0) break;
+    const b64 = text.slice(at, end).replace(/[^A-Za-z0-9+/=]/g, '');
+    const whole = text.slice(begin, end + 9 + kind.length + 5);
+    at = end + 9 + kind.length + 5;
     if (!b64 || b64.length > 2 << 20) fail('bad_file');
     if (/CERTIFICATE$/.test(kind) && kind !== 'ATTRIBUTE CERTIFICATE') {
       if (out.certs.length < MAX_CERTS) out.certs.push(Buffer.from(b64, 'base64'));
     } else if (/PRIVATE KEY$/.test(kind) && !out.key) {
       try {
-        const key = crypto.createPrivateKey(/ENCRYPTED/.test(kind) ? { key: m[0], passphrase: String(password || '') } : m[0]);
+        const key = crypto.createPrivateKey(/ENCRYPTED/.test(kind) ? { key: whole, passphrase: String(password || '') } : whole);
         out.key = key.export({ format: 'der', type: 'pkcs8' });
       } catch (e) { fail(/ENCRYPTED/.test(kind) ? 'bad_password' : 'bad_file'); }
     }
@@ -409,5 +422,5 @@ function pem(input, password) {
 }
 
 // (tests: the primitives, so that the test files can write legacy .p12 files of their own)
-const _test = { rc2Expand, rc2Block, rc2Cbc, kdf, bmp, pad, tlv, headerLen, PITABLE };
+const _test = { rc2Expand, rc2Block, rc2Cbc, kdf, bmp, pad, tlv, headerLen, PITABLE, HASHES };
 module.exports = { read, pem, _test };

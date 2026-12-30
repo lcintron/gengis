@@ -31,6 +31,7 @@ const port = Number(value('port', 8089));
 const count = Math.max(0, Math.min(50, Number(value('contacts', 5))));
 const legacy = !flag('modern');
 
+let firstAt = 0; // when the first client connected
 const iso = t => new Date(t).toISOString();
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function event(o) {
@@ -46,8 +47,12 @@ const ROLES = ['Team Member', 'Team Lead', 'HQ', 'Sniper', 'Medic'];
 
 (async () => {
   const san = flag('match') ? ['takserver', 'localhost', host] : [];
+  let extras = () => {};
   const server = await faketak.start({
     host, port, san: san.length ? san : undefined, sanMatches: san.length ? true : false,
+    // Every client that connects is given the picture as it stands, as a server would, and the minute before the
+    // first removal is counted from the first connection, not from the start of the script.
+    onConnect: () => { setTimeout(() => extras(), 300); if (!firstAt) firstAt = Date.now(); },
     onEvent: xml => {
       const uid = (/uid="([^"]{0,128})"/.exec(xml) || [])[1] || '?';
       const type = (/type="([^"]{0,64})"/.exec(xml) || [])[1] || '?';
@@ -93,15 +98,19 @@ const ROLES = ['Team Member', 'Team Lead', 'HQ', 'Sniper', 'Medic'];
   console.log('SHA-256: ' + pki.server.fingerprint);
   console.log('Import the package under Data, TAK, then tick "TAK server". Ctrl+C stops it. Nothing else is contacted.');
   console.log('This folder can be deleted afterwards: ' + folder);
+  console.log('Started again later, it makes a new CA: the app then says the server is not from your CA (UNTRUSTED)');
+  console.log('until this new package is imported. After that - the pin being the old certificate - it says the');
+  console.log('certificate has changed (PIN_CHANGED) and asks again.');
 
-  // Five contacts going round in circles, a marker, a polygon and a circle; one contact is removed after a minute.
+  // Contacts going round in circles, a marker, a polygon and a circle; one contact is removed a minute after the
+  // first client connects.
   const base = { lat: 48.8584, lon: 2.2945 };
   const uidOf = i => 'FAKE-CONTACT-' + (i + 1);
-  let tick = 0;
+  let tick = 0, removed = false;
   const moving = setInterval(() => {
     tick++;
     for (let i = 0; i < count; i++) {
-      if (i === 0 && tick > 30) continue; // the one that was removed
+      if (i === 0 && removed) continue; // the one that was removed
       const a = (tick / 10) + (i * 2 * Math.PI) / Math.max(1, count);
       const detail = '<contact callsign="Fake ' + (i + 1) + '"/><__group name="' + TEAMS[i % TEAMS.length] + '" role="' + ROLES[i % ROLES.length] + '"/>'
         + '<track course="' + ((a * 180 / Math.PI) % 360).toFixed(1) + '" speed="3.5"/><remarks>Made by scripts/fake-tak.js</remarks><precisionlocation geopointsrc="GPS"/>';
@@ -111,7 +120,7 @@ const ROLES = ['Team Member', 'Team Lead', 'HQ', 'Sniper', 'Medic'];
       }));
     }
   }, 2000);
-  const extras = () => {
+  extras = () => {
     server.push(event({ uid: 'FAKE-MARKER-1', type: 'b-m-p-s-m', staleS: 3600, lat: base.lat, lon: base.lon, detail: '<contact callsign="Tower"/><color argb="-65536"/><remarks>A marker from the fake server</remarks><archive/>' }));
     server.push(event({
       uid: 'FAKE-SHAPE-1', type: 'u-d-f', staleS: 3600, lat: base.lat, lon: base.lon,
@@ -123,15 +132,17 @@ const ROLES = ['Team Member', 'Team Lead', 'HQ', 'Sniper', 'Medic'];
       detail: '<contact callsign="Circle"/><shape><ellipse major="400" minor="400" angle="0"/></shape><strokeColor value="-256"/><archive/>'
     }));
   };
-  setTimeout(extras, 1500);
-  const again = setInterval(extras, 60000);
-  const remove = setTimeout(() => {
+  const again = setInterval(() => extras(), 60000);
+  // A minute after the first client connects (not after the script starts), one contact is taken away again.
+  const remove = setInterval(() => {
+    if (removed || !firstAt || Date.now() - firstAt < 60000) return;
+    removed = true;
     console.log('removing ' + uidOf(0) + ' (t-x-d-d)');
     server.push(event({ uid: 'FAKE-DELETE-1', type: 't-x-d-d', staleS: 60, lat: 0, lon: 0, detail: '<link uid="' + uidOf(0) + '" relation="none" type="none"/><_forcedelete/>' }));
-  }, 60000);
+  }, 1000);
 
   const stop = () => {
-    clearInterval(moving); clearInterval(again); clearTimeout(remove);
+    clearInterval(moving); clearInterval(again); clearInterval(remove);
     server.close().then(() => { console.log('stopped'); process.exit(0); });
   };
   process.on('SIGINT', stop);

@@ -12,7 +12,7 @@ const path = require('path');
 
 const TMP = fs.mkdtempSync(path.join(__dirname, '.tmp-tak-')); // (a folder of this run's own; removed afterwards)
 const handlers = {};
-let encryption = true, packaged = false;
+let encryption = true, packaged = false, backend = 'kwallet5';
 const dialogCalls = [];
 let openAnswer = () => ({ canceled: true }), messageAnswer = () => ({ response: 1 });
 const electron = {
@@ -24,6 +24,7 @@ const electron = {
   },
   safeStorage: {
     isEncryptionAvailable: () => encryption,
+    getSelectedStorageBackend: () => backend,
     encryptString: s => Buffer.from('ENC(' + Buffer.from(s).toString('hex') + ')'),
     decryptString: b => Buffer.from(/^ENC\((.*)\)$/.exec(b.toString())[1], 'hex').toString()
   },
@@ -44,12 +45,13 @@ test.after(() => { T.reset(); fs.rmSync(TMP, { recursive: true, force: true }); 
 
 /* ---------- a stand-in page ---------- */
 let nextId = 1, nextToken = 1;
+const allSent = []; // every message any page was sent, for the test that looks for secrets
 function fakeWc() {
   const frame = { url: files.APP_PAGE };
   const wc = {
     id: nextId++, mainFrame: frame, sent: [], events: [], dead: false, listeners: {},
     isDestroyed: () => wc.dead,
-    send: (...a) => { wc.sent.push(a); if (a[0] === 'tak:events') wc.events.push(a); },
+    send: (...a) => { wc.sent.push(a); allSent.push(a); if (a[0] === 'tak:events') wc.events.push(a); },
     on: (ev, fn) => { wc.listeners[ev] = fn; },
     once: (ev, fn) => { wc.listeners[ev] = fn; }
   };
@@ -72,7 +74,7 @@ function freshStore(name) {
   store = path.join(TMP, name + '.json');
   T.reset();
   T.set({ file: store, encryption: electron.safeStorage, dialog: electron.dialog, now: () => Date.now() });
-  encryption = true; packaged = false;
+  encryption = true; packaged = false; backend = 'kwallet5';
   dialogCalls.length = 0;
   try { fs.unlinkSync(store); } catch (e) { /* not there */ }
 }
@@ -94,17 +96,18 @@ async function connect(wc, server, host) {
 // A connection package, as an administrator hands it out.
 async function packageFile(pki, o) {
   const opts = o || {};
-  const client = await certs.p12({ certs: [pki.client.certDer, pki.root.certDer], key: pki.client.keyDer, password: 'atakatak', legacy: opts.legacy !== false });
-  const trust = await certs.p12({ certs: [pki.root.certDer], nokeys: true, password: 'atakatak', legacy: opts.legacy !== false });
-  const password = opts.password || 'atakatak';
+  const password = opts.password == null ? 'atakatak' : opts.password;
+  const named = opts.named == null ? password : opts.named;
+  const client = await certs.p12({ certs: [pki.client.certDer, pki.root.certDer], key: pki.client.keyDer, password, legacy: opts.legacy !== false });
+  const trust = await certs.p12({ certs: [pki.root.certDer], nokeys: true, password, legacy: opts.legacy !== false });
   const pref = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><preferences><preference version="1" name="cot_streams">'
     + '<entry key="count" class="class java.lang.Integer">1</entry>'
     + '<entry key="description0" class="class java.lang.String">' + (opts.name || 'Test TAK &amp; Co') + '</entry>'
     + '<entry key="connectString0" class="class java.lang.String">' + (opts.connect || '127.0.0.1:8089:ssl') + '</entry>'
     + '<entry key="caLocation0" class="class java.lang.String">cert/truststore-root.p12</entry>'
     + '<entry key="certificateLocation0" class="class java.lang.String">cert/user1.p12</entry>'
-    + '<entry key="caPassword0" class="class java.lang.String">atakatak</entry>'
-    + '<entry key="clientPassword0" class="class java.lang.String">' + password + '</entry>'
+    + '<entry key="caPassword0" class="class java.lang.String">' + named + '</entry>'
+    + '<entry key="clientPassword0" class="class java.lang.String">' + named + '</entry>'
     + '</preference></preferences>';
   const zip = certs.zip([
     { name: 'MANIFEST/manifest.xml', data: Buffer.from('<MissionPackageManifest version="2"><Contents/></MissionPackageManifest>') },
@@ -196,14 +199,83 @@ test('a package brings both files or neither: a bad client certificate changes n
   keep(good); // what is already stored, and must still be there afterwards
   const was = JSON.stringify(await call('tak:state', wc));
   const expired = certs.pki({ san: [], expiredClient: true });
-  for (const o of [{ pki: expired }, { pki: certs.pki({ san: [] }), password: 'not-atakatak' }]) {
-    const file = await packageFile(o.pki, { password: o.password });
+  for (const o of [{ pki: expired }, { pki: certs.pki({ san: [] }), password: 'a-password-of-its-own', named: 'wrong' }]) {
+    const file = await packageFile(o.pki, { password: o.password, named: o.named });
     openAnswer = () => ({ canceled: false, filePaths: [file] });
     const r = await ask('tak:import', wc);
     assert.ok(r.error === 'expired' || r.error === 'bad_password', 'it says what is wrong: ' + JSON.stringify(r));
     assert.equal(JSON.stringify(await call('tak:state', wc)), was, 'nothing was replaced');
     assert.equal(T.credentials().summary.fingerprint, good.client.fingerprint, 'the old certificate still works');
   }
+});
+
+test('the dialogs: one at a time per window, and a file that needs a password is let go after a few tries', async () => {
+  freshStore('dialogs');
+  const wc = fakeWc(), other = fakeWc();
+  const pki = certs.pki({ san: [] });
+  const file = await packageFile(pki);
+  // a dialog that stays open: the next call from the same window is answered as a cancel, another window is not
+  const open = [];
+  T.set({ dialog: { showOpenDialog: () => new Promise(res => open.push(res)), showMessageBox: electron.dialog.showMessageBox } });
+  const first = ask('tak:import', wc);
+  await until(() => open.length === 1, 'the dialog to open');
+  assert.deepEqual(await ask('tak:import', wc), { canceled: true }, 'the second ask is answered, not stacked');
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'ca' }), { canceled: true });
+  assert.equal(open.length, 1, 'and no second dialog was opened');
+  const othersTurn = ask('tak:pick-cert', other, { kind: 'ca' });
+  await until(() => open.length === 2, 'another window to be let in');
+  open[1]({ canceled: true });
+  assert.deepEqual(await othersTurn, { canceled: true });
+  open[0]({ canceled: false, filePaths: [file] });
+  assert.equal((await first).ok, true);
+  T.set({ dialog: electron.dialog });
+  openAnswer = () => ({ canceled: true });
+
+  // a certificate that needs a password: five wrong ones and the bytes are let go ('gone', not 'expired')
+  freshStore('tries');
+  const locked = await certs.p12({ certs: [pki.client.certDer], key: pki.client.keyDer, password: 'other-one', legacy: true });
+  const lockedFile = path.join(TMP, 'tries.p12');
+  fs.writeFileSync(lockedFile, locked);
+  openAnswer = () => ({ canceled: false, filePaths: [lockedFile] });
+  assert.deepEqual(await ask('tak:pick-cert', wc, { kind: 'client' }), { needPassword: true });
+  for (let i = 0; i < 4; i++) assert.deepEqual(await ask('tak:unlock-cert', wc, { kind: 'client', password: 'no' }), { error: 'bad_password' }, 'try ' + i);
+  assert.deepEqual(await ask('tak:unlock-cert', wc, { kind: 'client', password: 'no' }), { error: 'gone' }, 'the fifth lets it go');
+  assert.equal(T.pending.size, 0);
+  assert.deepEqual(await ask('tak:unlock-cert', wc, { kind: 'client', password: 'other-one' }), { error: 'gone' }, 'and the right one comes too late');
+  assert.deepEqual(await ask('tak:unlock-cert', fakeWc(), { kind: 'client', password: 'x' }), { error: 'gone' }, 'nothing was ever picked');
+});
+
+test('a window may not ask to connect faster than it could use the answers', async () => {
+  freshStore('connects');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: ['127.0.0.1'] });
+  keep(pki);
+  const server = await faketak.start({ pki });
+  try {
+    // ten go through (each replacing the one before, as one link per window means), the rest are refused here
+    const codes = [], tokens = [];
+    for (let i = 0; i < 14; i++) {
+      const token = nextToken++;
+      tokens.push(token);
+      assert.deepEqual(await ask('tak:connect', wc, { token, host: '127.0.0.1', port: server.port }), { ok: true });
+      const st = await statusOf(wc, token);
+      codes.push(st.state === 'open' ? 'open' : st.code);
+    }
+    assert.deepEqual(codes, Array(10).fill('open').concat(Array(4).fill('FAILED')), 'got ' + codes.join(','));
+    // the link that was running when the limit bit is still open, under the token it was made with
+    const link = T.links.get(wc.id);
+    assert.ok(link, 'nothing that was open was closed');
+    assert.equal(link.token, tokens[9]);
+    // the page holds a newer token than the link ever got: asking to disconnect with it still closes it
+    await ask('tak:disconnect', wc, tokens[13]);
+    assert.equal(T.links.get(wc.id), undefined, 'a token newer than the link\'s closes it');
+    // another window has its own ten
+    const fresh = fakeWc();
+    const token = nextToken++;
+    await ask('tak:connect', fresh, { token, host: '127.0.0.1', port: server.port });
+    assert.equal((await statusOf(fresh, token)).state, 'open');
+    await ask('tak:disconnect', fresh, token);
+  } finally { await server.close(); }
 });
 
 test('config.pref is read once from front to back, entities and all', () => {
@@ -221,6 +293,58 @@ test('config.pref is read once from front to back, entities and all', () => {
   assert.equal(T.prefEntries(many).get('connectString0'), '10.0.0.5:8089:ssl');
   assert.equal(T.prefEntries('x'.repeat(200000) + entry('connectString0', '1.1.1.1:1:ssl')).size, 0, 'past 64 KB is not read');
   assert.ok(Date.now() - started < 2000, 'it does not get slower the more entries there are');
+  // an entry that closes itself must not swallow the one after it, and may carry its value as an attribute
+  const closed = T.prefEntries('<preferences><entry key="enabled0" value="true"/>' + entry('connectString0', '9.9.9.9:8089:ssl') + '</preferences>');
+  assert.equal(closed.get('enabled0'), 'true');
+  assert.equal(closed.get('connectString0'), '9.9.9.9:8089:ssl', 'the next entry is still read');
+  // a password is taken as it stands; everything else loses the layout's white space
+  const spaced = T.prefEntries(entry('clientPassword0', '  two words  ') + entry('description0', '\n  Team  \n'));
+  assert.equal(spaced.get('clientPassword0'), '  two words  ');
+  assert.equal(spaced.get('description0'), 'Team');
+});
+
+test('a connection package whose passwords are not the ones it says', async () => {
+  freshStore('passwords');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: [] });
+  // the entry says one thing, the files another: the default and no password at all are tried as well
+  for (const [pw, named] of [['atakatak', 'wrong-one'], ['', 'wrong-one']]) {
+    T.reset();
+    T.set({ file: store });
+    const file = await packageFile(pki, { password: pw, named });
+    openAnswer = () => ({ canceled: false, filePaths: [file] });
+    const r = await ask('tak:import', wc);
+    assert.equal(r.ok, true, 'password ' + JSON.stringify(pw) + ': ' + JSON.stringify(r));
+    assert.equal(r.state.client.subject, 'user1');
+  }
+});
+
+test('what the system calls encryption but is not, and a certificate that cannot be decrypted any more', async () => {
+  freshStore('backend');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: [] });
+  // Linux without a keyring: Electron says encryption is available and then uses a key out of Chromium's source
+  backend = 'basic_text';
+  assert.equal((await call('tak:state', wc)).canEncrypt, false);
+  keep(pki);
+  assert.equal((await call('tak:state', wc)).kept, false, 'nothing of the client goes on disk');
+  assert.ok(!onDisk().includes('"client"'));
+  assert.ok(T.credentials(), 'it works for this session');
+  // a real backend: it is stored, and the file is the owner's alone
+  backend = 'gnome_libsecret';
+  T.reset();
+  T.set({ file: store });
+  keep(pki);
+  assert.equal((await call('tak:state', wc)).kept, true);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(store).mode & 0o077, 0, 'nobody else may read it');
+  // the system's key is gone (another machine, another account): the page is told there is no certificate
+  const kept = JSON.parse(onDisk());
+  kept.client.enc = Buffer.from('not what safeStorage wrote').toString('base64');
+  fs.writeFileSync(store, JSON.stringify(kept));
+  const st = await ask('tak:state', wc);
+  assert.equal(st.client, null);
+  assert.equal(st.kept, false);
+  assert.equal(T.credentials(), null);
 });
 
 test('the two test hooks work only while the app is not packaged', async () => {
@@ -257,6 +381,9 @@ test('no certificate, a client certificate that has expired, and a CA that is no
     const other = certs.pki({ san: ['127.0.0.1'] });
     assert.deepEqual(T.keepCa([other.root.certDer]), { ok: true });
     assert.equal((await connect(wc, server)).status.code, 'UNTRUSTED');
+    // a chain that leads nowhere leaves nothing to confirm: a fingerprint never stands in for the CA
+    assert.equal(T.refused.size, 0);
+    assert.deepEqual(await ask('tak:confirm-pin', wc, { host: '127.0.0.1', port: server.port }), { error: 'nothing_to_confirm' });
     // the server's own CA: the link opens, the client certificate is the one it sent
     keep(pki);
     const up = await connect(wc, server);
@@ -289,6 +416,14 @@ test('a client certificate the server refuses: an alert says so, a bare close is
   assert.equal(T.closeCode('CERT_HAS_EXPIRED'), 'SERVER_CERT_EXPIRED');
   assert.equal(T.closeCode('CERT_SIGNATURE_FAILURE'), 'UNTRUSTED');
   assert.equal(T.closeCode('ERR_SOMETHING_NEW'), 'FAILED');
+  assert.equal(T.closeCode('ERR_SSL_TLSV1_ALERT_HANDSHAKE_FAILURE'), 'FAILED', 'it says nothing about why');
+  assert.equal(T.closeCode('CLOSED'), 'CLOSED');
+  // the table is looked up by a code, and holds nothing it did not put there
+  ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'].forEach(k => assert.equal(T.closeCode(k), 'FAILED', k));
+  // a server certificate past its date is that, however it is worded
+  assert.equal(T.closeCode('CERT_HAS_EXPIRED'), 'SERVER_CERT_EXPIRED');
+  assert.equal(T.closeCode('certificate has expired'), 'FAILED', 'a message is not a code');
+  assert.equal(T.closeCode('ERR_SSL_TLSV1_ALERT_CERTIFICATE_EXPIRED'), 'CLIENT_REJECTED', 'that alert is about ours');
 
   freshStore('rejected');
   const wc = fakeWc();
@@ -304,8 +439,9 @@ test('a client certificate the server refuses: an alert says so, a bare close is
     const code = r.status.state === 'open'
       ? (await until(() => wc.sent.find(s => s[0] === 'tak:status' && s[1] === r.token && s[2].state === 'closed'), 'the close'))[2].code
       : r.status.code;
-    assert.ok(['CLIENT_REJECTED', 'RESET', 'CLOSED'].includes(code), 'got ' + code);
+    assert.ok(['RESET', 'CLOSED'].includes(code), 'the link breaking is all this server tells us: ' + code);
     assert.equal(server.errors.length, 1, 'the server refused it');
+    assert.equal(server.received.length, 0, 'nothing was sent over it');
   } finally { await server.close(); }
 });
 
@@ -368,6 +504,17 @@ test('a CA file must hold a CA, and a client file a key that belongs to its cert
   assert.equal((await T.readCertFile(pki.root.certDer, '')).certs.length, 1);
   assert.deepEqual(await T.readCertFile(Buffer.alloc(0), ''), { error: 'bad_file' });
   assert.deepEqual(await T.readCertFile(Buffer.alloc(2 << 20), ''), { error: 'bad_file' });
+  // only the certificates that are CAs are kept, and the page is shown those same ones
+  freshStore('cafilter');
+  assert.deepEqual(T.keepCa([pki.root.certDer, pki.client.certDer]), { ok: true });
+  const stored = JSON.parse(onDisk());
+  assert.equal(stored.ca.summaries.length, 1);
+  assert.equal(stored.ca.summaries[0].fingerprint, pki.root.fingerprint);
+  assert.equal((stored.ca.pem.match(/BEGIN CERTIFICATE/g) || []).length, 1, 'and the socket is given the same one');
+  // a file that cannot be read at all is not "too large"
+  const gone = fakeWc();
+  openAnswer = () => ({ canceled: false, filePaths: [path.join(TMP, 'not-here-at-all.p12')] });
+  assert.deepEqual(await ask('tak:pick-cert', gone, { kind: 'ca' }), { error: 'bad_file' });
   // a file that is neither: it says so at once, rather than asking for a password it has no use for
   const wc = fakeWc();
   const notACert = path.join(TMP, 'notes.txt');
@@ -468,6 +615,10 @@ test('the fingerprint hook stands in for the dialog, and only while the app is n
       process.env.GENGIS_TAK_TEST_PIN = pki.server.fingerprint;
       assert.deepEqual(await ask('tak:confirm-pin', wc, { host: '127.0.0.1', port: server.port }), { ok: true });
       assert.equal(dialogCalls.filter(c => c.kind === 'message').length, 0, 'no dialog was shown');
+      assert.equal(T.refused.size, 0, 'once it is the pin there is nothing left to confirm');
+      // a packaged app ignores the hook: a fresh refusal (the pin is now another certificate's) goes to the user
+      T.keepPin('127.0.0.1', server.port, 'AA:BB:CC');
+      assert.equal((await connect(wc, server)).status.code, 'PIN_CHANGED');
       packaged = true;
       messageAnswer = () => ({ response: 1 });
       assert.deepEqual(await ask('tak:confirm-pin', wc, { host: '127.0.0.1', port: server.port }), { canceled: true });
@@ -479,11 +630,10 @@ test('the fingerprint hook stands in for the dialog, and only while the app is n
 /* ---------- the stream ---------- */
 function fakeLink() {
   const got = [];
-  return {
+  return Object.assign(T.framing(), {
     got, token: 1, sender: { isDestroyed: () => false, send: (...a) => got.push(a) },
-    buf: Buffer.alloc(0), pos: 0, start: -1, depth: 0, skipping: false,
     pending: [], bytes: 0, dropped: 0, flushTimer: null
-  };
+  });
 }
 const evTxt = (uid, extra) => '<event version="2.0" uid="' + uid + '" type="a-f-G"><point lat="1" lon="2"/><detail>' + (extra || '') + '</detail></event>';
 const chunksOf = (text, size) => {
@@ -551,6 +701,165 @@ test('an <event tag ending exactly at a read\'s boundary is counted once, and th
   assert.equal(link.dropped, 0);
 });
 
+// Things a stream can hold that a search for '</event>' gets wrong. For each: what the reader should hand over,
+// and then a good event, which must arrive whatever came before it.
+const GOOD = evTxt('good');
+const ODD = [
+  ['an event that closes itself', '<event uid="solo" type="a-f-G"/>', ['<event uid="solo" type="a-f-G"/>']],
+  ['one with a space before the slash', '<event uid="solo2" type="a-f-G" />', ['<event uid="solo2" type="a-f-G" />']],
+  ['a self-closing event inside another', '<event uid="o" type="u-d-f-m"><detail><event uid="i" type="a-f-G"/></detail></event>',
+    ['<event uid="o" type="u-d-f-m"><detail><event uid="i" type="a-f-G"/></detail></event>']],
+  ['"<event" inside a comment', '<event uid="c1" type="a-f-G"><detail><!-- <event uid="ghost"> and </event> --></detail></event>',
+    ['<event uid="c1" type="a-f-G"><detail><!-- <event uid="ghost"> and </event> --></detail></event>']],
+  ['a comment between events', '<!-- <event uid="ghost"></event> -->' + GOOD, [GOOD]],
+  ['"</event>" inside CDATA', '<event uid="c2" type="a-f-G"><detail><remarks><![CDATA[</event> <event uid="ghost">]]></remarks></detail></event>',
+    ['<event uid="c2" type="a-f-G"><detail><remarks><![CDATA[</event> <event uid="ghost">]]></remarks></detail></event>']],
+  ['a close tag with a space in it', '<event uid="sp" type="a-f-G"><detail/></event >', ['<event uid="sp" type="a-f-G"><detail/></event >']],
+  ['"</event" in an attribute value', '<event uid="a&lt;/event&gt;" type="a-f-G" note="</event>"><detail/></event>',
+    ['<event uid="a&lt;/event&gt;" type="a-f-G" note="</event>"><detail/></event>']],
+  ['a declaration inside an unfinished event', '<event uid="cut" type="a-f-G"><detail><?xml version="1.0"?>' + GOOD, [GOOD]],
+  ['a stray close tag', '</event>' + GOOD, [GOOD]],
+  ['a doctype', '<!DOCTYPE event [<!ENTITY x "y">]>' + GOOD, [GOOD]],
+  ['an element that starts like one', '<events><eventually/></events>' + GOOD, [GOOD]]
+];
+
+test('a stream that is not a tidy row of events: none of it silences the link', () => {
+  ODD.forEach(([what, text, expected]) => {
+    // in one read
+    let link = fakeLink();
+    assert.deepEqual(framed(link, [text]), expected, what);
+    assert.deepEqual(framed(link, [GOOD]), [GOOD], what + ': the next event still arrives');
+    assert.equal(link.depth, 0, what + ': nothing is left open');
+    // and cut at every byte
+    for (let at = 1; at < text.length; at++) {
+      link = fakeLink();
+      const out = framed(link, [text.slice(0, at), text.slice(at)]);
+      assert.deepEqual(out, expected, what + ', cut at ' + at);
+      assert.deepEqual(framed(link, [GOOD]), [GOOD], what + ', cut at ' + at + ': the next event still arrives');
+    }
+  });
+});
+
+test('tag names that are nearly "event", and tags that are nonsense, end where they should', () => {
+  // The '>' that ends such a tag must end it for the reader too: if it does not, everything after is swallowed.
+  // (none of these is an event tag: '<event>' opens one and '</event>' closes one, which is tried elsewhere)
+  const odd = ['<e>', '<ev>', '<even>', '</e>', '</ev>', '</even>', '<>', '</>', '<!x>', '<eventx>', '</eventx>', '</event>'];
+  odd.forEach(tag => {
+    const link = fakeLink();
+    assert.deepEqual(framed(link, [tag + GOOD]), [GOOD], tag + ' before an event');
+    if (tag !== '</event>') {
+      const link2 = fakeLink();
+      assert.deepEqual(framed(link2, ['<event uid="w" type="a-f-G"><detail>' + tag + '</detail></event>']),
+        ['<event uid="w" type="a-f-G"><detail>' + tag + '</detail></event>'], tag + ' inside an event');
+    }
+    // and byte by byte
+    const text = tag + GOOD;
+    for (let at = 1; at < text.length; at++) {
+      const l = fakeLink();
+      assert.deepEqual(framed(l, [text.slice(0, at), text.slice(at)]), [GOOD], tag + ' cut at ' + at);
+    }
+  });
+});
+
+// A reference that is allowed to be slow and simple: it works on the whole text at once, with no state to carry
+// between reads, and is what the reader has to agree with for any way of cutting the stream up.
+function reference(text) {
+  const out = [];
+  let at = 0, depth = 0, start = -1;
+  while (at < text.length) {
+    if (text.startsWith('<!--', at)) { const e = text.indexOf('-->', at); at = e < 0 ? text.length : e + 3; continue; }
+    if (text.startsWith('<![CDATA[', at)) { const e = text.indexOf(']]>', at); at = e < 0 ? text.length : e + 3; continue; }
+    if (text[at] !== '<') { at++; continue; }
+    // the tag, to its '>', with quotes respected
+    let i = at + 1, quote = '';
+    while (i < text.length) {
+      const c = text[i++];
+      if (quote) { if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === '\'') { quote = c; continue; }
+      if (c === '>') break;
+      if (c === '<') { i--; break; }
+    }
+    if (i >= text.length && text[i - 1] !== '>') break;
+    const tag = text.slice(at, i);
+    if (/^<event[\s/>]/.test(tag)) {
+      if (/\/>$/.test(tag)) { if (!depth) out.push(tag); }
+      else { if (!depth) start = at; depth++; }
+    } else if (/^<\/event\s*>$/.test(tag)) {
+      if (depth && !--depth && start >= 0) { out.push(text.slice(start, i)); start = -1; }
+    }
+    at = i;
+  }
+  return out;
+}
+
+test('a stream put together at random is read as a plain reading of the whole text would read it', () => {
+  // (a fixed seed, so a failure can be looked at again)
+  let seed = 20261230;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const pick = list => list[rnd(list.length)];
+  const names = ['e', 'ev', 'even', 'event', 'eventx', 'detail', 'contact', 'remarks', 'link', '__group'];
+  const values = ['plain', 'with "quotes"', 'a < b', '</event>', 'caf\u00e9 \u2708', '', 'a\'b'];
+  function randomEvent(depth) {
+    const uid = 'u' + rnd(1000);
+    const bits = [];
+    for (let i = 0, n = rnd(4); i < n; i++) {
+      const what = rnd(10);
+      if (what === 0) bits.push('<!-- ' + pick(values) + ' <event uid="ghost"> -->');
+      else if (what === 1) bits.push('<![CDATA[' + pick(values) + ']]>');
+      else if (what === 2 && depth < 2) bits.push(randomEvent(depth + 1));
+      else {
+        const name = pick(names);
+        const attr = rnd(2) ? ' k="' + pick(values).replace(/[<&"]/g, '') + '"' : '';
+        bits.push(rnd(2) ? '<' + name + attr + '/>' : '<' + name + attr + '>' + pick(values).replace(/[<&]/g, '') + '</' + name + '>');
+      }
+    }
+    const inner = bits.join('');
+    if (!inner && rnd(3) === 0) return '<event uid="' + uid + '" type="a-f-G"' + (rnd(2) ? ' ' : '') + '/>';
+    return '<event uid="' + uid + '" type="a-f-G"><point lat="1" lon="2"/><detail>' + inner + '</detail></event' + (rnd(4) === 0 ? ' ' : '') + '>';
+  }
+  for (let round = 0; round < 60; round++) {
+    const parts = [];
+    for (let i = 0, n = 1 + rnd(4); i < n; i++) {
+      parts.push(randomEvent(0));
+      if (rnd(3) === 0) parts.push(pick(['\n', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', '  ', '<!-- between -->', '</event>', '<e>']));
+    }
+    const text = parts.join('');
+    const want = reference(text);
+    // read in pieces of a random size, and byte by byte
+    for (const size of [text.length, 1 + rnd(7), 3, 1]) {
+      const link = fakeLink();
+      const got = [];
+      for (let at = 0; at < text.length; at += size) got.push(...framed(link, [text.slice(at, at + size)]));
+      assert.deepEqual(got, want, 'round ' + round + ', pieces of ' + size + ': ' + JSON.stringify(text));
+      assert.equal(link.dropped, 0, 'round ' + round + ', pieces of ' + size);
+    }
+  }
+});
+
+test('what never ends is bounded too, and the reader finds its place again', () => {
+  const big = n => 'x'.repeat(n);
+  const cases = [
+    ['a comment that never ends', '<event uid="x" type="a-f-G"><detail><!-- ' + big(300 * 1024)],
+    ['a CDATA section that never ends', '<event uid="x" type="a-f-G"><detail><![CDATA[' + big(300 * 1024)],
+    ['a quote that is never closed', '<event uid="x" type="a-f-G" note="' + big(300 * 1024)],
+    ['a tag that never ends', '<event uid="x" type="a-f-G"><detail attr' + big(300 * 1024)],
+    ['an event that never ends', '<event uid="x" type="a-f-G"><detail>' + big(300 * 1024)]
+  ];
+  cases.forEach(([what, text]) => {
+    const link = fakeLink();
+    // nothing comes out of it, it is counted once, and the reader holds no more than the cap allows
+    assert.deepEqual(framed(link, chunksOf(text, 65536)), [], what);
+    assert.equal(link.dropped, 1, what);
+    assert.ok(link.buf.length <= 65536, what + ': memory is bounded (' + link.buf.length + ')');
+    // after it, the reader waits for a point it can trust: a declaration, or an event with a uid
+    assert.deepEqual(framed(link, ['<event uid="ignored-until-resync"']), [], what);
+    assert.deepEqual(framed(link, ['<?xml version="1.0"?>' + GOOD]), [GOOD], what + ': a declaration brings it back');
+    const other = fakeLink();
+    framed(other, chunksOf(text, 65536));
+    assert.deepEqual(framed(other, ['</detail></event>' + GOOD]), [GOOD], what + ': an event with a uid brings it back');
+  });
+});
+
 test('an event that is too large is dropped and counted, and the next one still arrives', () => {
   // just over the cap, and well over it, in one read and in many: the size that used to slip past was the one
   // that still fitted the reader's buffer
@@ -616,6 +925,8 @@ test('events reach the page in batches, with the number dropped', async () => {
 /* ---------- what the page sends ---------- */
 test('one event per send, written here: markup in a value cannot become markup', async () => {
   freshStore('send');
+  let at = 1000; // a clock of its own for the rate limits, so the bucket can be counted exactly
+  T.set({ tick: () => at });
   const wc = fakeWc();
   const pki = certs.pki({ san: ['127.0.0.1'] });
   const server = await faketak.start({ pki });
@@ -664,14 +975,25 @@ test('one event per send, written here: markup in a value cannot become markup',
     assert.deepEqual(await ask('tak:send', wc, { token: up.token, wire: huge }), { error: 'too_large' });
     assert.equal(server.received.length, 1, 'none of those reached the server');
 
-    // the rate limit: a burst goes, then it says so
-    let sent = 0, rated = 0;
-    for (let i = 0; i < 100; i++) {
-      const one = await call('tak:send', wc, { token: up.token, wire: { uid: 'burst-' + i, type: 'b-m-p-s-m', staleS: 60, lat: 1, lon: 2, detail: [] } });
-      if (one.ok) sent++; else if (one.error === 'rate') rated++;
-    }
-    assert.ok(sent >= 35 && sent <= 45, 'the burst that is allowed: ' + sent); // (one of the burst went above)
-    assert.equal(sent + rated, 100);
+    // The rate limit: the burst is exactly what the bucket holds. The wall clock is put back an hour at the same
+    // time, which must hand out nothing extra.
+    T.set({ now: () => Date.now() - 3600e3 });
+    const burst = async (n, uid, type) => {
+      let sent = 0, rated = 0, other = 0;
+      for (let i = 0; i < n; i++) {
+        const one = await call('tak:send', wc, { token: up.token, wire: { uid: uid + i, type: type || 'b-m-p-s-m', staleS: 60, lat: 1, lon: 2, detail: [] } });
+        if (one.ok) sent++; else if (one.error === 'rate') rated++; else other++;
+      }
+      return { sent, rated, other };
+    };
+    at += 60000; // (long enough for the bucket to be full again after everything tried above)
+    assert.deepEqual(await burst(100, 'burst-'), { sent: T.LIMITS.BURST, rated: 100 - T.LIMITS.BURST, other: 0 }, 'the burst the bucket holds');
+    at += 1000; // a second of waiting is worth exactly the rate
+    assert.deepEqual(await burst(30, 'later-'), { sent: T.LIMITS.RATE, rated: 30 - T.LIMITS.RATE, other: 0 });
+    at += 1000; // an event the page should not have sent costs a place in the bucket just the same
+    assert.deepEqual(await burst(20, 'nonsense-', 'b-t-f'), { sent: 0, rated: 0, other: 20 });
+    assert.deepEqual(await burst(5, 'after-nonsense-'), { sent: 0, rated: 5, other: 0 }, 'nonsense is paid for too');
+    T.set({ tick: null, now: () => Date.now() });
     await ask('tak:disconnect', wc, up.token);
     assert.deepEqual(await ask('tak:send', wc, { token: up.token, wire: { uid: 'u', type: 'b-m-p-s-m', staleS: 60, lat: 1, lon: 2, detail: [] } }), { error: 'closed' });
   } finally { await server.close(); }
@@ -688,6 +1010,16 @@ test('the detail the page hands over is checked name by name', () => {
   assert.ok(!one.xml.includes('bad key'));
   assert.ok(!one.xml.includes('script'));
   assert.ok(one.xml.includes('<track course="90" speed="3"/>'));
+  // an event inside an event is what the framing is built on: the page may not write one, nor set namespaces
+  const sneaky = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [
+    { name: 'event', attrs: { uid: 'ghost' }, kids: [], text: '' },
+    { name: 'EVENT', attrs: {}, kids: [], text: '' },
+    { name: 'detail', attrs: { xmlns: 'http://example', 'xmlns:x': 'http://example', 'xmlns-ok': 'yes' }, kids: [], text: '' }
+  ] }, at);
+  assert.equal((sneaky.xml.match(/<event/g) || []).length, 1, 'one event, as always');
+  assert.ok(!/ghost/.test(sneaky.xml));
+  assert.ok(!/xmlns="/i.test(sneaky.xml) && !/xmlns:/i.test(sneaky.xml));
+  assert.ok(sneaky.xml.includes('<detail xmlns-ok="yes"/>'), 'an ordinary name that starts the same is fine');
   assert.ok(one.xml.includes('time="2026-12-30T12:00:00.000Z"'));
   // too deep and too many: the rest is left out, nothing throws
   let deep = { name: 'a', attrs: {}, kids: [], text: '' }, tip = deep;
@@ -733,11 +1065,74 @@ test('the keepalive ping is off until it is switched on, and carries no position
     assert.deepEqual(await ask('tak:ping', wc, { token: up.token, on: false }), { ok: true });
     await sleep(150);
     assert.equal(server.received.length, 0, 'nothing is sent on its own');
+    // switched on, with its interval shortened for the test: the server gets one, and only then
+    T.set({ pingMs: 120 });
     assert.deepEqual(await ask('tak:ping', wc, { token: up.token, on: true }), { ok: true });
     const link = T.links.get(wc.id);
     assert.ok(link.pingTimer, 'a timer is running');
     assert.match(link.pingUid, /^[0-9a-f]{16}-ping$/);
+    assert.equal(server.received.length, 0, 'the first one is an interval later, not at once');
+    const beat = await until(() => server.received[0], 'a ping at the server');
+    assert.match(beat, /type="t-x-c-t"/);
+    assert.match(beat, /<point lat="0\.0000000" lon="0\.0000000" hae="9999999\.0" ce="9999999\.0" le="9999999\.0"\/>/);
+    assert.ok(beat.includes(link.pingUid));
+    assert.ok(!/<detail>[^<]/.test(beat), 'it says nothing else');
+    // switched off again, nothing more is sent
+    assert.deepEqual(await ask('tak:ping', wc, { token: up.token, on: false }), { ok: true });
+    const was = server.received.length;
+    await sleep(300);
+    assert.equal(server.received.length, was);
+    // the page may not send that type itself
+    assert.deepEqual(await ask('tak:send', wc, { token: up.token, wire: { uid: 'u', type: 't-x-c-t', staleS: 60, lat: 0, lon: 0, detail: [] } }), { error: 'bad_event' });
+    T.set({ pingMs: 0 });
     await ask('tak:disconnect', wc, up.token);
+  } finally { await server.close(); }
+});
+
+test('a server that closes the connection says so, and a reconnect still asks about a changed certificate', async () => {
+  freshStore('closed');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: ['127.0.0.1'] });
+  const server = await faketak.start({ pki });
+  try {
+    keep(pki);
+    const up = await connect(wc, server);
+    assert.equal(up.status.state, 'open');
+    server.dropAll(); // the server ends it, with no error for the client to read
+    const closed = await until(() => wc.sent.find(s => s[0] === 'tak:status' && s[1] === up.token && s[2].state === 'closed'), 'the close');
+    assert.ok(['CLOSED', 'RESET'].includes(closed[2].code), 'got ' + closed[2].code);
+    // This address's certificate was confirmed once: the pin is the one stored for it.
+    T.keepPin('127.0.0.1', server.port, pki.server.fingerprint);
+    const port = server.port;
+    await server.close();
+    // The administrator hands out a new package, with another CA. The pin is not dropped by importing it, so the
+    // new server's certificate is something the user has to look at.
+    const other = certs.pki({ san: ['127.0.0.1'] });
+    const file = await packageFile(other, { connect: '127.0.0.1:' + port + ':ssl' });
+    openAnswer = () => ({ canceled: false, filePaths: [file] });
+    assert.equal((await ask('tak:import', wc)).ok, true);
+    assert.equal(JSON.parse(onDisk()).pins['127.0.0.1:' + port], pki.server.fingerprint, 'importing a package drops no pin');
+    const next = await faketak.start({ pki: other, port });
+    try {
+      const again = await connect(wc, next);
+      assert.equal(again.status.code, 'PIN_CHANGED', 'the chain is good now, but the certificate is another');
+      assert.equal(again.status.peer.fingerprint, other.server.fingerprint);
+    } finally { await next.close(); }
+  } finally { await server.close(); }
+});
+
+test('a certificate that may only be a client is not accepted as a server', async () => {
+  freshStore('eku');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: ['127.0.0.1'] });
+  // the same CA, the right name, but a certificate issued for a client
+  const asServer = certs.issue({ cn: 'takserver', san: ['127.0.0.1'], ca: pki.root, eku: ['client'] });
+  const server = await faketak.start({ pki: Object.assign({}, pki, { server: asServer }) });
+  try {
+    keep(pki);
+    const r = await connect(wc, server);
+    assert.notEqual(r.status.state, 'open', 'it must not open');
+    assert.ok(['UNTRUSTED', 'FAILED', 'RESET', 'CLOSED'].includes(r.status.code), 'got ' + r.status.code);
   } finally { await server.close(); }
 });
 
@@ -815,10 +1210,18 @@ test('without the system\'s encryption the client is kept in memory only', async
 });
 
 /* ---------- nothing secret anywhere ---------- */
-test('no reply and no status ever holds a password, a path, a key or a raw error', () => {
-  const text = JSON.stringify(replies);
-  ['atakatak', 'BEGIN', 'PRIVATE KEY', TMP, TMP.replace(/\\/g, '/'), '.p12', 'ENOENT', 'ECONNREFUSED', 'self signed'].forEach(secret => {
-    assert.ok(!text.includes(secret), 'a reply holds ' + secret);
-  });
-  assert.ok(replies.length > 30, 'the replies of the whole suite were looked at: ' + replies.length);
+test('nothing the page was ever told holds a password, a path, a key or a raw error', () => {
+  // Every reply of the whole suite, and every event and status message sent to any of its pages, whatever order
+  // the tests ran in.
+  const text = JSON.stringify(replies) + JSON.stringify(allSent);
+  const secrets = ['atakatak', 'other-one', 'BEGIN', 'PRIVATE KEY', TMP, TMP.replace(/\\/g, '/'), '.p12', 'config.pref',
+    'ENOENT', 'ECONNREFUSED', 'ERR_SSL', 'self signed', 'certificate signature failure', 'mac verify'];
+  secrets.forEach(secret => assert.ok(!text.includes(secret), 'the page was told ' + secret));
+  // every close code that crossed is one of the fixed list
+  const codes = allSent.filter(a => a[0] === 'tak:status' && a[2] && a[2].state === 'closed').map(a => a[2].code);
+  const known = ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED',
+    'CLIENT_REJECTED', 'NOT_TLS', 'REFUSED', 'NOT_FOUND', 'TIMEOUT', 'UNREACHABLE', 'RESET', 'BACKGROUND', 'CLOSED', 'FAILED'];
+  codes.forEach(code => assert.ok(known.includes(code), 'a close code of its own: ' + code));
+  assert.ok(replies.length > 60, 'the replies of the whole suite were looked at: ' + replies.length);
+  assert.ok(codes.length > 10, 'and the statuses: ' + codes.length);
 });

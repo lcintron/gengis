@@ -110,6 +110,23 @@ test('hostile files: truncated at every byte, lengths lying, nonsense - three co
   assert.ok(Date.now() - started < 60000, 'none of it hangs');
 });
 
+test('the MAC may be SHA-1, SHA-256, SHA-384 or SHA-512', async () => {
+  const pki = certs.pki({ san: [] });
+  for (const mac of ['sha1', 'sha256', 'sha384', 'sha512']) {
+    const file = await certs.p12({ certs: [pki.client.certDer], key: pki.client.keyDer, password: 'atakatak', mac });
+    const r = await p12.read(file, 'atakatak');
+    assert.equal(r.macOk, true, mac);
+    assert.equal(r.certs.length, 1, mac);
+    assert.ok(r.key, mac);
+    await assert.rejects(p12.read(file, 'wrong'), e => e.code === 'bad_password', mac);
+  }
+  // the block size each hash derives with (RFC 7292): 512 bits for the first two, 1024 for the others
+  assert.deepEqual(T.HASHES.sha1, { v: 64, u: 20 });
+  assert.deepEqual(T.HASHES.sha256, { v: 64, u: 32 });
+  assert.deepEqual(T.HASHES.sha384, { v: 128, u: 48 });
+  assert.deepEqual(T.HASHES.sha512, { v: 128, u: 64 });
+});
+
 test('iteration counts and time are capped', async () => {
   const salt = Buffer.from('12345678');
   await assert.rejects(T.kdf('sha1', T.bmp('x'), salt, 300000, 1, 5, { until: Date.now() + 10000 }), e => e.code === 'unsupported');
@@ -130,6 +147,10 @@ test('PEM text: certificates, a key, a DER certificate as it is', () => {
   assert.equal(der.certs.length, 1);
   assert.equal(der.key, null);
   assert.throws(() => p12.pem('nothing to see here'), e => e.code === 'bad_file');
+  // a text full of beginnings that never end is read once, not once per beginning
+  const started = Date.now();
+  assert.throws(() => p12.pem('-----BEGIN CERTIFICATE-----\n'.repeat(20000)), e => e.code === 'bad_file');
+  assert.ok(Date.now() - started < 2000, 'reading PEM does not get slower and slower');
   // an encrypted PEM key needs its password, and says so
   const locked = crypto.createPrivateKey(pki.client.keyPem).export({ format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: 'secret' });
   assert.throws(() => p12.pem(pki.client.certPem + locked), e => e.code === 'bad_password');

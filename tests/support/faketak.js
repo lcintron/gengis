@@ -50,6 +50,7 @@ async function start(o) {
     sock.on('error', () => {});
     sock.on('close', () => api.sockets.delete(sock));
     if (opts.greeting) sock.write(opts.greeting);
+    if (opts.onConnect) opts.onConnect(sock);
   });
   server.on('tlsClientError', err => { api.errors.push(err.code || err.message); });
   await new Promise((res, rej) => {

@@ -5,6 +5,12 @@
  * ever sees a summary (subject, issuer, expiry, SHA-256 fingerprint), never a path, a password, a key or a raw
  * error message.
  *
+ * The client certificate is sent to the server during the handshake, which is before this side has judged the
+ * server's own certificate: that is how TLS client certificates work, here as in ATAK and every other TAK client.
+ * A server that asks for it therefore learns which certificate GenGIS holds even when the connection is then
+ * refused. Nothing else is sent before the chain, the name or the pin have been accepted. TLS 1.2 is the floor;
+ * 1.3 is used whenever the server has it, as Node negotiates by default.
+ *
  * The chain is always checked against the user's own CA (never rejectUnauthorized: false). TAK Server's own
  * certificates carry the name makeCert.sh gave them ("takserver"), so a client connecting by address usually sees
  * a name mismatch: then the connection stops, the page says so, and the user confirms the server's fingerprint in
@@ -40,15 +46,18 @@ const NAME_OK = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 const PKG_ENTRIES = 64, PKG_ENTRY = 1 << 20, PKG_TOTAL = 4 << 20; // a connection package
 const MAX_CERT_FILE = 1 << 20;
 const HOLD_MS = 5 * 60 * 1000;   // how long the bytes of a file that needs a password stay in memory
-const PING_MS = 30000;
+const PING_MS = 30000;          // the keepalive ping, once it is switched on (the first one a full interval later)
+const MAX_CONNECTS = 10, CONNECTS_PER_S = 1; // connect attempts a window may hold, and how fast they come back
 const UNKNOWN = 9999999;         // what CoT writes for an unknown height or error (point.xsd)
 
 // The types the page may send. Anything else (protocol negotiation, chat, file transfer) is refused here.
 const TYPE_OK = [/^a-[a-z.]-[A-Za-z0-9-]{1,60}$/, /^b-m-[pr](-[A-Za-z0-9]+){0,5}$/, /^u-d-[a-z]+(-[a-z]+){0,2}$/, /^u-rb-a$/, /^t-x-d-d$/];
 const HOW_OK = /^[a-z](-[a-z]){0,5}$/;
 
-// Why a link closed. The raw code never reaches the page: unknown ones are FAILED.
-const CLOSE_CODE = {
+// Why a link closed. The raw code never reaches the page: unknown ones are FAILED. (No prototype: a code of
+// 'constructor' or 'toString' must not find anything.)
+const CLOSE_CODE = Object.assign(Object.create(null), {
+  CLOSED: 'CLOSED', END: 'CLOSED',
   ECONNREFUSED: 'REFUSED', ENOTFOUND: 'NOT_FOUND', EAI_AGAIN: 'NOT_FOUND', ETIMEDOUT: 'TIMEOUT', TIMEOUT: 'TIMEOUT',
   EHOSTUNREACH: 'UNREACHABLE', ENETUNREACH: 'UNREACHABLE', EHOSTDOWN: 'UNREACHABLE', ENETDOWN: 'UNREACHABLE',
   ECONNRESET: 'RESET', EPIPE: 'RESET', ECONNABORTED: 'RESET',
@@ -58,11 +67,13 @@ const CLOSE_CODE = {
   CERT_SIGNATURE_FAILURE: 'UNTRUSTED', CERT_REJECTED: 'UNTRUSTED', CERT_REVOKED: 'UNTRUSTED', CERT_CHAIN_TOO_LONG: 'UNTRUSTED',
   CERT_HAS_EXPIRED: 'SERVER_CERT_EXPIRED', CERT_NOT_YET_VALID: 'SERVER_CERT_EXPIRED',
   ERR_TLS_CERT_ALTNAME_INVALID: 'NAME_MISMATCH'
-};
+});
 function closeCode(code) {
   const c = String(code || '');
   if (CLOSE_CODE[c]) return CLOSE_CODE[c];
-  if (/ALERT_(UNKNOWN_CA|BAD_CERTIFICATE|CERTIFICATE_(REQUIRED|UNKNOWN|EXPIRED|REVOKED)|DECRYPT_ERROR|HANDSHAKE_FAILURE)/.test(c)) return 'CLIENT_REJECTED';
+  // Only an alert that is plainly about a certificate is read as the server refusing ours. A plain
+  // handshake_failure says nothing about why, so it stays FAILED.
+  if (/ALERT_(UNKNOWN_CA|BAD_CERTIFICATE|CERTIFICATE_(REQUIRED|UNKNOWN|EXPIRED|REVOKED)|DECRYPT_ERROR)/.test(c)) return 'CLIENT_REJECTED';
   if (/WRONG_VERSION_NUMBER|PACKET_LENGTH_TOO_LONG|UNEXPECTED_MESSAGE|HTTP_REQUEST|UNSUPPORTED_PROTOCOL|EPROTO/.test(c)) return 'NOT_TLS';
   if (/CERT|SIGNATURE|ISSUER|SUBTREE|KEYUSAGE|PURPOSE/.test(c)) return 'UNTRUSTED'; // anything else the chain check says
   return 'FAILED';
@@ -73,17 +84,30 @@ function closeCode(code) {
 let env = { file: null, encryption: null, tls: null, dialog: null, now: () => Date.now() };
 const memory = { client: null }; // { certPem, keyPem } where the system offers no encryption: this session only
 const storeFile = () => env.file || path.join(app.getPath('userData'), 'tak.json');
-const canEncrypt = () => { try { return env.encryption ? env.encryption.isEncryptionAvailable() : safeStorage.isEncryptionAvailable(); } catch (e) { return false; } };
+// Whether the system really encrypts. On Linux without a keyring, Electron falls back to "basic_text", which is
+// a fixed key in the source of Chromium: that is not encryption, and the certificate stays in memory instead.
+function canEncrypt() {
+  const store = env.encryption || safeStorage;
+  try {
+    if (!store.isEncryptionAvailable()) return false;
+    if (store.getSelectedStorageBackend && store.getSelectedStorageBackend() === 'basic_text') return false;
+    return true;
+  } catch (e) { return false; }
+}
 const enc = s => (env.encryption || safeStorage).encryptString(s).toString('base64');
 const dec = s => (env.encryption || safeStorage).decryptString(Buffer.from(s, 'base64'));
 const theDialog = () => env.dialog || dialog;
 const theTls = () => env.tls || tls;
 const now = () => env.now();
+// A clock that only goes forward, for the rate limits: the wall clock can be put back while the app runs.
+const tick = () => (env.tick ? env.tick() : performance.now());
 function readStore() { try { return JSON.parse(fs.readFileSync(storeFile(), 'utf8')) || {}; } catch (e) { return {}; } }
 function writeStore(st) {
   // inPlace: a file that cannot be renamed over is written over rather than the certificate lost; an unreadable
   // one reads as nothing stored, which only means importing it again.
   files.writeAtomic(storeFile(), JSON.stringify(st, null, 1), { inPlace: true });
+  // The file holds the client certificate, encrypted: on a shared machine nobody else need even see it.
+  try { fs.chmodSync(storeFile(), 0o600); } catch (e) { /* Windows, or a file system without modes */ }
 }
 
 const PEM_LINES = der => '-----BEGIN CERTIFICATE-----\n' + Buffer.from(der).toString('base64').replace(/(.{64})/g, '$1\n').replace(/\n$/, '') + '\n-----END CERTIFICATE-----\n';
@@ -99,14 +123,17 @@ function summary(der) {
 
 function state() {
   const st = readStore();
-  const client = memory.client || st.client || null;
+  // A stored certificate that cannot be decrypted any more (the system's key is gone, another account, another
+  // machine) is no certificate: the page is told there is none, rather than shown one that cannot be used.
+  const usable = memory.client || (st.client && st.client.enc && readable(st.client.enc) ? st.client : null);
   return {
-    client: (client && client.summary) || null,
+    client: (usable && usable.summary) || null,
     ca: (st.ca && Array.isArray(st.ca.summaries) ? st.ca.summaries : []).slice(0, 16),
-    kept: !!(st.client && st.client.enc),
+    kept: !!(usable && !memory.client),
     canEncrypt: canEncrypt()
   };
 }
+const readable = text => { try { return !!JSON.parse(dec(text)).keyPem; } catch (e) { return false; } };
 
 // The PEM the socket needs, or null when something is missing.
 function credentials() {
@@ -137,7 +164,10 @@ function readyClient(certs, keyDer) {
 function readyCa(certs) {
   const good = certs.filter(der => { try { return new crypto.X509Certificate(der).ca; } catch (e) { return false; } });
   if (!good.length) return { error: 'bad_file' };
-  return { ca: { pem: certs.map(PEM_LINES).join(''), summaries: good.slice(0, 16).map(summary) } };
+  // Only the certificates that passed the check are kept, so that what the page shows and what the socket
+  // trusts are the same list.
+  const kept = good.slice(0, 16);
+  return { ca: { pem: kept.map(PEM_LINES).join(''), summaries: kept.map(summary) } };
 }
 // Both, or whichever of them was read, written in one go.
 function keep(parts) {
@@ -172,6 +202,7 @@ function forget() {
   memory.client = null;
   pending.clear();
   refused.clear();
+  attempts.clear();
   try { fs.unlinkSync(storeFile()); } catch (e) { writeStore({}); }
   return { ok: true };
 }
@@ -194,10 +225,11 @@ async function readCertFile(buf, password) {
 
 // The two passwords tried before the user is asked: none, and the documented default of the TAK tools.
 const TRY_PASSWORDS = ['', 'atakatak'];
-const pending = new Map(); // webContents id -> { kind, buf, at } : bytes of a file that needs a password
+const pending = new Map(); // webContents id -> { kind, buf, at, tries } : bytes of a file that needs a password
+const MAX_TRIES = 5;       // wrong passwords before the file is let go
 
 function hold(id, kind, buf) {
-  pending.set(id, { kind, buf, at: now() });
+  pending.set(id, { kind, buf, at: now(), tries: 0 });
   setTimeout(() => { const p = pending.get(id); if (p && now() - p.at >= HOLD_MS - 1) pending.delete(id); }, HOLD_MS).unref();
 }
 
@@ -262,17 +294,39 @@ function prefEntries(text) {
     if (open < 0) break;
     const tagEnd = src.indexOf('>', open);
     if (tagEnd < 0) break;
+    const tag = src.slice(open, tagEnd);
     at = tagEnd + 1;
-    const key = /\bkey="([^"]{1,64})"/.exec(src.slice(open, tagEnd));
-    const close = src.indexOf('</entry>', at);
+    const key = /\bkey="([^"]{1,64})"/.exec(tag);
     if (!key) continue;
-    const value = close < 0 || close - at > 1024 ? '' : src.slice(at, close);
-    if (!out.has(key[1])) out.set(key[1], unescapeXml(value).trim());
-    if (close >= 0) at = close + 8;
+    let value;
+    if (/\/$/.test(tag)) { // <entry key=".." value=".."/> : it has no text, and does not reach to the next </entry>
+      const inTag = /\bvalue="([^"]{0,1024})"/.exec(tag);
+      value = inTag ? inTag[1] : '';
+    } else {
+      const close = src.indexOf('</entry>', at);
+      value = close < 0 || close - at > 1024 ? '' : src.slice(at, close);
+      if (close >= 0) at = close + 8;
+    }
+    // A password is taken as it stands: spaces in one are part of it. Everything else is written by hand into a
+    // pretty-printed file, so its white space is layout.
+    if (!out.has(key[1])) out.set(key[1], /password/i.test(key[1]) ? unescapeXml(value) : unescapeXml(value).trim());
   }
   return out;
 }
 const baseName = p => String(p || '').split(/[\\/]/).pop().toLowerCase();
+
+// The password the package names, then the two that need no naming: the documented default, and none at all
+// (some packages leave the entry out, or hold a file that is not encrypted).
+async function readTried(buf, named) {
+  const tries = [];
+  [named, String(named || '').trim(), 'atakatak', ''].forEach(pw => { if (typeof pw === 'string' && !tries.includes(pw)) tries.push(pw); });
+  let last = { error: 'bad_file' };
+  for (const pw of tries) {
+    last = await readCertFile(buf, pw);
+    if (!last.error || last.error !== 'bad_password') return last;
+  }
+  return last;
+}
 
 // config.pref plus the two .p12 files it names. Stream 0 only: the others are another server's.
 async function readPackage(buf) {
@@ -305,9 +359,9 @@ async function readPackage(buf) {
   if (!caBuf || !clientBuf) return { error: 'bad_file' };
   // Both files are read and checked before either is kept: a package with a good truststore and a client
   // certificate that has expired (or whose password is wrong) leaves what was there untouched.
-  const caRead = await readCertFile(caBuf, value('caPassword0') || 'atakatak');
+  const caRead = await readTried(caBuf, value('caPassword0'));
   if (caRead.error) return { error: caRead.error };
-  const clientRead = await readCertFile(clientBuf, value('clientPassword0') || 'atakatak');
+  const clientRead = await readTried(clientBuf, value('clientPassword0'));
   if (clientRead.error) return { error: clientRead.error };
   const ca = readyCa(caRead.certs);
   if (ca.error) return { error: ca.error };
@@ -321,6 +375,15 @@ async function readPackage(buf) {
 const links = new Map();       // webContents id -> the open link
 const watched = new WeakSet(); // windows whose reload and close end their link
 const refused = new Map();     // 'host:port' -> the peer seen at the last refused handshake (for confirmPin)
+const attempts = new Map();    // webContents id -> { left, at }: how many connects this window has in hand
+// The same bucket as TakPlugin.java: ten to start with, one more every second.
+function tooMany(id) {
+  const t = tick();
+  const was = attempts.get(id) || { left: MAX_CONNECTS, at: t };
+  const left = Math.min(MAX_CONNECTS, was.left + ((t - was.at) / 1000) * CONNECTS_PER_S);
+  attempts.set(id, { left: Math.max(0, left - 1), at: t });
+  return left < 1;
+}
 const decoder = new TextDecoder('utf-8');
 
 const peerOf = cert => ({
@@ -340,14 +403,19 @@ function close(id, only, code, peer) {
 }
 
 function open(wc, { token, host, port }) {
+  // Asked before anything is given up: a page that asks faster than its own reconnect ever would is told no, and
+  // the link it already has keeps running.
+  if (tooMany(wc.id)) {
+    setImmediate(() => { if (!wc.isDestroyed()) wc.send('tak:status', token, { state: 'closed', code: 'FAILED' }); });
+    return { ok: true };
+  }
   const quiet = links.get(wc.id);
   if (quiet) { quiet.quiet = true; close(wc.id, quiet); } // one link per window, and no status event for the old one
-  const link = {
-    token, sender: wc, host, port, sock: null, closed: false, open: false,
-    buf: Buffer.alloc(0), pos: 0, start: -1, depth: 0, skipping: false,
+  const link = Object.assign(framing(), {
+    token, sender: wc, host, port, sock: null, closed: false, open: false, paused: false,
     pending: [], bytes: 0, dropped: 0, flushTimer: null, pingTimer: null, timer: null,
-    peer: null, why: '', pinned: false, bucket: BURST, filled: now()
-  };
+    peer: null, why: '', pinned: false, bucket: BURST, filled: tick()
+  });
   links.set(wc.id, link);
   const creds = credentials();
   if (!creds) { setImmediate(() => close(wc.id, link, 'NO_CERT')); return { ok: true }; }
@@ -384,8 +452,11 @@ function open(wc, { token, host, port }) {
     // handshake, and that is what it stays.
     const why = link.open ? (mapped === 'CLIENT_REJECTED' || mapped === 'CLOSED' ? mapped : 'RESET') : (link.why || mapped);
     const peer = !link.open && (why === 'NAME_MISMATCH' || why === 'PIN_CHANGED') && link.peer ? link.peer : null;
-    // What confirmPin shows, kept in memory only: the certificate the server sent at this refused handshake.
+    // What confirmPin shows, kept in memory only: the certificate the server sent at this refused handshake. A
+    // later refusal replaces it; a chain that does not lead to the user's CA leaves nothing to confirm (a
+    // fingerprint must never stand in for the CA); a network failure leaves the question as it was.
     if (peer) refused.set(pinKey(host, port), { peer, why, before: pin });
+    else if (why === 'UNTRUSTED' || why === 'SERVER_CERT_EXPIRED') refused.delete(pinKey(host, port));
     flush();
     close(wc.id, link, why, peer);
   }
@@ -408,6 +479,7 @@ function open(wc, { token, host, port }) {
     }
     link.peer = seen;
     link.open = true;
+    refused.delete(pinKey(host, port)); // the handshake went through: there is nothing left to confirm
     if (!link.sender.isDestroyed()) link.sender.send('tak:status', token, { state: 'open', peer: seen, pinned: !!pin });
   });
   sock.on('data', chunk => { if (!link.closed) frame(link, chunk); });
@@ -420,6 +492,9 @@ function open(wc, { token, host, port }) {
 // is dropped oldest first and counted, so a busy picture cannot fill this process's memory.
 function flushTo(link) {
   link.flushTimer = null;
+  // The page gives no sign that it has taken a batch, so reading starts again with the next one rather than when
+  // the page says it is ready. That is as much backpressure as a window can give.
+  if (link.paused) { link.paused = false; try { link.sock.resume(); } catch (e) { /* closed */ } }
   if (!link.pending.length && !link.dropped) return;
   const events = link.pending.map(b => decoder.decode(b));
   const dropped = link.dropped;
@@ -429,6 +504,11 @@ function flushTo(link) {
 function deliver(link, bytes) {
   link.pending.push(bytes);
   link.bytes += bytes.length;
+  // More than a batch's worth is waiting: stop taking the server's bytes before anything has to be thrown away.
+  if (!link.paused && link.sock && (link.pending.length > MAX_PENDING_EVENTS / 4 || link.bytes > MAX_PENDING_BYTES / 4)) {
+    link.paused = true;
+    try { link.sock.pause(); } catch (e) { link.paused = false; }
+  }
   while (link.pending.length > MAX_PENDING_EVENTS || (link.bytes > MAX_PENDING_BYTES && link.pending.length > 1)) {
     link.bytes -= link.pending.shift().length;
     link.dropped++;
@@ -436,67 +516,153 @@ function deliver(link, bytes) {
   if (!link.flushTimer) { link.flushTimer = setTimeout(() => flushTo(link), BATCH_MS); link.flushTimer.unref(); }
 }
 
-const OPEN_TAG = Buffer.from('<event'), CLOSE_TAG = Buffer.from('</event>');
+/* ---------- framing the stream ----------
+ * Everything here works on bytes, never on decoded text: a multi-byte character split across two reads must not
+ * break an event. It is a small tokenizer rather than a search for '</event>', because a stream can hold things
+ * that a search gets wrong and never recovers from: an event that closes itself (<event .../>), the words
+ * "<event" inside a comment or a CDATA section, a close tag written '</event >', and nested events
+ * (telestration), which must not end the outer one. The same rules are in TakPlugin.java.
+ *
+ * Outside an event, bytes are thrown away. Inside one, everything is kept until it closes. Anything that runs
+ * past MAX_EVENT (an event, a tag, a comment or CDATA that never ends, a quote that is never closed) is dropped
+ * and counted at once, and the reader then waits for a point it can trust again: an XML declaration, or an
+ * <event> tag that carries a uid. A declaration inside an unfinished event is such a point by itself: the server
+ * has started a new document, so what was being collected is gone. */
+const TEXT = 0, TAG = 1, COMMENT = 2, CDATA = 3;
+const EVENT = Buffer.from('event'), COMMENT_OPEN = Buffer.from('<!--'), COMMENT_END = Buffer.from('-->');
+const CDATA_OPEN = Buffer.from('<![CDATA['), CDATA_END = Buffer.from(']]>'), DECL_OPEN = Buffer.from('<?xml');
 const AFTER_TAG = new Set([0x20, 0x09, 0x0d, 0x0a, 0x3e, 0x2f]); // space, tab, CR, LF, '>', '/'
+const isWs = c => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
+const same = (buf, at, tag) => at + tag.length <= buf.length && buf.compare(tag, 0, tag.length, at, at + tag.length) === 0;
 
-// The stream is framed on bytes, never on decoded text: a multi-byte character split across two reads must not
-// break an event, and an event nested in another one (telestration) must not end the outer one. Whatever lies
-// between events (the XML declaration, whitespace) is thrown away.
+// The reader's state, which has to survive between reads.
+const framing = () => ({ buf: Buffer.alloc(0), pos: 0, start: -1, depth: 0, skipping: false, mode: TEXT, quote: 0, tagAt: -1 });
+
 function frame(link, chunk) {
   link.buf = link.buf.length ? Buffer.concat([link.buf, chunk]) : chunk;
   for (;;) {
-    if (link.depth === 0 && !link.skipping) {
-      const i = find(link.buf, OPEN_TAG, link.pos);
-      if (i < 0) { trim(link, Math.max(0, link.buf.length - OPEN_TAG.length)); link.pos = 0; return; }
-      link.start = i; link.depth = 1; link.pos = i + OPEN_TAG.length;
-      trim(link, i); // nothing before an event is kept
+    const b = link.buf;
+    if (link.mode === COMMENT || link.mode === CDATA) {
+      const mark = link.mode === COMMENT ? COMMENT_END : CDATA_END;
+      const at = b.indexOf(mark, link.pos);
+      if (at < 0) { link.pos = Math.max(link.pos, b.length - (mark.length - 1)); break; }
+      link.pos = at + mark.length;
+      link.mode = TEXT;
       continue;
     }
-    const o = find(link.buf, OPEN_TAG, link.pos), c = link.buf.indexOf(CLOSE_TAG, link.pos);
-    if (c < 0 && o < 0) {
-      const keep = CLOSE_TAG.length - 1; // enough for a tag split across two reads
-      if (link.skipping || link.buf.length - link.start > MAX_EVENT) { link.skipping = true; trim(link, Math.max(0, link.buf.length - keep)); }
-      // Never backwards: a tag already counted must not be counted again with the next read, and no tag can
-      // start before this point and end after it (both are shorter than what is kept).
-      link.pos = Math.max(link.pos, link.buf.length - keep);
-      return;
-    }
-    if (o >= 0 && (c < 0 || o < c)) {
-      link.depth++;
-      link.pos = o + OPEN_TAG.length;
-      if (link.depth > MAX_NESTED) { // nothing real nests that deep: start again at the next event
-        link.dropped++; link.depth = 0; link.skipping = false; link.start = -1;
-        link.buf = Buffer.alloc(0); link.pos = 0;
-        return;
+    if (link.mode === TAG) {
+      let i = link.pos, done = false, broken = false;
+      while (i < b.length) {
+        const c = b[i++];
+        if (link.quote) { if (c === link.quote) link.quote = 0; continue; }
+        if (c === 0x22 || c === 0x27) { link.quote = c; continue; }
+        if (c === 0x3e) { done = true; break; } // '>'
+        // '<' cannot stand in a tag or an attribute value: the tag is nonsense, and whatever starts here is the
+        // next thing to read (this is what lets the reader find its place again in a stream of rubbish).
+        if (c === 0x3c) { i--; broken = true; break; }
       }
+      link.pos = i;
+      if (broken) { link.mode = TEXT; link.quote = 0; link.tagAt = -1; continue; }
+      if (!done) break;
+      link.mode = TEXT;
+      endTag(link, b, i);
       continue;
     }
-    link.depth--;
-    link.pos = c + CLOSE_TAG.length;
-    if (link.depth > 0) continue;
-    if (link.skipping) { link.dropped++; link.skipping = false; }
-    else if (link.pos - link.start > MAX_EVENT) link.dropped++;
-    else deliver(link, Buffer.from(link.buf.subarray(link.start, link.pos)));
-    trim(link, link.pos);
-    link.start = -1;
+    const lt = b.indexOf(0x3c, link.pos); // '<'
+    if (lt < 0) { link.pos = b.length; break; }
+    const what = classify(b, lt);
+    if (what === 'need') { link.pos = lt; break; }
+    if (what === 'comment') { link.pos = lt + COMMENT_OPEN.length; link.mode = COMMENT; continue; }
+    if (what === 'cdata') { link.pos = lt + CDATA_OPEN.length; link.mode = CDATA; continue; }
+    if (what === 'decl' && link.depth > 0) { // a new document: whatever was open is lost
+      link.dropped++;
+      link.depth = 0; link.start = -1; link.skipping = false;
+      link.pos = lt + DECL_OPEN.length;
+      continue;
+    }
+    if (what === 'decl') link.skipping = false; // a declaration is a point to trust again
+    link.tagAt = lt; link.pos = lt + 1; link.quote = 0; link.mode = TAG;
   }
+  bound(link);
 }
-// '<event' only where a tag ends after it ('<eventual' is text). While the byte that decides has not arrived, it
-// is not a match yet: those few bytes stay in the buffer and are looked at again with the next read.
-function find(buf, tag, from) {
-  for (let i = Math.max(0, from); i >= 0 && i <= buf.length - tag.length;) {
-    const at = buf.indexOf(tag, i);
-    if (at < 0 || at + tag.length >= buf.length) return -1;
-    if (AFTER_TAG.has(buf[at + tag.length])) return at;
-    i = at + 1;
+
+// What begins at '<': a comment, a CDATA section, an XML declaration, an ordinary tag, or not enough bytes yet
+// to tell them apart.
+function classify(b, lt) {
+  const left = b.length - lt;
+  if (left < 2) return 'need';
+  if (b[lt + 1] === 0x21) { // '!'
+    if (left < COMMENT_OPEN.length) return 'need';
+    if (same(b, lt, COMMENT_OPEN)) return 'comment';
+    if (b[lt + 2] === 0x5b) return left < CDATA_OPEN.length ? 'need' : (same(b, lt, CDATA_OPEN) ? 'cdata' : 'tag');
+    return 'tag'; // <!DOCTYPE and the like: read as a tag, and left to the page's parser to refuse
   }
-  return -1;
+  if (b[lt + 1] === 0x3f) return left < DECL_OPEN.length ? 'need' : (same(b, lt, DECL_OPEN) ? 'decl' : 'tag'); // '?'
+  return 'tag';
+}
+
+// A tag that has just been read in full, from link.tagAt to `end`: <event ...>, <event .../>, </event> or
+// anything else, which does not concern the framing.
+function endTag(link, b, end) {
+  const at = link.tagAt, len = end - at;
+  link.tagAt = -1;
+  if (b[at + 1] === 0x2f) { // '</'
+    if (len < 8 || !same(b, at + 2, EVENT)) return;
+    for (let i = at + 7; i < end - 1; i++) if (!isWs(b[i])) return; // </eventual> and the like
+    if (!link.depth) return; // a close with nothing open
+    if (--link.depth) return;
+    if (link.start >= 0) done(link, b, link.start, end);
+    link.start = -1;
+    return;
+  }
+  if (len < 7 || !same(b, at + 1, EVENT) || !AFTER_TAG.has(b[at + 6])) return;
+  const selfClosing = b[end - 2] === 0x2f;
+  if (link.skipping) {
+    // Only an event that looks like one in its own right brings the reader back after something was dropped.
+    if (!hasUid(b, at, end)) return;
+    link.skipping = false;
+    if (selfClosing) { done(link, b, at, end); return; }
+    link.depth = 1; link.start = at;
+    return;
+  }
+  if (selfClosing) { // it opens nothing; on its own it is a whole event
+    if (!link.depth) done(link, b, at, end);
+    return;
+  }
+  if (!link.depth) link.start = at;
+  link.depth++;
+  if (link.depth > MAX_NESTED) { link.dropped++; lose(link); } // nothing real nests that deep
+}
+const hasUid = (b, at, end) => /[\s'"]uid\s*=/.test(b.toString('latin1', at, Math.min(end, at + 4096)));
+// An event that is complete: handed to the page, or counted as dropped when it is larger than may be passed on.
+function done(link, b, from, to) {
+  if (to - from > MAX_EVENT) link.dropped++;
+  else deliver(link, Buffer.from(b.subarray(from, to)));
+}
+
+// Give up on what is being collected and wait for a point to trust again.
+function lose(link) {
+  link.depth = 0; link.start = -1; link.skipping = true;
+  link.mode = TEXT; link.quote = 0; link.tagAt = -1;
+}
+// The memory the reader may hold: one event, one tag, and whatever a read brought with it. Past that, the thing
+// being collected is dropped and counted, whether it is an event, a tag, a comment or an unclosed quote.
+function bound(link) {
+  const from = link.start >= 0 ? link.start : (link.mode === TAG ? link.tagAt : link.pos);
+  if (link.pos - from > MAX_EVENT) {
+    link.dropped++;
+    lose(link);
+    trim(link, link.pos);
+    return;
+  }
+  trim(link, Math.max(0, Math.min(from, link.pos)));
 }
 function trim(link, upto) {
   if (upto <= 0) return;
   link.buf = Buffer.from(link.buf.subarray(upto));
   link.pos = Math.max(0, link.pos - upto);
   if (link.start >= 0) link.start = Math.max(0, link.start - upto);
+  if (link.tagAt >= 0) link.tagAt = Math.max(0, link.tagAt - upto);
 }
 
 /* ---------- writing one event ---------- */
@@ -518,11 +684,13 @@ function detailXml(nodes) {
   const one = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > MAX_DETAIL_DEPTH || ++count > MAX_DETAIL_NODES || size > MAX_SEND) return '';
     const name = String(node.name || '');
-    if (!NAME_OK.test(name)) return '';
+    // Never an event inside an event: the stream is framed on those tags, and the page has no business writing
+    // one. Namespace declarations are not ours to set either.
+    if (!NAME_OK.test(name) || name.toLowerCase() === 'event') return '';
     const attrs = node.attrs && typeof node.attrs === 'object' ? node.attrs : {};
     let out = '<' + name;
     Object.keys(attrs).slice(0, 40).forEach(k => {
-      if (!NAME_OK.test(k)) return;
+      if (!NAME_OK.test(k) || /^xmlns(:|$)/i.test(k)) return;
       const v = attrs[k];
       if (v == null || typeof v === 'object') return;
       out += ' ' + k + '="' + esc(String(v).slice(0, MAX_VALUE)) + '"';
@@ -568,19 +736,29 @@ function eventXml(w, at) {
 function send(id, token, wire) {
   const link = links.get(id);
   if (!link || link.token !== token || !link.open || link.closed) return { error: 'closed' };
-  const t = now();
+  const t = tick();
   link.bucket = Math.min(BURST, link.bucket + ((t - link.filled) / 1000) * RATE);
   link.filled = t;
   if (link.bucket < 1) return { error: 'rate' };
-  if (link.sock.writableLength > MAX_BACKLOG) return { error: 'busy' };
-  const out = eventXml(wire, t);
-  if (out.error) return { error: out.error };
+  // The bucket pays for the attempt, not for the event: a page that sends nonsense as fast as it can is held to
+  // the same rate as one that sends events.
   link.bucket -= 1;
+  if (link.sock.writableLength > MAX_BACKLOG) return { error: 'busy' };
+  const out = eventXml(wire, now());
+  if (out.error) return { error: out.error };
   try { link.sock.write(out.xml); } catch (e) { return { error: 'closed' }; }
   return { ok: true };
 }
 
-// The keepalive ping: a message, so it is off until the user switches it on. It carries no position.
+// The keepalive ping, written here and nowhere else: t-x-c-t is not a type the page may send, so it has a path
+// of its own rather than a hole in the list of types. It says nothing but "still here": position 0,0 with
+// everything unknown.
+const pingXml = (uid, at) => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+  + '<event version="2.0" uid="' + esc(uid) + '" type="t-x-c-t" how="h-g-i-g-o"'
+  + ' time="' + stamp(at) + '" start="' + stamp(at) + '" stale="' + stamp(at + PING_MS * 2) + '">'
+  + '<point lat="0.0000000" lon="0.0000000" hae="9999999.0" ce="9999999.0" le="9999999.0"/><detail/></event>\n';
+
+// A message, so it is off until the user switches it on, and the first one goes a full interval later.
 function ping(id, token, on) {
   const link = links.get(id);
   if (!link || link.token !== token) return { error: 'closed' };
@@ -590,10 +768,9 @@ function ping(id, token, on) {
   if (!link.pingUid) link.pingUid = crypto.randomBytes(8).toString('hex') + '-ping';
   const beat = () => {
     if (link.closed || !link.open) return;
-    const out = eventXml({ uid: link.pingUid, type: 't-x-c-t', how: 'h-g-i-g-o', staleS: 60, lat: 0, lon: 0, hae: null, ce: null, le: null, detail: [] }, now());
-    if (out.xml) { try { link.sock.write(out.xml); } catch (e) { /* the close event follows */ } }
+    try { link.sock.write(pingXml(link.pingUid, now())); } catch (e) { /* the close event follows */ }
   };
-  link.pingTimer = setInterval(beat, PING_MS);
+  link.pingTimer = setInterval(beat, env.pingMs || PING_MS);
   link.pingTimer.unref();
   return { ok: true };
 }
@@ -606,48 +783,62 @@ async function openFile(win, filters) {
   if (!r || r.canceled || !r.filePaths || !r.filePaths[0]) return null;
   return r.filePaths[0];
 }
+// One dialog per window at a time: a page that asks again while one is open is answered as if it had been
+// canceled, rather than putting a second window in front of the user.
+const asking = new Set();
+async function oneAtATime(id, fn) {
+  if (asking.has(id)) return { canceled: true };
+  asking.add(id);
+  try { return await fn(); } finally { asking.delete(id); }
+}
+// A file too big to be any of these, and one that cannot be read at all, are two different things.
 function readSmall(file, max) {
   try {
     const st = fs.statSync(file);
-    if (!st.isFile() || st.size > max) return null;
-    return fs.readFileSync(file);
-  } catch (e) { return null; }
+    if (!st.isFile()) return { error: 'bad_file' };
+    if (st.size > max) return { error: 'too_large' };
+    return { buf: fs.readFileSync(file) };
+  } catch (e) { return { error: 'bad_file' }; }
 }
 
-async function importPackage(win) {
-  const file = hidden('GENGIS_TAK_TEST_PACKAGE') || await openFile(win, [{ name: 'Connection package', extensions: ['zip'] }]);
-  if (!file) return { canceled: true };
-  const buf = readSmall(file, PKG_TOTAL);
-  if (!buf) return { error: 'too_large' };
-  return readPackage(buf);
+async function importPackage(win, id) {
+  const hook = hidden('GENGIS_TAK_TEST_PACKAGE');
+  const file = hook || await oneAtATime(id, () => openFile(win, [{ name: 'Connection package', extensions: ['zip'] }]));
+  if (!file || typeof file !== 'string') return { canceled: true };
+  const got = readSmall(file, PKG_TOTAL);
+  if (got.error) return { error: got.error };
+  return readPackage(got.buf);
 }
 
 async function pickCert(win, id, kind) {
-  const file = await openFile(win, [{ name: 'Certificate', extensions: ['p12', 'pfx', 'pem', 'crt', 'cer', 'key'] }]);
-  if (!file) return { canceled: true };
-  const buf = readSmall(file, MAX_CERT_FILE);
-  if (!buf) return { error: 'too_large' };
+  const file = await oneAtATime(id, () => openFile(win, [{ name: 'Certificate', extensions: ['p12', 'pfx', 'pem', 'crt', 'cer'] }]));
+  if (!file || typeof file !== 'string') return { canceled: true };
+  const got = readSmall(file, MAX_CERT_FILE);
+  if (got.error) return { error: got.error };
   for (const pw of TRY_PASSWORDS) {
-    const r = await useFile(kind, buf, pw);
+    const r = await useFile(kind, got.buf, pw);
     if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
     if (r.error !== 'bad_password') return { error: r.error };
   }
-  hold(id, kind, buf); // the bytes wait five minutes for the password; the path is already forgotten
+  hold(id, kind, got.buf); // the bytes wait five minutes for the password; the path is already forgotten
   return { needPassword: true };
 }
 
 async function unlockCert(id, kind, password) {
   const held = pending.get(id);
-  if (!held || held.kind !== kind) return { error: 'bad_file' };
+  // 'gone': there is nothing to unlock any more - the five minutes ran out, too many passwords were tried, the
+  // certificates were forgotten, or no file was ever picked. ('expired' means a certificate past its date.)
+  if (!held || held.kind !== kind) return { error: 'gone' };
   const r = await useFile(kind, held.buf, password);
-  if (r.error) return { error: r.error };
-  pending.delete(id);
-  return { ok: true, state: state() };
+  if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
+  // Guessing is not what this is for: after a few wrong passwords the file is let go and has to be picked again.
+  if (r.error === 'bad_password' && ++held.tries >= MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
+  return { error: r.error };
 }
 
 // The fingerprint step: the server's certificate is shown by this process, never by the page, and only the one
 // seen at the last refused handshake for that address.
-async function confirmPin(win, host, port) {
+async function confirmPin(win, id, host, port) {
   const seen = refused.get(pinKey(host, port));
   if (!seen) return { error: 'nothing_to_confirm' };
   const peer = seen.peer;
@@ -655,11 +846,12 @@ async function confirmPin(win, host, port) {
   if (expect) {
     if (expect !== peer.fingerprint) return { canceled: true };
     keepPin(host, port, peer.fingerprint);
+    refused.delete(pinKey(host, port));
     return { ok: true };
   }
   const changed = seen.why === 'PIN_CHANGED';
   const era = forgotten;
-  const r = await theDialog().showMessageBox(win || null, {
+  const r = await oneAtATime(id, () => theDialog().showMessageBox(win || null, {
     type: 'warning',
     title: 'TAK server certificate',
     message: changed ? 'This server\'s certificate is not the one you trusted before.' : 'This server\'s certificate is for another name.',
@@ -668,10 +860,11 @@ async function confirmPin(win, host, port) {
         : '\n\nTrust it only if this matches what your TAK administrator gives you.'),
     buttons: ['Trust this server', 'Cancel'],
     defaultId: 1, cancelId: 1, noLink: true
-  });
+  }));
   if (!r || r.response !== 0) return { canceled: true };
   if (era !== forgotten) return { error: 'nothing_to_confirm' }; // Forget happened while the dialog was open
   keepPin(host, port, peer.fingerprint);
+  refused.delete(pinKey(host, port)); // it is the pin now; there is nothing left to confirm
   return { ok: true };
 }
 
@@ -703,7 +896,7 @@ function register() {
   const windowOf = wc => BrowserWindow.fromWebContents(wc) || null;
 
   guard('tak:state', () => state());
-  guard('tak:import', async wc => importPackage(windowOf(wc)));
+  guard('tak:import', async wc => importPackage(windowOf(wc), wc.id));
   guard('tak:pick-cert', async (wc, o) => {
     if (!o || !okKind(o.kind)) return { error: 'bad_request' };
     return pickCert(windowOf(wc), wc.id, o.kind);
@@ -720,13 +913,16 @@ function register() {
   });
   guard('tak:disconnect', (wc, token) => {
     const link = links.get(wc.id);
-    if (link && link.token === token) { link.quiet = true; close(wc.id, link); }
+    // The page's own token, or a later one: when a connect was refused here (the limit), the page holds a token
+    // the link never got, and asking to disconnect with it still has to close what is open. An older token is
+    // one the page has already moved past, and closes nothing.
+    if (link && Number.isSafeInteger(token) && token >= link.token) { link.quiet = true; close(wc.id, link); }
     return { ok: true };
   });
   guard('tak:confirm-pin', (wc, o) => {
     const bad = validate(Object.assign({ token: 1 }, o));
     if (bad) return { error: bad };
-    return confirmPin(windowOf(wc), o.host, o.port);
+    return confirmPin(windowOf(wc), wc.id, o.host, o.port);
   });
   guard('tak:send', (wc, o) => {
     if (!o || !Number.isSafeInteger(o.token)) return { error: 'bad_request' };
@@ -742,7 +938,8 @@ function register() {
 const _test = {
   set: o => { env = Object.assign({}, env, o); },
   reset: () => { memory.client = null; pending.clear(); refused.clear(); links.forEach((l, id) => { l.quiet = true; close(id, l); }); },
-  state, credentials, keepClient, keepCa, keepPin, forget, readCertFile, readPackage, prefEntries, zipEntries, eventXml, detailXml, frame, deliver, flushTo, closeCode, validate, links, refused, pending, summary,
+  state, credentials, keepClient, keepCa, keepPin, forget, readCertFile, readPackage, prefEntries, zipEntries,
+  eventXml, pingXml, detailXml, frame, framing, deliver, flushTo, closeCode, validate, links, refused, pending, attempts, summary,
   LIMITS: { MAX_EVENT, MAX_PENDING_BYTES, MAX_PENDING_EVENTS, MAX_SEND, RATE, BURST, BATCH_MS, MAX_NESTED }
 };
 module.exports = { register, _test };

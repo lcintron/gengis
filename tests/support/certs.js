@@ -73,7 +73,10 @@ function issue(o) {
         : tag(0x82, Buffer.from(v, 'ascii'))
     ))))));
   }
-  exts.push(seq(oid('2.5.29.37'), octet(seq(oid('1.3.6.1.5.5.7.3.1'), oid('1.3.6.1.5.5.7.3.2'))))); // server and client
+  // What the certificate may be used for: both by default, one of them where a test wants a certificate that
+  // cannot stand in for the other (a client certificate offered as a server's, for instance).
+  const EKU = { server: '1.3.6.1.5.5.7.3.1', client: '1.3.6.1.5.5.7.3.2' };
+  exts.push(seq(oid('2.5.29.37'), octet(seq(...(opts.eku || ['server', 'client']).map(k => oid(EKU[k]))))));
   const tbs = seq(
     ctx(0, [int(2)]),
     int(++serial),
@@ -110,7 +113,10 @@ function pki(o) {
 /* ---------- .p12 ---------- */
 const DATA = '1.2.840.113549.1.7.1', ENCRYPTED = '1.2.840.113549.1.7.6';
 const SHROUDED = '1.2.840.113549.1.12.10.1.2', CERT_BAG = '1.2.840.113549.1.12.10.1.3', X509 = '1.2.840.113549.1.9.22.1';
-const SHA1 = seq(oid('1.3.14.3.2.26'), nul()), SHA256 = seq(oid('2.16.840.1.101.3.4.2.1'), nul());
+const MAC_ALG = {
+  sha1: seq(oid('1.3.14.3.2.26'), nul()), sha256: seq(oid('2.16.840.1.101.3.4.2.1'), nul()),
+  sha384: seq(oid('2.16.840.1.101.3.4.2.2'), nul()), sha512: seq(oid('2.16.840.1.101.3.4.2.3'), nul())
+};
 
 const certBag = der => seq(oid(CERT_BAG), ctx(0, [seq(oid(X509), ctx(0, [octet(der)]))]));
 
@@ -161,13 +167,13 @@ async function p12(o) {
   }
   const authSafe = seq(...safes);
   const macSalt = salt();
-  const hash = opts.legacy ? 'sha1' : 'sha256';
-  const macKey = await p12lib._test.kdf(hash, p12lib._test.bmp(pw), macSalt, iter, 3, hash === 'sha1' ? 20 : 32, { until: Date.now() + 10000 });
+  const hash = opts.mac || (opts.legacy ? 'sha1' : 'sha256');
+  const macKey = await p12lib._test.kdf(hash, p12lib._test.bmp(pw), macSalt, iter, 3, p12lib._test.HASHES[hash].u, { until: Date.now() + 10000 });
   const mac = crypto.createHmac(hash, macKey).update(authSafe).digest();
   return seq(
     int(3),
     seq(oid(DATA), ctx(0, [octet(authSafe)])),
-    seq(seq(hash === 'sha1' ? SHA1 : SHA256, octet(mac)), octet(macSalt), int(iter))
+    seq(seq(MAC_ALG[hash], octet(mac)), octet(macSalt), int(iter))
   );
 }
 
