@@ -1,7 +1,7 @@
 'use strict';
 // scripts/android-build.js (make apk): which JDK it builds with, how it reads `adb devices`, and when the emulator
-// counts as failed; scripts/android-prepare.js: the versionCode each version gets, and scripts/release.js never
-// tagging a version that has none.
+// counts as failed; scripts/android-prepare.js: the versionCode each version gets, GenGIS's own plugins registered in
+// MainActivity, and scripts/release.js never tagging a version that has none.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -10,7 +10,7 @@ const crypto = require('crypto');
 
 const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
 const { chooseJdk, gradleRunsOn, parseDevices, cmdQuote, javaHomePaths, emulatorStopped, emulatorFailure } = require(path.join(ROOT, 'scripts', 'android-build.js'));
-const { versionCode } = require(path.join(ROOT, 'scripts', 'android-prepare.js'));
+const { versionCode, registerPlugins, PLUGINS } = require(path.join(ROOT, 'scripts', 'android-prepare.js'));
 
 const jdks = (...list) => list.map(([dir, version]) => ({ dir, version }));
 
@@ -194,6 +194,70 @@ test('a release whose Android versionCode would not grow is refused (a label tha
       assert.ok(r.out.startsWith('0.19.0-Beta.3 -> ' + want), args.join(' ') + ' -> ' + want + ', got: ' + r.out.split('\n')[0]);
     }
   } finally { repo.clean(); }
+});
+
+/* ---------------------------------------------------------------- GenGIS's own plugins in MainActivity */
+
+// Capacitor's own template, as `npx cap add android` writes it.
+const TEMPLATE = `package com.luiscintron.gengis;
+
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {}
+`;
+
+test('the Android step registers both of GenGIS\'s plugins in the template, and runs twice with the same result', () => {
+  assert.deepEqual(PLUGINS, ['CloudPlugin', 'TakPlugin'], 'the plugins in android-src/');
+  const once = registerPlugins(TEMPLATE, PLUGINS);
+  assert.match(once, /import android\.os\.Bundle;/, 'onCreate needs it');
+  assert.match(once, /public void onCreate\(Bundle savedInstanceState\) \{/);
+  for (const p of PLUGINS) assert.ok(once.includes(`registerPlugin(${p}.class);`), p + ' is registered');
+  assert.ok(once.indexOf('registerPlugin(CloudPlugin.class);') < once.indexOf('super.onCreate'),
+    'the plugins are registered before the bridge starts');
+  assert.equal(registerPlugins(once, PLUGINS), once, 'running it again changes nothing');
+  assert.equal(registerPlugins(registerPlugins(once, PLUGINS), PLUGINS), once);
+  for (const p of PLUGINS) {
+    assert.equal((once.match(new RegExp('registerPlugin\\(' + p + '\\.class\\)', 'g')) || []).length, 1, p + ' once only');
+    assert.ok(fs.existsSync(path.join(ROOT, 'android-src', p + '.java')), 'android-src/' + p + '.java is there to copy');
+  }
+});
+
+test('a plugin added later is registered beside the ones a project already has, without the template', () => {
+  // the project an earlier release's script left behind: CloudPlugin registered, TakPlugin not yet
+  const before = `package com.luiscintron.gengis;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(CloudPlugin.class); // GenGIS's own (android-src/CloudPlugin.java): before the bridge starts
+        super.onCreate(savedInstanceState);
+    }
+}
+`;
+  const after = registerPlugins(before, PLUGINS);
+  assert.ok(after.includes('registerPlugin(CloudPlugin.class); // GenGIS'), 'the line that was there is left as it is');
+  assert.match(after, /\n        registerPlugin\(TakPlugin\.class\);\n        super\.onCreate/, 'and the new one goes beside it');
+  assert.equal((after.match(/import android\.os\.Bundle;/g) || []).length, 1, 'the import is not written twice');
+  assert.equal(registerPlugins(after, PLUGINS), after, 'and again changes nothing');
+  // a MainActivity this script cannot read answers null, so the step stops rather than leaving a plugin out
+  assert.equal(registerPlugins('public class MainActivity extends BridgeActivity { void x() {} }', PLUGINS), null);
+  const prep = fs.readFileSync(path.join(ROOT, 'scripts', 'android-prepare.js'), 'utf8');
+  assert.match(prep, /if \(after == null\) fail\(/);
+  assert.match(prep, /for \(const p of PLUGINS\) if \(!activity\.includes\(`registerPlugin\(\$\{p\}\.class\)`\)\) fail\(/,
+    'and it checks the file it wrote');
+});
+
+test('the Android plugins are Java the workflow builds, and no part of the web app', () => {
+  const { webFiles } = require(path.join(ROOT, 'scripts', 'build-web.js'));
+  const web = new Set(webFiles());
+  for (const p of PLUGINS) assert.ok(!web.has('android-src/' + p + '.java'), p + ' is not served to a browser');
+  // the plugin is built on a pull request that touches it (.github/workflows/android.yml)
+  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'android.yml'), 'utf8');
+  assert.match(yml, /- 'android-src\/\*\*'/);
+  assert.match(yml, /java-version: 21/, 'the JDK the plugins are compiled with');
 });
 
 test('the Android project is not published with the site', () => {

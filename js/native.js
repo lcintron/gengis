@@ -10,8 +10,11 @@
  * - the back button: closes what is open (a dialog, the menu, the side panel, presenter mode, a selection) before
  *   leaving the app
  * - cloud sync's sign-in, kept by the app (MB.native.cloud: android-src/CloudPlugin.java)
+ * - the live link to a TAK server, which a page cannot open: TLS with a client certificate the app keeps
+ *   (MB.native.tak: android-src/TakPlugin.java)
  * Elsewhere this module only defines MB.getText. Nothing here is bundled: Capacitor's own bridge provides
- * window.Capacitor and its plugins in the app (GenGISCloud is GenGIS's own, added by scripts/android-prepare.js). */
+ * window.Capacitor and its plugins in the app (GenGISCloud and GenGISTak are GenGIS's own, added by
+ * scripts/android-prepare.js). */
 window.MB = window.MB || {};
 (function (MB) {
   'use strict';
@@ -113,6 +116,32 @@ window.MB = window.MB || {};
       signIn: (provider, hint) => ask('signIn', { provider, hint: hint || '' }),
       token: accountId => ask('token', { accountId }),
       signOut: accountId => ask('signOut', { accountId })
+    };
+  }
+
+  /* ---------- TAK: the app's own link to a TAK server (android-src/TakPlugin.java) ----------
+   * The desktop app's bridge (window.gengisDesktop.tak), the same calls in the same order of arguments, so that
+   * js/tak.js speaks to both shells the same way. The certificates are picked, read and kept by the plugin; the page
+   * only ever gets a summary of them, and a call that fails comes back as { error: 'failed' } with no message in it.
+   * Events arrive as whole XML events in batches, status as one of the fixed close codes. */
+  const tak = plugin('GenGISTak');
+  if (tak) {
+    const ask = (method, o) => tak[method](o || {}).catch(() => ({ error: 'failed' }));
+    const listen = (name, fn) => tak.addListener(name, d => fn(d || {}));
+    MB.native.tak = {
+      available: true,
+      state: () => ask('state'),
+      importPackage: () => ask('importPackage'),
+      pickCert: kind => ask('pickCert', { kind }),
+      unlockCert: (kind, password) => ask('unlockCert', { kind, password }),
+      forget: () => ask('forget'),
+      connect: (token, host, port) => ask('connect', { token, host, port }),
+      disconnect: token => ask('disconnect', { token }),
+      confirmPin: (host, port) => ask('confirmPin', { host, port }),
+      send: (token, wire) => ask('send', { token, wire }),
+      ping: (token, on) => ask('ping', { token, on: !!on }),
+      onEvents: fn => listen('events', d => fn(d.token, d.events || [], d.dropped || 0)),
+      onStatus: fn => listen('status', d => fn(d.token, d.status || {}))
     };
   }
 

@@ -1,7 +1,8 @@
 'use strict';
 // js/native.js in the Android app, with a stand-in Capacitor: the cloud sign-in bridge it makes of GenGIS's own plugin
-// (android-src/CloudPlugin.java), the same calls as the desktop app's (window.gengisDesktop.cloud), saving a file
-// through the share sheet, and the file pickers (Android's hides what its accept list does not name).
+// (android-src/CloudPlugin.java), the same calls as the desktop app's (window.gengisDesktop.cloud), the TAK link
+// (android-src/TakPlugin.java), saving a file through the share sheet, and the file pickers (Android's hides what its
+// accept list does not name).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -87,6 +88,109 @@ test('a plugin call that fails comes back as an error answer, as the desktop app
 test('no bridge without the plugin, and none outside the app', () => {
   assert.equal(load({}).native.cloud, undefined, 'an app built without it');
   assert.equal(load({ GenGISCloud: {} }, false).native.cloud, undefined, 'the web and desktop apps');
+});
+
+/* ---------- the TAK link (android-src/TakPlugin.java) ---------- */
+
+// The bridge both shells give js/tak.js, call for call (the design's section 1.2). The desktop side is the same group
+// in electron/preload.js; while that is being written this list stands on its own, and is checked against the group
+// as soon as it is there.
+const TAK_CALLS = ['available', 'state', 'importPackage', 'pickCert', 'unlockCert', 'forget', 'connect', 'disconnect',
+  'confirmPin', 'send', 'ping', 'onEvents', 'onStatus'];
+
+// The keys of a group of window.gengisDesktop, read out of electron/preload.js; null when it has no such group.
+function preloadGroup(name) {
+  const src = fs.readFileSync(path.join(ROOT, 'electron', 'preload.js'), 'utf8');
+  const at = src.search(new RegExp('^\\s*' + name + ': \\{', 'm'));
+  if (at < 0) return null;
+  let depth = 0, end = at;
+  for (let i = src.indexOf('{', at); i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) { end = i; break; }
+  }
+  return [...src.slice(at, end).matchAll(/^\s{4}(\w+):/gm)].map(m => m[1]);
+}
+
+// (what comes back is made inside the loaded module's own context: compared as plain data, as the cloud tests do)
+const plain = o => JSON.parse(JSON.stringify(o));
+
+function takPlugin() {
+  const seen = [], listeners = {};
+  const answer = { ok: true };
+  const GenGISTak = {
+    addListener: (name, fn) => { listeners[name] = fn; return { remove() {} }; }
+  };
+  for (const m of TAK_CALLS) {
+    if (m === 'available' || m === 'onEvents' || m === 'onStatus') continue;
+    GenGISTak[m] = async o => { seen.push([m, o]); return answer; };
+  }
+  return { GenGISTak, seen, listeners };
+}
+
+test('the Android app\'s TAK bridge has the calls of the desktop app\'s, and no others', () => {
+  const t = takPlugin();
+  const tak = load({ GenGISTak: t.GenGISTak }).native.tak;
+  assert.equal(tak.available, true);
+  assert.deepEqual(Object.keys(tak).sort(), TAK_CALLS.slice().sort());
+  assert.deepEqual(preloadGroup('mavlink'), ['open', 'close', 'onData', 'onStatus'], 'a group of preload.js is read like this');
+  const desktop = preloadGroup('tak');
+  if (desktop) assert.deepEqual(desktop.slice().sort(), TAK_CALLS.slice().sort(), 'electron/preload.js names the same calls');
+  for (const m of TAK_CALLS) if (m !== 'available') assert.equal(typeof tak[m], 'function', m);
+});
+
+test('the TAK bridge passes the page\'s arguments to the plugin, in the order both shells take them', async () => {
+  const t = takPlugin();
+  const tak = load({ GenGISTak: t.GenGISTak }).native.tak;
+  await tak.state();
+  await tak.importPackage();
+  await tak.pickCert('ca');
+  await tak.unlockCert('client', 'atakatak');
+  await tak.forget();
+  await tak.connect(7, '192.168.1.20', 8089);
+  await tak.disconnect(7);
+  await tak.confirmPin('192.168.1.20', 8089);
+  await tak.send(7, { uid: 'u', type: 'a-f-G-U-C' });
+  await tak.ping(7, 1);
+  assert.deepEqual(plain(t.seen), [
+    ['state', {}], ['importPackage', {}],
+    ['pickCert', { kind: 'ca' }], ['unlockCert', { kind: 'client', password: 'atakatak' }], ['forget', {}],
+    ['connect', { token: 7, host: '192.168.1.20', port: 8089 }], ['disconnect', { token: 7 }],
+    ['confirmPin', { host: '192.168.1.20', port: 8089 }],
+    ['send', { token: 7, wire: { uid: 'u', type: 'a-f-G-U-C' } }], ['ping', { token: 7, on: true }]
+  ]);
+});
+
+test('a TAK call that fails is an { error: "failed" } answer with no message from the plugin in it', async () => {
+  const t = takPlugin();
+  t.GenGISTak.connect = async () => { throw new Error('/data/user/0/app/files/client.p12 is not a PKCS12 file'); };
+  t.GenGISTak.send = async () => { throw 'boom'; };
+  const tak = load({ GenGISTak: t.GenGISTak }).native.tak;
+  const failed = await tak.connect(1, 'takserver', 8089);
+  assert.deepEqual(plain(failed), { error: 'failed' }, 'no path and no message cross the bridge');
+  assert.deepEqual(plain(await tak.send(1, {})), { error: 'failed' });
+});
+
+test('TAK events and status reach the page with their token, and a batch that says nothing is still an answer', () => {
+  const t = takPlugin();
+  const tak = load({ GenGISTak: t.GenGISTak }).native.tak;
+  const events = [], status = [];
+  tak.onEvents((token, list, dropped) => events.push([token, list, dropped]));
+  tak.onStatus((token, st) => status.push([token, st]));
+  t.listeners.events({ token: 3, events: ['<event uid="a"></event>'], dropped: 2 });
+  t.listeners.events({ token: 3 });
+  t.listeners.status({ token: 3, status: { state: 'closed', code: 'NAME_MISMATCH', peer: { fingerprint: 'AA:BB' } } });
+  t.listeners.status({});
+  assert.deepEqual(plain(events), [[3, ['<event uid="a"></event>'], 2], [3, [], 0]]);
+  assert.deepEqual(plain(status[0]), [3, { state: 'closed', code: 'NAME_MISMATCH', peer: { fingerprint: 'AA:BB' } }]);
+  // an event or a status the plugin sent with nothing in it still reaches the page, which ignores a token it does not know
+  assert.equal(status.length, 2);
+  assert.equal(status[1][0], undefined);
+  assert.deepEqual(plain(status[1][1]), {});
+});
+
+test('no TAK bridge without the plugin, and none outside the app (the page then has files only)', () => {
+  assert.equal(load({}).native.tak, undefined, 'an app built without it');
+  assert.equal(load({ GenGISTak: { state: async () => ({}) } }, false).native.tak, undefined, 'the web and desktop apps');
 });
 
 /* ---------- saving a file: the share sheet ---------- */

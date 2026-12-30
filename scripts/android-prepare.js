@@ -7,8 +7,9 @@
  * - release signing from environment variables, when they are set (CI: the upload key from GitHub secrets):
  *   GENGIS_KEYSTORE (path), GENGIS_KEYSTORE_PASSWORD, GENGIS_KEY_ALIAS, GENGIS_KEY_PASSWORD
  * - GenGIS's icons (launcher, round, adaptive) and splash screens instead of Capacitor's
- * - cloud sync's sign-in (android-src/CloudPlugin.java): the plugin registered, the OneDrive sign-in's way back to
- *   the app (com.luiscintron.gengis://oauth), and the libraries it uses (Custom Tabs, Google's sign-in) */
+ * - GenGIS's own plugins (android-src/*.java): copied in and registered in MainActivity — cloud sync's sign-in
+ *   (CloudPlugin), with the OneDrive sign-in's way back to the app (com.luiscintron.gengis://oauth) and the libraries
+ *   it uses (Custom Tabs, Google's sign-in), and the live TAK link (TakPlugin, platform TLS only) */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -43,7 +44,33 @@ const versionCode = version => {
   }
   return (maj * 1000000 + min * 1000 + pat) * 100 + tail;
 };
-module.exports = { versionCode };
+/* GenGIS's own plugins (android-src/<name>.java), registered in MainActivity before the bridge starts. Idempotent,
+ * and able to add one to a project where the others are registered already: the lines that are missing go beside the
+ * ones that are there, or onCreate is written around them in Capacitor's empty template. null when the file is
+ * neither of those, so the caller can stop rather than leave a plugin unregistered. */
+const PLUGINS = ['CloudPlugin', 'TakPlugin'];
+const registerPlugins = (s, names) => {
+  const missing = names.filter(n => !s.includes(`registerPlugin(${n}.class)`));
+  if (!missing.length) return s;
+  const last = [...s.matchAll(/^([ \t]*)registerPlugin\([A-Za-z0-9_$]+\.class\);.*$/gm)].pop();
+  if (last) { // a project an earlier run wrote onCreate into
+    const end = last.index + last[0].length;
+    return s.slice(0, end) + missing.map(n => `\n${last[1]}registerPlugin(${n}.class);`).join('') + s.slice(end);
+  }
+  const empty = /public class MainActivity extends BridgeActivity\s*\{\s*\}/;
+  if (!empty.test(s)) return null;
+  return s.replace('import com.getcapacitor.BridgeActivity;', 'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;')
+    .replace(empty, `public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        // GenGIS's own (android-src/): before the bridge starts
+${missing.map(n => `        registerPlugin(${n}.class);`).join('\n')}
+        super.onCreate(savedInstanceState);
+    }
+}`);
+};
+
+module.exports = { versionCode, registerPlugins, PLUGINS };
 if (require.main !== module) return; // required by the tests: only the pure part above
 
 const ROOT = path.join(__dirname, '..');
@@ -93,24 +120,18 @@ edit(path.join(APP, 'src', 'main', 'AndroidManifest.xml'), s => {
   return s;
 });
 
-/* ---------- cloud sync: GenGIS's own plugin ---------- */
+/* ---------- GenGIS's own plugins: cloud sync's sign-in and the TAK link ---------- */
 const javaDir = path.join(APP, 'src', 'main', 'java', ...APP_ID.split('.'));
 const mainActivity = path.join(javaDir, 'MainActivity.java');
 if (!fs.existsSync(mainActivity)) fail('MainActivity.java not found (a Kotlin template?): update this script');
-fs.copyFileSync(path.join(ROOT, 'android-src', 'CloudPlugin.java'), path.join(javaDir, 'CloudPlugin.java'));
+for (const p of PLUGINS) fs.copyFileSync(path.join(ROOT, 'android-src', p + '.java'), path.join(javaDir, p + '.java'));
 edit(mainActivity, s => {
-  if (s.includes('registerPlugin(CloudPlugin.class)')) return s;
-  const empty = /public class MainActivity extends BridgeActivity\s*\{\s*\}/;
-  if (!empty.test(s)) fail('MainActivity.java is not the empty template: register CloudPlugin by hand in this script');
-  return s.replace('import com.getcapacitor.BridgeActivity;', 'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;')
-    .replace(empty, `public class MainActivity extends BridgeActivity {
-    @Override
-    public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(CloudPlugin.class); // GenGIS's own (android-src/CloudPlugin.java): before the bridge starts
-        super.onCreate(savedInstanceState);
-    }
-}`);
+  const after = registerPlugins(s, PLUGINS);
+  if (after == null) fail('MainActivity.java is neither the empty template nor a project this wrote: register ' + PLUGINS.join(' and ') + ' by hand in this script');
+  return after;
 });
+const activity = fs.readFileSync(mainActivity, 'utf8');
+for (const p of PLUGINS) if (!activity.includes(`registerPlugin(${p}.class)`)) fail('MainActivity.java was not patched as expected: ' + p + ' is not registered');
 
 /* ---------- version and signing ---------- */
 const gradle = path.join(APP, 'build.gradle');
@@ -165,4 +186,4 @@ const bg = path.join(RES, 'values', 'ic_launcher_background.xml');
 if (fs.existsSync(bg)) edit(bg, s => s.replace(/(<color name="ic_launcher_background">)[^<]*(<\/color>)/, '$1#0B1118$2'));
 const splash = copyTo('branding/splash/splash-1080x1920.png', 'splash.png', d => d.startsWith('drawable') && !d.includes('land')) +
   copyTo('branding/splash/splash-1920x1080.png', 'splash.png', d => d.startsWith('drawable') && d.includes('land'));
-console.log(`android-prepare: version ${pkg.version} (${code}), ${icons} icons, ${splash} splash images, permissions, signing and cloud sign-in set`);
+console.log(`android-prepare: version ${pkg.version} (${code}), ${icons} icons, ${splash} splash images, permissions, signing, cloud sign-in and ${PLUGINS.join(' + ')} set`);
