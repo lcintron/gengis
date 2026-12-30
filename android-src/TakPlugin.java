@@ -9,7 +9,9 @@ package com.luiscintron.gengis;
  *   the fingerprints the user confirmed are public, and are kept in clear. All of it lives in one file under
  *   getNoBackupFilesDir(), written whole or not at all, so that nothing of the server goes into a cloud backup.
  * - TLS 1.2 and up, client certificate, and a trust manager holding the user's CA alone. Validation is never switched
- *   off. A server certificate whose name does not match (the normal case: TAK Server's own script puts one name in it)
+ *   off. As TLS works, the client certificate is shown to whatever answers on that address during the handshake,
+ *   before this side has judged the server's own certificate: a server that fails the checks below has already seen
+ *   it. It carries no secret (the key stays here), and the user named the address. A server certificate whose name does not match (the normal case: TAK Server's own script puts one name in it)
  *   stops the connection with NAME_MISMATCH until the user has confirmed its fingerprint in the dialog below; the
  *   chain must still lead to the user's CA, and a confirmed fingerprint that later changes stops it again.
  * - receive: whole XML events, framed on the bytes, handed to the page in batches. Nothing is answered: the server's
@@ -23,6 +25,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -113,12 +116,14 @@ public class TakPlugin extends Plugin {
     private static final int MAX_PENDING_EVENTS = 4000;
     private static final int MAX_SEND = 131072;            // a sent event, serialized
     private static final double RATE = 20, BURST = 40;     // sends per second, and the burst allowed
+    private static final double LINK_RATE = 1, LINK_BURST = 10;   // connections: 10 in 10 s, and no more
     private static final int MAX_BACKLOG = 1 << 20;        // bytes waiting to be written: over it, "busy"
     private static final int MAX_DETAIL_NODES = 3000, MAX_DETAIL_DEPTH = 8, MAX_VALUE = 4096;
     private static final int PKG_ENTRIES = 64;             // a connection package
     private static final int PKG_ENTRY = 1 << 20, PKG_TOTAL = 4 << 20;
     private static final int MAX_CERT = 1 << 20;           // a certificate file
     private static final long HELD_MS = 5 * 60 * 1000;     // how long bytes wait for their password
+    private static final int MAX_TRIES = 5;                // and how many passwords they are tried with ("gone")
     private static final int PING_MS = 30000;              // the keepalive ping, while it is switched on
     private static final int MAX_UID = 128, MAX_PASSWORD = 256, MAX_NAME = 64;
     private static final int MAX_PREF = 65536;             // config.pref: larger than any package writes
@@ -146,6 +151,9 @@ public class TakPlugin extends Plugin {
         Pattern.compile("^b-m-[pr](-[A-Za-z0-9]+){0,5}$"),
         Pattern.compile("^u-d-[a-z]+(-[a-z]+){0,2}$")
     };
+    // what an answer that is not TLS at all reads like (the record layer, not a certificate: never logged either)
+    private static final String[] NOT_TLS_SIGNS = { "unable to parse tls packet header", "wrong version number",
+        "unknown protocol", "record layer failure", "packet length too long", "protocol version", "not an ssl" };
     // the TLS alerts a server sends about the client's own certificate (never logged, never passed on)
     private static final String[] CLIENT_ALERTS = { "bad_certificate", "unsupported_certificate", "certificate_revoked",
         "certificate_expired", "certificate_unknown", "unknown_ca", "certificate_required", "access_denied", "no_certificate" };
@@ -166,6 +174,8 @@ public class TakPlugin extends Plugin {
 
     private volatile Link link;                                               // the one link of this app
     private volatile boolean paused;                                          // the app is not in front: no link stays
+    private double links = LINK_BURST;                                        // connections left, guarded by this
+    private long linksAt = SystemClock.elapsedRealtime();
     private volatile Held held;                                               // bytes waiting for their password
     private final Map<String, JSObject> refused = new HashMap<>();            // "host:port" -> the peer last refused
     private volatile AlertDialog pinDialog;                                   // open dialog, closed with the plugin
@@ -174,6 +184,7 @@ public class TakPlugin extends Plugin {
     /* A certificate file whose password the user still has to give: kept in memory for five minutes, bytes only. */
     private static final class Held {
         final String kind; final byte[] bytes; final long at;
+        int tries;                                                            // passwords tried on it
         Held(String kind, byte[] bytes, long at) { this.kind = kind; this.bytes = bytes; this.at = at; }
     }
 
@@ -191,7 +202,7 @@ public class TakPlugin extends Plugin {
         final ArrayDeque<Integer> sizes = new ArrayDeque<>();                 // and what each of them weighs
         int pendingBytes, dropped;                                            // guarded by pending
         boolean flushing;                                                     // a batch is already on the handler
-        double tokens = BURST; long tokensAt = System.currentTimeMillis();    // the send rate, guarded by this Link
+        double tokens = BURST; long tokensAt = SystemClock.elapsedRealtime();  // the send rate, guarded by this Link
         volatile boolean opened;                                              // the handshake is through
         Runnable pinger, watchdog;                                            // main thread only
         Link(long token, String host, int port, String pingUid) {
@@ -216,6 +227,16 @@ public class TakPlugin extends Plugin {
     @PluginMethod
     public void state(PluginCall call) {
         work(call, () -> { ensureLoaded(); call.resolve(stateObject()); });
+    }
+
+    // A page that asks for one connection after another gets as far as ten in ten seconds.
+    private synchronized boolean allowConnect() {
+        long now = SystemClock.elapsedRealtime();
+        links = Math.min(LINK_BURST, links + (now - linksAt) * LINK_RATE / 1000.0);
+        linksAt = now;
+        if (links < 1) return false;
+        links -= 1;
+        return true;
     }
 
     private interface Body { void run() throws Refused; }
@@ -258,9 +279,16 @@ public class TakPlugin extends Plugin {
         }
         work(call, () -> {
             ensureLoaded();
+            // "gone": the file the password is for is no longer held — it was never picked, or the five minutes or
+            // the five tries ran out, or it was forgotten. ("expired" says that a certificate has expired, nothing else.)
             Held h = held;
-            if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; throw new Refused("bad_file"); }
-            if ("client".equals(kind)) takeClient(h.bytes, password); else takeCa(h.bytes, password);
+            if (h == null || !h.kind.equals(kind) || System.currentTimeMillis() - h.at > HELD_MS) { held = null; throw new Refused("gone"); }
+            try {
+                if ("client".equals(kind)) takeClient(h.bytes, password); else takeCa(h.bytes, password);
+            } catch (Refused e) {
+                if (++h.tries >= MAX_TRIES) held = null;       // five wrong passwords and the file is picked again
+                throw e;
+            }
             held = null;                                      // (the password itself is used once and kept nowhere)
             ok(call, stateObject());
         });
@@ -307,6 +335,9 @@ public class TakPlugin extends Plugin {
         close(link, null, null);   // one link per app: the one it replaces reports nothing
         link = l;
         ok(call);
+        // what the last handshake with this address refused is no longer what confirmPin would show
+        synchronized (refused) { refused.remove(host + ":" + port); }
+        if (!allowConnect()) { close(l, "FAILED", null); return; }
         try {
             io.execute(() -> {
                 try {
@@ -346,6 +377,7 @@ public class TakPlugin extends Plugin {
         final JSObject peer;
         synchronized (refused) { peer = refused.get(at); }
         if (peer == null) { fail(call, "nothing_to_confirm"); return; }
+        if (busy()) { canceled(call); return; }
         final String pinned;
         synchronized (pins) { pinned = pins.get(at); }
         main.post(() -> askPin(call, at, peer, pinned));
@@ -356,12 +388,12 @@ public class TakPlugin extends Plugin {
         Link l = link;
         Double t = call.getDouble("token");
         if (l == null || !okToken(t) || l.token != (long) (double) t || l.closed.get() || l.out == null) { fail(call, "closed"); return; }
-        JSObject wire = call.getObject("wire");
+        if (!allow(l)) { fail(call, "rate"); return; }         // charged before the event is read: a flood of bad
+        JSObject wire = call.getObject("wire");                // ones costs the same as a flood of good ones
         byte[] bytes;
         try { bytes = event(wire, System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8); }
         catch (Refused e) { fail(call, e.code); return; }
         if (bytes.length > MAX_SEND) { fail(call, "too_large"); return; }
-        if (!allow(l)) { fail(call, "rate"); return; }
         if (l.queued.get() + bytes.length > MAX_BACKLOG) { fail(call, "busy"); return; }
         write(l, bytes);
         ok(call);
@@ -383,7 +415,7 @@ public class TakPlugin extends Plugin {
     // "octet-stream" as readily as anything else (js/native.js drops such filters for the same reason). What was
     // picked is checked by its content here.
     private void pick(PluginCall call) {
-        if (pickCall != null) { canceled(call); return; }   // one picker at a time: the one already open stands
+        if (busy()) { canceled(call); return; }   // one dialog or picker at a time: the one already open stands
         pickCall = call;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -451,6 +483,7 @@ public class TakPlugin extends Plugin {
         Map<String, String> pairs = prefEntries(new String(pref, StandardCharsets.UTF_8));
         String connect = pairs.get("connectString0");
         if (connect == null) throw new Refused("bad_file");
+        // a pin for this address is kept: a new package for a server whose certificate has changed is still asked about
         String[] parts = connect.split(":");
         if (parts.length < 3 || !"ssl".equalsIgnoreCase(parts[2].trim())) throw new Refused("not_tls");
         String host = parts[0].trim();
@@ -477,7 +510,7 @@ public class TakPlugin extends Plugin {
         o.put("ok", true);
         o.put("host", host);
         o.put("port", port);
-        o.put("name", name == null ? "" : cut(name, MAX_NAME));
+        o.put("name", name == null ? "" : cut(name.trim(), MAX_NAME));
         o.put("state", stateObject());
         return o;
     }
@@ -522,12 +555,14 @@ public class TakPlugin extends Plugin {
             int next = pref.indexOf("<entry", at + 6);
             int stop = next < 0 ? pref.length() : next;
             int gt = find(pref, ">", at, stop);
+            if (gt > at && pref.charAt(gt - 1) == '/') { i = gt + 1; continue; }   // <entry .../>: it holds nothing
             int end = gt < 0 ? -1 : find(pref, "</entry>", gt, stop);
             if (end < 0) { i = stop; continue; }
             String tag = pref.substring(at, gt);
             int k = tag.indexOf("key=\""), q = k < 0 ? -1 : tag.indexOf('"', k + 5);
             if (q > 0) {
-                String key = tag.substring(k + 5, q), value = unescape(pref.substring(gt + 1, end)).trim();
+                // the value as it stands: a password may begin or end with a space, and trimming would break it
+                String key = tag.substring(k + 5, q), value = unescape(pref.substring(gt + 1, end));
                 if (key.length() <= 64 && !value.isEmpty() && !out.containsKey(key)) out.put(key, value);
             }
             i = end + 8;
@@ -568,7 +603,7 @@ public class TakPlugin extends Plugin {
 
     private static byte[] named(Map<String, byte[]> entries, String location) {
         if (location == null) return null;
-        String want = base(location);
+        String want = base(location.trim());
         for (Map.Entry<String, byte[]> e : entries.entrySet()) if (base(e.getKey()).equalsIgnoreCase(want)) return e.getValue();
         return null;
     }
@@ -662,8 +697,7 @@ public class TakPlugin extends Plugin {
                 }
             }
         }
-        List<X509Certificate> cas = new ArrayList<>();
-        for (X509Certificate c : found) if (c.getBasicConstraints() >= 0 && !has(cas, c)) cas.add(c);
+        List<X509Certificate> cas = onlyCas(found);
         if (cas.isEmpty()) throw new Refused("bad_file");
         return cas;
     }
@@ -671,6 +705,13 @@ public class TakPlugin extends Plugin {
     private void storeCa(List<X509Certificate> cas) {
         caCerts = cas;
         saveCa();
+    }
+
+    // The certificate authorities of a list, each once: those and nothing else are kept, trusted and shown.
+    private static List<X509Certificate> onlyCas(List<X509Certificate> found) {
+        List<X509Certificate> cas = new ArrayList<>();
+        for (X509Certificate c : found) if (c.getBasicConstraints() >= 0 && !has(cas, c)) cas.add(c);
+        return cas;
     }
 
     private static boolean has(List<X509Certificate> list, X509Certificate c) {
@@ -722,7 +763,7 @@ public class TakPlugin extends Plugin {
         store = readStore();
         String client = store.optString("client", "");
         if (!client.isEmpty()) {
-            String json = decrypt(client);
+            String json = decrypt(client);   // null where the key is gone: the page is told of no certificate at all
             if (json != null) {
                 try {
                     JSONObject o = new JSONObject(json);
@@ -736,7 +777,7 @@ public class TakPlugin extends Plugin {
             }
         }
         String ca = store.optString("ca", "");
-        if (!ca.isEmpty()) caCerts = certificates(ca.getBytes(StandardCharsets.ISO_8859_1));
+        if (!ca.isEmpty()) caCerts = onlyCas(certificates(ca.getBytes(StandardCharsets.ISO_8859_1)));
         JSONObject kept = store.optJSONObject("pins");
         if (kept != null) {
             synchronized (pins) {
@@ -964,8 +1005,6 @@ public class TakPlugin extends Plugin {
         }
     }
 
-
-
     // TLS 1.2 and up only.
     private static String[] modern(String[] supported) {
         List<String> out = new ArrayList<>();
@@ -974,68 +1013,187 @@ public class TakPlugin extends Plugin {
         return out.toArray(new String[0]);
     }
 
-    /* Whole events out of the bytes: framed at </event>, counting the <event> openings, so an event nested in another
-     * does not end the outer one. Anything between events (the declaration, whitespace) is thrown away, and an event
-     * over the limit is dropped and counted. */
-    private void reader(Link l, InputStream in) throws IOException {
-        byte[] buf = new byte[16384];
-        byte[] held = new byte[8192];
-        int len = 0, depth = 0, scan = 0;
-        for (int n; (n = in.read(buf)) > 0; ) {
-            if (l.closed.get()) return;
-            if (len + n > MAX_EVENT) {                                   // this event is past the limit: dropped and
-                dropped(l, 1);                                           // counted, and what came with it is searched
-                len = 0; depth = 0; scan = 0;                            // for the next one
+    /* Whole events out of the bytes of the stream, one byte at a time, so that where a read happens to end never
+     * matters. Outside an event it looks for <event followed by a space, a / or a >; it reads a tag to its > with
+     * quoted values skipped, counts the <event> elements it opens, and ends the event at </event> (whitespace before
+     * the > allowed). A self-closing <event/> opens nothing: at the top it is one whole event, inside another it is
+     * neither a start nor an end. Comments and CDATA inside an event are skipped, so an <event in either of them is
+     * text. A declaration <?xml?> while an event is open is a boundary: that event was never finished, so it is
+     * dropped and counted. Anything over the size limit, an unclosed quote, comment or CDATA included, is dropped and
+     * counted too, and the reading then waits for the next declaration or for an <event with a uid, so that the
+     * middle of a huge event cannot be read as one. Text between events is thrown away. */
+    private static final class Frames {
+        static final int OUT = 0, TOK = 1, TAG = 2, CLOSE = 3, COMMENT = 4, CDATA = 5, PI = 6, TEXT = 7;
+        byte[] buf = new byte[8192];
+        int len;                  // the bytes held: the event being read, or what has come since the last <
+        int depth;                // <event> elements open
+        int state = OUT;
+        final byte[] tok = new byte[8];
+        int tokLen;               // the name after a <, as far as it is known
+        boolean event;            // the tag being read is an <event ...>
+        boolean delim;            // "<event" is read: the next byte says whether the name ends there
+        char quote;               // inside an attribute's value
+        boolean slash;            // the byte before was a /
+        int match;                // how much of -->, ]]> or ?> has come
+        int head;                 // and of "xml" after a <?
+        boolean xml;
+        boolean resync;           // after a drop: wait for a declaration or an <event with a uid
+
+        void put(byte b) {
+            if (len == buf.length) {
+                byte[] bigger = new byte[Math.min(buf.length * 2, MAX_EVENT + 8)];
+                if (bigger.length == buf.length) return;   // at the limit: the caller drops it on the next check
+                System.arraycopy(buf, 0, bigger, 0, len);
+                buf = bigger;
             }
-            if (len + n > held.length) {
-                byte[] bigger = new byte[Math.min(Math.max(held.length * 2, len + n), MAX_EVENT + 8)];
-                System.arraycopy(held, 0, bigger, 0, len);
-                held = bigger;
+            buf[len++] = b;
+        }
+
+        void tag(boolean isEvent) {
+            state = TAG; event = isEvent; delim = isEvent; quote = 0; slash = false;
+        }
+
+        // Back to looking for the next event, keeping nothing of what was being read.
+        void reset(boolean waitForStart) {
+            len = 0; depth = 0; state = OUT; tokLen = 0; quote = 0; slash = false; event = false; delim = false;
+            match = 0;
+            if (waitForStart) resync = true;
+        }
+
+        boolean hasUid() {
+            for (int i = 0; i + 4 <= len; i++) {
+                if (buf[i] == 'u' && buf[i + 1] == 'i' && buf[i + 2] == 'd' && buf[i + 3] == '=') return true;
             }
-            System.arraycopy(buf, 0, held, len, n);
-            len += n;
-            int i = scan;
-            while (i < len) {
-                if (depth == 0) {
-                    if (i + 7 > len) break;                              // too few bytes to tell: they wait for more
-                    if (!open(held, i, len)) { i++; continue; }
-                    if (i > 0) { System.arraycopy(held, i, held, 0, len - i); len -= i; i = 0; }   // the event starts at 0
-                    depth = 1; i += 6;
-                    continue;
-                }
-                if (i + 8 > len) break;
-                if (open(held, i, len)) { depth++; i += 6; continue; }
-                if (shut(held, i, len)) {
-                    i += 8;
-                    if (--depth == 0) {
-                        queue(l, new String(held, 0, i, StandardCharsets.UTF_8), i);
-                        System.arraycopy(held, i, held, 0, len - i);
-                        len -= i; i = 0;
-                    }
-                    continue;
-                }
-                i++;
-            }
-            if (depth == 0 && len > 7) {                                 // between events: only a part tag is kept
-                int gone = len - 7;
-                System.arraycopy(held, gone, held, 0, 7);
-                len = 7; i -= gone;
-            }
-            scan = Math.max(0, i);
+            return false;
         }
     }
 
-    private static boolean open(byte[] b, int i, int len) {
-        if (i + 7 > len) return false;
-        if (b[i] != '<' || b[i + 1] != 'e' || b[i + 2] != 'v' || b[i + 3] != 'e' || b[i + 4] != 'n' || b[i + 5] != 't') return false;
-        byte c = b[i + 6];
-        return c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    private void reader(Link l, InputStream in) throws IOException {
+        byte[] buf = new byte[16384];
+        Frames f = new Frames();
+        for (int n; (n = in.read(buf)) > 0; ) {
+            if (l.closed.get()) return;
+            feed(l, f, buf, n);
+        }
     }
 
-    private static boolean shut(byte[] b, int i, int len) {
-        if (i + 8 > len) return false;
-        return b[i] == '<' && b[i + 1] == '/' && b[i + 2] == 'e' && b[i + 3] == 'v' && b[i + 4] == 'e'
-            && b[i + 5] == 'n' && b[i + 6] == 't' && b[i + 7] == '>';
+    private void feed(Link l, Frames f, byte[] data, int n) {
+        for (int i = 0; i < n; i++) {
+            final byte b = data[i];
+            if (f.state == Frames.OUT) {
+                if (b != '<') continue;                       // text between events
+                f.len = 0; f.tokLen = 0; f.state = Frames.TOK;
+                f.put(b);
+                continue;
+            }
+            f.put(b);
+            if (f.len > MAX_EVENT) {                          // too big, or a quote, comment or CDATA never closed
+                if (f.depth > 0 || f.event) dropped(l, 1);
+                f.reset(f.depth > 0 || f.event);
+                continue;
+            }
+            switch (f.state) {
+                case Frames.TOK: {
+                    if (f.tokLen < f.tok.length) f.tok[f.tokLen++] = b;
+                    byte first = f.tok[0];
+                    if (first == '?') {
+                        if (f.depth > 0) { dropped(l, 1); f.reset(true); }   // a declaration inside an event
+                        f.state = Frames.PI; f.match = 0; f.head = 0; f.xml = true;
+                    } else if (first == '!') {
+                        if (f.tokLen >= 3 && f.tok[1] == '-' && f.tok[2] == '-') { f.state = Frames.COMMENT; f.match = 0; }
+                        else if (f.tokLen >= 8) {
+                            if (is(f.tok, "![CDATA[")) { f.state = Frames.CDATA; f.match = 0; } else f.tag(false);
+                        }
+                    } else if (first == '/') {
+                        if (!starts(f.tok, f.tokLen, "/event")) f.tag(false);
+                        else if (f.tokLen == 6) { f.state = Frames.CLOSE; }
+                    } else if (!starts(f.tok, f.tokLen, "event")) {
+                        f.tag(false);
+                    } else if (f.tokLen == 5) {
+                        f.tag(true);
+                    }
+                    break;
+                }
+                case Frames.TAG: {
+                    if (f.delim) {                            // <events ...> is not an event
+                        f.delim = false;
+                        if (!(b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '>')) f.event = false;
+                    }
+                    if (f.quote != 0) { if (b == f.quote) f.quote = 0; break; }
+                    if (b == '"' || b == '\'') { f.quote = (char) b; break; }
+                    if (b != '>') { f.slash = b == '/'; break; }
+                    if (!f.event) { done(f); break; }
+                    if (f.slash) {                            // <event ... />
+                        if (f.depth == 0) {
+                            if (!f.resync || f.hasUid()) deliver(l, f); else f.reset(true);
+                        } else {
+                            f.state = Frames.TEXT;            // nested: it neither starts nor ends an event
+                        }
+                        break;
+                    }
+                    if (f.depth > 0) { f.depth++; f.state = Frames.TEXT; break; }
+                    if (f.resync && !f.hasUid()) { f.reset(true); break; }   // not an event this can use
+                    f.depth = 1; f.resync = false; f.state = Frames.TEXT;
+                    break;
+                }
+                case Frames.CLOSE: {
+                    if (b == ' ' || b == '\t' || b == '\n' || b == '\r') break;
+                    if (b != '>') { f.tag(false); break; }                   // </eventually>
+                    if (f.depth > 0 && --f.depth == 0) deliver(l, f); else done(f);
+                    break;
+                }
+                case Frames.COMMENT: {
+                    if (b == '-') { if (f.match < 2) f.match++; }
+                    else if (b == '>' && f.match >= 2) { f.match = 0; done(f); }
+                    else f.match = 0;
+                    break;
+                }
+                case Frames.CDATA: {
+                    if (b == ']') { if (f.match < 2) f.match++; }
+                    else if (b == '>' && f.match >= 2) { f.match = 0; done(f); }
+                    else f.match = 0;
+                    break;
+                }
+                case Frames.PI: {
+                    boolean after = f.match == 1;
+                    f.match = b == '?' ? 1 : 0;
+                    if (b == '>' && after) {
+                        if (f.xml) f.resync = false;                         // a declaration: a place to start again
+                        done(f);
+                        break;
+                    }
+                    if (f.head < 3) { if (b != "xml".charAt(f.head)) f.xml = false; f.head++; }
+                    break;
+                }
+                default: {                                                   // TEXT, inside an event
+                    if (b == '<') { f.state = Frames.TOK; f.tokLen = 0; }
+                }
+            }
+        }
+    }
+
+    // The end of something that was not an event: on with the event that holds it, or with looking for the next one.
+    private static void done(Frames f) {
+        if (f.depth > 0) { f.state = Frames.TEXT; return; }
+        f.state = Frames.OUT;
+        f.len = 0;
+    }
+
+    private void deliver(Link l, Frames f) {
+        queue(l, new String(f.buf, 0, f.len, StandardCharsets.UTF_8), f.len);
+        f.resync = false;
+        f.reset(false);
+    }
+
+    private static boolean starts(byte[] tok, int len, String what) {
+        if (len > what.length()) return false;
+        for (int i = 0; i < len; i++) if (tok[i] != what.charAt(i)) return false;
+        return true;
+    }
+
+    private static boolean is(byte[] tok, String what) {
+        for (int i = 0; i < what.length(); i++) if (tok[i] != what.charAt(i)) return false;
+        return true;
     }
 
     // An event waiting for the next batch. Over the cap the oldest go, counted for the page as "dropped".
@@ -1157,7 +1315,12 @@ public class TakPlugin extends Plugin {
             c = next;
         }
         if (untrusted) return "UNTRUSTED";
-        if (t instanceof SSLException) return opened ? "RESET" : "NOT_TLS";    // TLS spoken to something that is not
+        if (t instanceof SSLException) {
+            if (opened) return "RESET";                                        // a link that was working and broke
+            String m = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.US);
+            for (String sign : NOT_TLS_SIGNS) if (m.contains(sign)) return "NOT_TLS";
+            return "FAILED";                   // a handshake that failed for no reason we can name for the user
+        }
         if (t instanceof UnknownHostException) return "NOT_FOUND";
         if (t instanceof ConnectException) return "REFUSED";
         if (t instanceof SocketTimeoutException) return "TIMEOUT";
@@ -1177,8 +1340,7 @@ public class TakPlugin extends Plugin {
      * is the more serious of the two. Cancel is the safe answer in either. */
     private void askPin(PluginCall call, String at, JSObject peer, String pinned) {
         if (getActivity() == null || getActivity().isFinishing()) { canceled(call); return; }
-        if (pinDialog != null) { pinDialog.dismiss(); pinDialog = null; }
-        if (pinCall != null) { canceled(pinCall); pinCall = null; }
+        if (busy()) { canceled(call); return; }
         pinCall = call;
         final String seen = peer.optString("fingerprint");
         final boolean changed = pinned != null && !pinned.equals(seen);
@@ -1196,6 +1358,7 @@ public class TakPlugin extends Plugin {
                 io.execute(() -> {
                     ensureLoaded();
                     synchronized (pins) { pins.put(at, seen); }
+                    synchronized (refused) { refused.remove(at); }
                     savePins();
                     JSObject o = new JSObject();
                     o.put("ok", true);
@@ -1212,10 +1375,10 @@ public class TakPlugin extends Plugin {
 
     /* ---------- sending: the page passes values, this writes the XML ---------- */
 
-    // 20 events a second, 40 in a burst.
+    // 20 events a second, 40 in a burst, on the clock that does not jump when the time is set.
     private static boolean allow(Link l) {
         synchronized (l) {
-            long now = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
             l.tokens = Math.min(BURST, l.tokens + (now - l.tokensAt) * RATE / 1000.0);
             l.tokensAt = now;
             if (l.tokens < 1) return false;
@@ -1249,17 +1412,20 @@ public class TakPlugin extends Plugin {
         l.pinger = new Runnable() {
             public void run() {
                 if (l.closed.get() || l.pinger != this) return;
-                if (l.out != null && l.queued.get() < MAX_BACKLOG) write(l, ping(l).getBytes(StandardCharsets.UTF_8));
+                if (l.out != null && l.queued.get() < MAX_BACKLOG) {
+                    write(l, ping(l.pingUid, System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8));
+                }
                 main.postDelayed(this, PING_MS);
             }
         };
         main.postDelayed(l.pinger, PING_MS);
     }
 
-    // The keepalive: a position-less control event, so that a server which drops quiet clients keeps this one.
-    private static String ping(Link l) {
-        long now = System.currentTimeMillis();
-        return head(l.pingUid, "t-x-c-t", DEFAULT_HOW, now, now + 60000)
+    /* The keepalive: a position-less control event, so that a server which drops quiet clients keeps this one. It
+     * is written here and not through event(): t-x-c-t is not a type the page may send, so a ping has its own way
+     * out and no page can ask for one. */
+    static String ping(String uid, long now) {
+        return head(uid, "t-x-c-t", DEFAULT_HOW, now, now + 60000)
             + "<point lat=\"0.0\" lon=\"0.0\" hae=\"9999999.0\" ce=\"9999999.0\" le=\"9999999.0\"/><detail/></event>";
     }
 
@@ -1309,13 +1475,16 @@ public class TakPlugin extends Plugin {
         if (depth > MAX_DETAIL_DEPTH || ++nodes[0] > MAX_DETAIL_NODES) throw new Refused("bad_event");
         if (b.length() > MAX_SEND) throw new Refused("too_large");   // nothing more is built once it is past the cap
         String name = n.optString("name", "");
-        if (!NODE_NAME.matcher(name).matches()) throw new Refused("bad_event");
+        // nothing of the page's may be read as an event of its own, or change what the names in it mean
+        if (!NODE_NAME.matcher(name).matches() || name.equalsIgnoreCase("event")) throw new Refused("bad_event");
         b.append('<').append(name);
         JSONObject attrs = n.optJSONObject("attrs");
         if (attrs != null) {
             for (Iterator<String> it = attrs.keys(); it.hasNext(); ) {
                 String k = it.next();
-                if (!NODE_NAME.matcher(k).matches()) throw new Refused("bad_event");
+                if (!NODE_NAME.matcher(k).matches() || k.equalsIgnoreCase("xmlns") || k.toLowerCase(Locale.US).startsWith("xmlns:")) {
+                    throw new Refused("bad_event");
+                }
                 String v = attrs.isNull(k) ? "" : String.valueOf(attrs.opt(k));
                 if (v.length() > MAX_VALUE) throw new Refused("bad_event");
                 if (b.length() > MAX_SEND) throw new Refused("too_large");
@@ -1364,6 +1533,8 @@ public class TakPlugin extends Plugin {
         held = null;
         io.shutdownNow();
     }
+
+    private boolean busy() { return pinCall != null || pickCall != null; }
 
     // On the main thread: an open fingerprint dialog goes, and whoever is waiting for it is answered.
     private void closeDialog() {
