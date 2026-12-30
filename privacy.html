@@ -59,10 +59,27 @@
       <li><b>Place search</b> through the search service you choose (for example OpenStreetMap Nominatim, LocationIQ, Geoapify, Maps.co).</li>
       <li><b>Live aircraft and vessel traffic</b>, only when you turn it on (for example adsb.lol, adsb.fi, aisstream.io, or a receiver you set up).</li>
       <li><b>Terrain elevation</b>, only when you turn it on (Mapterhorn, or AWS Terrain Tiles), or open a project saved with relief shading or 3D terrain on (Mapterhorn).</li>
+      <li><b>Your TAK server</b>, only when you connect to one (desktop and Android apps).</li>
       <li><b>Update check</b>: GitHub, to see whether a newer version exists.</li>
       <li><b>Cloud sync</b>: Microsoft and Google, as described above. In the web app, opening the Cloud sync window loads Google's sign-in script from accounts.google.com, so that its button can open Google's sign-in window.</li>
     </ul>
     <p>GenGIS sends these services only what each request needs. API keys you enter go only to the service they belong to.</p>
+  </section>
+
+  <section>
+    <h2>TAK (optional)</h2>
+    <p>GenGIS can open and write TAK files (<code>.cot</code> events and <code>.zip</code> data packages) in every version, and the desktop and Android apps can connect to <b>your own</b> TAK server. There is no GenGIS server in between, and GenGIS contacts no TAK server of its own.</p>
+    <h3>Your certificate</h3>
+    <p>The client certificate and the password that opens it are picked and read by the app itself, never by the page, and are kept on your device: in the desktop app encrypted by your operating system (Windows DPAPI, macOS Keychain, or the Linux secret service), in the Android app with a key held in the Android Keystore that never leaves the phone. Where the operating system offers no encryption, the certificate is kept in memory only, until the app closes, and the app says so. It is never saved in a project, never sent to cloud sync, and never sent anywhere except to the TAK server you connect to, as part of the TLS handshake. <b>Forget</b> (Data → TAK) deletes it and the server fingerprints you confirmed.</p>
+    <h3>What is sent, and when</h3>
+    <p>Connecting only receives. Nothing is sent to the server until you send an object (<i>Send to TAK</i>), or switch on <b>Send my position</b> or <b>Publish drones</b>. Those switches are off by default, are this device's own choice, and are never switched on by opening a project or by anything you import.</p>
+    <ul>
+      <li><b>Send to TAK</b> sends that one object: its shape, colors, name and attributes.</li>
+      <li><b>Send my position</b> sends, every few seconds, your callsign, team and role, your position and its accuracy, your course when the device knows it, and the app's name and version.</li>
+      <li><b>Publish drones</b> sends the position, course, speed and altitude of the MAVLink vehicles this device is receiving.</li>
+      <li><b>Keep-alive ping</b> (off by default) sends a small message every 30 seconds so the server keeps the connection open. It holds no position.</li>
+    </ul>
+    <p>The server's address, your callsign, team and role are kept on your device with the other settings, like the other live sources' addresses. Everyone else on that TAK server can see what you send.</p>
   </section>
 
   <section>

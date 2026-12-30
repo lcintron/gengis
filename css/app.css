@@ -1806,3 +1806,37 @@ html[data-titlebar] #topbar .cloud-status { -webkit-app-region: no-drag; }
   .cloud-row .icon-btn.mini, .cloud-h-row .icon-btn.mini { width: 36px; height: 36px; }
 }
 @media (hover: none) and (pointer: coarse) { .cloud-row .icon-btn.mini, .cloud-h-row .icon-btn.mini { width: 36px; height: 36px; } } /* a finger's size */
+
+/* ---------- TAK ---------- */
+/* A contact: the affiliation frame in its color, the course arrow under it, the callsign below. The frame and the
+   label stay upright to the screen; only the arrow lies on the ground (.mb-ground-angle), as a vessel's does. */
+.mb-tak { background: transparent; border: 0; color: #6ec1ff; }
+.mb-tak > i { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: block; }
+.mb-tak svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.mb-tak svg :is(path, circle) { fill: currentColor; stroke: #0b1118; stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke; }
+.mb-tak-dot { background: currentColor; border: 1.5px solid #0b1118; border-radius: 50%; box-sizing: border-box; }
+.mb-tak.stale { opacity: .45; }
+.mb-tak.sel :is(.mb-tak-sym, .mb-tak-dot) { filter: drop-shadow(0 0 3px #ffd166) drop-shadow(0 0 2px #ffd166); }
+.mb-tak-label {
+  display: none; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 2px; white-space: nowrap; pointer-events: none;
+  font-size: 10.5px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000;
+}
+.mb-tak-pane.labels .mb-tak-label, .mb-tak.sel .mb-tak-label { display: block; }
+.mb-tak-label:empty { display: none !important; }
+/* the drawing tools and Scale click straight through the symbols, as they do through the other live traffic */
+#map.mb-crosshair .mb-tak-pane .mb-marker-icon,
+#map.mb-scale-tool .mb-tak-pane .mb-marker-icon { pointer-events: none; }
+.mb-tak-info .mb-popup-actions { margin-top: 6px; }
+/* the block in the Data panel: the certificate line sits with the fields, the dialog is a plain box */
+.data-item .tak-cert { margin: 6px 0 0 23px; }
+#takSelfFields { margin-top: 2px; }
+.tak-box .tak-cert-row .note { margin-bottom: 2px; word-break: break-word; }
+.tak-props .tak-sent { margin-top: 6px; }
+@media (max-width: 640px) {
+  .tak-box .btn, .tak-props .btn { min-height: 40px; }
+  #takItem .btn-row .btn, #takSource .btn-row .btn { flex: 1 1 100%; justify-content: center; } /* a finger's width, one action per line */
+}
+@media (hover: none) and (pointer: coarse) {
+  /* 16px: a phone does not zoom the page when one of these takes the keyboard */
+  #takItem .tak-host, #takCallsign, #takTeam, #takRole, .tak-cert-row input[type="password"] { height: 38px; font-size: 16px; }
+}

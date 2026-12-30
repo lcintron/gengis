@@ -1,0 +1,1027 @@
+'use strict';
+// Live TAK, the page's side of it (js/tak.js): the block in the Data panel, the picture on the map, what is sent and
+// what is never sent. The module runs in a sandbox with a stand-in map kit (as tests/mavlink.test.js has), a stand-in
+// native bridge, and a clock and timers the test moves itself, so nothing here waits for real time.
+//
+// The CoT mapping (js/cot.js) is tested in tests/cot.test.js; here it is a stand-in whose events are JSON lines, so
+// that what is checked is the page's own work: the escaping, the store, the drawing, the echo filter and the words.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = process.env.GENGIS_ROOT || path.join(__dirname, '..');
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const flush = () => new Promise(r => setTimeout(r, 0));
+// values from the sandbox are compared as plain data: their arrays and objects are another realm's
+const same = (a, b, msg) => assert.deepEqual(a === undefined ? a : JSON.parse(JSON.stringify(a)), b, msg);
+const HOSTILE = '<img src=x onerror=alert(1)>"\'&';
+
+/* ---------------------------------------------------------------- a page, as far as js/tak.js uses one */
+function el(tag) {
+  const classes = new Set(), listeners = {}, stubs = {};
+  const e = {
+    tagName: String(tag || 'div').toUpperCase(), children: [], attrs: {}, style: {}, dataset: {},
+    textContent: '', _html: '', hidden: false, parentNode: null, nodeType: 1,
+    classList: {
+      add: (...c) => c.forEach(x => classes.add(x)),
+      remove: (...c) => c.forEach(x => classes.delete(x)),
+      contains: c => classes.has(c),
+      toggle: (c, on) => { const want = on === undefined ? !classes.has(c) : !!on; if (want) classes.add(c); else classes.delete(c); return want; }
+    },
+    get className() { return Array.from(classes).join(' '); },
+    set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+    get innerHTML() { return e._html; },
+    set innerHTML(v) { e._html = String(v); },
+    setAttribute(k, v) { e.attrs[k] = String(v); },
+    getAttribute(k) { return Object.hasOwn(e.attrs, k) ? e.attrs[k] : null; },
+    hasAttribute(k) { return Object.hasOwn(e.attrs, k); },
+    removeAttribute(k) { delete e.attrs[k]; },
+    appendChild(c) { e.children.push(c); c.parentNode = e; return c; },
+    removeChild(c) { const i = e.children.indexOf(c); if (i >= 0) e.children.splice(i, 1); return c; },
+    get firstChild() { return e.children[0] || null; },
+    get lastChild() { return e.children[e.children.length - 1] || null; },
+    addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); },
+    removeEventListener(t, fn) { const l = listeners[t] || []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); },
+    dispatch(t, ev) { (listeners[t] || []).slice().forEach(fn => fn(Object.assign({ type: t, target: e, preventDefault() {}, stopPropagation() {} }, ev || {}))); },
+    listeners: t => (listeners[t] || []).slice(),
+    // One stub per selector asked for: what the module writes into it is what the test reads back.
+    querySelector(sel) { return Object.hasOwn(stubs, sel) ? stubs[sel] : (stubs[sel] = el('div')); },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    focus() { e.focused = true; },
+    blur() { e.focused = false; },
+    click() { e.clicked = (e.clicked || 0) + 1; e.dispatch('click'); },
+    getClientRects() { return [{}]; }
+  };
+  return e;
+}
+function fakeDoc(ids) {
+  const byId = {};
+  const doc = {
+    createElement: el,
+    getElementById: id => byId[id] || null,
+    addEventListener(t, fn) { (doc._l = doc._l || {})[t] = (doc._l[t] || []).concat(fn); },
+    dispatch(t, ev) { ((doc._l || {})[t] || []).forEach(fn => fn(ev || { type: t })); },
+    querySelector: () => null,
+    hidden: false
+  };
+  doc.body = el('body');
+  (ids || []).forEach(id => { byId[id] = el('div'); });
+  doc.ids = byId;
+  return doc;
+}
+
+/* ---------------------------------------------------------------- a clock and timers the test drives */
+function fakeTime(start) {
+  let t = start, next = 1, step = 0;
+  const timers = new Map();
+  const D = function (...a) { return a.length ? new Date(...a) : new Date(t); };
+  D.now = () => t;
+  D.UTC = Date.UTC; D.parse = Date.parse; D.prototype = Date.prototype;
+  return {
+    Date: D,
+    get: () => t,
+    set: v => { t = v; },
+    perfStep: v => { step = v; },
+    performance: { now: () => { const v = t; t += step; return v; } }, // a step per call: the reading budget
+    setInterval: (fn, every) => { const id = next++; timers.set(id, { fn, every: Math.max(1, every || 1), at: t + Math.max(1, every || 1), repeat: true }); return id; },
+    setTimeout: (fn, wait) => { const id = next++; timers.set(id, { fn, every: 0, at: t + Math.max(0, wait || 0), repeat: false }); return id; },
+    clearInterval: id => timers.delete(id),
+    clearTimeout: id => timers.delete(id),
+    pending: () => Array.from(timers.values()),
+    count: () => timers.size,
+    // Time forward, running every timer that falls due on the way.
+    advance(ms) {
+      const end = t + ms;
+      for (let guard = 0; guard < 100000; guard++) {
+        let pick = null, id = 0;
+        timers.forEach((x, k) => { if (x.at <= end && (!pick || x.at < pick.at)) { pick = x; id = k; } });
+        if (!pick) break;
+        t = pick.at;
+        if (pick.repeat) pick.at = t + pick.every; else timers.delete(id);
+        pick.fn();
+      }
+      t = end;
+    }
+  };
+}
+
+/* ---------------------------------------------------------------- the map kit, as far as js/tak.js uses it */
+function fakeKit(view) {
+  const box = view || { s: -1, w: -1, n: 1, e: 1 };
+  const bounds = {
+    pad() { return bounds; },
+    contains: ll => ll[0] >= box.s && ll[0] <= box.n && ll[1] >= box.w && ll[1] <= box.e,
+    getNorth: () => box.n, getSouth: () => box.s, getEast: () => box.e, getWest: () => box.w
+  };
+  const layer = (type, opts, extra) => Object.assign({
+    type, options: Object.assign({}, opts), events: {},
+    on(ev, fn) { this.events[ev] = fn; return this; },
+    addTo(m) { m.layers.add(this); this.onMap = true; return this; },
+    setLatLng(ll) { this.ll = ll; return this; }, setLatLngs(lls) { this.lls = lls; return this; },
+    setRadius(r) { this.radius = r; return this; },
+    setStyle(s) { Object.assign(this.options, s); this.styled = (this.styled || 0) + 1; return this; },
+    getElement() {
+      if (this._el) return this._el;
+      const e = this._el = el('div');
+      const dot = /mb-tak-dot/.test((this.options.icon && this.options.icon.html) || '');
+      const kids = dot ? ['i'] : ['i', 'i', 'span'];
+      kids.forEach(k => e.appendChild(el(k)));
+      return e;
+    }
+  }, extra);
+  const panes = {};
+  const map = {
+    layers: new Set(), box, bounds,
+    removeLayer(l) { this.layers.delete(l); l.onMap = false; },
+    createPane(name) { return (panes[name] = panes[name] || Object.assign(el('div'), { style: {} })); },
+    getPane(name) { return panes[name] || null; },
+    viewBounds() { return bounds; },
+    on(ev, fn) { (this._on = this._on || {})[ev] = fn; },
+    closePopup(p) { if (p && p.events.remove) p.events.remove(); },
+    distance: () => 0,
+    panes
+  };
+  const kit = {
+    marker: (ll, o) => layer('marker', o, { ll }),
+    divIcon: o => o,
+    polyline: (lls, o) => layer('polyline', o, { lls }),
+    polygon: (lls, o) => layer('polygon', o, { lls }),
+    circle: (ll, o) => layer('circle', o, { ll, radius: o.radius }),
+    popup: o => layer('popup', o, {
+      setContent(n) { this.content = n; return this; }, getContent() { return this.content; },
+      openOn() { this.open = true; return this; }
+    }),
+    DomEvent: { stopPropagation() {} }
+  };
+  return { kit, map };
+}
+
+/* ---------------------------------------------------------------- the CoT mapping, as a stand-in */
+// An event here is one JSON line: { uid, type, item? }. The real reader is tests/cot.test.js's subject.
+function fakeCot() {
+  return {
+    LIMITS: { event: 262144, uid: 128, type: 64, callsign: 96, remarks: 4096, points: 2000, nodes: 5000, depth: 12, attr: 4096 },
+    parseOne(text) { try { const o = JSON.parse(text); return o && typeof o === 'object' && o.uid ? o : null; } catch (e) { return null; } },
+    read(ev, now) {
+      if (ev.type === 't-x-d-d') return { remove: ev.uid };
+      if (/^t-x-/.test(ev.type)) return { ignored: 'control' };
+      if (/^b-t-f/.test(ev.type)) return { ignored: 'chat' };
+      const item = Object.assign({
+        kind: 'contact', aff: 'f', name: '', lat: 0, lon: 0, hae: null, course: null, speed: null, team: '', role: '',
+        color: null, opacity: 1, fill: null, fillOpacity: 0.2, weight: null, latlngs: null, radius: null, remarks: '',
+        attrs: {}, time: now, start: now, stale: now + 300000
+      }, ev.item || {});
+      item.uid = ev.uid; item.type = ev.type;
+      return { item };
+    },
+    toXml: ev => '<event uid="' + ev.uid + '"/>',
+    wire: ev => ({ uid: ev.uid, type: ev.type, staleS: 300, lat: ev.lat || 0, lon: ev.lon || 0, detail: [] }),
+    position: o => Object.assign({ wire: 'position' }, o),
+    deleteEvent: uid => ({ uid, type: 't-x-d-d' }),
+    fromFeature: (d, ctx) => (d.type === 'svg' ? null : { uid: (d.tak && d.tak.uid) || 'GenGIS-' + ctx.projectId + '-' + d.id, type: 'b-m-p-s-m', lat: 1, lon: 2 }),
+    toFeature: (item, base) => ({ type: 'marker', latlng: [item.lat, item.lon], name: item.name, style: base, tak: { uid: item.uid, type: item.type } }),
+    openFiles: () => Promise.resolve(0),
+    exportPackage: () => Promise.resolve(),
+    sortPackages: files => Promise.resolve({ tak: [], rest: files })
+  };
+}
+
+/* ---------------------------------------------------------------- the native bridge, as a stand-in */
+function fakeBridge(o) {
+  const st = () => ({ client: { subject: 'user1', issuer: 'Test CA', validTo: Date.UTC(2027, 11, 30), fingerprint: 'AA:BB:CC' }, ca: [], kept: true, canEncrypt: true });
+  const b = Object.assign({
+    available: true, calls: [], sent: [], pings: [], passwords: [], reply: null, state_: st(),
+    state() { b.calls.push(['state']); return Promise.resolve(b.state_); },
+    connect(token, host, port) { b.calls.push(['connect', token, host, port]); return Promise.resolve(b.reply || { ok: true }); },
+    disconnect(token) { b.calls.push(['disconnect', token]); },
+    send(token, wire) { b.sent.push({ token, wire }); return Promise.resolve(b.sendReply || { ok: true }); },
+    ping(token, on) { b.pings.push(on); return Promise.resolve({ ok: true }); },
+    confirmPin(host, port) { b.calls.push(['confirmPin', host, port]); return Promise.resolve(b.pinReply || { ok: true }); },
+    importPackage() { b.calls.push(['importPackage']); return Promise.resolve(b.pkg || { canceled: true }); },
+    pickCert(kind) { b.calls.push(['pickCert', kind]); return Promise.resolve(b.pick || { ok: true, state: st() }); },
+    unlockCert(kind, password) { b.passwords.push(password); return Promise.resolve(b.unlock || { ok: true, state: st() }); },
+    forget() { b.calls.push(['forget']); b.state_ = { client: null, ca: [], kept: false, canEncrypt: true }; return Promise.resolve({ ok: true }); },
+    onEvents(fn) { b.events = fn; },
+    onStatus(fn) { b.status = fn; }
+  }, o || {});
+  return b;
+}
+
+/* ---------------------------------------------------------------- the module in a sandbox */
+function load(opts) {
+  opts = opts || {};
+  const time = fakeTime(opts.start || Date.UTC(2026, 11, 30, 12, 0, 0));
+  const doc = fakeDoc(opts.ids || []);
+  const bridge = opts.noBridge ? null : fakeBridge(opts.bridge);
+  const { kit, map } = fakeKit(opts.view);
+  const said = [];
+  const MB = {
+    settings: opts.settings ? JSON.parse(JSON.stringify(opts.settings)) : {},
+    state: { units: 'metric', projectId: opts.projectId || 'P1', layers: [], activeLayerId: 'L1' },
+    tools: { current: 'select' }, featureLayers: {}, currentStyle: { color: '#ffffff' }, APP: { version: '1.2.3' },
+    kit, map, selected: null,
+    saves: 0, autosaves: 0, toasts: said, commits: [], restored: [], emitted: [],
+    saveSettings() { MB.saves++; },
+    autosave() { MB.autosaves++; },
+    toast(m) { said.push(m); },
+    ask: () => Promise.resolve(true),
+    on() {}, emit(ev) { MB.emitted.push(ev); },
+    deepClone: v => JSON.parse(JSON.stringify(v)),
+    batch(fn) { return fn(); },
+    commit(label) { MB.commits.push(label); },
+    activeLayer: () => ({ id: 'L1', name: 'Layer 1' }),
+    restoreFeature(d) { MB.restored.push(d); return { mb: { id: 'new' } }; },
+    serializeFeature: layer => Object.assign({ id: layer.mb.id, type: layer.mb.type }, layer.mb.tak ? { tak: layer.mb.tak } : {}),
+    chosenZoom: () => (opts.zoom == null ? 10 : opts.zoom),
+    formatLatLng: ll => ll.lat.toFixed(5) + ', ' + ll.lng.toFixed(5),
+    formatDistance: m => Math.round(m) + ' m',
+    locate: opts.locate || {},
+    mavlink: opts.mavlink || null,
+    data: {
+      dotHtml: (id, state, title) => `<span class="ds-dot ${state}" id="${id}" title="${title}"></span>`,
+      setDot: (el2, state, title) => { if (el2) { el2.dot = state; el2.title = title; } },
+      infoIcon: t => `<span class="ds-info" aria-label="About this source: ${MB.escapeHtml(t)}">i</span>`,
+      sourceOpen: () => true
+    },
+    ui: { openDialog(d) { d.classList.remove('hidden'); d.opened = true; }, closeDialog(d) { d.classList.add('hidden'); }, wireDialog(d) { d.wired = true; } }
+  };
+  const ctx = {
+    MB, console, Date: time.Date, Math, JSON, Object, Array, Number, String, Boolean, Error, Promise, Set, Map, RegExp, isFinite, parseInt, parseFloat,
+    performance: time.performance, setInterval: time.setInterval, clearInterval: time.clearInterval,
+    setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
+    document: doc, navigator: { onLine: opts.online !== false }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    matchMedia: () => ({ matches: !!opts.coarse, addEventListener() {} }),
+    crypto: { getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = i + 1; return a; } },
+    TextDecoder, URL,
+    gengisDesktop: bridge ? { tak: bridge } : undefined,
+    addEventListener(t, fn) { (ctx._l = ctx._l || {})[t] = (ctx._l[t] || []).concat(fn); },
+    fire(t, ev) { ((ctx._l || {})[t] || []).forEach(fn => fn(ev || { type: t })); }
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const f of ['js/util.js', 'js/tak.js']) vm.runInContext(read(f), ctx, { filename: f });
+  // js/util.js brings the real escaping, icons and status-line writers; the few of its helpers that would open a
+  // dialog or read a real map are the test's own again (it defines them as the page does).
+  MB.toast = m => said.push(m);
+  MB.ask = () => Promise.resolve(true);
+  MB.chosenZoom = () => (opts.zoom == null ? 10 : opts.zoom);
+  MB.cot = opts.cot || fakeCot();
+  const T = MB.tak;
+  return { MB, T, bridge, time, doc, map, kit, ctx, said };
+}
+
+// A loaded module with the link open and a batch of events ready to hand in.
+function connected(opts) {
+  const a = load(Object.assign({ settings: { tak: Object.assign({ host: '10.0.0.5:8089', on: true }, (opts || {}).conf) } }, opts));
+  a.T.init();
+  a.bridge.status(a.T.rt.token, { state: 'open', peer: { subject: 'takserver', validTo: 0, fingerprint: 'AA' }, pinned: false });
+  a.feed = (list, dropped) => { a.bridge.events(a.T.rt.token, list.map(x => JSON.stringify(x)), dropped || 0); a.T.render(); };
+  return a;
+}
+const contact = (uid, o) => ({ uid, type: 'a-f-G-U-C', item: Object.assign({ kind: 'contact', aff: 'f', lat: 0.1, lon: 0.1 }, o) });
+
+/* ================================================================ the panel */
+
+test('TAK without a native link: the files are there, the live part is not', () => {
+  const a = load({ noBridge: true });
+  a.T.init();
+  const html = a.T.panelHtml('', 'all');
+  assert.match(html, /Live TAK works in the GenGIS desktop and Android apps\. Files work here\./);
+  assert.match(html, /Import TAK file/);
+  assert.match(html, /Export data package/);
+  for (const gone of ['TAK server', 'Import connection package', 'Send my position', 'takStatus']) {
+    assert.ok(!html.includes(gone), 'no connection control in a web page: ' + gone);
+  }
+  assert.equal(a.T.enabledCount(), 0);
+  assert.equal(a.time.count(), 0, 'and no timer runs');
+});
+
+test('TAK with a native link: the whole block, and both states of everything that comes and goes', async () => {
+  const a = load({ settings: { tak: { host: '10.0.0.5:8089' } } });
+  a.T.init();
+  await flush(); // the stored certificate is asked for
+  let html = a.T.panelHtml('', 'all');
+  assert.match(html, /Positions, markers and shapes from a TAK server\. Nothing is sent until you send it\./);
+  assert.match(html, /data-act="tak-toggle"/);
+  assert.match(html, /placeholder="192\.168\.1\.20:8089"/);
+  assert.match(html, /data-keep-focus/, 'the address box keeps the keyboard while the panel is drawn anew');
+  assert.match(html, /Certificate: user1 · until 2027-12-30/);
+  assert.match(html, /Import connection package/);
+  assert.match(html, /data-act="tak-forget">/, 'a stored certificate can be forgotten');
+  assert.match(html, /Blue: friend\. Red: hostile\. Green: neutral\. Yellow: unknown\. Faded: out of date\./);
+  assert.match(html, /Send my position/);
+  assert.match(html, /Publish drones \(MAVLink\)/);
+  assert.match(html, /Keep-alive ping/);
+  assert.match(html, /Sends a small message every 30 s so the server keeps the connection\. It holds no position\./);
+  assert.match(html, /id="takSelfFields" hidden/, 'the callsign, team and role are shown only while the switch is on');
+  assert.match(html, /<div class="btn-row" hidden><button[^>]*data-act="tak-check"/, 'nothing to check while no certificate was refused');
+  assert.ok(!/id="takSent"[^>]*>Sent/.test(html), 'and nothing was sent yet');
+  // with no certificate stored, Forget is gone and the line says so
+  a.T.cert = { client: null, ca: [], kept: false, canEncrypt: true };
+  html = a.T.panelHtml('', 'all');
+  assert.match(html, /No certificate yet/);
+  assert.match(html, /data-act="tak-forget" hidden>/, 'and nothing to forget');
+  // a refused certificate: the button that opens the native check
+  a.T.rt.on = true; a.T.rt.code = 'NAME_MISMATCH';
+  assert.match(a.T.panelHtml('', 'all'), /<div class="btn-row"><button[^>]*data-act="tak-check"[^>]*>[\s\S]*?Check certificate/);
+  // the switch on: its own state, both in the box and in the item's class
+  a.T.rt.code = null; a.T.rt.link = 'open';
+  assert.match(a.T.panelHtml('', 'all'), /data-item on" id="takItem"/);
+  assert.match(a.T.panelHtml('', 'all'), /data-act="tak-toggle" checked/);
+  // whatever comes and goes is hidden, never left out: the panel keeps its shape, so the address box being typed in
+  // is patched and not built again under the keyboard (js/datalayers.js patches a panel of the same shape)
+  // the shape js/datalayers.js compares: the elements in order, with the attributes it goes by (id, data-act, type)
+  const shape = h => (h.match(/<[a-z0-9]+|\bid="[^"]*"|\bdata-act="[^"]*"|\btype="[^"]*"/g) || []).join('|');
+  a.T.cert = { client: { subject: 'user1', validTo: Date.UTC(2027, 11, 30) }, ca: [], kept: true, canEncrypt: true };
+  const withCert = a.T.panelHtml('', 'all');
+  a.T.cert = { client: null, ca: [], kept: false, canEncrypt: true };
+  a.T.rt.code = 'PIN_CHANGED';
+  a.T.conf().self = true;
+  assert.equal(shape(a.T.panelHtml('', 'all')), shape(withCert));
+});
+
+test('a switch saved as on from an earlier session goes on, and no project changes it', async () => {
+  const a = load({ settings: { tak: { host: '10.0.0.5:8089', on: true, self: true, mav: true } } });
+  a.T.init();
+  await flush();
+  assert.equal(a.T.rt.on, true, 'the link is this device\'s own choice and stands across restarts');
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'connect').length, 1);
+  assert.match(a.T.panelHtml('', 'all'), /data-act="tak-toggle" checked/, 'and the panel says so plainly');
+  assert.match(a.T.panelHtml('', 'all'), /id="takSelf" checked/);
+  // nothing in the module reads or writes a project: no applyConf, and the settings never go through autosave
+  const src = read('js/tak.js');
+  assert.ok(!/applyConf/.test(src), 'no project hook');
+  assert.ok(!/MB\.autosave\(/.test(src), 'and never MB.autosave');
+  assert.match(src, /save\(\) \{ MB\.saveSettings\(\); \}/);
+  assert.equal(a.MB.autosaves, 0);
+  assert.ok(a.MB.saves > 0);
+});
+
+test('every piece of a saved setting is checked as it is read (localStorage is edited by hand)', () => {
+  const a = load({ settings: { tak: { host: { nope: 1 }, port: 99999, on: 'yes', labels: 0, uid: 'evil-uid', callsign: 'x'.repeat(400) + '\u0000', team: 'Rainbow', role: '<script>', self: 1, selfEvery: -4, mav: 'x', ping: 'x' } } });
+  const cf = a.T.conf();
+  assert.equal(cf.host, '');
+  assert.equal(cf.port, 8089);
+  assert.equal(cf.on, true);
+  assert.equal(cf.labels, false);
+  assert.equal(cf.uid, '', 'a uid that is not this app\'s is dropped, not sent');
+  assert.equal(cf.callsign.length, 96, 'the callsign is cut to the limit');
+  assert.ok(!/\u0000/.test(cf.callsign), 'and holds no control characters');
+  assert.equal(cf.team, 'Cyan', 'a team outside the list falls back');
+  assert.equal(cf.role, 'Team Member');
+  assert.equal(cf.selfEvery, 10, 'and so does a period outside the range');
+  assert.equal(cf.self, true);
+  // a settings object that is not an object at all
+  const b = load({ settings: { tak: ['nonsense'] } });
+  assert.equal(b.T.conf().port, 8089);
+});
+
+test('the panel is built from texts, never from an event or a setting (markup stays text)', async () => {
+  const a = connected({ conf: { callsign: HOSTILE, host: HOSTILE } });
+  await flush();
+  a.feed([contact('u1', { name: HOSTILE, team: HOSTILE })]);
+  const html = a.T.panelHtml('', 'all');
+  assert.ok(!html.includes('<img src=x'), 'no element from a callsign or an address');
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'it is shown as the text it is');
+  assert.ok(!a.T.statusText().includes('<img'), 'nor in the status line');
+});
+
+/* ================================================================ the picture */
+
+test('contacts, markers and shapes are drawn in their own panes, and in nobody else\'s', () => {
+  const a = connected();
+  assert.equal(a.map.panes['mb-tak'].style.zIndex, 622, 'symbols over vessels, under aircraft');
+  assert.equal(a.map.panes['mb-tak-shape'].style.zIndex, 610, 'shapes over the user\'s objects');
+  a.feed([
+    contact('c1', { name: 'Alpha', aff: 'h' }),
+    { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.2, lon: 0.2, color: '#00ff00' } },
+    { uid: 's1', type: 'u-d-f', item: { kind: 'polygon', aff: 'n', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0, 0.2], [0.2, 0.2]] } },
+    { uid: 's2', type: 'u-d-c-c', item: { kind: 'circle', aff: 'f', lat: 0.1, lon: 0.1, radius: 500 } }
+  ]);
+  const recs = n => a.T.items.get(n);
+  assert.equal(recs('c1').marker.options.pane, 'mb-tak');
+  assert.match(recs('c1').marker.options.icon.className, /mb-tak-h/, 'a hostile frame');
+  assert.equal(recs('m1').marker.options.icon.className, 'mb-tak mb-tak-dot');
+  assert.equal(recs('s1').shape.type, 'polygon');
+  assert.equal(recs('s1').shape.options.pane, 'mb-tak-shape');
+  assert.equal(recs('s2').shape.type, 'circle');
+  assert.equal(recs('s2').shape.radius, 500);
+  assert.equal(a.T.drawn.contacts, 1);
+  assert.equal(a.T.drawn.shapes, 2);
+  // the course arrow only while it is moving, and it lies on the ground so a turned map keeps its direction
+  a.feed([contact('c1', { name: 'Alpha', course: 90, speed: 4 })]);
+  const marker = recs('c1').marker, html = marker.options.icon.html;
+  assert.match(html, /class="mb-tak-dir mb-ground-angle"/);
+  assert.equal(marker.getElement().firstChild.style.transform, 'rotate(90deg)');
+  assert.equal(marker.getElement().firstChild.hidden, false);
+  a.feed([contact('c1', { name: 'Alpha', course: 90, speed: 0 })]);
+  assert.equal(marker.getElement().firstChild.hidden, true, 'standing still: no arrow');
+  // a contact with no callsign carries no label, and is still named in its details
+  a.feed([contact('ATAK-9', { lat: 0.3, lon: 0.3 })]);
+  assert.equal(recs('ATAK-9').marker.getElement().lastChild.textContent, '', 'no callsign: no label');
+  a.T.select('ATAK-9');
+  assert.match(a.T.popup.getContent().querySelector('.mb-popup-title').innerHTML, /ATAK-9/);
+});
+
+test('a name, a team and a type from an event are text in the label and in the popup, never HTML', () => {
+  const a = connected();
+  a.feed([contact('u1', { name: HOSTILE, team: HOSTILE, role: HOSTILE, remarks: HOSTILE })]);
+  const rec = a.T.items.get('u1'), icon = rec.marker.options.icon;
+  assert.ok(!icon.html.includes('<img src=x'), 'the marker is built before the name is known');
+  assert.equal(rec.marker.getElement().lastChild.textContent, HOSTILE, 'the label is written as text');
+  a.T.select('u1');
+  const node = a.T.popup.getContent();
+  const title = node.querySelector('.mb-popup-title').innerHTML, rows = node.querySelector('.mb-datatable').innerHTML;
+  for (const h of [title, rows]) {
+    assert.ok(!h.includes('<img src=x'), 'escaped: ' + h.slice(0, 60));
+    assert.ok(h.includes('&lt;img src=x'));
+  }
+  assert.ok(rows.includes('Remarks'), 'the remarks are shown');
+  assert.ok(!/href|<a /.test(rows), 'and are never a link');
+});
+
+test('an item goes faded before its stale time and is taken off the map after it', () => {
+  const a = connected();
+  const t0 = a.time.get();
+  a.feed([{ uid: 'u1', type: 'a-f-G-U-C', item: { kind: 'contact', aff: 'f', lat: 0.1, lon: 0.1, time: t0, start: t0, stale: t0 + 60000 } }]);
+  const rec = a.T.items.get('u1');
+  assert.equal(a.T.stale(rec.item, a.time.get()), false);
+  a.time.set(t0 + 46000); // the last quarter of its life
+  assert.equal(a.T.stale(rec.item, a.time.get()), true);
+  a.T.render();
+  assert.equal(rec.marker.getElement().classList.contains('stale'), true);
+  a.time.set(t0 + 61000);
+  a.T.expire();
+  assert.ok(a.T.items.has('u1'), 'still there for a grace of 30 s');
+  a.time.set(t0 + 60000 + 31000);
+  a.T.expire();
+  assert.ok(!a.T.items.has('u1'), 'then gone');
+  assert.equal(a.map.layers.size, 0, 'with nothing of it left on the map');
+});
+
+test('a delete event takes its item off the map', () => {
+  const a = connected();
+  a.feed([contact('u1')]);
+  assert.ok(a.T.items.has('u1'));
+  a.feed([{ uid: 'u1', type: 't-x-d-d' }]);
+  assert.ok(!a.T.items.has('u1'));
+  assert.equal(a.map.layers.size, 0);
+});
+
+test('nothing this device put on the server is drawn back from it', async () => {
+  const a = connected({ conf: { uid: 'GenGIS-0102030405060708' } });
+  a.MB.featureLayers.obj7 = { mb: { id: 'obj7', type: 'marker' } };
+  await a.T.sendFeature({ mb: { id: 'obj7', type: 'marker' } });
+  a.feed([
+    contact('GenGIS-P1-obj7'),            // the object it just sent, named the way this project names it
+    contact('GenGIS-0102030405060708'),   // its own contact
+    contact('GenGIS-0102030405060708.mav.3'), // a vehicle it published
+    contact('GenGIS-OTHER-obj7'),         // another project's object, which is not ours
+    contact('ATAK-1')
+  ]);
+  assert.deepEqual([...a.T.items.keys()], ['GenGIS-OTHER-obj7', 'ATAK-1']);
+});
+
+test('only what is in and near the view is drawn, and never more than the caps', () => {
+  const a = connected({ view: { s: -1, w: -1, n: 1, e: 1 } });
+  a.feed([contact('in', { lat: 0.5, lon: 0.5 }), contact('out', { lat: 40, lon: 40 })]);
+  assert.ok(a.T.items.get('in').marker, 'in view: drawn');
+  assert.equal(a.T.items.get('out').marker, null, 'out of view: kept, not drawn');
+  // the drawn caps
+  const many = [];
+  for (let i = 0; i < 1600; i++) many.push(contact('c' + i, { lat: 0.001 * (i % 100), lon: 0.001 * i / 100 }));
+  for (let i = 0; i < 600; i++) many.push({ uid: 's' + i, type: 'u-d-f', item: { kind: 'line', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0.1, 0.1]] } });
+  a.feed(many);
+  assert.equal(a.T.drawn.symbols, 1500);
+  assert.equal(a.T.drawn.shapes, 500);
+  assert.ok(a.T.capped > 0);
+  assert.match(a.T.statusText(), /1,500 drawn; zoom in for the rest/);
+});
+
+test('the store holds 5,000 items: at the cap the one that goes out of date first goes', () => {
+  const a = connected();
+  const t0 = a.time.get(), list = [];
+  for (let i = 0; i < 5200; i++) list.push({ uid: 'u' + i, type: 'a-f-G-U-C', item: { kind: 'contact', aff: 'f', lat: 40, lon: 40, time: t0, start: t0, stale: t0 + 10000 + i } });
+  a.bridge.events(a.T.rt.token, list.map(x => JSON.stringify(x)), 0);
+  assert.ok(a.T.items.size <= 5000 && a.T.items.size > 4500, 'the store is held at its cap: ' + a.T.items.size);
+  assert.ok(!a.T.items.has('u0'), 'the earliest stale time went');
+  assert.ok(!a.T.items.has('u249'), 'with the rest of the oldest batch');
+  assert.ok(a.T.items.has('u5199'), 'and what came last is there');
+});
+
+test('a flood of events is read within the time budget, and the rest is counted as skipped', () => {
+  const a = connected();
+  a.time.perfStep(1); // a millisecond of work per event
+  const list = [];
+  for (let i = 0; i < 50000; i++) list.push(JSON.stringify(contact('u' + i, { lat: 0.1, lon: 0.1 })));
+  a.bridge.events(a.T.rt.token, list, 12);
+  assert.ok(a.T.rt.got <= 40, 'reading stops after 30 ms: ' + a.T.rt.got);
+  assert.ok(a.T.rt.dropped > 49000, 'and the rest is dropped and counted');
+  assert.match(a.T.statusText(), /skipped/);
+  assert.ok(a.T.rt.dropped >= 12, 'what native code dropped is counted too');
+});
+
+test('labels show while few contacts are drawn, or the map is zoomed in', () => {
+  const a = connected({ zoom: 8 });
+  const list = [];
+  for (let i = 0; i < 200; i++) list.push(contact('c' + i, { lat: 0.001 * i, lon: 0.001 * i }));
+  a.feed(list);
+  assert.equal(a.map.panes['mb-tak'].classList.contains('labels'), false, 'too many at a wide zoom');
+  a.MB.chosenZoom = () => 13;
+  a.T.applyPaneState();
+  assert.equal(a.map.panes['mb-tak'].classList.contains('labels'), true);
+  a.T.conf().labels = false;
+  a.T.applyPaneState();
+  assert.equal(a.map.panes['mb-tak'].classList.contains('labels'), false, 'and never with Labels off');
+});
+
+test('whatever goes by the zoom goes by the one that is shown', () => {
+  assert.doesNotMatch(read('js/tak.js'), /map\.getZoom\(\)/);
+  assert.match(read('js/tak.js'), /MB\.chosenZoom\(\)/);
+});
+
+test('switched off, TAK costs nothing: no timer, no item, nothing on the map', () => {
+  const a = connected();
+  a.feed([contact('u1'), { uid: 's1', type: 'u-d-f', item: { kind: 'line', aff: 'f', lat: 0.1, lon: 0.1, latlngs: [[0, 0], [0.1, 0.1]] } }]);
+  assert.ok(a.time.count() > 0, 'while it is on, it draws and counts down');
+  assert.equal(a.map.layers.size, 2);
+  a.T.select('u1');
+  a.T.disable();
+  assert.equal(a.time.count(), 0, 'every timer is cleared');
+  assert.equal(a.T.items.size, 0);
+  assert.equal(a.map.layers.size, 0, 'and nothing is left on the map');
+  assert.equal(a.T.popup, null);
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'disconnect').length, 1);
+});
+
+/* ================================================================ the link's words */
+
+test('each close code gives its own fixed sentence, and none of them carries the bridge\'s words', () => {
+  const a = connected();
+  const codes = ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED', 'CLIENT_REJECTED',
+    'NOT_TLS', 'REFUSED', 'NOT_FOUND', 'TIMEOUT', 'UNREACHABLE', 'RESET', 'CLOSED', 'BACKGROUND', 'FAILED'];
+  const seen = new Set();
+  for (const code of codes) {
+    a.T.rt.link = 'closed'; a.T.rt.code = code;
+    const t = a.T.statusText();
+    assert.ok(t && /[.…]$/.test(t), code + ': a sentence, ' + t);
+    assert.ok(!/secret|Error|ECONN|\/|\\/.test(t), code + ': nothing of the bridge in it (' + t + ')');
+    seen.add(t);
+  }
+  assert.ok(seen.size >= 13, 'the codes are told apart');
+  // and a code nobody knows is still a sentence, not the code
+  a.T.closed({ state: 'closed', code: 'SOMETHING ELSE ENTIRELY' });
+  assert.equal(a.T.rt.code, 'FAILED');
+  assert.equal(a.T.statusText(), 'Connection failed. Retrying.');
+});
+
+test('the status says what is on screen, and what is still waiting on the user', () => {
+  const a = connected({ conf: { self: true } });
+  assert.equal(a.T.statusText(), 'Connected. Waiting for data… · Turn on My location to send your position');
+  a.feed([contact('c1'), { uid: 'm1', type: 'b-m-p-s-m', item: { kind: 'marker', aff: null, lat: 0.1, lon: 0.1 } }]);
+  a.MB.locate.fix = { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: a.time.get() };
+  assert.equal(a.T.statusText(), '1 contact · 1 markers and shapes · live');
+  // a certificate this device cannot encrypt says so
+  a.T.cert = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: false, canEncrypt: false };
+  assert.match(a.T.statusText(), / · This device cannot encrypt the certificate, so it is kept until the app closes$/);
+  // off, offline, and with no address
+  a.T.rt.on = false;
+  assert.equal(a.T.statusText(), 'Off');
+  a.T.rt.on = true;
+  a.T.conf().host = '';
+  assert.equal(a.T.statusText(), 'Enter the server\'s address.');
+  a.ctx.navigator.onLine = false;
+  assert.equal(a.T.statusText(), 'Offline');
+});
+
+test('reconnect: at once after a link that worked, then backing off, and never after a refusal to be fixed first', () => {
+  const a = connected();
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => a.T.backoff(n)), [2000, 4000, 8000, 16000, 30000, 30000]);
+  // a link that worked and was closed: one second
+  a.T.closed({ state: 'closed', code: 'CLOSED' });
+  const first = a.time.pending().filter(x => !x.repeat);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].at - a.time.get(), 1000);
+  a.time.advance(1100);
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2, 'it asked again');
+  // and then it backs off, with jitter inside a fifth of the wait
+  for (let i = 1; i <= 4; i++) {
+    a.T.closed({ state: 'closed', code: 'REFUSED' });
+    const w = a.time.pending().filter(x => !x.repeat)[0].at - a.time.get();
+    const want = a.T.backoff(i);
+    assert.ok(w >= want * 0.8 - 1 && w <= want * 1.2 + 1, `wait ${w} for ${want}`);
+    a.time.advance(w + 10);
+  }
+  // nothing is asked again for a refusal the user has to see to
+  for (const code of ['NO_CERT', 'CLIENT_CERT_EXPIRED', 'UNTRUSTED', 'SERVER_CERT_EXPIRED', 'NAME_MISMATCH', 'PIN_CHANGED', 'CLIENT_REJECTED', 'NOT_TLS']) {
+    const b = connected();
+    const was = b.bridge.calls.filter(c => c[0] === 'connect').length;
+    b.T.closed({ state: 'closed', code });
+    assert.equal(b.time.pending().filter(x => !x.repeat).length, 0, code + ': no retry is waiting');
+    b.time.advance(120000);
+    assert.equal(b.bridge.calls.filter(c => c[0] === 'connect').length, was, code + ': and none was made');
+  }
+});
+
+test('the link waits for the app to come back from the background, and for the network to come back', () => {
+  const a = connected();
+  a.T.closed({ state: 'closed', code: 'BACKGROUND' });
+  a.time.advance(120000);
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 1, 'nothing while the app is away');
+  a.doc.hidden = false;
+  a.doc.dispatch('visibilitychange');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2, 'and back when it is in front again');
+  // the network gone
+  a.ctx.navigator.onLine = false;
+  a.T.closed({ state: 'closed', code: 'RESET' });
+  a.time.advance(120000);
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 2);
+  a.ctx.navigator.onLine = true;
+  a.ctx.fire('online');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 3);
+});
+
+test('connect answers the call; what came of it comes as a status event', async () => {
+  const a = connected();
+  const waits = () => a.time.pending().filter(x => !x.repeat).length;
+  // nothing stored: the call is taken all the same, and the status event says what to do
+  a.bridge.status(a.T.rt.token, { state: 'closed', code: 'NO_CERT' });
+  assert.equal(a.T.statusText(), 'Import a connection package or a certificate first.');
+  assert.equal(waits(), 0, 'and nothing is asked again');
+  // a request the bridge refuses outright would be refused again the same way
+  a.bridge.reply = { error: 'bad_request' };
+  a.T.connect();
+  await flush();
+  assert.equal(a.T.rt.code, 'FAILED');
+  assert.equal(waits(), 0);
+  // anything else is tried again
+  a.bridge.reply = { error: 'failed' };
+  a.T.connect();
+  await flush();
+  assert.equal(waits(), 1);
+  // and an expired certificate, whichever way it comes, stops there
+  a.bridge.reply = { error: 'expired' };
+  a.T.connect();
+  await flush();
+  assert.equal(a.T.rt.code, 'CLIENT_CERT_EXPIRED');
+  assert.equal(waits(), 0);
+});
+
+test('a call that simply fails says one fixed sentence, and leaves nothing waiting', async () => {
+  const a = connected();
+  await flush();
+  const last = () => a.said[a.said.length - 1];
+  a.bridge.pkg = { error: 'failed' };
+  await a.T.importPackage();
+  assert.equal(last(), 'That did not work. Try it again.');
+  a.T.certDialog();
+  a.bridge.pick = { error: 'failed' };
+  await a.T.pickCert('ca');
+  assert.equal(last(), 'That did not work. Try it again.');
+  const pw = a.T.password('client', true);
+  pw.value = 'x';
+  a.bridge.unlock = { error: 'failed' };
+  await a.T.unlockCert('client');
+  assert.equal(last(), 'That did not work. Try it again.');
+  assert.equal(pw.value, '', 'and the password is gone either way');
+  a.bridge.pinReply = { error: 'failed' };
+  await a.T.checkCert();
+  assert.equal(last(), 'That did not work. Try it again.');
+  // after a restart the refused certificate is no longer in memory: it connects again instead of saying anything
+  const was = a.bridge.calls.filter(c => c[0] === 'connect').length, said = a.said.length;
+  a.bridge.pinReply = { error: 'nothing_to_confirm' };
+  await a.T.checkCert();
+  assert.equal(a.said.length, said);
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, was + 1);
+  // and a state() that fails leaves the line as it reads with nothing stored
+  a.bridge.state = () => Promise.reject(new Error('no'));
+  await a.T.refreshCert();
+  assert.equal(a.T.hasCert(), false);
+  assert.match(a.T.panelHtml('', 'all'), /No certificate yet/);
+});
+
+/* ================================================================ sending */
+
+test('with the send switches off, nothing at all is sent in a minute of running', () => {
+  const a = connected({ mavlink: { vehicles: new Map([[1, { sysid: 1, lat: 1, lon: 2, gs: 5, alt: 100, seen: 0, gcs: false }]]), name: () => 'Drone 1', heading: () => 0, speed: ms => ms + ' m/s' },
+    locate: { fix: { latlng: { lat: 1, lng: 2 }, accuracy: 5, at: 0 }, heading: { deg: 42 } } });
+  a.feed([contact('c1')]);
+  a.time.advance(60000);
+  assert.deepEqual(a.bridge.sent, [], 'not one event');
+  assert.deepEqual(a.bridge.pings, [], 'and no keepalive either');
+  assert.equal(a.T.conf().uid, '', 'this device has no uid until it first sends');
+});
+
+test('own position goes out while its switch is on, and stops with it', () => {
+  const a = connected({ conf: { self: true, selfEvery: 10, callsign: 'Rover' },
+    locate: { fix: { latlng: { lat: 1.5, lng: 2.5 }, accuracy: 7, at: 0 }, heading: { deg: 42 } } });
+  a.time.advance(31000);
+  assert.equal(a.bridge.sent.length, 3, 'one every 10 s');
+  const o = a.bridge.sent[0].wire;
+  assert.equal(o.uid, a.T.conf().uid);
+  assert.match(a.T.conf().uid, /^GenGIS-[0-9a-f]{16}$/, 'a uid of its own, made at the first send');
+  a.T.conf().self = false;
+  a.T.applySend();
+  const had = a.bridge.sent.length;
+  a.time.advance(60000);
+  assert.equal(a.bridge.sent.length, had, 'off: nothing more');
+});
+
+test('own position needs a fix, and never asks for one itself', () => {
+  const a = connected({ conf: { self: true }, locate: {} });
+  a.time.advance(60000);
+  assert.deepEqual(a.bridge.sent, [], 'no fix, nothing sent');
+  assert.ok(!/watchPosition|locate\.start|locate\.enable/.test(read('js/tak.js')), 'and the module never turns the location on');
+  assert.match(a.T.statusText(), /Turn on My location to send your position/);
+});
+
+test('published drones: the vehicles that are seen now, at most twenty, one event each', () => {
+  const vehicles = new Map();
+  for (let i = 1; i <= 25; i++) vehicles.set(i, { sysid: i, lat: 1, lon: 2, gs: 5, alt: 120, seen: Date.UTC(2026, 11, 30, 12, 0, 0), gcs: false });
+  vehicles.set(90, { sysid: 90, lat: 1, lon: 2, gs: 0, alt: 0, seen: Date.UTC(2026, 11, 30, 12, 0, 0), gcs: true }); // a ground station
+  vehicles.set(91, { sysid: 91, lat: null, lon: null, gs: 0, seen: Date.UTC(2026, 11, 30, 12, 0, 0), gcs: false });  // no position
+  vehicles.set(92, { sysid: 92, lat: 1, lon: 2, gs: 0, seen: 0, gcs: false });                                        // not heard from lately
+  const a = connected({ conf: { mav: true }, mavlink: { vehicles, name: () => 'Drone', heading: () => 90, speed: ms => ms + ' m/s' } });
+  a.time.advance(1000);
+  assert.equal(a.bridge.sent.length, 20, 'the cap, and nothing that has no position or is old or is a ground station');
+  const uids = a.bridge.sent.map(s => s.wire.uid);
+  assert.equal(new Set(uids).size, 20, 'one uid each');
+  assert.ok(uids.every(u => u.startsWith(a.T.conf().uid + '.mav.')), 'under this device\'s own uid: ' + uids[0]);
+});
+
+test('sending an object: the toast says what happened, and never claims it was delivered', async () => {
+  const a = connected();
+  const layer = { mb: { id: 'f1', type: 'marker' } };
+  assert.equal(await a.T.sendFeature(layer), true);
+  assert.deepEqual(a.said, ['Sent to TAK']);
+  assert.equal(a.bridge.sent.length, 1);
+  assert.ok(a.T.rt.mine.has('GenGIS-P1-f1'), 'its uid is remembered, so the echo is not drawn');
+  // removal
+  assert.equal(await a.T.removeFeature(layer), true);
+  assert.deepEqual(a.said[1], 'Removal sent to TAK');
+  assert.equal(a.bridge.sent[1].wire.type, 't-x-d-d');
+  // the server is busy, or the link is gone
+  a.bridge.sendReply = { error: 'rate' };
+  assert.equal(await a.T.sendFeature(layer), false);
+  assert.equal(a.said[2], 'Not sent: too many at once');
+  a.bridge.sendReply = { error: 'closed' };
+  assert.equal(await a.T.sendFeature(layer), false);
+  assert.equal(a.said[3], 'Not sent: not connected');
+  a.bridge.sendReply = { error: 'too_large' };
+  assert.equal(await a.T.removeFeature(layer), false);
+  assert.equal(a.said[4], 'Not sent: it is too large for TAK');
+  // and a picture is not sent at all
+  a.bridge.sendReply = null;
+  assert.equal(await a.T.sendFeature({ mb: { id: 'p1', type: 'svg' } }), false);
+  assert.equal(a.said[5], 'Pictures cannot be sent to TAK.');
+  assert.equal(a.T.rt.sent, 2);
+  assert.equal(a.T.rt.refused, 3);
+});
+
+test('nothing is sent while the link is not open', async () => {
+  const a = connected();
+  a.T.closed({ state: 'closed', code: 'RESET' });
+  assert.equal(await a.T.sendFeature({ mb: { id: 'f1', type: 'marker' } }), false);
+  assert.deepEqual(a.bridge.sent, []);
+  assert.deepEqual(a.said, ['Not sent: not connected']);
+});
+
+test('an object keeps the uid and type it came from TAK with', async () => {
+  const a = connected();
+  const layer = { mb: { id: 'f9', type: 'marker', tak: { uid: 'ATAK-7', type: 'b-m-p-s-m' } } };
+  await a.T.sendFeature(layer);
+  assert.equal(a.bridge.sent[0].wire.uid, 'ATAK-7');
+  await a.T.removeFeature(layer);
+  assert.equal(a.bridge.sent[1].wire.uid, 'ATAK-7');
+});
+
+test('the keep-alive ping is sent only while its switch is on, and set again on each new connection', () => {
+  const a = connected();
+  assert.deepEqual(a.bridge.pings, [], 'off by default: a ping is a message');
+  a.T.conf().ping = true;
+  a.bridge.status(a.T.rt.token, { state: 'open' });
+  assert.deepEqual(a.bridge.pings, [true]);
+});
+
+/* ================================================================ on an object */
+
+test('Properties and the context menu offer TAK only while a server is connected', () => {
+  const a = connected();
+  const layer = { mb: { id: 'f1', type: 'marker' } };
+  const node = a.T.propsNode(layer);
+  assert.ok(node, 'a row while connected');
+  assert.match(node.innerHTML, /data-tak="send"[\s\S]*Send to TAK/);
+  assert.match(node.innerHTML, /data-tak="remove"[\s\S]*Remove from TAK/);
+  assert.match(node.innerHTML, /<svg/, 'each button leads with an icon');
+  assert.match(node.innerHTML, /class="note tak-sent" hidden/, 'nothing sent yet');
+  const items = a.T.menuItems(layer);
+  same(items.map(i => i.label || 'sep'), ['sep', 'Send to TAK', 'Remove from TAK']);
+  assert.ok(items.every(i => !i.icon), 'a context menu item has no icon');
+  // a picture says why there is nothing to press
+  assert.match(a.T.propsNode({ mb: { id: 'p', type: 'svg' } }).innerHTML, /Pictures cannot be sent to TAK\./);
+  same(a.T.menuItems({ mb: { id: 'p', type: 'svg' } }), []);
+  // not connected: nothing at all
+  a.T.closed({ state: 'closed', code: 'RESET' });
+  assert.equal(a.T.propsNode(layer), null);
+  same(a.T.menuItems(layer), []);
+});
+
+test('an item copied into the project is an ordinary object that remembers where it came from', () => {
+  const a = connected();
+  a.feed([contact('ATAK-3', { name: 'Bravo' })]);
+  a.T.select('ATAK-3');
+  a.T.popup.getContent().dispatch('click', { target: { closest: sel => (sel === '[data-tak-copy]' ? {} : null) } });
+  assert.equal(a.MB.restored.length, 1);
+  same(a.MB.restored[0].tak, { uid: 'ATAK-3', type: 'a-f-G-U-C' });
+  assert.equal(a.MB.restored[0].layerId, 'L1', 'in the active layer');
+  assert.deepEqual(a.MB.commits, ['copy from TAK'], 'one undo step');
+  assert.deepEqual(a.said, ['Copied into the project']);
+});
+
+/* ================================================================ the certificate */
+
+test('the certificate dialog shows what is stored and uses a password once', async () => {
+  const a = connected();
+  await flush();
+  a.T.certDialog();
+  const d = a.T._dlg;
+  assert.ok(d.wired, 'Esc, the backdrop and Tab are the app\'s own dialog behavior');
+  assert.ok(d.opened);
+  assert.match(d.innerHTML, /TAK certificate/);
+  assert.match(d.innerHTML, /Your certificate \(\.p12\)/, 'a .p12: the Android picker takes no PEM there');
+  assert.match(d.innerHTML, /Server CA \(\.p12, \.pem, \.crt\)/);
+  assert.match(d.innerHTML, /type="password"/);
+  assert.match(d.innerHTML, /autocomplete="off"/);
+  assert.match(d.innerHTML, /Choose file/);
+  assert.match(d.innerHTML, /data-act="close"[^>]*>[\s\S]*?Done/, 'Done closes it the way every dialog closes');
+  assert.equal(d.querySelector('.tak-cert-row[data-kind="client"]').querySelector('[data-sum]').textContent, 'user1 · until 2027-12-30');
+  // a file that needs a password: the box appears, the password crosses once and is cleared
+  a.bridge.pick = { needPassword: true };
+  await a.T.pickCert('client');
+  const pw = d.querySelector('.tak-cert-row[data-kind="client"]').querySelector('[data-pw]');
+  assert.equal(pw.hidden, false);
+  pw.querySelector('input').value = 'atakatak';
+  await a.T.unlockCert('client');
+  assert.deepEqual(a.bridge.passwords, ['atakatak']);
+  assert.equal(pw.querySelector('input').value, '', 'and is kept nowhere');
+  assert.equal(pw.hidden, true);
+  // Enter in the password box does the same as the Unlock button
+  a.bridge.passwords.length = 0;
+  a.bridge.pick = { needPassword: true };
+  await a.T.pickCert('ca');
+  const caPw = d.querySelector('.tak-cert-row[data-kind="ca"]').querySelector('[data-pw]').querySelector('input');
+  caPw.value = 'atakatak';
+  caPw.matches = sel => sel === 'input[type="password"]';
+  caPw.closest = sel => (sel === '.tak-cert-row' ? { dataset: { kind: 'ca' } } : null);
+  d.dispatch('keydown', { key: 'Enter', target: caPw });
+  await flush();
+  assert.deepEqual(a.bridge.passwords, ['atakatak']);
+  // a wrong password says so in words of our own
+  a.bridge.unlock = { error: 'bad_password' };
+  pw.querySelector('input').value = 'nope';
+  await a.T.unlockCert('client');
+  assert.equal(a.said[a.said.length - 1], 'That password did not open the file.');
+});
+
+test('Forget asks first, closes the link and leaves nothing stored', async () => {
+  const a = connected();
+  await flush();
+  const asked = [];
+  a.MB.ask = (m, yes, no, o) => { asked.push([m, yes, o && o.danger]); return Promise.resolve(true); };
+  await a.T.forget();
+  await flush();
+  assert.deepEqual(asked, [['Forget the certificate and this server\'s fingerprint?', 'Forget', true]]);
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'forget').length, 1);
+  assert.equal(a.T.hasCert(), false);
+  assert.equal(a.T.rt.token, 0, 'the link is closed');
+  // and a no leaves everything as it was
+  a.MB.ask = () => Promise.resolve(false);
+  a.bridge.state_ = { client: { subject: 'user1', validTo: 0 }, ca: [], kept: true, canEncrypt: true };
+  await a.T.refreshCert();
+  await a.T.forget();
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'forget').length, 1);
+});
+
+test('importing a connection package fills in the address and connects again', async () => {
+  const a = connected();
+  a.bridge.pkg = { ok: true, host: '192.168.9.9', port: 8090, name: 'Trial', state: { client: { subject: 'user2', validTo: Date.UTC(2028, 0, 1) }, ca: [], kept: true, canEncrypt: true } };
+  const was = a.bridge.calls.filter(c => c[0] === 'connect').length;
+  await a.T.importPackage();
+  assert.equal(a.T.conf().host, '192.168.9.9:8090');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, was + 1);
+  assert.match(a.T.panelHtml('', 'all'), /Certificate: user2/);
+  // a cancel says nothing and changes nothing
+  a.bridge.pkg = { canceled: true };
+  const said = a.said.length;
+  await a.T.importPackage();
+  assert.equal(a.said.length, said);
+  assert.equal(a.T.conf().host, '192.168.9.9:8090');
+  // and a package that is not a TLS one says why, in our words
+  a.bridge.pkg = { error: 'not_tls' };
+  await a.T.importPackage();
+  assert.match(a.said[a.said.length - 1], /does not connect over TLS/);
+});
+
+test('the fingerprint is confirmed by native code, never by the page', async () => {
+  const a = connected();
+  a.T.closed({ state: 'closed', code: 'NAME_MISMATCH', peer: { subject: 'takserver', fingerprint: 'AA:BB' } });
+  const was = a.bridge.calls.filter(c => c[0] === 'connect').length;
+  await a.T.checkCert();
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'confirmPin'), [['confirmPin', '10.0.0.5', 8089]]);
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, was + 1, 'then it tries again');
+  // nothing in the page pins anything itself
+  const src = read('js/tak.js');
+  assert.ok(!/rejectUnauthorized|fingerprint\s*=|pins\[/.test(src), 'no pinning in the page');
+});
+
+/* ================================================================ the panel's wiring */
+
+test('the panel\'s boxes and switches reach the settings, and the file chooser is outside the panel', () => {
+  const a = connected();
+  const panel = el('div'), stubs = {};
+  const add = (sel, tag) => { const s = el(tag || 'div'); stubs[sel] = s; return s; };
+  panel.querySelector = sel => stubs[sel] || null;
+  const item = add('#takItem'), host = el('input'), cb = el('input');
+  host.value = '10.0.0.9:8089';
+  item.querySelector = sel => (sel === '.tak-host' ? host : (sel === '[data-act="tak-toggle"]' ? cb : null));
+  const src = add('#takSource');
+  const labels = add('#takLabels', 'input'), shapes = add('#takShapes', 'input'), self = add('#takSelf', 'input');
+  const mav = add('#takMav', 'input'), ping = add('#takPing', 'input'), call = add('#takCallsign', 'input');
+  const team = add('#takTeam', 'select'), role = add('#takRole', 'select'), fields = add('#takSelfFields');
+  a.T.bindPanel(panel);
+  labels.checked = false; labels.dispatch('change');
+  assert.equal(a.T.conf().labels, false);
+  shapes.checked = false; shapes.dispatch('change');
+  assert.equal(a.T.conf().shapes, false);
+  self.checked = true; self.dispatch('change');
+  assert.equal(a.T.conf().self, true);
+  assert.equal(fields.hidden, false, 'the callsign, team and role appear with it');
+  mav.checked = true; mav.dispatch('change');
+  assert.equal(a.T.conf().mav, true);
+  ping.checked = true; ping.dispatch('change');
+  assert.deepEqual(a.bridge.pings, [true]);
+  call.value = HOSTILE + 'x'.repeat(200); call.dispatch('change');
+  assert.equal(a.T.conf().callsign.length, 96, 'a callsign is cut to the limit as it is typed');
+  team.value = 'Red'; team.dispatch('change');
+  assert.equal(a.T.conf().team, 'Red');
+  team.value = 'Rainbow'; team.dispatch('change');
+  assert.equal(a.T.conf().team, 'Red', 'a team that is not on the list is not kept');
+  role.value = 'Medic'; role.dispatch('change');
+  assert.equal(a.T.conf().role, 'Medic');
+  // Enter in the address box connects to what was typed
+  const was = a.bridge.calls.filter(c => c[0] === 'connect').length;
+  host.value = '10.0.0.44:8089';
+  host.dispatch('keydown', { key: 'Enter' });
+  assert.equal(a.T.conf().host, '10.0.0.44:8089');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, was + 1);
+  assert.equal(host.focused, false, 'and the keyboard is let go of');
+  // the Files buttons: the chooser is made outside the panel, which is drawn anew while it is open
+  src.dispatch('click', { target: { closest: sel => (sel === '[data-act]' ? { dataset: { act: 'tak-open' } } : null) } });
+  assert.ok(a.T._input, 'one file input for the page');
+  assert.equal(a.T._input.hidden, true);
+  assert.equal(a.T._input.parentNode, a.doc.body);
+  assert.match(a.T._input.accept, /\.cot/);
+});
+
+test('an address typed in the panel is kept, and a bad one is not connected to', () => {
+  const a = load({ settings: { tak: {} } });
+  a.T.init();
+  a.T.setHost('nonsense::::');
+  assert.equal(a.T.conf().host, 'nonsense::::');
+  assert.equal(a.bridge.calls.filter(c => c[0] === 'connect').length, 0);
+  a.T.setHost('10.0.0.7');
+  a.T.enable(true);
+  assert.deepEqual(a.bridge.calls.filter(c => c[0] === 'connect')[0].slice(2), ['10.0.0.7', 8089], 'the default port');
+  same(a.T.parseAddr('[2001:db8::1]:9000'), { host: '2001:db8::1', port: 9000 });
+  assert.equal(a.T.parseAddr('10.0.0.1:99999'), null);
+});
+
+/* ================================================================ the file and its place in the app */
+
+test('js/tak.js is loaded by the page and kept by the service worker', () => {
+  assert.ok(read('index.html').includes('<script src="js/tak.js"></script>'));
+  assert.ok(read('sw.js').includes("'./js/tak.js'"));
+});
+
+test('the TAK block looks like the other live sources, and the stylesheet knows its pane', () => {
+  const src = read('js/tak.js'), css = read('css/app.css');
+  assert.match(src, /<summary class="ds-source-head">[^\n]*dotHtml\(/, 'its own on/off dot');
+  assert.match(src, /popup\.openOn\(MB\.map\);\r?\n\s*popup\.options\.autoPan = false;/, 'its popup pans only as it opens');
+  assert.match(css, /#map\.mb-crosshair \.mb-tak-pane \.mb-marker-icon,\r?\n#map\.mb-scale-tool \.mb-tak-pane \.mb-marker-icon \{ pointer-events: none; \}/,
+    'the drawing tools click through the symbols');
+  assert.match(css, /\.mb-tak-pane\.labels \.mb-tak-label, \.mb-tak\.sel \.mb-tak-label \{ display: block; \}/, 'the pane\'s labels');
+  assert.match(src, /class="mb-tak-dir mb-ground-angle"/, 'the course arrow lies on the ground');
+});
+
+test('the privacy policy and the README say what live TAK does', () => {
+  const p = read('privacy.html'), r = read('README.md');
+  assert.match(p, /<b>Your TAK server<\/b>, only when you connect to one \(desktop and Android apps\)\./);
+  assert.match(p, /<h2>TAK \(optional\)<\/h2>/);
+  assert.match(p, /never saved in a project, never sent to cloud sync/);
+  assert.match(p, /Send my position/);
+  assert.match(r, /## TAK/);
+  assert.match(r, /npm run tak:fake/);
+});
