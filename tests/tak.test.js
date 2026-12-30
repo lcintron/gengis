@@ -243,6 +243,20 @@ test('the dialogs: one at a time per window, and a file that needs a password is
   assert.equal(T.pending.size, 0);
   assert.deepEqual(await ask('tak:unlock-cert', wc, { kind: 'client', password: 'other-one' }), { error: 'gone' }, 'and the right one comes too late');
   assert.deepEqual(await ask('tak:unlock-cert', fakeWc(), { kind: 'client', password: 'x' }), { error: 'gone' }, 'nothing was ever picked');
+
+  // a hundred calls at once must not each find four tries left
+  const at_once = fakeWc();
+  openAnswer = () => ({ canceled: false, filePaths: [lockedFile] });
+  assert.deepEqual(await ask('tak:pick-cert', at_once, { kind: 'client' }), { needPassword: true });
+  const answers = await Promise.all(Array.from({ length: 100 }, () => call('tak:unlock-cert', at_once, { kind: 'client', password: 'no' })));
+  const count = answers.reduce((all, r) => Object.assign(all, { [r.error]: (all[r.error] || 0) + 1 }), {});
+  assert.deepEqual(count, { bad_password: 1, busy: 99 }, 'one password was tried, the rest waited their turn');
+  assert.equal(T.pending.get(at_once.id).tries, 1, 'and one try was counted, not a hundred');
+  // so the five still mean five: four more wrong ones, one at a time
+  for (let i = 0; i < 3; i++) assert.deepEqual(await ask('tak:unlock-cert', at_once, { kind: 'client', password: 'no' }), { error: 'bad_password' });
+  assert.deepEqual(await ask('tak:unlock-cert', at_once, { kind: 'client', password: 'no' }), { error: 'gone' });
+  assert.equal(T.pending.size, 0, 'and the file is gone');
+  assert.deepEqual(await ask('tak:unlock-cert', at_once, { kind: 'client', password: 'other-one' }), { error: 'gone' });
 });
 
 test('a window may not ask to connect faster than it could use the answers', async () => {
@@ -850,7 +864,7 @@ test('what never ends is bounded too, and the reader finds its place again', () 
     // nothing comes out of it, it is counted once, and the reader holds no more than the cap allows
     assert.deepEqual(framed(link, chunksOf(text, 65536)), [], what);
     assert.equal(link.dropped, 1, what);
-    assert.ok(link.buf.length <= 65536, what + ': memory is bounded (' + link.buf.length + ')');
+    assert.ok(link.len <= 65536, what + ': memory is bounded (' + link.len + ')');
     // after it, the reader waits for a point it can trust: a declaration, or an event with a uid
     assert.deepEqual(framed(link, ['<event uid="ignored-until-resync"']), [], what);
     assert.deepEqual(framed(link, ['<?xml version="1.0"?>' + GOOD]), [GOOD], what + ': a declaration brings it back');
@@ -858,6 +872,56 @@ test('what never ends is bounded too, and the reader finds its place again', () 
     framed(other, chunksOf(text, 65536));
     assert.deepEqual(framed(other, ['</detail></event>' + GOOD]), [GOOD], what + ': an event with a uid brings it back');
   });
+});
+
+test('a section that holds the start of another one, inside an event and between events', () => {
+  // The bytes that opened a comment or a CDATA section may themselves be part of what is dropped, so once the
+  // reader is looking for a point to trust it enters neither; and a section between events is bounded by its own
+  // length, because its bytes are thrown away as they are read.
+  const y = 'y'.repeat(300 * 1024);
+  const cases = [
+    ['CDATA holding a comment start, in an event over the cap', '<event uid="x" type="a-f-G"><detail><remarks><![CDATA[' + y + ' <!-- ]]></remarks></detail></event>', 1],
+    ['a comment holding a CDATA start, in an event over the cap', '<event uid="x" type="a-f-G"><detail><!-- ' + y + ' <![CDATA[ --></detail></event>', 1],
+    ['CDATA between events that never ends', '<![CDATA[' + y, 1],
+    ['a comment between events that never ends', '<!-- ' + y, 1],
+    ['a comment between events full of event tags', '<!-- ' + '<event uid="ghost">'.repeat(2000) + ' -->', 0]
+  ];
+  cases.forEach(([what, text, dropped]) => {
+    [65536, 7].forEach(size => {
+      const link = fakeLink();
+      assert.deepEqual(framed(link, chunksOf(text, size)), [], what + ' [' + size + ']');
+      assert.equal(link.dropped, dropped, what + ' [' + size + ']: counted');
+      assert.ok(link.len < 65536 + 16, what + ': memory is bounded (' + link.len + ')');
+      assert.deepEqual(framed(link, chunksOf('<?xml version="1.0"?>' + GOOD, size)), [GOOD], what + ' [' + size + ']: it hears again');
+    });
+  });
+});
+
+test('whatever rubbish comes first, events arrive again within a bounded number of bytes', () => {
+  let seed = 7773;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const pieces = ['<', '>', '/', '"', '\'', '<!--', '-->', '<![CDATA[', ']]>', '<?xml ', '<?', '?>', '<event ', '<event',
+    'uid="x"', 'type="a-f-G"', '/>', '</event>', '</event', '<!DOCTYPE x [', ']>', '\u00e9\u2708', 'abc', '\n', ' ', '<e>', '<events>'];
+  let needed = 0;
+  for (let round = 0; round < 120; round++) {
+    const bits = [];
+    for (let i = 0, n = 1 + rnd(40); i < n; i++) bits.push(pieces[rnd(pieces.length)]);
+    const rubbish = bits.join('');
+    const link = fakeLink();
+    const size = 1 + rnd(9);
+    framed(link, chunksOf(rubbish, size));
+    // a declared event right away, if the rubbish left the reader anywhere it can hear it
+    let out = framed(link, chunksOf('<?xml version="1.0" standalone="yes"?>' + GOOD, size));
+    if (!out.length) {
+      // otherwise: the reader is inside something the rubbish opened, which is bounded by the cap
+      needed++;
+      framed(link, chunksOf('y'.repeat(T.LIMITS.MAX_EVENT + 1), 65536));
+      out = framed(link, chunksOf('<?xml version="1.0" standalone="yes"?>' + GOOD, size));
+    }
+    assert.deepEqual(out, [GOOD], 'round ' + round + ' (pieces of ' + size + '): ' + JSON.stringify(rubbish));
+    assert.ok(link.len < 65536 + 16, 'round ' + round + ': memory is bounded');
+  }
+  assert.ok(needed < 120, 'most rubbish does not even cost that: ' + needed + ' of 120 rounds did');
 });
 
 test('an event that is too large is dropped and counted, and the next one still arrives', () => {
@@ -873,7 +937,7 @@ test('an event that is too large is dropped and counted, and the next one still 
       const out = framed(link, reads.concat([evTxt('after')]));
       assert.deepEqual(out, [evTxt('after')], size + ' bytes, reads ' + kind);
       assert.equal(link.dropped, 1, size + ' bytes, reads ' + kind);
-      assert.ok(link.buf.length < 64, 'nothing of it is kept');
+      assert.ok(link.len < 64, 'nothing of it is kept');
     });
   });
   // the largest event that is still taken
@@ -893,7 +957,7 @@ test('a flood keeps to the caps: the oldest are dropped and counted, nothing is 
     T.frame(link, text.subarray(at, at + 65536));
     assert.ok(link.pending.length <= T.LIMITS.MAX_PENDING_EVENTS, 'events held: ' + link.pending.length);
     assert.ok(link.bytes <= T.LIMITS.MAX_PENDING_BYTES + 65536, 'bytes held: ' + link.bytes);
-    assert.ok(link.buf.length < 4096, 'the reader keeps no backlog of its own: ' + link.buf.length);
+    assert.ok(link.len < 4096, 'the reader keeps no backlog of its own: ' + link.len);
     assert.ok(link.depth <= 1, 'it stays in step with the stream');
   }
   clearTimeout(link.flushTimer);
@@ -923,6 +987,50 @@ test('events reach the page in batches, with the number dropped', async () => {
 });
 
 /* ---------- what the page sends ---------- */
+test('a flood over the socket: everything arrives or is counted, and the link still answers', async () => {
+  freshStore('backpressure');
+  const wc = fakeWc();
+  const pki = certs.pki({ san: ['127.0.0.1'] });
+  const server = await faketak.start({ pki });
+  try {
+    keep(pki);
+    const up = await connect(wc, server);
+    assert.equal(up.status.state, 'open');
+    T.set({ pingMs: 60 });
+    assert.deepEqual(await ask('tak:ping', wc, { token: up.token, on: true }), { ok: true });
+    // 40 MB of events as fast as the socket takes them
+    const count = 40000;
+    let text = '';
+    for (let i = 0; i < count; i++) {
+      text += '<event version="2.0" uid="flood-' + i + '" type="a-f-G"><point lat="1" lon="2"/><detail><remarks>'
+        + 'x'.repeat(900) + '</remarks></detail></event>';
+      if (text.length > 1 << 20) { server.push(text); text = ''; }
+    }
+    if (text) server.push(text);
+    // everything the server sent is either handed to the page or counted as dropped
+    await until(() => {
+      const got = wc.events.reduce((n, e) => n + e[2].length + e[3], 0);
+      return got >= count ? got : 0;
+    }, 'all ' + count + ' events to be accounted for');
+    const delivered = wc.events.reduce((n, e) => n + e[2].length, 0);
+    const dropped = wc.events.reduce((n, e) => n + e[3], 0);
+    assert.equal(delivered + dropped, count, 'nothing is lost without being counted');
+    assert.ok(wc.events.length > 1, 'it came in batches: ' + wc.events.length);
+    assert.ok(wc.events.every(e => e[1] === up.token), 'every batch carries the token');
+    // reading is going again, the ping still goes out, and the link closes when asked
+    const link = T.links.get(wc.id);
+    await until(() => link.paused === false, 'reading to start again');
+    assert.equal(link.paused, false, 'reading is going again');
+    assert.ok(link.pauses > 0, 'and it did stop reading while the page was behind');
+    const pings = server.received.length;
+    await until(() => server.received.length > pings, 'a ping while all that was going on');
+    assert.match(server.received[server.received.length - 1], /type="t-x-c-t"/);
+    T.set({ pingMs: 0 });
+    await ask('tak:disconnect', wc, up.token);
+    assert.equal(T.links.get(wc.id), undefined);
+  } finally { await server.close(); }
+});
+
 test('one event per send, written here: markup in a value cannot become markup', async () => {
   freshStore('send');
   let at = 1000; // a clock of its own for the rate limits, so the bucket can be counted exactly
@@ -999,58 +1107,94 @@ test('one event per send, written here: markup in a value cannot become markup',
   } finally { await server.close(); }
 });
 
-test('the detail the page hands over is checked name by name', () => {
+test('what the page asks to send is sent whole, or refused: nothing is quietly left out', () => {
   const at = Date.UTC(2026, 11, 30, 12, 0, 0);
-  const one = T.eventXml({ uid: 'u', type: 'a-f-G-U-C', staleS: 60, lat: 1, lon: 2, detail: [
-    { name: 'contact', attrs: { callsign: 'Pat', 'bad key': 'x', __proto__: 'y' }, kids: [], text: '' },
-    { name: '<script>', attrs: {}, kids: [], text: 'dropped' },
-    { name: 'track', attrs: { course: 90, speed: 3 }, kids: [], text: '' }
-  ] }, at);
+  const wire = extra => Object.assign({ uid: 'u', type: 'a-f-G-U-C', staleS: 60, lat: 1, lon: 2, detail: [] }, extra);
+  const node = (name, attrs, kids, text) => ({ name, attrs: attrs || {}, kids: kids || [], text: text || '' });
+  const refused = (extra, why) => assert.deepEqual(T.eventXml(wire(extra), at), { error: 'bad_event' }, why);
+
+  // what goes through
+  const one = T.eventXml(wire({ detail: [
+    node('contact', { callsign: 'Pat' }),
+    node('track', { course: 90, speed: 3.5 }),
+    node('__group', { name: 'Cyan', role: 'Team Member' }),
+    node('remarks', {}, [], 'a line of remarks'),
+    node('link', { uid: 'x' }, [node('point', { lat: 1 })])
+  ] }), at);
   assert.ok(one.xml.includes('<contact callsign="Pat"/>'));
-  assert.ok(!one.xml.includes('bad key'));
-  assert.ok(!one.xml.includes('script'));
-  assert.ok(one.xml.includes('<track course="90" speed="3"/>'));
-  // an event inside an event is what the framing is built on: the page may not write one, nor set namespaces
-  const sneaky = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [
-    { name: 'event', attrs: { uid: 'ghost' }, kids: [], text: '' },
-    { name: 'EVENT', attrs: {}, kids: [], text: '' },
-    { name: 'detail', attrs: { xmlns: 'http://example', 'xmlns:x': 'http://example', 'xmlns-ok': 'yes' }, kids: [], text: '' }
-  ] }, at);
-  assert.equal((sneaky.xml.match(/<event/g) || []).length, 1, 'one event, as always');
-  assert.ok(!/ghost/.test(sneaky.xml));
-  assert.ok(!/xmlns="/i.test(sneaky.xml) && !/xmlns:/i.test(sneaky.xml));
-  assert.ok(sneaky.xml.includes('<detail xmlns-ok="yes"/>'), 'an ordinary name that starts the same is fine');
+  assert.ok(one.xml.includes('<track course="90" speed="3.5"/>'), 'a number is written as a number');
+  assert.ok(one.xml.includes('<remarks>a line of remarks</remarks>'));
+  assert.ok(one.xml.includes('<link uid="x"><point lat="1"/></link>'));
   assert.ok(one.xml.includes('time="2026-12-30T12:00:00.000Z"'));
-  // too deep and too many: the rest is left out, nothing throws
-  let deep = { name: 'a', attrs: {}, kids: [], text: '' }, tip = deep;
-  for (let i = 0; i < 40; i++) { const kid = { name: 'a' + i, attrs: {}, kids: [], text: '' }; tip.kids.push(kid); tip = kid; }
-  const many = [];
-  for (let i = 0; i < 5000; i++) many.push({ name: 'n' + i, attrs: {}, kids: [], text: '' });
-  const two = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [deep].concat(many) }, at);
-  assert.ok(two.xml, 'it still writes an event');
-  assert.ok(!two.xml.includes('a20'), 'nothing past the depth');
-  assert.ok(!two.xml.includes('n4999'), 'nothing past the count');
-  // control characters are not XML at all
-  const three = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [{ name: 'remarks', attrs: {}, kids: [], text: 'a\u0007b\u0000c' }] }, at);
-  assert.ok(three.xml.includes('<remarks>abc</remarks>'));
-  // the uid is what is left after those characters go: a uid of nothing else is refused, not sent as uid=""
-  assert.deepEqual(T.eventXml({ uid: '\ud800', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [] }, at), { error: 'bad_event' });
-  assert.deepEqual(T.eventXml({ uid: '\u0001\u0002', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [] }, at), { error: 'bad_event' });
-  const kept = T.eventXml({ uid: 'keep\ud800me', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [] }, at);
-  assert.ok(kept.xml.includes('uid="keepme"'));
+  // a value the page does not have is no attribute, not the word "null"
+  assert.ok(T.eventXml(wire({ detail: [node('contact', { callsign: 'Pat', team: null, role: undefined })] }), at).xml
+    .includes('<contact callsign="Pat"/>'));
+
+  // what is refused
+  refused({ detail: [node('event', { uid: 'ghost' })] }, 'an event inside an event');
+  refused({ detail: [node('EVENT')] }, 'in any letter case');
+  refused({ detail: [node('detail', { xmlns: 'http://example' })] }, 'a namespace');
+  refused({ detail: [node('detail', { 'XMLNS:x': 'http://example' })] }, 'a namespace in any case');
+  refused({ detail: [node('<script>')] }, 'a name that is not a name');
+  refused({ detail: [node('contact', { 'bad key': 'x' })] }, 'an attribute key that is not a name');
+  refused({ detail: [node('x'.repeat(65))] }, 'a name too long');
+  refused({ detail: [node('contact', { callsign: 'y'.repeat(4097) })] }, 'a value over 4096');
+  refused({ detail: [node('remarks', {}, [], 'y'.repeat(4097))] }, 'a text over 4096');
+  refused({ detail: 'not a list' }, 'a detail that is not a list');
+  refused({ detail: ['text'] }, 'a detail of things that are not nodes');
+  refused({ detail: [null] }, 'a detail holding nothing');
+  refused({ uid: 'x'.repeat(129) }, 'a long uid');
+  refused({ uid: '' }, 'no uid');
+  refused({ type: 't-x-takp-q' }, 'protocol negotiation');
+  refused({ type: 'b-t-f' }, 'chat');
+  refused({ how: 'Harry' }, 'a how that is not one');
+  refused({ how: 'h-' }, 'a how that stops short');
+  refused({ staleS: 4 }, 'too soon');
+  refused({ staleS: 60.5 }, 'not whole');
+  refused({ lat: 91 }, 'off the planet');
+  refused({ lon: NaN }, 'not a number');
+  // an ordinary name that starts like a namespace is fine, and so is no how at all
+  assert.ok(T.eventXml(wire({ detail: [node('detail', { 'xmlns-ok': 'yes' })] }), at).xml.includes('<detail xmlns-ok="yes"/>'));
+  assert.ok(T.eventXml(wire({ how: undefined }), at).xml.includes('how="h-g-i-g-o"'));
+  assert.ok(T.eventXml(wire({ how: 'm-g' }), at).xml.includes('how="m-g"'));
+
+  // depth: a child of <detail> is the first level, and the ninth is one too many
+  const nest = depth => { // a chain `depth` deep
+    const top = node('n0');
+    let tip = top;
+    for (let i = 1; i < depth; i++) { const kid = node('n' + i); tip.kids.push(kid); tip = kid; }
+    return top;
+  };
+  assert.ok(T.eventXml(wire({ detail: [nest(8)] }), at).xml.includes('<n7/>'), 'eight deep is written');
+  refused({ detail: [nest(9)] }, 'nine deep');
+  // the number of nodes in the whole detail, not per node
+  const many = n => Array.from({ length: n }, (v, i) => node('n' + i));
+  assert.ok(T.eventXml(wire({ detail: many(3000) }), at).xml.includes('<n2999/>'), 'three thousand is written');
+  refused({ detail: many(3001) }, 'one node too many');
+  assert.deepEqual(T.eventXml(wire({ detail: [node('a', {}, many(3000))] }), at), { error: 'bad_event' }, 'children count too');
+  // there is no limit on how many attributes one node may carry
+  const wide = {};
+  for (let i = 0; i < 200; i++) wide['a' + i] = i;
+  assert.ok(T.eventXml(wire({ detail: [node('contact', wide)] }), at).xml.includes('a199="199"'));
+
+  // control characters are not XML at all, and the uid is what is left once they are gone
+  assert.ok(T.eventXml(wire({ detail: [node('remarks', {}, [], 'a\u0007b\u0000c')] }), at).xml.includes('<remarks>abc</remarks>'));
+  refused({ uid: '\ud800' }, 'a uid of a lone surrogate');
+  refused({ uid: '\u0001\u0002' }, 'a uid of nothing but characters XML cannot carry');
+  assert.ok(T.eventXml(wire({ uid: 'keep\ud800me' }), at).xml.includes('uid="keepme"'));
   // the white space of a value survives the trip: a reader would turn the characters themselves into spaces
-  const spaced = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: [{ name: 'contact', attrs: { callsign: 'a\tb\nc\rd' }, kids: [], text: '' }] }, at);
-  assert.ok(spaced.xml.includes('callsign="a&#9;b&#10;c&#13;d"'));
-  // heights and errors stay within what CoT can say, and unknown is unknown
-  const heights = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, hae: 1e300, ce: -5, le: null, detail: [] }, at);
-  assert.ok(heights.xml.includes('hae="9999999.0" ce="0.0" le="9999999.0"'));
-  const below = T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, hae: -1e300, ce: 2, le: 3, detail: [] }, at);
-  assert.ok(below.xml.includes('hae="-9999999.0" ce="2.0" le="3.0"'));
-  // a detail that would be enormous is not built out and then thrown away
-  const flood = [];
-  for (let i = 0; i < 3000; i++) flood.push({ name: 'remarks', attrs: {}, kids: [], text: 'z'.repeat(4096) });
+  assert.ok(T.eventXml(wire({ detail: [node('contact', { callsign: 'a\tb\nc\rd' })] }), at).xml
+    .includes('callsign="a&#9;b&#10;c&#13;d"'));
+
+  // a height or an error that is missing or past what CoT can say is unknown, and that is not a refusal
+  assert.ok(T.eventXml(wire({ hae: 1e300, ce: -5, le: null }), at).xml.includes('hae="9999999.0" ce="0.0" le="9999999.0"'));
+  assert.ok(T.eventXml(wire({ hae: -1e300, ce: 2, le: 3 }), at).xml.includes('hae="9999999.0" ce="2.0" le="3.0"'));
+  assert.ok(T.eventXml(wire({ hae: -120.5, ce: 9.5, le: NaN }), at).xml.includes('hae="-120.5" ce="9.5" le="9999999.0"'), 'below sea level is a height');
+
+  // an event that would be too large to send says so, and is not built out first
+  const flood = Array.from({ length: 2000 }, () => node('remarks', {}, [], 'z'.repeat(4096)));
   const started = Date.now();
-  assert.deepEqual(T.eventXml({ uid: 'u', type: 'a-f-G', staleS: 60, lat: 1, lon: 2, detail: flood }, at), { error: 'too_large' });
+  assert.deepEqual(T.eventXml(wire({ detail: flood }), at), { error: 'too_large' });
   assert.ok(Date.now() - started < 1000, 'it stops as soon as it is past the cap');
 });
 
@@ -1176,8 +1320,7 @@ test('a server that is not there, and a port that does not speak TLS', async () 
   const plain = net.createServer(s => s.end('HTTP/1.1 400 Bad Request\r\n\r\n'));
   await new Promise(res => plain.listen(0, '127.0.0.1', res));
   try {
-    const code = (await connect(wc, { port: plain.address().port })).status.code;
-    assert.ok(['NOT_TLS', 'RESET', 'FAILED'].includes(code), 'a plain port: ' + code);
+    assert.equal((await connect(wc, { port: plain.address().port })).status.code, 'NOT_TLS', 'a port that answers in plain HTTP');
     const free = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
     assert.equal((await connect(wc, { port: free })).status.code, 'REFUSED');
   } finally { plain.close(); }

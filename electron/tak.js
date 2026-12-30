@@ -40,7 +40,7 @@ const MAX_PENDING_BYTES = 4 << 20, MAX_PENDING_EVENTS = 4000; // held for a page
 const MAX_SEND = 131072;         // a sent event, serialized
 const RATE = 20, BURST = 40;     // sends per second, and the burst allowed
 const MAX_BACKLOG = 1 << 20;     // bytes waiting on the socket before a send answers 'busy'
-const MAX_DETAIL_NODES = 3000, MAX_DETAIL_DEPTH = 8, MAX_VALUE = 4096;
+const MAX_DETAIL_NODES = 3000, MAX_DETAIL_DEPTH = 8, MAX_VALUE = 4096; // a child of <detail> is depth 1
 const MAX_NESTED = 64;           // events inside events: beyond this the stream is nonsense and is resynchronized
 const NAME_OK = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 const PKG_ENTRIES = 64, PKG_ENTRY = 1 << 20, PKG_TOTAL = 4 << 20; // a connection package
@@ -52,7 +52,7 @@ const UNKNOWN = 9999999;         // what CoT writes for an unknown height or err
 
 // The types the page may send. Anything else (protocol negotiation, chat, file transfer) is refused here.
 const TYPE_OK = [/^a-[a-z.]-[A-Za-z0-9-]{1,60}$/, /^b-m-[pr](-[A-Za-z0-9]+){0,5}$/, /^u-d-[a-z]+(-[a-z]+){0,2}$/, /^u-rb-a$/, /^t-x-d-d$/];
-const HOW_OK = /^[a-z](-[a-z]){0,5}$/;
+const HOW_OK = /^[a-z](-[a-z0-9]{1,4}){1,5}$/;
 
 // Why a link closed. The raw code never reaches the page: unknown ones are FAILED. (No prototype: a code of
 // 'constructor' or 'toString' must not find anything.)
@@ -229,7 +229,7 @@ const pending = new Map(); // webContents id -> { kind, buf, at, tries } : bytes
 const MAX_TRIES = 5;       // wrong passwords before the file is let go
 
 function hold(id, kind, buf) {
-  pending.set(id, { kind, buf, at: now(), tries: 0 });
+  pending.set(id, { kind, buf, at: now(), tries: 0, busy: false });
   setTimeout(() => { const p = pending.get(id); if (p && now() - p.at >= HOLD_MS - 1) pending.delete(id); }, HOLD_MS).unref();
 }
 
@@ -412,7 +412,7 @@ function open(wc, { token, host, port }) {
   const quiet = links.get(wc.id);
   if (quiet) { quiet.quiet = true; close(wc.id, quiet); } // one link per window, and no status event for the old one
   const link = Object.assign(framing(), {
-    token, sender: wc, host, port, sock: null, closed: false, open: false, paused: false,
+    token, sender: wc, host, port, sock: null, closed: false, open: false, paused: false, pauses: 0,
     pending: [], bytes: 0, dropped: 0, flushTimer: null, pingTimer: null, timer: null,
     peer: null, why: '', pinned: false, bucket: BURST, filled: tick()
   });
@@ -507,6 +507,7 @@ function deliver(link, bytes) {
   // More than a batch's worth is waiting: stop taking the server's bytes before anything has to be thrown away.
   if (!link.paused && link.sock && (link.pending.length > MAX_PENDING_EVENTS / 4 || link.bytes > MAX_PENDING_BYTES / 4)) {
     link.paused = true;
+    link.pauses++;
     try { link.sock.pause(); } catch (e) { link.paused = false; }
   }
   while (link.pending.length > MAX_PENDING_EVENTS || (link.bytes > MAX_PENDING_BYTES && link.pending.length > 1)) {
@@ -524,46 +525,69 @@ function deliver(link, bytes) {
  * (telestration), which must not end the outer one. The same rules are in TakPlugin.java.
  *
  * Outside an event, bytes are thrown away. Inside one, everything is kept until it closes. Anything that runs
- * past MAX_EVENT (an event, a tag, a comment or CDATA that never ends, a quote that is never closed) is dropped
- * and counted at once, and the reader then waits for a point it can trust again: an XML declaration, or an
- * <event> tag that carries a uid. A declaration inside an unfinished event is such a point by itself: the server
- * has started a new document, so what was being collected is gone. */
-const TEXT = 0, TAG = 1, COMMENT = 2, CDATA = 3;
+ * past MAX_EVENT - an event, a tag, a comment, a CDATA section or a quote that never ends, inside an event or
+ * between events - is dropped and counted at once, and the reader then waits for a point it can trust again: an
+ * XML declaration, or an <event> tag that carries a uid. While it is waiting it enters nothing: a comment or a
+ * CDATA section cannot start there, because the bytes that opened one may well be part of what was dropped.
+ * That is what keeps a stream of rubbish from silencing the link for good: whatever came before, events arrive
+ * again within MAX_EVENT bytes plus one event.
+ *
+ * A declaration inside an unfinished event is a point to trust by itself: the server has started a new document,
+ * so what was being collected is gone. When a long event is dropped, an event nested inside what is left of it
+ * can come out as an event of its own - it carries a uid and reads as one, and passing it on is better than
+ * waiting for the next declaration. */
+const TEXT = 0, TAG = 1, COMMENT = 2, CDATA = 3, PI = 4;
 const EVENT = Buffer.from('event'), COMMENT_OPEN = Buffer.from('<!--'), COMMENT_END = Buffer.from('-->');
-const CDATA_OPEN = Buffer.from('<![CDATA['), CDATA_END = Buffer.from(']]>'), DECL_OPEN = Buffer.from('<?xml');
+const CDATA_OPEN = Buffer.from('<![CDATA['), CDATA_END = Buffer.from(']]>');
+const PI_END = Buffer.from('?>'), DECL_OPEN = Buffer.from('<?xml');
 const AFTER_TAG = new Set([0x20, 0x09, 0x0d, 0x0a, 0x3e, 0x2f]); // space, tab, CR, LF, '>', '/'
 const isWs = c => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
 const same = (buf, at, tag) => at + tag.length <= buf.length && buf.compare(tag, 0, tag.length, at, at + tag.length) === 0;
+const START_ROOM = 8192;
 
-// The reader's state, which has to survive between reads.
-const framing = () => ({ buf: Buffer.alloc(0), pos: 0, start: -1, depth: 0, skipping: false, mode: TEXT, quote: 0, tagAt: -1 });
+// The reader's state, which has to survive between reads. `buf` is a buffer that grows: reads are appended to it
+// rather than a new buffer being made for each, which matters when they arrive a few bytes at a time.
+const framing = () => ({ buf: Buffer.alloc(START_ROOM), len: 0, pos: 0, start: -1, depth: 0, skipping: false, mode: TEXT, quote: 0, tagAt: -1, long: 0 });
+
+function append(link, chunk) {
+  if (link.len + chunk.length > link.buf.length) {
+    const grown = Buffer.alloc(Math.max(link.len + chunk.length, link.buf.length * 2, START_ROOM));
+    link.buf.copy(grown, 0, 0, link.len);
+    link.buf = grown;
+  }
+  chunk.copy(link.buf, link.len);
+  link.len += chunk.length;
+}
 
 function frame(link, chunk) {
-  link.buf = link.buf.length ? Buffer.concat([link.buf, chunk]) : chunk;
+  append(link, chunk);
+  const b = link.buf.subarray(0, link.len); // (a view: nothing is copied, and the length does not change below)
   for (;;) {
-    const b = link.buf;
-    if (link.mode === COMMENT || link.mode === CDATA) {
-      const mark = link.mode === COMMENT ? COMMENT_END : CDATA_END;
+    if (link.mode === COMMENT || link.mode === CDATA || link.mode === PI) {
+      const mark = link.mode === COMMENT ? COMMENT_END : (link.mode === CDATA ? CDATA_END : PI_END);
       const at = b.indexOf(mark, link.pos);
-      if (at < 0) { link.pos = Math.max(link.pos, b.length - (mark.length - 1)); break; }
-      link.pos = at + mark.length;
+      const upto = at < 0 ? Math.max(link.pos, b.length - (mark.length - 1)) : at + mark.length;
+      link.long += upto - link.pos;
+      link.pos = upto;
+      if (at < 0) break;
       link.mode = TEXT;
+      link.long = 0;
       continue;
     }
     if (link.mode === TAG) {
-      let i = link.pos, done = false, broken = false;
+      let i = link.pos, closed = false, broken = false;
       while (i < b.length) {
         const c = b[i++];
         if (link.quote) { if (c === link.quote) link.quote = 0; continue; }
         if (c === 0x22 || c === 0x27) { link.quote = c; continue; }
-        if (c === 0x3e) { done = true; break; } // '>'
+        if (c === 0x3e) { closed = true; break; } // '>'
         // '<' cannot stand in a tag or an attribute value: the tag is nonsense, and whatever starts here is the
         // next thing to read (this is what lets the reader find its place again in a stream of rubbish).
         if (c === 0x3c) { i--; broken = true; break; }
       }
       link.pos = i;
       if (broken) { link.mode = TEXT; link.quote = 0; link.tagAt = -1; continue; }
-      if (!done) break;
+      if (!closed) break;
       link.mode = TEXT;
       endTag(link, b, i);
       continue;
@@ -572,22 +596,33 @@ function frame(link, chunk) {
     if (lt < 0) { link.pos = b.length; break; }
     const what = classify(b, lt);
     if (what === 'need') { link.pos = lt; break; }
-    if (what === 'comment') { link.pos = lt + COMMENT_OPEN.length; link.mode = COMMENT; continue; }
-    if (what === 'cdata') { link.pos = lt + CDATA_OPEN.length; link.mode = CDATA; continue; }
+    // While it is waiting for a point to trust, the reader enters nothing: only a declaration or an event tag
+    // means anything, and everything else is one byte to step over.
+    if (link.skipping && what !== 'decl' && !(what === 'tag' && same(b, lt + 1, EVENT) && AFTER_TAG.has(b[lt + 6]))) {
+      if (what === 'tag' && b.length - lt < 7) { link.pos = lt; break; } // (not enough to tell yet)
+      link.pos = lt + 1;
+      continue;
+    }
+    if (what === 'comment' || what === 'cdata') {
+      link.pos = lt + (what === 'comment' ? COMMENT_OPEN.length : CDATA_OPEN.length);
+      link.mode = what === 'comment' ? COMMENT : CDATA;
+      link.long = 0;
+      continue;
+    }
     if (what === 'decl' && link.depth > 0) { // a new document: whatever was open is lost
       link.dropped++;
       link.depth = 0; link.start = -1; link.skipping = false;
-      link.pos = lt + DECL_OPEN.length;
-      continue;
+    } else if (what === 'decl') {
+      link.skipping = false; // a declaration is a point to trust again
     }
-    if (what === 'decl') link.skipping = false; // a declaration is a point to trust again
+    if (what === 'decl' || what === 'pi') { link.pos = lt + 2; link.mode = PI; link.long = 0; continue; }
     link.tagAt = lt; link.pos = lt + 1; link.quote = 0; link.mode = TAG;
   }
   bound(link);
 }
 
-// What begins at '<': a comment, a CDATA section, an XML declaration, an ordinary tag, or not enough bytes yet
-// to tell them apart.
+// What begins at '<': a comment, a CDATA section, an XML declaration, another processing instruction, an
+// ordinary tag, or not enough bytes yet to tell them apart.
 function classify(b, lt) {
   const left = b.length - lt;
   if (left < 2) return 'need';
@@ -597,7 +632,12 @@ function classify(b, lt) {
     if (b[lt + 2] === 0x5b) return left < CDATA_OPEN.length ? 'need' : (same(b, lt, CDATA_OPEN) ? 'cdata' : 'tag');
     return 'tag'; // <!DOCTYPE and the like: read as a tag, and left to the page's parser to refuse
   }
-  if (b[lt + 1] === 0x3f) return left < DECL_OPEN.length ? 'need' : (same(b, lt, DECL_OPEN) ? 'decl' : 'tag'); // '?'
+  // '<?': it ends at '?>', whatever quotes it holds. A declaration is '<?xml' and then white space; '<?xmlfoo?>'
+  // is a processing instruction like any other.
+  if (b[lt + 1] === 0x3f) {
+    if (left < DECL_OPEN.length + 1) return 'need';
+    return same(b, lt, DECL_OPEN) && isWs(b[lt + DECL_OPEN.length]) ? 'decl' : 'pi';
+  }
   return 'tag';
 }
 
@@ -643,13 +683,15 @@ function done(link, b, from, to) {
 // Give up on what is being collected and wait for a point to trust again.
 function lose(link) {
   link.depth = 0; link.start = -1; link.skipping = true;
-  link.mode = TEXT; link.quote = 0; link.tagAt = -1;
+  link.mode = TEXT; link.quote = 0; link.tagAt = -1; link.long = 0;
 }
-// The memory the reader may hold: one event, one tag, and whatever a read brought with it. Past that, the thing
-// being collected is dropped and counted, whether it is an event, a tag, a comment or an unclosed quote.
+// What the reader may take before it gives up: one event, one tag, one comment or CDATA section. Inside an event
+// that is counted from where the event began; between events, a section's own bytes are counted, because they
+// are thrown away as they are read. Past the cap it is dropped, counted, and the reader starts looking for a
+// point to trust again.
 function bound(link) {
   const from = link.start >= 0 ? link.start : (link.mode === TAG ? link.tagAt : link.pos);
-  if (link.pos - from > MAX_EVENT) {
+  if (link.pos - from > MAX_EVENT || link.long > MAX_EVENT) {
     link.dropped++;
     lose(link);
     trim(link, link.pos);
@@ -659,10 +701,17 @@ function bound(link) {
 }
 function trim(link, upto) {
   if (upto <= 0) return;
-  link.buf = Buffer.from(link.buf.subarray(upto));
+  if (upto >= link.len) link.len = 0;
+  else { link.buf.copyWithin(0, upto, link.len); link.len -= upto; }
   link.pos = Math.max(0, link.pos - upto);
   if (link.start >= 0) link.start = Math.max(0, link.start - upto);
   if (link.tagAt >= 0) link.tagAt = Math.max(0, link.tagAt - upto);
+  // After a long event the room it needed is given back.
+  if (link.buf.length > (1 << 20) && link.len < START_ROOM) {
+    const small = Buffer.alloc(START_ROOM);
+    link.buf.copy(small, 0, 0, link.len);
+    link.buf = small;
+  }
 }
 
 /* ---------- writing one event ---------- */
@@ -674,37 +723,48 @@ const clean = s => String(s).replace(/[\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, 
 const esc = s => clean(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
   .replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
 const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
-const limit = v => Math.max(-UNKNOWN, Math.min(UNKNOWN, v));
+const unknownOver = v => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= UNKNOWN ? v : UNKNOWN);
 const stamp = t => new Date(t).toISOString();
 
-// The detail the page hands over, written node by node. Building stops as soon as it is past what may be sent:
-// a hostile page cannot make this process put together a hundred megabytes before the size is looked at.
+// The detail the page hands over, written node by node. Anything that does not keep to the rules is refused, not
+// quietly left out: "sent" has to mean that what the page asked for went, and all of it. Building stops as soon
+// as it is past what may be sent, so a hostile page cannot make this process put a hundred megabytes together
+// before the size is looked at. Answers { xml } or { error }. (The same rules are in TakPlugin.java.)
 function detailXml(nodes) {
-  let count = 0, size = 0;
+  let count = 0, size = 0, bad = '';
   const one = (node, depth) => {
-    if (!node || typeof node !== 'object' || depth > MAX_DETAIL_DEPTH || ++count > MAX_DETAIL_NODES || size > MAX_SEND) return '';
+    if (bad) return '';
+    if (!node || typeof node !== 'object' || Array.isArray(node)) { bad = 'bad_event'; return ''; }
+    if (depth > MAX_DETAIL_DEPTH || ++count > MAX_DETAIL_NODES) { bad = 'bad_event'; return ''; }
+    if (size > MAX_SEND) { bad = 'too_large'; return ''; }
     const name = String(node.name || '');
     // Never an event inside an event: the stream is framed on those tags, and the page has no business writing
     // one. Namespace declarations are not ours to set either.
-    if (!NAME_OK.test(name) || name.toLowerCase() === 'event') return '';
-    const attrs = node.attrs && typeof node.attrs === 'object' ? node.attrs : {};
+    if (!NAME_OK.test(name) || name.toLowerCase() === 'event') { bad = 'bad_event'; return ''; }
+    const attrs = node.attrs && typeof node.attrs === 'object' && !Array.isArray(node.attrs) ? node.attrs : {};
     let out = '<' + name;
-    Object.keys(attrs).slice(0, 40).forEach(k => {
-      if (!NAME_OK.test(k) || /^xmlns(:|$)/i.test(k)) return;
+    for (const k of Object.keys(attrs)) {
       const v = attrs[k];
-      if (v == null || typeof v === 'object') return;
-      out += ' ' + k + '="' + esc(String(v).slice(0, MAX_VALUE)) + '"';
-    });
+      if (v == null) continue; // a value the page does not have is no attribute at all
+      if (!NAME_OK.test(k) || /^xmlns(:|$)/i.test(k)) { bad = 'bad_event'; return ''; }
+      const value = typeof v === 'string' ? v : JSON.stringify(v); // a number, a flag, a list: as JSON
+      if (value === undefined) continue;
+      if (value.length > MAX_VALUE) { bad = 'bad_event'; return ''; }
+      out += ' ' + k + '="' + esc(value) + '"';
+    }
     const kids = Array.isArray(node.kids) ? node.kids : [];
-    const text = node.text == null ? '' : esc(String(node.text).slice(0, MAX_VALUE));
+    const raw = node.text == null ? '' : (typeof node.text === 'string' ? node.text : JSON.stringify(node.text));
+    if (raw === undefined || raw.length > MAX_VALUE) { bad = 'bad_event'; return ''; }
+    const text = esc(raw);
     size += out.length + text.length;
     const inner = size > MAX_SEND ? '' : kids.map(k => one(k, depth + 1)).join('');
+    if (bad) return '';
     if (!inner && !text) return out + '/>';
     return out + '>' + text + inner + '</' + name + '>';
   };
-  const out = [];
-  (Array.isArray(nodes) ? nodes : []).forEach(n => { if (size <= MAX_SEND) out.push(one(n, 1)); });
-  return out.join('');
+  if (nodes != null && !Array.isArray(nodes)) return { error: 'bad_event' };
+  const out = (Array.isArray(nodes) ? nodes : []).map(n => one(n, 1));
+  return bad ? { error: bad } : { xml: out.join('') };
 }
 
 // A Wire from the page (js/cot.js) checked value by value, then written here: the page never hands over XML.
@@ -716,19 +776,23 @@ function eventXml(w, at) {
   if (!uid || uid.length > 128 || /[\0-\x1F\x7F]/.test(uid)) return { error: 'bad_event' };
   const type = typeof w.type === 'string' ? w.type : '';
   if (!type || type.length > 64 || !TYPE_OK.some(re => re.test(type))) return { error: 'bad_event' };
-  const how = typeof w.how === 'string' && HOW_OK.test(w.how) ? w.how : 'h-g-i-g-o';
+  // No `how` at all is the usual case (the page does not always know); one that is not a how is refused.
+  const how = w.how == null || w.how === '' ? 'h-g-i-g-o' : w.how;
+  if (typeof how !== 'string' || !HOW_OK.test(how)) return { error: 'bad_event' };
   const stale = w.staleS;
   if (!Number.isInteger(stale) || stale < 5 || stale > 2592000) return { error: 'bad_event' };
   const lat = num(w.lat, null), lon = num(w.lon, null);
   if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return { error: 'bad_event' };
-  // Heights and errors: unknown is 9999999 in CoT, and nothing bigger than that is written
-  const hae = limit(num(w.hae, UNKNOWN)), ce = Math.max(0, limit(num(w.ce, UNKNOWN))), le = Math.max(0, limit(num(w.le, UNKNOWN)));
+  // A height or an error that is missing, is not a number, or is past what CoT can say, is unknown - which CoT
+  // writes as 9999999. Those are not a reason to refuse an event.
+  const hae = unknownOver(w.hae), ce = Math.max(0, unknownOver(w.ce)), le = Math.max(0, unknownOver(w.le));
   const detail = detailXml(w.detail);
+  if (detail.error) return { error: detail.error };
   const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     + '<event version="2.0" uid="' + esc(uid) + '" type="' + esc(type) + '" how="' + esc(how) + '"'
     + ' time="' + stamp(at) + '" start="' + stamp(at) + '" stale="' + stamp(at + stale * 1000) + '">'
     + '<point lat="' + lat.toFixed(7) + '" lon="' + lon.toFixed(7) + '" hae="' + hae.toFixed(1) + '" ce="' + ce.toFixed(1) + '" le="' + le.toFixed(1) + '"/>'
-    + '<detail>' + detail + '</detail></event>\n';
+    + '<detail>' + detail.xml + '</detail></event>\n';
   if (Buffer.byteLength(xml) > MAX_SEND) return { error: 'too_large' };
   return { xml };
 }
@@ -829,10 +893,16 @@ async function unlockCert(id, kind, password) {
   // 'gone': there is nothing to unlock any more - the five minutes ran out, too many passwords were tried, the
   // certificates were forgotten, or no file was ever picked. ('expired' means a certificate past its date.)
   if (!held || held.kind !== kind) return { error: 'gone' };
-  const r = await useFile(kind, held.buf, password);
+  // The try is counted and the door shut before the first await: a hundred calls at once must not each find
+  // four tries left and work through the passwords side by side.
+  if (held.busy) return { error: 'busy' };
+  if (++held.tries > MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
+  held.busy = true;
+  let r;
+  try { r = await useFile(kind, held.buf, password); } finally { held.busy = false; }
   if (r.ok) { pending.delete(id); return { ok: true, state: state() }; }
   // Guessing is not what this is for: after a few wrong passwords the file is let go and has to be picked again.
-  if (r.error === 'bad_password' && ++held.tries >= MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
+  if (r.error === 'bad_password' && held.tries >= MAX_TRIES) { pending.delete(id); return { error: 'gone' }; }
   return { error: r.error };
 }
 
@@ -869,6 +939,13 @@ async function confirmPin(win, id, host, port) {
 }
 
 /* ---------- the page's door ---------- */
+// A page that is gone (reloaded, navigated away, closed) leaves nothing of its own behind.
+function forgetWindow(wc) {
+  pending.delete(wc.id);
+  attempts.delete(wc.id);
+  asking.delete(wc.id);
+  close(wc.id);
+}
 function validate(o) {
   if (!o || typeof o !== 'object') return 'bad_request';
   const { token, host, port } = o;
@@ -888,8 +965,8 @@ function register() {
     const wc = e.sender;
     if (!watched.has(wc)) {
       watched.add(wc);
-      wc.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) { pending.delete(wc.id); close(wc.id); } }); // a reload too
-      wc.once('destroyed', () => { pending.delete(wc.id); close(wc.id); });
+      wc.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) forgetWindow(wc); }); // a reload too
+      wc.once('destroyed', () => forgetWindow(wc));
     }
     try { return await fn(wc, ...args); } catch (err) { return { error: 'failed' }; } // no message ever crosses
   });
@@ -937,7 +1014,7 @@ function register() {
 // (tests: stand-ins for the store file, the system's encryption, TLS, the dialogs and the clock)
 const _test = {
   set: o => { env = Object.assign({}, env, o); },
-  reset: () => { memory.client = null; pending.clear(); refused.clear(); links.forEach((l, id) => { l.quiet = true; close(id, l); }); },
+  reset: () => { memory.client = null; pending.clear(); refused.clear(); attempts.clear(); asking.clear(); links.forEach((l, id) => { l.quiet = true; close(id, l); }); },
   state, credentials, keepClient, keepCa, keepPin, forget, readCertFile, readPackage, prefEntries, zipEntries,
   eventXml, pingXml, detailXml, frame, framing, deliver, flushTo, closeCode, validate, links, refused, pending, attempts, summary,
   LIMITS: { MAX_EVENT, MAX_PENDING_BYTES, MAX_PENDING_EVENTS, MAX_SEND, RATE, BURST, BATCH_MS, MAX_NESTED }

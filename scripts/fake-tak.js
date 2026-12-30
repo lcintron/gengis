@@ -52,7 +52,12 @@ const ROLES = ['Team Member', 'Team Lead', 'HQ', 'Sniper', 'Medic'];
     host, port, san: san.length ? san : undefined, sanMatches: san.length ? true : false,
     // Every client that connects is given the picture as it stands, as a server would, and the minute before the
     // first removal is counted from the first connection, not from the start of the script.
-    onConnect: () => { setTimeout(() => extras(), 300); if (!firstAt) firstAt = Date.now(); },
+    // The minute before the removal is counted from the first link that stayed open: a client that connects and
+    // drops again (the fingerprint step refused, say) does not start it.
+    onConnect: sock => {
+      setTimeout(() => extras(), 300);
+      setTimeout(() => { if (!firstAt && !sock.destroyed && server.sockets.has(sock)) firstAt = Date.now(); }, 2000);
+    },
     onEvent: xml => {
       const uid = (/uid="([^"]{0,128})"/.exec(xml) || [])[1] || '?';
       const type = (/type="([^"]{0,64})"/.exec(xml) || [])[1] || '?';

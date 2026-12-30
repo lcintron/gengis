@@ -400,7 +400,7 @@ function pem(input, password) {
     at = nameEnd + 5;
     if (!/^[A-Z0-9 ]{1,40}$/.test(kind)) continue;
     const end = text.indexOf('-----END ' + kind + '-----', at);
-    if (end < 0) break;
+    if (end < 0) continue; // a block that was never ended: the ones after it are still read
     const b64 = text.slice(at, end).replace(/[^A-Za-z0-9+/=]/g, '');
     const whole = text.slice(begin, end + 9 + kind.length + 5);
     at = end + 9 + kind.length + 5;
