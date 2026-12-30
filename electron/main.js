@@ -11,6 +11,7 @@ const path = require('path');
 const files = require('./files');
 const mavlink = require('./mavlink');
 const cloudauth = require('./cloudauth');
+const tak = require('./tak');
 const links = require('./links');
 const editmenu = require('./editmenu');
 
@@ -117,6 +118,7 @@ app.whenReady().then(() => {
   files.register(); // project files on disk: electron/files.js
   mavlink.register(); // live drones: receive-only MAVLink links, electron/mavlink.js
   cloudauth.register(); // cloud sync: sign-in and the cloud's requests (OneDrive, Google Drive), electron/cloudauth.js
+  tak.register(); // the live TAK link and its certificates, electron/tak.js
   ipcMain.on('app:leave-fullscreen', e => {
     const win = files.trusted(e) && BrowserWindow.fromWebContents(e.sender);
     if (win) win.setFullScreen(false);
