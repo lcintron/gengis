@@ -57,10 +57,20 @@ window.MB = window.MB || {};
   const cut = (s, max) => clean(s).trim().slice(0, max);
   const esc = s => clean(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
 
-  const num = v => { const n = typeof v === 'number' ? v : parseFloat(v); return isFinite(n) ? n : null; };
+  // A number, read strictly: a value must be a number and nothing else. (parseFloat would read "12abc" as 12 and
+  // "0x10" as 0, so a crafted event could put a position somewhere other than where it says.)
+  const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+  const num = v => {
+    if (typeof v === 'number') return isFinite(v) ? v : null;
+    const s = String(v == null ? '' : v).trim();
+    return NUMBER.test(s) && isFinite(+s) ? +s : null;
+  };
   const inRange = (v, max) => typeof v === 'number' && isFinite(v) && Math.abs(v) <= max;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const round7 = v => Math.round(v * 1e7) / 1e7; // ~1 cm, as a project file keeps a coordinate
+  const MAX_RADIUS = 20015086; // meters: half the way around the world, the largest circle there can be
+  // '#rrggbb', whatever was given ('#abc', a color name or nothing: white, as a color we can at least write).
+  const hex6 = c => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? String(c).toLowerCase() : '#ffffff');
   // hae, ce and le: unknown is written as 9999999 by every TAK client, and anything that large means nothing.
   const UNKNOWN = 9999999;
   const alt = v => { const n = num(v); return n == null || Math.abs(n) >= UNKNOWN ? null : n; };
@@ -161,18 +171,28 @@ window.MB = window.MB || {};
     try { return evOf(node); } catch (e) { return null; }
   }
 
-  // Every event of a file or of a batch from the wire. Never throws: what cannot be read is counted.
-  function parse(text) {
-    const events = [];
+  /* Every event of a text, one at a time: `onEvent(ev)` is called with each and may answer false to count it as
+   * skipped. Nothing holds on to an event afterwards, so a reader that turns each one into something smaller (an
+   * object of the project) keeps only one event's worth of nodes alive, whatever the file holds. Returns how many
+   * were skipped. */
+  function scan(text, onEvent) {
     let skipped = 0, seen = 0;
-    if (typeof text !== 'string' || !text) return { events, skipped };
+    if (typeof text !== 'string' || !text) return 0;
     eventSpans(text, (from, to) => {
       // Too large, or more than one text may hold: counted, and not read at all. A crafted event is never parsed
       // outside its own bound, and a file of a million events costs one pass over its text.
       if (seen++ >= LIMITS.events || to - from > LIMITS.event) { skipped++; return; }
       const ev = parseOne(text.slice(from, to));
-      if (ev) events.push(ev); else skipped++;
+      if (!ev || onEvent(ev) === false) skipped++;
     });
+    return skipped;
+  }
+
+  // Every event of a file or of a batch from the wire, all together. Never throws: what cannot be read is counted.
+  // (A whole file's worth of events is a lot of nodes to hold: the import reads them one at a time, with scan.)
+  function parse(text) {
+    const events = [];
+    const skipped = scan(text, ev => { events.push(ev); });
     return { events, skipped };
   }
 
@@ -226,15 +246,29 @@ window.MB = window.MB || {};
     const lo2 = lo + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(la), Math.cos(dr) - Math.sin(la) * Math.sin(la2));
     return [round7(la2 / R), round7(((lo2 / R) + 540) % 360 - 180)];
   }
+  /* ---------- the antimeridian ----------
+   * A longitude as an event carries it: within 180 of Greenwich. A shape drawn across the antimeridian (a line from
+   * 179 to -179) is one whose points, as GenGIS keeps and draws them, run on past 180; each point goes out wrapped
+   * back inside, and a shape that comes in is unwrapped again - each point put on the same side as the one before,
+   * never more than half a world from it - or it would be drawn right across the map the other way. */
+  const wrapLon = lon => ((lon + 540) % 360 + 360) % 360 - 180;
+  function unwrap(pts) {
+    for (let i = 1; i < pts.length; i++) {
+      const d = pts[i][1] - pts[i - 1][1];
+      if (d > 180 || d < -180) pts[i][1] = round7(pts[i][1] - Math.round(d / 360) * 360);
+    }
+    return pts;
+  }
   // "lat,lon" or "lat,lon,hae" as [lat, lon], or null.
   function pointPair(s) {
     const parts = String(s == null ? '' : s).split(',');
     if (parts.length < 2) return null;
     const lat = num(parts[0]), lon = num(parts[1]);
-    return inRange(lat, 90) && inRange(lon, 180) ? [round7(lat), round7(lon)] : null;
+    return inRange(lat, 90) && inRange(lon, 360) ? [round7(lat), round7(wrapLon(lon))] : null;
   }
   const same = (a, b) => a && b && Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
-  // The <link point="..."> list of a shape, in the order it was written, at most LIMITS.points of them.
+  // The <link point="..."> list of a shape, in the order it was written, at most LIMITS.points of them, and run on
+  // across the antimeridian where it crosses one.
   function linkPoints(detail) {
     const pts = [];
     for (const n of detail) {
@@ -242,7 +276,7 @@ window.MB = window.MB || {};
       const p = pointPair(own(n.attrs, 'point'));
       if (p) { pts.push(p); if (pts.length >= LIMITS.points) break; }
     }
-    return pts;
+    return unwrap(pts);
   }
   // A ring whose first point is repeated at the end is closed: the repeat is dropped and it is a polygon.
   function closedRing(pts) {
@@ -273,6 +307,8 @@ window.MB = window.MB || {};
       lat: ev.lat, lon: ev.lon, hae: ev.hae,
       course: null, speed: null, team: '', role: '',
       color: paint ? paint.color : null, opacity: paint ? paint.opacity : 1,
+      // A fill color with no alpha left says "not filled", and that is kept as it is (toFeature turns the fill off
+      // for it). No fill color at all leaves the object the app's own fill: a line never carries one.
       fill: fill ? fill.color : null, fillOpacity: fill ? fill.opacity : 0.25,
       weight: w == null ? null : clamp(Math.round(w), 1, 12),
       latlngs: null, radius: null, remarks: cut(textOf(ev.detail, 'remarks'), LIMITS.remarks), attrs: {},
@@ -297,13 +333,9 @@ window.MB = window.MB || {};
       const d = Math.sqrt(north * north + east * east);
       ring.push(d < 0.01 ? [round7(lat), round7(lon)] : dest(lat, lon, Math.atan2(east, north) / R, d));
     }
-    return ring;
+    return unwrap(ring); // (one around the antimeridian is drawn there, not across the whole world)
   }
 
-  // How far a range-and-bearing line's own units go (the public Range & Bearing schema: rangeUnits 0-5,
-  // bearingUnits 0-2). A magnetic or grid bearing is read as true: this file knows no declination.
-  const RANGE_UNITS = [1000, 1, 1609.344, 0.9144, 0.3048, 1852];
-  const BEARING_UNITS = [1, 0.05625, 180 / Math.PI]; // degrees, mils (6400 to the circle), radians
 
   // One event as what it means: an item for the map, a removal, or the reason it was ignored.
   function read(ev, now) {
@@ -344,10 +376,10 @@ window.MB = window.MB || {};
       const ell = kid(findName(detail, 'shape'), 'ellipse') || findName(detail, 'ellipse');
       const major = ell ? num(own(ell.attrs, 'major')) : null, minor = ell ? num(own(ell.attrs, 'minor')) : null;
       if (major == null || major <= 0) return { ignored: 'other' };
-      const b = minor == null || minor <= 0 ? major : minor;
+      const a2 = Math.min(major, MAX_RADIUS), b = Math.min(minor == null || minor <= 0 ? a2 : minor, MAX_RADIUS);
       named(item, detail);
-      if (Math.abs(major - b) < 0.01) { item.kind = 'circle'; item.radius = major; }
-      else { item.kind = 'polygon'; item.latlngs = ellipseRing(ev.lat, ev.lon, major, b, num(own(ell.attrs, 'angle')) || 0); }
+      if (Math.abs(a2 - b) < 0.01) { item.kind = 'circle'; item.radius = a2; }
+      else { item.kind = 'polygon'; item.latlngs = ellipseRing(ev.lat, ev.lon, a2, b, num(own(ell.attrs, 'angle')) || 0); }
       return { item };
     }
 
@@ -380,14 +412,16 @@ window.MB = window.MB || {};
     if (type === 'u-rb-a') { // range and bearing: one leg from the point
       const rng = num(attrOf(detail, 'range', 'value')), brg = num(attrOf(detail, 'bearing', 'value'));
       if (rng == null || brg == null || rng <= 0) return { ignored: 'other' };
-      const ru = RANGE_UNITS[num(attrOf(detail, 'rangeUnits', 'value'))] || 1;
-      const bu = BEARING_UNITS[num(attrOf(detail, 'bearingUnits', 'value'))] || 1;
-      const meters = Math.min(rng * ru, 20015086); // (half the way around: anything further is not a line on the map)
+      // The value is in meters and the bearing in degrees from true north, whatever <rangeUnits>, <bearingUnits> and
+      // <northRef> say: those three carry the user's display preference, not the units of the numbers (ATAK writes
+      // the range as a distance in meters and the bearing as a bearing, and the three from its own settings).
+      const meters = Math.min(rng, MAX_RADIUS); // (half the way around: anything further is not a line on the map)
+      const bearing = ((brg % 360) + 360) % 360;
       item.kind = 'line';
-      item.latlngs = [[round7(ev.lat), round7(ev.lon)], dest(ev.lat, ev.lon, brg * bu, meters)];
+      item.latlngs = unwrap([[round7(ev.lat), round7(ev.lon)], dest(ev.lat, ev.lon, bearing, meters)]);
       named(item, detail);
       addAttr(item, 'Range (m)', Math.round(meters));
-      addAttr(item, 'Bearing (true)', Math.round(((brg * bu) % 360 + 360) % 360 * 10) / 10);
+      addAttr(item, 'Bearing (true)', Math.round(bearing * 10) / 10);
       return { item };
     }
 
@@ -404,7 +438,7 @@ window.MB = window.MB || {};
       }
       if (pts.length < 2) return { ignored: 'other' };
       item.kind = 'line';
-      item.latlngs = pts;
+      item.latlngs = unwrap(pts);
       named(item, detail);
       return { item };
     }
@@ -481,7 +515,8 @@ window.MB = window.MB || {};
   }
 
   const el = (name, attrs, kids, text) => ({ name, attrs: attrs || {}, kids: kids || [], text: text || '' });
-  const pointNode = p => el('link', { point: round7(p[0]) + ',' + round7(p[1]) });
+  // One point of a shape: its longitude back inside the world, whatever side of the antimeridian the shape runs on.
+  const pointNode = p => el('link', { point: round7(p[0]) + ',' + round7(wrapLon(p[1])) });
 
   // "Remove this one, everywhere": the event every TAK client reads as a delete.
   function deleteEvent(uid, now) {
@@ -524,7 +559,15 @@ window.MB = window.MB || {};
     marker: 'b-m-p-s-m', text: 'b-m-p-s-m', line: 'u-d-f', ink: 'u-d-f', 'measure-line': 'u-d-f',
     polygon: 'u-d-f', 'measure-area': 'u-d-f', rectangle: 'u-d-r', circle: 'u-d-c-c'
   };
-  const CLOSED = { polygon: true, 'measure-area': true };
+  const CLOSED = { polygon: true, 'measure-area': true };                                  // its ring is written closed
+  const FILLS = { polygon: true, 'measure-area': true, rectangle: true, circle: true };    // its inside can be filled
+  // What an object with no name of its own is called on the other device: what it is. (The app's own names for the
+  // kinds, and the same words here for a reader loaded without them.)
+  const KIND_NAME = {
+    marker: 'Marker', text: 'Text', line: 'Line', polygon: 'Polygon', rectangle: 'Rectangle', circle: 'Circle',
+    ink: 'Annotation', 'measure-line': 'Distance measurement', 'measure-area': 'Area measurement'
+  };
+  const kindName = t => own(MB.typeLabels || {}, t) || own(KIND_NAME, t) || 'Object';
   // An object that came from TAK keeps the type it came with, as long as it still says what the object is.
   function keepsType(kind, t) {
     if (!t) return false;
@@ -533,58 +576,89 @@ window.MB = window.MB || {};
     if (kind === 'circle') return t === 'u-d-c-c';
     return t === 'u-d-f'; // line, ink, polygon and the measurements
   }
-  // The first part of a stored geometry as a flat list of [lat, lon] (a polygon's outer ring, a line's first part).
-  function firstPart(ll) {
+  /* The first part of a stored geometry as a flat list of [lat, lon]: a polygon's outer ring, a line's first part.
+   * A CoT shape is one ring or one line, so a polygon's holes and the other parts of a multi-part line stay behind,
+   * and more points than LIMITS.points are thinned evenly (every so many, with the last one kept) rather than cut
+   * off at the end, which would leave half a shape. `lost` is told what was left behind, so the export can say so.
+   * Longitudes are kept as they are, past 180 too: the points of a shape drawn across the antimeridian run on, and
+   * they are wrapped one by one as they are written. */
+  function firstPart(ll, max, lost) {
     let at = ll;
-    for (let i = 0; i < 8 && Array.isArray(at) && Array.isArray(at[0]) && Array.isArray(at[0][0]); i++) at = at[0];
-    if (!Array.isArray(at)) return [];
-    const out = [];
-    for (const p of at) {
-      if (!Array.isArray(p) || !inRange(num(p[0]), 90) || !inRange(num(p[1]), 180)) continue;
-      out.push([round7(+p[0]), round7(+p[1])]);
-      if (out.length >= LIMITS.points) break;
+    for (let i = 0; i < 8 && Array.isArray(at) && Array.isArray(at[0]) && Array.isArray(at[0][0]); i++) {
+      if (at.length > 1 && lost) lost.simplified = true; // holes, or the other parts of a line
+      at = at[0];
     }
+    if (!Array.isArray(at)) return [];
+    const good = [];
+    for (const p of (at || [])) {
+      const la = num(p && p[0]), lo = num(p && p[1]);
+      if (!inRange(la, 90) || !inRange(lo, 36000)) continue;
+      good.push([round7(la), round7(lo)]);
+    }
+    if (good.length <= max) return good;
+    if (lost) lost.simplified = true;
+    const out = [], k = good.length / max;
+    for (let i = 0; i < max - 1; i++) out.push(good[Math.floor(i * k)]);
+    out.push(good[good.length - 1]);
     return out;
   }
+  // The middle of a shape, worked out where its points really are (past 180 for one across the antimeridian) and
+  // wrapped back into the world at the end, so <point> says where the shape is and not where the halves average out.
   const middle = pts => {
-    let s = 90, n = -90, w = 180, e = -180;
+    let s = pts[0][0], n = s, w = pts[0][1], e = w;
     pts.forEach(p => { if (p[0] < s) s = p[0]; if (p[0] > n) n = p[0]; if (p[1] < w) w = p[1]; if (p[1] > e) e = p[1]; });
-    return [round7((s + n) / 2), round7((w + e) / 2)];
+    return [round7((s + n) / 2), round7(wrapLon((w + e) / 2))];
   };
-  // An object's fields as the remarks line a TAK client shows: "key: value", one to a line.
+  // Fields the remarks body does not repeat: the body itself, and the height, which goes in the point.
+  const OWN_ATTR = { Remarks: true, 'HAE (m)': true };
+  /* An object's words as the remarks a TAK client shows: its Remarks field as it stands, then its other fields as
+   * "key: value" lines under it. Reading puts the whole body back into Remarks, so the second trip writes the same
+   * text again: the round trip settles after one pass instead of folding the fields in once per trip. */
   function remarksOf(d) {
     const a = d.attrs || {}, lines = [];
+    const body = own(a, 'Remarks');
     for (const k of Object.keys(a)) {
+      if (own(OWN_ATTR, k)) continue;
       const v = own(a, k);
       if (v == null || v === '' || typeof v === 'object') continue;
       lines.push(line(k, 64) + ': ' + line(v, 256));
       if (lines.length >= 40) break;
     }
-    return lines.join('\n').slice(0, LIMITS.remarks);
+    const text = body == null || typeof body === 'object' ? '' : String(body);
+    return cut([text, lines.join('\n')].filter(Boolean).join('\n'), LIMITS.remarks);
   }
 
-  // An object of the project (MB.serializeFeature) as an event. Null for what TAK has no shape for.
+  // An object of the project (MB.serializeFeature) as an event. Null for what TAK has no shape for. `ctx.lost`, when
+  // given, hears which objects left something behind (ctx.lost.simplified).
   function fromFeature(d, ctx) {
     if (!d || !d.type || !OUT_TYPE[d.type]) return null; // pictures and SVG placements are not sent (said in the app)
     const c = ctx || {};
     const at = isFinite(c.now) ? c.now : Date.now();
     const style = d.style || {};
     const marker = d.type === 'marker' || d.type === 'text';
-    const uid = line(d.tak && d.tak.uid, LIMITS.uid) || ('GenGIS-' + line(c.projectId, 48) + '-' + line(d.id, 48));
     const type = keepsType(d.type, line(d.tak && d.tak.type, LIMITS.type)) ? line(d.tak.type, LIMITS.type) : OUT_TYPE[d.type];
-    const name = line(d.type === 'text' ? d.text : d.name, LIMITS.callsign);
-    const detail = [], stroke = argb(style.color, style.opacity);
+    // An object copied from somebody's device keeps the type it had, but goes out under our own uid: sending it
+    // under theirs would overwrite the real contact on every device that has it. Markers and shapes keep theirs.
+    const kept = line(d.tak && d.tak.uid, LIMITS.uid);
+    const uid = kept && !/^a-/.test(type) ? kept : ('GenGIS-' + line(c.projectId, 48) + '-' + line(d.id, 48));
+    const name = line(d.type === 'text' ? d.text : d.name, LIMITS.callsign) || kindName(d.type);
+    // A marker is drawn as a dot in its color, and a dot has no outline to fade: its color always goes out solid.
+    // A text's color is the color of its words.
+    const stroke = marker ? argb(d.type === 'text' ? (style.textColor || style.color) : style.color, 1) : argb(style.color, style.opacity);
+    const lost = c.lost || null, detail = [];
     let lat, lon, radius = null;
-    const pts = marker ? [] : firstPart(d.latlngs);
+    const pts = marker ? [] : firstPart(d.latlngs, CLOSED[d.type] ? LIMITS.points - 1 : LIMITS.points, lost);
 
     if (marker || d.type === 'circle') {
       const p = Array.isArray(d.latlng) ? d.latlng : [];
-      if (!inRange(num(p[0]), 90) || !inRange(num(p[1]), 180)) return null;
-      lat = round7(+p[0]); lon = round7(+p[1]);
-      if (d.type === 'circle') { radius = num(d.radius); if (radius == null || radius <= 0) return null; }
+      if (!inRange(num(p[0]), 90) || !inRange(num(p[1]), 36000)) return null;
+      lat = round7(+p[0]); lon = round7(wrapLon(+p[1]));
+      if (d.type === 'circle') { radius = num(d.radius); if (radius == null || radius <= 0) return null; radius = Math.min(radius, MAX_RADIUS); }
     } else {
       if (pts.length < 2) return null;
-      const m = middle(pts);
+      // A shape whose points jump the antimeridian (one side 179, the other -179) is one shape, not one that runs
+      // round the world: its middle is worked out as it lies, and <point> says where that is.
+      const m = middle(unwrap(pts.map(q => q.slice())));
       lat = m[0]; lon = m[1];
     }
 
@@ -596,7 +670,7 @@ window.MB = window.MB || {};
       // A circle is an ellipse whose radii are the same, in meters, with the style link the public circle schema
       // puts beside it (a TAK client reads the ring's look from there, in KML's aabbggrr order).
       const weight = clamp(num(style.weight) || 3, 1, 12);
-      const kml = (c, op) => hex2(clamp(op == null ? 1 : +op, 0, 1) * 255) + String(c || '#ffffff').slice(1).replace(/^(..)(..)(..)$/, '$3$2$1');
+      const kml = (col, op) => hex2(clamp(op == null ? 1 : +op, 0, 1) * 255) + hex6(col).slice(1).replace(/^(..)(..)(..)$/, '$3$2$1');
       detail.push(el('shape', {}, [
         el('ellipse', { major: String(round7(radius)), minor: String(round7(radius)), angle: '360' }),
         el('link', { uid: uid + '.Style', type: 'b-x-KmlStyle', relation: 'p-c' }, [
@@ -614,9 +688,12 @@ window.MB = window.MB || {};
     if (!marker) {
       detail.push(el('strokeColor', { value: String(stroke) }));
       detail.push(el('strokeWeight', { value: String(clamp(num(style.weight) || 3, 1, 12)) }));
-      if (style.fill !== false) detail.push(el('fillColor', { value: String(argb(style.fillColor || style.color, style.fillOpacity)) }));
+      // Only a shape whose inside can be filled carries a fill color, and an unfilled one carries it with no alpha
+      // left: a line with a fill color would come back as a filled shape, and no color at all would be filled with
+      // whatever the other end fills with.
+      if (FILLS[d.type]) detail.push(el('fillColor', { value: String(argb(style.fillColor || style.color, style.fill === false ? 0 : style.fillOpacity)) }));
     }
-    detail.push(el('contact', { callsign: name || 'GenGIS object' }));
+    detail.push(el('contact', { callsign: name }));
     const remarks = remarksOf(d);
     if (remarks) detail.push(el('remarks', {}, [], remarks));
     detail.push(el('archive', {})); // (it is kept on the device that receives it, not only while it is fresh)
@@ -624,7 +701,8 @@ window.MB = window.MB || {};
     return {
       uid, type, how: 'h-g-i-g-o', time: at, start: at,
       stale: at + (marker ? 7 * 86400000 : 86400000), // markers a week, shapes a day, as TAK clients do
-      lat, lon, hae: null, ce: null, le: null, detail
+      // A height GenGIS knows only as a field goes back where it belongs (it came from a point of somebody else's).
+      lat, lon, hae: alt(own(d.attrs || {}, 'HAE (m)')), ce: null, le: null, detail
     };
   }
 
@@ -639,8 +717,17 @@ window.MB = window.MB || {};
     const type = own(AS_FEATURE, item && item.kind);
     if (!type) return null;
     const style = Object.assign({}, baseStyle || MB.currentStyle || MB.defaultStyle || {});
-    if (item.color) { style.color = item.color; style.opacity = item.opacity == null ? 1 : item.opacity; }
-    if (item.fill) { style.fillColor = item.fill; style.fillOpacity = item.fillOpacity == null ? 0.25 : item.fillOpacity; }
+    const filled = !!(item.fill && item.fillOpacity > 0);
+    if (item.fill) { style.fillColor = item.fill; style.fillOpacity = item.fillOpacity; }
+    // Nothing in the event says the shape is filled: it is not. (A line never carries a fill color, and a shape
+    // that came from GenGIS and was drawn unfilled carries one with no alpha left.)
+    if (type === 'polygon' || type === 'rectangle' || type === 'circle') style.fill = filled;
+    if (item.color) {
+      style.color = item.color;
+      // A marker is a dot, and a dot with no alpha left is no dot at all: its color is always shown. An outline
+      // drawn clear is kept clear only while the fill is what shows the shape, or it would arrive invisible.
+      style.opacity = type === 'marker' || (!(item.opacity > 0) && !filled) ? 1 : item.opacity;
+    }
     if (item.weight) style.weight = item.weight;
     const d = { type, name: line(item.name, LIMITS.callsign), style, tak: { uid: item.uid, type: item.type } };
     const attrs = {};
@@ -671,8 +758,8 @@ window.MB = window.MB || {};
   }
   const utf8 = s => new TextEncoder().encode(String(s));
 
-  // entries: [{ name, data: Uint8Array }] as one zip. Names are UTF-8 (flag bit 11), the times a fixed 1980-01-01:
-  // the same objects give the same bytes, whenever they are exported.
+  // entries: [{ name, data: Uint8Array }] as one zip. Names are UTF-8 (flag bit 11) and every entry carries the same
+  // fixed time (1980-01-01), so nothing of when or where it was written is in the file.
   function zip(entries) {
     const locals = [], central = [];
     let off = 0;
@@ -717,8 +804,12 @@ window.MB = window.MB || {};
     const pkgUid = 'GenGIS-' + (MB.uid ? MB.uid() : Date.now().toString(36));
     const used = new Set(), entries = [], contents = [];
     list.forEach((ev, i) => {
-      let base = safeName(ev.uid) || ('object-' + (i + 1));
-      while (used.has(base.toLowerCase())) base = base.slice(0, 56) + '-' + (i + 1);
+      // One folder per object, named after its uid. Two uids that come to the same name (the characters a file name
+      // cannot carry are all written '-') are told apart by a counter of their own: each turn gives a name nobody has
+      // had yet, so this ends after at most as many turns as there are entries.
+      const want = safeName(ev.uid) || ('object-' + (i + 1));
+      let base = want;
+      for (let n = 2; used.has(base.toLowerCase()); n++) base = want.slice(0, 48) + '-' + n;
       used.add(base.toLowerCase());
       const path = base + '/' + base + '.cot';
       entries.push({ name: path, data: utf8(toXml(ev)) });
@@ -746,15 +837,17 @@ window.MB = window.MB || {};
   // (the desktop and Android apps read one in native code, where the secrets stay).
   const isConnection = n => /(^|\/)config\.pref$/i.test(n) || /\.p12$/i.test(n);
   const GEO_ENTRY = /\.(kml|geojson|shp)$/i;             // what the file-imports reader makes a layer of, inside a zip
-  // A shapefile's companions, and the kinds that reader does not take out of a zip: no event, and no failure of ours
-  // either (it reads the .shp beside them itself).
-  const GEO_PART = /\.(dbf|prj|cpg|shx|kmz|json)$/i;
+  // A shapefile's companions: no event, and no failure of ours either (that reader takes them with the .shp beside
+  // them). A .kmz or a .json in a package is named as left out instead: no reader of the app takes one out of a zip.
+  const GEO_PART = /\.(dbf|prj|cpg|shx)$/i;
   const extOf = n => ((/\.([A-Za-z0-9]+)$/.exec(n || '') || [])[1] || '').toLowerCase();
 
-  // A data package: its name, its events, what was left out and why. `geo` and `maps` are the entries another reader
-  // of the app takes (KML, GeoJSON and shapefiles; map sources): they are not events and they are not failures.
-  // A connection package is recognized by its entry names alone and not one byte of it is read.
-  async function readPackage(buf) {
+  /* A data package: its name, its events, what was left out and why. `geo` and `maps` are the entries another reader
+   * of the app takes (KML, GeoJSON and shapefiles; map sources): they are not events and they are not failures.
+   * A connection package is recognized by its entry names alone and not one byte of it is read.
+   * With `onEvent` given, each event is handed over as it is read and `events` stays empty: an import turns each one
+   * into an object of the project there and then, so a 32 MB package never holds 32 MB of events as well. */
+  async function readPackage(buf, onEvent) {
     const out = { name: '', events: [], skipped: [], connection: false, geo: [], maps: [] };
     // What was left out is named, but only the first few hundred: a zip of 65,000 entries must not fill the memory
     // with reasons.
@@ -776,17 +869,22 @@ window.MB = window.MB || {};
       const ext = extOf(name);
       if (GEO_ENTRY.test(name)) { out.geo.push(name); continue; }
       if (GEO_PART.test(name)) continue;
+      if (ext === 'kmz' || ext === 'json') { skip(name, 'a ' + ext + ' inside a package cannot be read: open it on its own'); continue; }
       if (ext !== 'cot' && ext !== 'xml') { skip(name, 'it is not a CoT file'); continue; }
       if (++entries > LIMITS.pkgEntries || read_ >= LIMITS.pkgTotal) { skip(name, 'the package holds too much'); continue; }
       let text = '';
       try { const b = await z.read(name, Math.min(LIMITS.pkgEntry, LIMITS.pkgTotal - read_)); read_ += b.length; text = new TextDecoder().decode(b); }
       catch (e) { skip(name, (e && e.message) || 'it could not be read'); continue; }
-      const r = parse(text);
-      if (r.events.length) {
-        // (one at a time, and only so many: a package of a million events must not be spread into one call, nor held)
-        for (const ev of r.events) { if (out.events.length >= LIMITS.events) break; out.events.push(ev); }
-        if (r.skipped) skip(name, plural(r.skipped, 'event') + ' in it could not be read');
-      } else if (ext === 'xml') out.maps.push(name); // an .xml that holds no event: a map source, for that reader
+      // One event at a time: held only until the caller has made of it what it will (an object, or a list of events).
+      let got = 0;
+      const dropped = scan(text, ev => {
+        got++;
+        if (onEvent) return onEvent(ev);
+        if (out.events.length >= LIMITS.events) return false;
+        out.events.push(ev);
+      });
+      if (got) { if (dropped) skip(name, plural(dropped, 'event') + ' in it could not be read'); }
+      else if (ext === 'xml') out.maps.push(name); // an .xml that holds no event: a map source, for that reader
       else skip(name, 'there is no CoT event in it');
     }
     return out;
@@ -857,36 +955,56 @@ window.MB = window.MB || {};
     return known;
   }
 
-  // .cot files and TAK data packages as a layer of objects: one import, one undo step. Never throws.
+  const MAX_COT = 4194304;       // bytes of one .cot file (a package entry is capped tighter, at LIMITS.pkgEntry)
+  const MAX_IMPORT = 5000;       // objects: more than this is asked about first, as copying a file layer in is
+  const MAX_IMPORT_POINTS = 400000; // points in one import, over all its objects: a bound on what a file can build
+
+  /* .cot files and TAK data packages as a layer of objects: one import, one undo step. Never throws.
+   * Each event is turned into its object as it is read and then dropped, so a file of a million events costs one
+   * event's nodes at a time and not a million; the objects themselves are bounded by MAX_IMPORT and
+   * MAX_IMPORT_POINTS. */
   async function openFiles(files) {
     const list = Array.from(files || []);
     if (!list.length) return 0;
-    const now = Date.now();
-    const evs = [], geo = [], maps = [];
-    let skipped = 0, name = '';
-    // One event at a time, and at most LIMITS.events of them: a file of a million is counted, not held and not
-    // handed to a call that takes one argument each.
-    const take = list2 => { for (const ev of list2) { if (evs.length >= LIMITS.events) { skipped++; continue; } evs.push(ev); } };
+    const now = Date.now(), known = knownUids(), style = MB.currentStyle;
+    const geo = [], maps = [], feats = [], at = new Map(); // at: uid -> where its object is in feats
+    let skipped = 0, here = 0, points = 0, name = '';
+
+    // One event, read and turned into an object here and now. The same uid twice in one file: the later event wins,
+    // as it does on the wire; what the project already has is counted apart from what could not be read at all.
+    // (it counts for itself and always answers yes, so that what the reader counts is what could not be read at all)
+    const take = ev => {
+      const r = read(ev, now);
+      if (!r.item) { if (!r.remove) skipped++; return true; } // (a removal in a file has nothing here to remove)
+      if (known.has(r.item.uid)) { here++; return true; }
+      const d = toFeature(r.item, style);
+      if (!d) { skipped++; return true; }
+      const was = at.get(r.item.uid);
+      if (was != null) { if (r.item.time >= feats[was].time) feats[was] = { d, time: r.item.time }; return true; }
+      if (feats.length >= MAX_IMPORT || points >= MAX_IMPORT_POINTS) { skipped++; return true; } // (and the rest are counted)
+      points += countPoints(d);
+      at.set(r.item.uid, feats.length);
+      feats.push({ d, time: r.item.time });
+      return true;
+    };
+
     for (const f of list) {
-      const isZip = /\.zip$/i.test(f.name || '');
       try {
-        if (isZip) {
-          const r = await readPackage(await f.arrayBuffer());
+        if (/\.zip$/i.test(f.name || '')) {
+          const r = await readPackage(await f.arrayBuffer(), take);
           if (r.connection) {
             toast(hasBridge() ? 'This is a connection package. Import it under Data, TAK.'
               : 'Connection packages work in the GenGIS desktop and Android apps.', 6000);
             continue;
           }
-          take(r.events);
           skipped += r.skipped.length;
           if (r.geo.length) geo.push(f);
           if (r.maps.length) maps.push(f);
           if (!name) name = r.name || baseOf(f.name);
         } else {
-          if (+f.size > LIMITS.pkgTotal) { skipped++; continue; }
-          const r = parse(await f.text());
-          take(r.events);
-          skipped += r.skipped;
+          if (+f.size > MAX_COT) { skipped++; continue; }
+          const dropped = scan(await f.text(), take); // (counted on its own: scan calls take, which counts as well)
+          skipped += dropped;
           if (!name) name = baseOf(f.name);
         }
       } catch (e) { skipped++; }
@@ -895,55 +1013,68 @@ window.MB = window.MB || {};
     // beside its events. They go the way a dropped file of that kind goes, and are no failure of this import.
     if (geo.length && MB.imports && MB.imports.openFiles) MB.imports.openFiles(geo, { routed: true }).catch(() => {});
     if (maps.length && MB.mapSources && MB.mapSources.importFiles) Promise.resolve(MB.mapSources.importFiles(maps)).catch(() => {});
-    if (!evs.length) {
-      if (!geo.length && !maps.length) toast(skipped ? 'Nothing to import: ' + skipped.toLocaleString() + ' of it could not be read' : 'No TAK objects in it', 5000);
+    const tail = (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : '') + (here ? ' · ' + here.toLocaleString() + ' already here' : '');
+    if (!feats.length) {
+      if (here) toast('Already in this project: ' + plural(here, 'object') + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 5000);
+      else if (!geo.length && !maps.length) toast(skipped ? 'Nothing to import: ' + skipped.toLocaleString() + ' of it could not be read' : 'No TAK objects in it', 5000);
       return 0;
     }
-
-    const known = knownUids(), style = MB.currentStyle;
-    const feats = [];
-    for (const ev of evs) {
-      const r = read(ev, now);
-      if (!r.item) { if (!r.remove) skipped++; continue; } // (a removal in a file has nothing here to remove)
-      if (known.has(r.item.uid)) { skipped++; continue; }  // already in the project
-      const d = toFeature(r.item, style);
-      if (!d) { skipped++; continue; }
-      known.add(r.item.uid);
-      feats.push(d);
+    // As many objects as a file layer copied into the project: past that it is asked about, since a project that
+    // large is slower to edit and to save.
+    if (feats.length >= MAX_IMPORT) {
+      const n = plural(feats.length, 'object');
+      if (MB.ask && !(await MB.ask('Import ' + n + ' into the project? Projects this large are slower to edit and save.', 'Import', 'Cancel', { yesIcon: 'copy' }))) return 0;
     }
-    if (!feats.length) { toast('No TAK objects in it' + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 5000); return 0; }
 
     const layerName = (name || 'TAK').slice(0, 64);
     let added = 0;
     try {
       MB.batch(() => {           // one redraw, and one step of history for the whole import
         const layer = MB.createLayer(layerName);
-        feats.forEach(d => {
-          try { if (MB.restoreFeature(Object.assign({ layerId: layer.id }, d))) added++; } catch (e) { skipped++; }
+        feats.forEach(x => {
+          try { if (MB.restoreFeature(Object.assign({ layerId: layer.id }, x.d))) added++; } catch (e) { skipped++; }
         });
         if (MB.applyZOrder) MB.applyZOrder();
         MB.emit('layers'); MB.emit('features');
         const g = MB.groups && MB.groups[layer.id];
-        if (g && MB.map && g.getBounds && g.getBounds().isValid()) MB.map.fitBounds(g.getBounds().pad(0.2));
+        // (the same close-up limit the file imports use for "Copy into the project": one marker must not land at
+        //  the deepest zoom there is)
+        if (g && MB.map && g.getBounds && g.getBounds().isValid()) MB.map.fitBounds(g.getBounds().pad(0.2), { maxZoom: 18 });
       });
     } catch (e) {
       toast('The objects could not be imported', 5000);
       return 0;
     }
     MB.commit('import TAK');
-    toast('Imported ' + plural(added, 'object') + ' from “' + layerName + '”' + (skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''), 4500);
+    toast('Imported ' + plural(added, 'object') + ' from \u201c' + layerName + '\u201d' + tail, 4500);
     return added;
   }
+  // How many points an object stands on (a bound on what one import can build).
+  function countPoints(d) {
+    let n = 0;
+    const stack = [d.latlngs];
+    while (stack.length) {
+      const x = stack.pop();
+      if (!Array.isArray(x)) continue;
+      if (typeof x[0] === 'number') { n++; continue; }
+      for (const y of x) stack.push(y);
+    }
+    return n || 1;
+  }
 
-  // Every object of the project as a data package. Pictures and SVG placements have no shape in TAK and are left out.
+  // Every object of the project as a data package: hidden and locked ones too, and a text as it stands, exactly as
+  // the GeoJSON export takes them. Pictures and SVG placements have no shape in TAK and are left out.
   async function exportPackage() {
     const now = Date.now(), evs = [];
-    let left = 0;
+    let left = 0, simplified = 0;
     for (const id of Object.keys(MB.featureLayers || {})) {
       if (evs.length >= LIMITS.pkgEntries) { left++; continue; }
       let ev = null;
-      try { ev = fromFeature(MB.serializeFeature(MB.featureLayers[id]), { projectId: MB.state && MB.state.projectId, now }); } catch (e) { ev = null; }
-      if (ev) evs.push(ev); else left++;
+      const lost = {};
+      try { ev = fromFeature(MB.serializeFeature(MB.featureLayers[id]), { projectId: MB.state && MB.state.projectId, now, lost }); } catch (e) { ev = null; }
+      if (!ev) { left++; continue; }
+      if (lost.simplified) simplified++; // its holes, its other parts or some of its points stayed behind
+      evs.push(ev);
     }
     if (!evs.length) { toast(left ? 'Nothing to export: pictures and images cannot be sent to TAK' : 'Nothing to export: the project has no objects yet', 5000); return; }
     const name = ((MB.state && MB.state.projectName) || 'map').replace(/[^\w\- ]+/g, '_').trim().slice(0, 64) || 'map';
@@ -951,7 +1082,9 @@ window.MB = window.MB || {};
     try { out = await MB.download(name + '.zip', new Blob([writePackage(evs, name)], { type: 'application/zip' })); }
     catch (e) { toast('The data package could not be written', 5000); return; }
     if (!out) return; // the app's share sheet: cancelled (it says so itself)
-    toast('TAK data package exported (' + plural(evs.length, 'object') + ')' + (left ? ' · ' + plural(left, 'object') + ' left out' : ''), 4500);
+    toast('TAK data package exported (' + plural(evs.length, 'object') + ')'
+      + (left ? ' · ' + plural(left, 'object') + ' left out' : '')
+      + (simplified ? ' · ' + simplified.toLocaleString() + ' simplified' : ''), 4500);
   }
 
   MB.cot = {

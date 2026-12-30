@@ -813,7 +813,8 @@ window.MB = window.MB || {};
         if (e.flags & 1) throw new Error(name + ' is encrypted');
         if (e.csize === 0xffffffff || e.local === 0xffffffff) throw new Error('it is too large (zip64)');
         if (e.local + 30 > n || dv.getUint32(e.local, true) !== 0x04034b50) throw new Error('it is damaged');
-        const room = Math.min(MAX_UNZIPPED - used, max == null ? Infinity : Math.max(0, max));
+        // (a limit that is not a number at all leaves the zip's own limit standing, rather than no limit)
+        const room = Math.min(MAX_UNZIPPED - used, typeof max === 'number' && isFinite(max) ? Math.max(0, max) : Infinity);
         if (e.usize > room) throw new Error('it is too large unzipped');
         const start = e.local + 30 + dv.getUint16(e.local + 26, true) + dv.getUint16(e.local + 28, true);
         const data = u8.subarray(start, Math.min(n, start + e.csize));

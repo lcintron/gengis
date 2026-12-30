@@ -130,7 +130,10 @@ test('telestration is read as one line per part, one level of nesting only', () 
   assert.equal(it.name, 'Freehand');
 });
 
-test('a range-and-bearing line is worked out from its range and bearing, in the units it names', () => {
+test('a range-and-bearing line is meters and degrees true, whatever units it names', () => {
+  // ATAK writes the range as a distance in meters and the bearing as a bearing from true north
+  // (RangeAndBearingMapItem.toCot: GeoCalculations.distanceTo / bearingTo); <rangeUnits>, <bearingUnits> and
+  // <northRef> come from its own display settings, so they say nothing about the two numbers.
   const m = item({ type: 'u-rb-a' }, "<range value='1000'/><bearing value='90'/><rangeUnits value='1'/><bearingUnits value='0'/>");
   assert.equal(m.kind, 'line');
   assert.equal(m.latlngs.length, 2);
@@ -139,9 +142,12 @@ test('a range-and-bearing line is worked out from its range and bearing, in the 
   assert.ok(Math.abs(m.latlngs[1][0] - 10.5) < 0.001, 'and hardly north');
   assert.equal(m.attrs['Range (m)'], 1000);
   assert.equal(m.attrs['Bearing (true)'], 90);
-  const km = item({ type: 'u-rb-a' }, "<range value='2'/><bearing value='3200'/><rangeUnits value='0'/><bearingUnits value='1'/>");
-  assert.equal(km.attrs['Range (m)'], 2000, 'rangeUnits 0 is kilometers');
-  assert.equal(km.attrs['Bearing (true)'], 180, 'bearingUnits 1 is mils, 6400 to the circle');
+  const other = item({ type: 'u-rb-a' }, "<range value='1000'/><bearing value='90'/><rangeUnits value='0'/><bearingUnits value='1'/><northRef value='1'/>");
+  assert.equal(other.attrs['Range (m)'], 1000, 'the units the user reads it in change nothing');
+  assert.equal(other.attrs['Bearing (true)'], 90);
+  assert.deepEqual(plain(other.latlngs), plain(m.latlngs));
+  const far = item({ type: 'u-rb-a' }, "<range value='1e30'/><bearing value='90'/>");
+  assert.equal(far.attrs['Range (m)'], 20015086, 'and no line reaches further than half the world');
   assert.deepEqual(plain(C.read(one({ type: 'u-rb-a' }, "<range value='1000'/>"), now)), { ignored: 'other' }, 'without a bearing there is no line');
 });
 
@@ -307,12 +313,17 @@ test('every kind of object goes out as the TAK type for it, and pictures do not 
   assert.equal(C.fromFeature(null, {}), null);
 });
 
-test('an outgoing event is named after the project and the object, unless it came from TAK', () => {
+test('an outgoing event is named after the project and the object; a contact never goes out under its own uid', () => {
   assert.equal(C.fromFeature(OBJECTS.marker, { projectId: 'P1', now }).uid, 'GenGIS-P1-o1');
-  const from = Object.assign({}, OBJECTS.marker, { tak: { uid: 'ATAK-9', type: 'a-f-G-U-C' } });
-  const ev = C.fromFeature(from, { projectId: 'P1', now });
-  assert.equal(ev.uid, 'ATAK-9', 'it keeps the uid it came with');
-  assert.equal(ev.type, 'a-f-G-U-C', 'and its own type');
+  const marker = Object.assign({}, OBJECTS.marker, { tak: { uid: 'ATAK-9', type: 'b-m-p-s-m' } });
+  const ev = C.fromFeature(marker, { projectId: 'P1', now });
+  assert.equal(ev.uid, 'ATAK-9', 'a marker keeps the uid it came with');
+  assert.equal(ev.type, 'b-m-p-s-m');
+  // A contact is somebody's own device. Sending it back under their uid would overwrite the real one everywhere.
+  const contact = Object.assign({}, OBJECTS.marker, { tak: { uid: 'ANDROID-1234', type: 'a-f-G-U-C' } });
+  const out = C.fromFeature(contact, { projectId: 'P1', now });
+  assert.equal(out.uid, 'GenGIS-P1-o1', 'a copy of a contact goes out as ours');
+  assert.equal(out.type, 'a-f-G-U-C', 'with the type it came with');
   const wrong = Object.assign({}, OBJECTS.polygon, { tak: { uid: 'ATAK-9', type: 'b-m-p-s-m' } });
   assert.equal(C.fromFeature(wrong, { projectId: 'P1', now }).type, 'u-d-f', 'a type that no longer says what it is, is not kept');
 });
@@ -701,7 +712,7 @@ test('a .cot file is read the same way, named after the file', async () => {
   assert.equal(a.seen.made[0].type, 'marker');
 });
 
-test('what the project already has is not imported a second time', async () => {
+test('what the project already has is not imported a second time, and the toast says so', async () => {
   const a = app();
   a.MB.featureLayers.old = { mb: { id: 'old', tak: { uid: 'm1', type: 'b-m-p-s-m' } } };
   a.MB.featureLayers['GG-2'] = { mb: { id: 'GG-2' } };
@@ -711,7 +722,25 @@ test('what the project already has is not imported a second time', async () => {
   const n = await a.C.openFiles([cotFile('again.cot', text)]);
   assert.equal(n, 1, 'only the one that is not here yet');
   assert.equal(a.seen.made[0].tak.uid, 'new');
-  assert.match(a.toasts.join(' '), /Imported 1 object from “again” · 2 skipped/);
+  assert.match(a.toasts.join(' '), /Imported 1 object from \u201cagain\u201d \u00b7 2 already here/, a.toasts.join(' '));
+  assert.ok(!/skipped/.test(a.toasts.join(' ')), 'what is already here was not "skipped"');
+  // and when that is all there is in it
+  const b = app();
+  b.MB.featureLayers.old = { mb: { id: 'old', tak: { uid: 'm1', type: 'b-m-p-s-m' } } };
+  assert.equal(await b.C.openFiles([cotFile('again.cot', event({ uid: 'm1', type: 'b-m-p-s-m' }, ''))]), 0);
+  assert.match(b.toasts.join(' '), /Already in this project: 1 object/);
+  assert.deepEqual(plain(b.seen.commits), [], 'and nothing was added to undo');
+});
+
+test('the same uid twice in one file: the later event wins', async () => {
+  const a = app();
+  const early = event({ uid: 'u1', type: 'b-m-p-s-m', time: iso(now - 60000), start: iso(now - 60000) }, "<contact callsign='Then'/>");
+  const late = event({ uid: 'u1', type: 'b-m-p-s-m', time: iso(now), start: iso(now) }, "<contact callsign='Now'/>");
+  assert.equal(await a.C.openFiles([cotFile('twice.cot', early + late)]), 1);
+  assert.equal(a.seen.made[0].name, 'Now');
+  const b = app();
+  assert.equal(await b.C.openFiles([cotFile('twice.cot', late + early)]), 1, 'whichever way round they are written');
+  assert.equal(b.seen.made[0].name, 'Now');
 });
 
 test('a connection package is not read, and the app says where it belongs', async () => {
@@ -988,18 +1017,28 @@ test('a telestration inside a telestration is not unpacked a second time', () =>
   assert.deepEqual(plain(r), { ignored: 'other' }, 'the inner one holds no points of its own, and is not opened further');
 });
 
-test('a file of far too many events imports as many as the limit allows, and counts the rest', async () => {
+test('a file of far too many events asks first, imports as many as the limit allows and counts the rest', async () => {
   const a = app();
+  const asked = [];
+  a.MB.ask = (q) => { asked.push(q); return Promise.resolve(true); };
   const parts = [];
-  for (let i = 0; i < 25000; i++) parts.push("<event uid='U" + i + "' type='b-m-p-s-m'><point lat='1' lon='2'/><detail><contact callsign='x'/></detail></event>");
+  for (let i = 0; i < 6000; i++) parts.push("<event uid='U" + i + "' type='b-m-p-s-m'><point lat='1' lon='2'/><detail><contact callsign='x'/></detail></event>");
   const t0 = process.hrtime.bigint();
   const n = await a.C.openFiles([cotFile('flood.cot', parts.join(''))]);
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.equal(n, a.C.LIMITS.events, 'at most ' + a.C.LIMITS.events);
-  assert.match(a.toasts.join(' '), / · 5,000 skipped/, 'and the rest are counted: ' + a.toasts.join(' '));
+  assert.equal(n, 5000, 'as many as copying a file layer into the project allows');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^Import 5,000 objects into the project\?/);
+  assert.match(a.toasts.join(' '), / \u00b7 1,000 skipped/, 'and the rest are counted: ' + a.toasts.join(' '));
   assert.ok(ms < 30000, 'in ' + ms + ' ms');
   assert.equal(a.seen.layers.length, 1, 'all of it in one layer');
   assert.deepEqual(plain(a.seen.commits), ['import TAK'], 'and one step to undo');
+  // said no: nothing is imported at all
+  const b = app();
+  b.MB.ask = () => Promise.resolve(false);
+  assert.equal(await b.C.openFiles([cotFile('flood.cot', parts.join(''))]), 0);
+  assert.deepEqual(plain(b.seen.layers), []);
+  assert.deepEqual(plain(b.seen.commits), []);
 });
 
 test('a shapefile in a package goes to the other reader whole, and its parts are not called failures', async () => {
@@ -1026,4 +1065,254 @@ test('a circle goes out as an ellipse of equal radii, with the style link beside
   assert.equal(it.kind, 'circle');
   assert.equal(it.radius, 250.5);
   assert.equal(it.color, '#ff8800');
+});
+
+/* ---------------------------------------------------------------- what the review of 433946a found */
+
+test('uids that come to the same entry name are told apart, and the writer always ends', () => {
+  const ev = u => ({ uid: u, type: 'b-m-p-s-m', how: 'h-e', time: now, start: now, stale: now + 1000, lat: 1, lon: 2, detail: [] });
+  const long = 'x'.repeat(56);
+  const t0 = process.hrtime.bigint();
+  const bytes = C.writePackage([ev(long + '-3'), ev(long + ' 3'), ev(long + '/3'), ev('y'), ev('y')], 'Same names');
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 2000, 'it ended, in ' + ms + ' ms');
+  const names = MB.imports.read.zip(bytes).names;
+  assert.equal(names.length, 6, 'the manifest and five objects');
+  assert.equal(new Set(names).size, 6, 'each with a name of its own: ' + names.join(', '));
+  names.forEach(n => assert.ok(!n.includes('..') && !n.includes('\\'), n));
+});
+
+test('a file of large events is turned into objects as it is read, and does not pile up in memory', async () => {
+  const a = app();
+  const one = "<event uid='U" + 'N' + "' type='u-d-f'><point lat='1' lon='2'/><detail>" + "<link point='1,2'/>".repeat(300) + "<a/>".repeat(4000) + '</detail></event>';
+  const parts = [];
+  for (let i = 0; i < 180; i++) parts.push(one.replace('UN', 'U' + i)); // ~4 MB, 180 events of 4,300 nodes each
+  const text = parts.join('');
+  assert.ok(text.length > 3000000, 'the file is a few megabytes: ' + text.length);
+  if (global.gc) global.gc();
+  const before = process.memoryUsage().heapUsed;
+  const n = await a.C.openFiles([cotFile('big.cot', text)]);
+  if (global.gc) global.gc();
+  const heldMB = Math.round((process.memoryUsage().heapUsed - before) / 1048576);
+  assert.equal(n, 180);
+  // 180 events of 4,300 nodes held together are hundreds of megabytes; one at a time they are not.
+  // Those events held together come to some 115 MB (parse of the same text was measured at that); the
+  // objects made of them, one event at a time, come to a fraction of it.
+  assert.ok(heldMB < 60, 'it holds ' + heldMB + ' MB after the import');
+  assert.equal(a.seen.made[0].latlngs[0].length, 299, 'and the objects are all there, points and all');
+});
+
+test('a .cot file larger than a few megabytes is not read at all', async () => {
+  const a = app();
+  const big = { name: 'huge.cot', size: 5 * 1048576, text: () => { throw new Error('it was read'); } };
+  assert.equal(await a.C.openFiles([big]), 0);
+  assert.match(a.toasts.join(' '), /Nothing to import/);
+});
+
+test('one import builds only so many points, however many the file holds', async () => {
+  const a = app();
+  // A package of 34 entries, each holding six shapes of 2,000 points: more points than one import may build.
+  const shape = i => "<event uid='S" + i + "' type='u-d-f'><point lat='1' lon='2'/><detail>" + "<link point='1,2'/>".repeat(2000) + '</detail></event>';
+  const entries = [];
+  for (let e = 0; e < 34; e++) {
+    const six = [];
+    for (let i = 0; i < 6; i++) six.push(shape(e * 6 + i));
+    entries.push({ name: 'e' + e + '/e.cot', data: six.join(''), store: true });
+  }
+  const t0 = process.hrtime.bigint();
+  const n = await a.C.openFiles([pkgFile('many.zip', entries)]);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  const points = a.seen.made.reduce((s2, d) => s2 + (d.latlngs ? (d.latlngs[0].length || d.latlngs.length) : 1), 0);
+  assert.ok(n > 0 && n < 204, 'some of them, not all: ' + n);
+  assert.ok(points <= 400000 + 2000, 'at most four hundred thousand points: ' + points);
+  assert.match(a.toasts.join(' '), / skipped/);
+  assert.ok(ms < 60000, 'in ' + ms + ' ms');
+});
+
+test('a shape of more points than CoT carries keeps its shape, thinned evenly, and the export says so', async () => {
+  const ring = [];
+  for (let i = 0; i < 2500; i++) ring.push([Math.round(Math.sin(i / 2500 * 6.283) * 1e6) / 1e6, Math.round(Math.cos(i / 2500 * 6.283) * 1e6) / 1e6]);
+  const lost = {};
+  const ev = C.fromFeature({ id: 'p', type: 'polygon', latlngs: [ring], style: styleOf() }, { projectId: 'P1', now, lost });
+  assert.equal(lost.simplified, true, 'the export hears that it was thinned');
+  const back = C.toFeature(C.read(C.parseOne(C.toXml(ev)), now).item, styleOf());
+  assert.equal(back.type, 'polygon', 'and it is still a polygon, not a line cut short');
+  const pts = back.latlngs[0];
+  assert.ok(pts.length <= C.LIMITS.points && pts.length > 1900, pts.length + ' points');
+  assert.deepEqual(plain(pts[0]), ring[0], 'it starts where it started');
+  assert.deepEqual(plain(pts[pts.length - 1]), ring[ring.length - 1], 'and ends where it ended');
+  // evenly: the thinned ring still runs all the way round, not only over the first part of it
+  const lats = pts.map(p => p[0]);
+  assert.ok(Math.max(...lats) > 0.99 && Math.min(...lats) < -0.99, 'the whole ring is still there');
+  // a polygon with holes, and a line of several parts: counted the same way
+  const h = {};
+  C.fromFeature({ id: 'h', type: 'polygon', latlngs: [[[0, 0], [9, 0], [9, 9]], [[1, 1], [2, 1], [2, 2]]], style: styleOf() }, { projectId: 'P1', now, lost: h });
+  assert.equal(h.simplified, true, 'a hole stays behind');
+  const m = {};
+  C.fromFeature({ id: 'm', type: 'line', latlngs: [[[0, 0], [9, 0]], [[1, 1], [2, 1]]], style: styleOf() }, { projectId: 'P1', now, lost: m });
+  assert.equal(m.simplified, true, 'and so do the other parts of a line');
+});
+
+test('the export toast counts what was simplified and what could not go at all', async () => {
+  const a = app();
+  const ring = [];
+  for (let i = 0; i < 2500; i++) ring.push([i / 1000, i / 1000]);
+  a.MB.featureLayers.p = { mb: { id: 'p', type: 'polygon', latlngs: [ring], style: styleOf() } };
+  a.MB.featureLayers.m = { mb: Object.assign({ id: 'm' }, OBJECTS.marker) };
+  a.MB.featureLayers.pic = { mb: { id: 'pic', type: 'svg', latlng: [1, 2], svg: { svgId: 's' }, style: styleOf() } };
+  await a.C.exportPackage();
+  assert.match(a.toasts.join(' '), /TAK data package exported \(2 objects\) · 1 object left out · 1 simplified/, a.toasts.join(' '));
+});
+
+test('fill: only a shape that can be filled carries one, and an unfilled one stays unfilled', () => {
+  const xmlOf = (d) => C.toXml(C.fromFeature(d, { projectId: 'P1', now }));
+  assert.ok(!/fillColor/.test(xmlOf(OBJECTS.line)), 'a line carries no fill color');
+  assert.ok(!/fillColor/.test(xmlOf(OBJECTS.ink)));
+  assert.ok(!/fillColor/.test(xmlOf(OBJECTS['measure-line'])));
+  assert.match(xmlOf(OBJECTS.polygon), /<fillColor value="/);
+  assert.match(xmlOf(OBJECTS.rectangle), /<fillColor value="/);
+  const off = Object.assign({}, OBJECTS.polygon, { style: styleOf({ fill: false }) });
+  const value = +/<fillColor value="(-?\d+)"/.exec(xmlOf(off))[1];
+  assert.equal(C.color(value).opacity, 0, 'an unfilled shape says so with a fill color of no alpha');
+  const back = C.toFeature(C.read(C.parseOne(xmlOf(off)), now).item, styleOf());
+  assert.equal(back.style.fill, false, 'and it comes back unfilled');
+  const filled = C.toFeature(C.read(C.parseOne(xmlOf(OBJECTS.polygon)), now).item, styleOf());
+  assert.equal(filled.style.fill, true);
+  assert.equal(filled.style.fillOpacity, 0.25);
+});
+
+test('a line that ends where it starts keeps its points and is not filled', () => {
+  const closed = { id: 'c', type: 'line', latlngs: [[0, 0], [1, 0], [1, 1], [0, 0]], style: styleOf() };
+  const xml = C.toXml(C.fromFeature(closed, { projectId: 'P1', now }));
+  assert.equal((xml.match(/<link point=/g) || []).length, 4, 'every point of it goes out');
+  const back = C.toFeature(C.read(C.parseOne(xml), now).item, styleOf());
+  assert.equal(back.style.fill, false, 'and nothing fills it on the way back');
+  assert.deepEqual(plain(back.latlngs), [[[0, 0], [1, 0], [1, 1]]], 'CoT has no other way to say "closed", so it is a ring');
+});
+
+test('a marker is always drawn: its color goes out solid, and a clear outline comes back visible', () => {
+  const faded = Object.assign({}, OBJECTS.marker, { style: styleOf({ opacity: 0 }) });
+  const ev = C.fromFeature(faded, { projectId: 'P1', now });
+  assert.equal(C.color(+/argb="(-?\d+)"/.exec(C.toXml(ev))[1]).opacity, 1, 'a dot has no outline to fade');
+  const back = C.toFeature(C.read(C.parseOne(C.toXml(ev)), now).item, styleOf());
+  assert.equal(back.style.opacity, 1);
+  // a shape whose outline is clear and whose fill shows it keeps the clear outline
+  const noLine = Object.assign({}, OBJECTS.polygon, { style: styleOf({ opacity: 0, fillOpacity: 0.5 }) });
+  const shape = C.toFeature(C.read(C.parseOne(C.toXml(C.fromFeature(noLine, { projectId: 'P1', now }))), now).item, styleOf());
+  assert.equal(shape.style.opacity, 0, 'the fill is what shows it');
+  assert.equal(shape.style.fillOpacity, 0.5);
+  // one with neither is shown by its outline, or it would arrive invisible
+  const nothing = Object.assign({}, OBJECTS.polygon, { style: styleOf({ opacity: 0, fill: false }) });
+  const seen = C.toFeature(C.read(C.parseOne(C.toXml(C.fromFeature(nothing, { projectId: 'P1', now }))), now).item, styleOf());
+  assert.equal(seen.style.opacity, 1, 'nothing would be left to see otherwise');
+});
+
+test('a text goes out in the color of its words', () => {
+  const t = { id: 't', type: 'text', text: 'Hello', latlng: [1, 2], style: styleOf({ color: '#ff0000', textColor: '#00ff00' }) };
+  assert.equal(C.color(+/argb="(-?\d+)"/.exec(C.toXml(C.fromFeature(t, { projectId: 'P1', now })))[1]).color, '#00ff00');
+});
+
+test('an object with no name of its own is called what it is', () => {
+  const callsign = d => /callsign="([^"]*)"/.exec(C.toXml(C.fromFeature(d, { projectId: 'P1', now })))[1];
+  assert.equal(callsign(Object.assign({}, OBJECTS.marker, { name: '' })), 'Marker');
+  assert.equal(callsign(Object.assign({}, OBJECTS.line, { name: '' })), 'Line');
+  assert.equal(callsign(Object.assign({}, OBJECTS.polygon, { name: '' })), 'Polygon');
+  assert.equal(callsign(Object.assign({}, OBJECTS.rectangle, { name: '' })), 'Rectangle');
+  assert.equal(callsign(Object.assign({}, OBJECTS.circle, { name: '' })), 'Circle');
+  assert.equal(callsign({ id: 't', type: 'text', text: '', latlng: [1, 2], style: styleOf() }), 'Text');
+});
+
+test('longitudes outside the world: a marker is wrapped, a shape keeps running and is written wrapped', () => {
+  const m = C.fromFeature({ id: 'm', type: 'marker', latlng: [10, 181], style: styleOf() }, { projectId: 'P1', now });
+  assert.equal(m.lon, -179, 'a marker two degrees past the antimeridian is one degree the other side of it');
+  const ev = C.fromFeature({ id: 'l', type: 'line', latlngs: [[0, 179], [0, 181], [0, 183]], style: styleOf() }, { projectId: 'P1', now });
+  const xml = C.toXml(ev);
+  assert.match(xml, /point="0,179"/);
+  assert.match(xml, /point="0,-179"/, 'written inside the world: ' + xml);
+  assert.match(xml, /point="0,-177"/);
+  assert.equal(ev.lon, -179, 'and <point> is where the shape really is, not between its two halves');
+  const back = C.toFeature(C.read(C.parseOne(xml), now).item, styleOf());
+  assert.deepEqual(plain(back.latlngs), [[0, 179], [0, 181], [0, 183]], 'and it comes back as one shape, not drawn across the world');
+});
+
+test('a shape that crosses the antimeridian comes in whole, and so does a circle drawn over it', () => {
+  const it = item({ type: 'u-d-f', point: { lat: 0, lon: 180 } }, links([[0, 179.5], [1, -179.5], [2, -178]]));
+  assert.deepEqual(plain(it.latlngs), [[0, 179.5], [1, 180.5], [2, 182]], 'each point stays beside the one before it');
+  const ring = item({ type: 'u-d-c-c', point: { lat: 0, lon: 179.99 } }, "<shape><ellipse major='5000' minor='1000' angle='90'/></shape>").latlngs;
+  const lons = ring.map(p => p[1]);
+  assert.ok(Math.max(...lons) - Math.min(...lons) < 1, 'the ring stays together: ' + Math.min(...lons) + ' to ' + Math.max(...lons));
+});
+
+test('remarks keep their words: one trip folds the fields in, and the next changes nothing', () => {
+  const d = { id: 'm', type: 'marker', latlng: [1, 2], name: 'N', style: styleOf(), attrs: { Remarks: 'Checked at dawn', Who: 'Team 2' } };
+  const trip = x => C.toFeature(C.read(C.parseOne(C.toXml(C.fromFeature(x, { projectId: 'P1', now }))), now).item, styleOf());
+  const once = trip(Object.assign({}, d));
+  assert.equal(once.attrs.Remarks, 'Checked at dawn\nWho: Team 2', 'the body first, the other fields under it');
+  const twice = trip(Object.assign({ id: 'm' }, once));
+  assert.equal(twice.attrs.Remarks, once.attrs.Remarks, 'and it says the same the second time round');
+  const thrice = trip(Object.assign({ id: 'm' }, twice));
+  assert.equal(thrice.attrs.Remarks, once.attrs.Remarks);
+});
+
+test("an object's height goes back into the point it came from", () => {
+  const it = item({ type: 'b-m-p-s-m', point: { lat: 1, lon: 2, hae: '250.5' } }, "<contact callsign='High'/>");
+  const d = C.toFeature(it, styleOf());
+  assert.equal(d.attrs['HAE (m)'], 250.5);
+  const ev = C.fromFeature(Object.assign({ id: 'x' }, d), { projectId: 'P1', now });
+  assert.equal(ev.hae, 250.5, 'written as a height, not as a line of remarks');
+  assert.ok(!/HAE/.test(C.toXml(ev)), 'and not in the remarks at all: ' + C.toXml(ev));
+});
+
+test('numbers are read strictly: a value that is not a number is not half of one', () => {
+  assert.deepEqual(plain(C.read(one({ type: 'b-m-p-s-m', point: { lat: '12abc', lon: '3' } }, '')), now), { ignored: 'bad' });
+  assert.deepEqual(plain(C.read(one({ type: 'b-m-p-s-m', point: { lat: '1', lon: '0x10' } }, '')), now), { ignored: 'bad' });
+  assert.deepEqual(plain(C.read(one({ type: 'b-m-p-s-m', point: { lat: ' 1 ', lon: '2.5e1' } }, '')), now).item.lon, 25, 'but a number written as a number is read');
+  const it = item({ type: 'u-d-c-c' }, "<shape><ellipse major='1e2' minor='1e2'/></shape>");
+  assert.equal(it.radius, 100);
+  assert.equal(C.read(one({ type: 'u-d-c-c' }, "<shape><ellipse major='100m' minor='100m'/></shape>"), now).ignored, 'other');
+});
+
+test('a radius never reaches further than half the world, in or out', () => {
+  assert.equal(item({ type: 'u-d-c-c' }, "<shape><ellipse major='1e308' minor='1e308'/></shape>").radius, 20015086);
+  const ev = C.fromFeature({ id: 'c', type: 'circle', latlng: [0, 0], radius: 1e12, style: styleOf() }, { projectId: 'P1', now });
+  assert.match(C.toXml(ev), /major="20015086"/);
+});
+
+test('a .kmz or a .json in a package is named as left out: no reader of the app takes one from a zip', async () => {
+  const r = await C.readPackage(await pkgFile('mixed.zip', [
+    { name: 'tour.kmz', data: 'x' }, { name: 'data.json', data: '{}' }, { name: 'plots/plots.prj', data: 'x' }
+  ]).arrayBuffer());
+  assert.deepEqual(plain(r.geo), []);
+  assert.deepEqual(plain(r.skipped.map(x => x.name)).sort(), ['data.json', 'tour.kmz']);
+  r.skipped.forEach(x => assert.match(x.why, /inside a package cannot be read/));
+});
+
+test('an import goes no closer than the file imports do', async () => {
+  const a = app();
+  const fits = [];
+  a.MB.map = { fitBounds: (b, o) => fits.push(o) };
+  await a.C.openFiles([cotFile('one.cot', event({ uid: 'm1', type: 'b-m-p-s-m' }, "<contact callsign='One'/>"))]);
+  assert.deepEqual(plain(fits), [{ maxZoom: 18 }], 'one marker must not land at the deepest zoom there is');
+});
+
+test('hidden, locked and half-written objects go out as the GeoJSON export takes them', async () => {
+  const a = app();
+  a.MB.featureLayers.h = { mb: Object.assign({ id: 'h', visible: false }, OBJECTS.marker) };
+  a.MB.featureLayers.l = { mb: Object.assign({ id: 'l', locked: true }, OBJECTS.line) };
+  a.MB.featureLayers.t = { mb: { id: 't', type: 'text', text: 'Being written', latlng: [1, 2], style: styleOf() } };
+  await a.C.exportPackage();
+  const r = await a.C.readPackage(new Uint8Array(await a.seen.downloads[0].blob.arrayBuffer()));
+  assert.equal(r.events.length, 3, 'all three of them');
+  const names = r.events.map(e => C.read(e, now).item.name).sort();
+  assert.deepEqual(plain(names), ['Being written', 'Camp', 'Track']);
+  // (js/storage.js reads every object of MB.featureLayers the same way, hidden or locked, and a text through
+  //  MB.features.textOf, which is what MB.serializeFeature gives us here)
+  assert.match(read('js/storage.js'), /MB\.exportGeoJSON = async function \(\) \{\s*const features = \[\];\s*Object\.keys\(MB\.featureLayers\)\.forEach/);
+});
+
+test('a byte limit that is not a number leaves the zip reader its own limit', async () => {
+  const bytes = zipOf([{ name: 'a.txt', data: 'hello' }]);
+  const z = MB.imports.read.zip(bytes);
+  assert.equal(new TextDecoder().decode(await z.read('a.txt', NaN)).length, 5, 'it is read, within the zip\'s own bound');
+  await assert.rejects(() => z.read('a.txt', 2), /too large/);
 });
